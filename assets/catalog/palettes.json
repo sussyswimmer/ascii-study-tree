@@ -1,0 +1,11 @@
+{
+  "plants/daisy": { "g": "#4E8040", "s": "#5F7A3C", "p": "#8A8478", "y": "#BF8A12" },
+  "plants/tulip": { "g": "#3F7A52", "s": "#5F7A3C", "p": "#BF4638" },
+  "plants/mushroom": { "s": "#857868", "p": "#A5492F", "y": "#6E2E1E" },
+  "plants/fern": { "g": "#2F7350", "s": "#4D6B3C" },
+  "plants/bluebell": { "g": "#4E8040", "s": "#4D6B3C", "p": "#4762B5" },
+  "plants/lavender": { "g": "#5D8055", "s": "#5F7A3C", "p": "#7B5CA8" },
+  "plants/sunflower": { "g": "#4E8040", "s": "#5F7A3C", "p": "#C28A0A", "y": "#6B4423" },
+  "plants/grass": { "g": "#5F8A45" },
+  "animals/rabbit/sit": { "s": "#86674D" }
+}

@@ -1,0 +1,2 @@
+# Sprite rows must keep exact widths, so text stays LF on every checkout.
+* text=auto eol=lf

@@ -1,0 +1,30 @@
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  /* Keep in step with PAPER.day and INK.strong in theme.ts. */
+  --paper: #f1ebdc;
+  --ink: #22283a;
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "JetBrains Mono", monospace;
+}
+
+#garden {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}

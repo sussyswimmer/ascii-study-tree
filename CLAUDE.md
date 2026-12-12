@@ -1,0 +1,393 @@
+# CLAUDE.md: Tilth (ASCII study garden)
+
+Working name: **Tilth**. A desktop app where a garden, drawn entirely in ASCII and box-drawing characters, grows only while you study. At its centre is one tree that slowly grows outward minute by minute; each subject you study is a branch. Rare coloured plants appear around its base and small animals roam nearby. Windows first, macOS second, one codebase. Built for anyone: users type in their own subjects. Public release later.
+
+Inspiration: "Kudos Garden" (a Claude artifact). Kudos Garden plants a flower for every thank-you on a floating island. Tilth borrows these ideas from it: visible growth as the reward, rare flowers that are capped, a review list before imported items are planted, a "what's new" card when you come back, a short tour, pause motion, CSV export and a "recently removed" trash.
+
+Decisions marked `[LOCKED]` came from the owner. Decisions marked `[DEFAULT]` stand until changed. Section 7 lists the few questions still open.
+
+---
+
+## 0. Setup (run once, in this repo)
+
+```bash
+# 1. Install the ASCII art skill for Claude Code
+npx -y skills add infinition/LaRuche --skill ascii-art --agent claude-code
+
+# 2. Scaffold Tauri 2 + Vite + TypeScript (vanilla-ts template)
+npm create tauri-app@latest tilth -- --template vanilla-ts --manager npm
+```
+
+Windows prerequisites: Rust via rustup (MSVC toolchain), Node 22.18+ (the `.ts` scripts run on Node's built-in type stripping), Visual Studio Build Tools with "Desktop development with C++", WebView2 (already on Windows 11).
+macOS prerequisites (Phase 8): Xcode Command Line Tools, Rust, Node 22.18+.
+
+### How to use the ascii-art skill here
+The skill is a toolkit for terminal and CLI banners. It is not a sprite engine. Use it for exactly three things:
+1. **Banners**: generate the TILTH title and section headers with `pyfiglet` at build time (`scripts/gen-banners.py`), and commit the output as `.txt` assets. No Python at runtime.
+2. **Charset rules**: single-width characters only. Box drawing (`┌ ┐ └ ┘ │ ─ ╭ ╮ ╰ ╯`), blocks (`░ ▒ ▓ █ ▄ ▀`) and shapes (`● ○ ◆ ◇ ★ ☆`) are allowed. **No emoji and no CJK** in the art, because double-width characters break alignment.
+3. **Width discipline**: every line of a sprite has the same width, and banners are at most 60 columns. `npm run check:sprites` enforces this.
+Ignore the skill's advice about `toilet` and ANSI colour. In Tilth, colour comes from the renderer's colour masks, never from escape codes.
+
+---
+
+## 1. Stack `[LOCKED]`
+
+| Layer | Choice | Why |
+|---|---|---|
+| Shell | **Tauri 2** | One codebase for Windows and macOS, ~10 MB installers, Rust for OS hooks |
+| UI | Vite + TypeScript (strict) + Preact for panels | Light. The garden and the charts are a custom canvas; panels are plain components |
+| Renderer | Custom 2D canvas drawing a monospace glyph grid | A DOM `<pre>` cannot animate thousands of cells smoothly |
+| Font | JetBrains Mono (OFL, bundled) | Full box-drawing and block coverage |
+| Storage | SQLite via `rusqlite` (feature `bundled`) in the app data dir, sync-ready schema | Local-first, works offline, and sync can be added later |
+| OS tracking | `active-win-pos-rs` (active window app and title), `user-idle` (idle seconds) | Works on both platforms |
+| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`; tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop |
+
+Check current crate and plugin versions before adding them. Do not add any other dependency without saying why in the commit message. Do not add a chart library: charts are drawn in ASCII by `render/charts.ts`.
+
+Rejected: Electron (installers over 150 MB and heavy at idle), separate WinUI and SwiftUI apps (two codebases), a terminal TUI (cannot live on the desktop or in the tray).
+
+---
+
+## 2. Product spec
+
+### 2.1 Core loop
+1. The user studies, either by pressing **Start focus** (a manual session) or with the tracker detecting study apps (an auto session).
+2. While a session is **focused**, the tree grows: the trunk gains height and the branch for the session's subject gains length and leaves. A new cell of growth appears every few focused minutes, so the growth is visible while you study.
+3. When a session ends and passes the minimum length, a **base plant** is planted around the foot of the tree. Its rarity and colour come from how well the session went.
+4. Auto-detected sessions wait in a **Review inbox**. Nothing auto-detected grows the tree until the user confirms it.
+
+### 2.2 The tree `[LOCKED: slow outward growth]`
+- One central tree for the whole garden.
+- **Trunk** height and thickness scale with total focused time: `height = min(H_max, a * sqrt(total_points))`.
+- **One branch per subject**, coloured with that subject's colour. Branches leave the trunk at heights set by the subject's order, alternating left and right. Branch length is `b * sqrt(subject_points)`, and the branch forks every `k` cells.
+- **Leaves** (`& @ % *`) sit at branch tips and forks. How dense they are depends on that subject's last 7 days of study. A subject left alone for 3 days or more thins to bare twigs. Nothing ever dies, and leaves come back once you study that subject again.
+- The growth is **procedural and deterministic**: the same seed and the same points always draw the same tree. Store `tree.seed` and recompute the shape from points. Never store the drawing itself.
+- The newest cell of growth flashes once (a short highlight) when it appears.
+- The camera fits the whole tree. Once the tree outgrows the window, zoom steps down (cell scale 2x, then 1x), and after that the view scrolls.
+- Labels on branches show the subject name (`[ECON]`). Hovering shows hours; clicking opens the Subject panel.
+
+### 2.3 Base plants and rarity `[LOCKED: variety, colour]`
+Every completed session plants one plant around the base, chosen from a catalogue of at least 24 species, each with its own sprite and colour palette.
+
+| Rarity | Examples | How to get one |
+|---|---|---|
+| Common | daisy, clover, tulip, grass tuft, mushroom | Any session of 10 minutes or more |
+| Uncommon | bluebell, lavender, fern, sunflower | Better odds with an unbroken run of 25+ min |
+| Rare | moonflower, fire lily, crystal fern, glow cap | Better odds with 60+ min unbroken |
+| Epic | starbloom, aurora orchid, ember rose | Chance with 90+ min unbroken; at most 2 a week |
+| Legendary | phoenix lily, glasswing sapling, comet vine | Only from milestones: a 30-day streak, or 100 and 250 total hours |
+
+- Rarity is rolled from a weighted table that depends on the session. The roll is seeded by the session id, so it can be reproduced.
+- The first time you get a species, it's announced and added to a **Collection** screen (an ASCII herbarium) where species you haven't found yet show as `???`.
+- Plants are placed in slots around the base and arranged so they never cover the trunk.
+
+### 2.4 Animals `[LOCKED: alive but not cluttered]`
+- Animals roam around the tree. **At most 3 are on screen at once by default**, and the user can set this from 0 to 5.
+- They unlock with total hours: snail at 1h, butterfly at 5h, rabbit at 10h, bird at 20h (it perches on branches), cat at 40h, fox at 75h, owl at 100h (night only).
+- Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
+- They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
+
+### 2.5 Growth rules
+- 1 growth point = 1 focused minute.
+- Multipliers: x1.25 during an unbroken run of 25+ min, x1.1 on a streak day. The combined multiplier never goes above x1.5. `[DEFAULT]`
+- A session counts only if it has at least 10 focused minutes. `[DEFAULT]`
+- Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
+- **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
+- Milestones at every 10 total hours unlock a decoration (bench, pond, lantern, fence) or an animal.
+
+### 2.6 Subjects and sections `[LOCKED: user-defined, sortable]`
+- On first launch there are **no preset subjects**. Onboarding asks "What are you studying for?" and the user types their own subjects (free text, with a colour picked automatically and editable).
+- Optional starter templates the user can apply or skip: IB, AP, A-Levels, SAT/ACT, University, Languages.
+- Subjects belong to **sections** that the user creates (e.g. "IB", "SAT", "Hobbies"). Sections and the subjects inside them can be reordered by dragging. Each subject's place in the order sets where its branch sits on the trunk.
+- Subjects can be renamed, recoloured, merged and archived. An archived subject's branch stays on the tree but stops growing.
+
+### 2.7 Detection and lock-in
+- Every 5 s the tracker samples the foreground app name, the window title and the idle seconds.
+- Each sample is classed as `STUDY` (on the allowlist), `DISTRACT` (on the blocklist) or `NEUTRAL`.
+- Allowlist seeds, all editable: **Google Docs, RevisionDojo, Google (Search, Classroom, Slides, Sheets)**. `[LOCKED]` Users add their own.
+- Blocklist seeds: YouTube, Instagram, Discord, Reddit, X, Steam, game executables. `[DEFAULT]`
+- YouTube counts as STUDY only when the video title matches a subject keyword rule. `[DEFAULT]`
+- **Auto-sorting**: keyword rules on the window title map a session to a subject (e.g. `Mandarin|HSK` maps to Chinese B). If nothing matches, the session goes to "Unsorted" and the user sorts it in the Review inbox. Rules are edited per subject. `[LOCKED]`
+- **Lock-in mode** `[DEFAULT, on during manual sessions]`: when a blocklisted app or site comes to the front during a session, Tilth puts an always-on-top ASCII overlay over it ("Your tree is waiting", the time left in the session, and buttons for **Back to work** and **Allow 5 min**). Every time this happens it is logged as a **blocked attempt** against that rule, so the Stats screen can show what was blocked.
+- Browsers are detected from window titles, because Chrome puts the page title in the window title. Detecting exact URLs needs a companion Chrome extension; that is v2 and can merge with Focus Lock.
+- **Privacy**: raw window titles and URLs are never stored. Only the id of the matched rule and the classification are kept. No telemetry.
+
+### 2.8 Desktop presence
+- Main window: the full garden plus the dock.
+- Mini widget: a small always-on-top window (toggled on or off) showing the tree's current growth tip and the timer. `[DEFAULT]`
+- Tray icon (menu bar on macOS) with the live timer in its tooltip and Start/Stop, Open and Quit. `[DEFAULT]`
+- Launches at login, minimized to the tray. `[DEFAULT]`
+- **Every hotkey can be changed in Settings** (Start/Stop focus, Open garden, Toggle widget). Defaults: `Ctrl+Alt+G` on Windows and `Cmd+Opt+G` on macOS. Conflicts are caught and shown. `[LOCKED]`
+- Notifications: plant added, goal reached, streak at risk at 20:00, each one toggled separately, with quiet hours. `[DEFAULT]`
+
+### 2.9 Look `[LOCKED: one ASCII paper look]`
+- A single theme: "Paper", meaning off-white background, ink-coloured text, and colour only on subject branches, plants and animals. There is **no green-on-black or dark theme.**
+- The time of day shows only in the sky row: sun `( )` by day, moon `)` with stars `.` `*` at night, plus a slight warm or cool tint on the paper.
+- Motion: leaves sway, animals roam, and a light rain of `'` falls when the daily goal is hit. There is a **Pause motion** button, and the OS reduced-motion setting is respected.
+- Sound is off by default.
+
+### 2.10 Stats `[LOCKED: rich, many views]`
+All charts are drawn in the ASCII style on the glyph grid (`render/charts.ts`), so they match the garden.
+
+Chart types: bar, stacked bar, line, pie/donut (slices shaded with `░ ▒ ▓ █` plus the subject colour), calendar heatmap, histogram, and stat tiles.
+
+Filters: date range (today, 7d, 30d, term, all, custom), section, subject, source (manual or auto).
+
+| View | What it shows |
+|---|---|
+| Overview tiles | Total focused time, today against the goal, current and best streak, sessions, average session, focus ratio (focused divided by total session time) |
+| Time by subject | Bars and a donut; most-studied subject and section |
+| Trend | Line chart of daily focused minutes with a 7-day moving average; goal line |
+| Lock-in | Longest unbroken run, histogram of run lengths, runs of 25+, 60+ and 90+ min |
+| Blocked | Blocked attempts by rule and by day; the 5 most-blocked apps and sites; minutes reclaimed with "Back to work" against minutes given away with "Allow 5 min" |
+| Rhythm | Heatmap of hour of day against weekday; best focus hours |
+| Distraction | Idle and distracted minutes per session; worst time slots |
+| Garden | Tree height, total branch length per subject, species collected by rarity, animals unlocked |
+| Records | Longest session, best day, best week, longest streak |
+
+Every chart can be exported as CSV, and the whole dataset can be exported as JSON.
+
+### 2.11 Panels and screens
+| Screen | Contents |
+|---|---|
+| Garden (home) | Tree, base plants, animals, sky; dock: Start focus, Subjects, Stats, Collection, Rules, Inbox, Settings |
+| Focus overlay | Subject picker, live timer, a bar showing focused/idle/distracted time, Stop |
+| Subject panel | Hours, branch length, leaf health, the last sessions, keyword rules |
+| Review inbox | Auto-detected sessions: subject, start, focused minutes; Plant / Reassign / Split / Discard |
+| Subjects | Sections and subjects, drag to sort, colour, rules, merge, archive |
+| Rules | Allowlist, blocklist, idle threshold, minimum session length, lock-in mode |
+| Stats | Section 2.10 |
+| Collection | Species found and not yet found, grouped by rarity |
+| Settings | Daily goal per weekday, hotkeys, motion, animal cap, widget, autostart, notifications, export/import, trash, account (later) |
+| What's new card | Shown on opening after time away: "Econ branch grew 4 cells, new rare: moonflower" |
+| Onboarding and tour | Enter subjects and sections, choose allowlist apps, a 4-step tour |
+
+### 2.12 Screen sketch (the target feel)
+```
+ TILTH                     Sat 10:27   streak 6   1h12 / 2h00
+   .        *                  )              *            .
+                   &&&    &@&&                 &&&
+       [ECON]    &&\&&&   &&|&&   &%&       [MATH AA]
+                    \\  @&&\|/&&  &&/
+                     \\___ \|/ __//        v
+          [CHINESE B]   &&&\|/&&&             [SAT]
+                           \|||/
+                            |||
+      ,   *     (\_/)       |||     _@_     *   ,
+ ~~~~~|~~~|~~~~~(o.o)~~~~~~/|||\~~~~~|~~~~~~|~~~|~~~~~~~~~~~~~~
+ [ Start focus ] [ Subjects ] [ Stats ] [ Collection ] [ Inbox 2 ]
+```
+
+---
+
+## 3. Architecture
+
+```
+tilth/
+  CLAUDE.md
+  .claude/skills/ascii-art/SKILL.md
+  scripts/
+    gen-banners.py          # pyfiglet -> assets/banners/*.txt
+    check-sprites.ts        # width, charset and colour-mask validator (CI gate)
+  assets/
+    banners/
+    sprites/plants/<species>.txt + <species>.color.txt
+    sprites/animals/<animal>/<frame>.txt + .color.txt
+    sprites/decor/
+    catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
+    catalog/palettes.json   # colour palettes per sprite id until P4 folds them into species.json
+    catalog/demo.json       # P0 placeholder scene data (subjects, streak, plants); removed in P2
+    fonts/JetBrainsMono-Regular.ttf
+  src/
+    main.ts
+    render/
+      grid.ts               # cell grid, layers, compositor, dirty cells
+      glyphs.ts             # glyph atlas cache
+      tree.ts               # procedural tree from seed + points
+      sprites.ts            # loader, colour masks
+      scene.ts              # layout: sky, ground, tree, base slots, labels
+      animals.ts            # roaming agents, perching, cap, avoidance
+      charts.ts             # ASCII bar/line/donut/heatmap/histogram
+      animate.ts            # sway, weather, reduced motion, frame budget
+    ui/                     # Preact panels
+    state/store.ts          # app state, IPC wrappers
+    theme.ts                # Paper palette + subject colour generator
+  src-tauri/
+    src/
+      main.rs
+      tracker.rs            # sampling loop, idle, classification
+      classify.rs           # rule matching (pure, unit-tested)
+      growth.rs             # points, multipliers, rarity rolls (pure, unit-tested)
+      lockin.rs             # overlay window on blocked apps
+      stats.rs              # aggregate queries for charts
+      db.rs                 # migrations, queries
+      commands.rs           # #[tauri::command] IPC surface
+      tray.rs
+    migrations/*.sql
+```
+
+### 3.1 Data flow
+Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory -> if DISTRACT and lock-in mode is on, `lockin.rs` shows the overlay and logs a `blocked` event.
+Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place and redraws only the cells that changed.
+When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
+
+### 3.2 IPC commands (initial)
+`start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
+
+### 3.3 Schema (SQLite, migration 001). Sync-ready.
+Rules that make later sync possible: every row has a **UUIDv7 `id`**, `updated_at`, `deleted_at` (soft delete) and `device_id`. Never hard-delete; the trash shows rows with `deleted_at` set. Times are Unix milliseconds in UTC; dates are local `YYYY-MM-DD`.
+
+```sql
+CREATE TABLE sections (id TEXT PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
+CREATE TABLE subjects (id TEXT PRIMARY KEY, section_id TEXT REFERENCES sections(id),
+  name TEXT NOT NULL, color TEXT NOT NULL, sort INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+  points INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
+CREATE TABLE rules (id TEXT PRIMARY KEY, kind TEXT CHECK(kind IN ('allow','block','map')),
+  match_on TEXT CHECK(match_on IN ('app','title')), pattern TEXT NOT NULL, label TEXT NOT NULL,
+  subject_id TEXT REFERENCES subjects(id), enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
+CREATE TABLE sessions (id TEXT PRIMARY KEY, subject_id TEXT REFERENCES subjects(id),
+  source TEXT CHECK(source IN ('manual','auto')), started_at INTEGER NOT NULL, ended_at INTEGER,
+  focused_s INTEGER NOT NULL DEFAULT 0, idle_s INTEGER NOT NULL DEFAULT 0,
+  distracted_s INTEGER NOT NULL DEFAULT 0, longest_run_s INTEGER NOT NULL DEFAULT 0,
+  points INTEGER NOT NULL DEFAULT 0,
+  status TEXT CHECK(status IN ('open','inbox','planted','discarded')) NOT NULL,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
+CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs
+CREATE TABLE blocks (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
+  rule_id TEXT NOT NULL REFERENCES rules(id), at INTEGER NOT NULL,
+  response TEXT CHECK(response IN ('back','allow5','ignored')), device_id TEXT NOT NULL);
+CREATE TABLE plants (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
+  species TEXT NOT NULL, rarity TEXT NOT NULL, slot INTEGER NOT NULL, planted_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
+CREATE TABLE tree (id TEXT PRIMARY KEY, seed INTEGER NOT NULL, total_points INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL, device_id TEXT NOT NULL);
+CREATE TABLE unlocks (id TEXT PRIMARY KEY, kind TEXT CHECK(kind IN ('species','animal','decor')),
+  ref TEXT NOT NULL, at INTEGER NOT NULL, device_id TEXT NOT NULL);
+CREATE TABLE daily (date TEXT PRIMARY KEY, focused_s INTEGER NOT NULL, goal_s INTEGER NOT NULL,
+  streak_day INTEGER NOT NULL, freeze_used INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
+CREATE TABLE events (id TEXT PRIMARY KEY, at INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+```
+No column ever holds a raw window title or URL. A rule's `label` is the user's own name for it ("YouTube").
+
+### 3.4 Renderer
+- The grid is made of cells `{ch, fg, bg}`. Layers are composited from the bottom up: sky, ground, tree, base plants, animals, labels, overlay.
+- Sprite files are plain text where every line has the same width. **A space is transparent**; use U+00A0 for a blank that should be opaque.
+- Each sprite has a colour mask file with the same dimensions and one palette key per cell (`g` leaf, `s` stem, `p` petal, `y` centre, `.` inherit). Species palettes live in `catalog/species.json` (until P4 they live in `catalog/palettes.json`, keyed by sprite id).
+- Tree glyphs: trunk `|`, diagonals `/ \`, horizontals `_`, leaves `& @ % *`, chosen by the angle of each segment.
+- Sway: rows above the base of a plant or branch tip are offset by `round(sin(t + seed) * amp)` columns.
+- Aim for 30 fps while animating, and drop to 1 fps when the window is hidden or motion is paused. Redraw only the cells that changed.
+
+Example plant growing (each frame 7 x 5; trailing spaces matter):
+```
+ s0        s1        s2        s3        s4
+                                          _ _
+                                 o       (_@_)
+                      \ /       \|/       \|/
+            \|/       \|/      \_|_/     \_|_/
+   .         |         |         |         |
+```
+
+### 3.5 Tracker edge cases
+- Screen locked or system asleep: end the current run and count nothing.
+- Laptop lid reopened: reset idle and do not backfill.
+- Manual session with a distracting app in front: focus pauses, the lock-in overlay shows, and the session stays open.
+- Two monitors: only the foreground window counts.
+- Lock-in overlay: it must never steal focus while you type in an app on the allowlist, and it closes itself the moment that app is in front again.
+- macOS: reading other apps' window titles needs Screen Recording permission. Without it, fall back to rules on app names only and show a one-time explainer.
+
+---
+
+## 4. Build phases
+
+Each phase ends with `npm run check` passing (lint, typecheck, `check:sprites`, `cargo test`) and a short demo note in `CHANGELOG.md`.
+
+| # | Phase | Done when |
+|---|---|---|
+| P0 | Scaffold | The Tauri window opens on Windows; a static ASCII scene renders; the banner is generated; `check:sprites` exists |
+| P1 | Renderer | Layers, sprites with colour masks, sway, sky changing with the time of day, pause motion, reduced motion, 30 fps cap |
+| P2 | Data + manual sessions | Migrations; onboarding where you enter subjects and sections; drag-sorting; Start/Stop focus; the app survives a restart |
+| P3 | Tree + growth | `tree.ts` draws the same tree every time from seed and points; growth appears live during a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule |
+| P4 | Plants + animals | Species catalogue (24+), rarity rolls, the Collection screen, animals with unlocks, the on-screen cap and avoidance |
+| P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that searches the DB for window-title text and finds none |
+| P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
+| P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
+| P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization (needs an Apple Developer account) |
+| P9 | Sync (later) | Owner chooses the backend. Schema is already ready: UUIDs, `updated_at`, soft deletes, `device_id`. Merge rule: last write wins per row; points are re-added up from the sessions |
+| P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
+| P11 | Public release (later) | Code signing (Windows certificate, Apple notarization), auto-updater, every UI string kept in one file so it can be translated, a crash-report opt-in |
+
+Do not start a phase until the one before it meets its "done when".
+
+---
+
+## 5. Conventions for Claude Code
+
+- TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
+- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, stats aggregation) does no I/O and is fully unit-tested.
+- Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
+- Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
+- UI copy: plain and short, with no em dashes and no emoji.
+- Never log or store raw window titles or URLs.
+- Make small commits, one concern each. Update this file when a decision changes.
+- Check current docs before using any crate or plugin API; the Tauri 2 APIs differ from Tauri 1.
+
+```bash
+npm run tauri dev       # run
+npm run check           # lint + typecheck + sprites + cargo test
+npm run tauri build     # installer
+python scripts/gen-banners.py
+```
+
+---
+
+## 6. Decision log
+| # | Decision |
+|---|---|
+| 1 | Name: Tilth |
+| 2 | Grows from the manual timer and from auto-detection; auto sessions go to the Review inbox |
+| 3 | One central tree that grows slowly outward, one branch per subject; one base plant per session |
+| 4 | Sessions under 10 minutes don't count |
+| 5 | Growth pauses after 2 minutes idle |
+| 6 | Distractions pause growth and never damage the garden |
+| 7 | Neglected subjects thin out after 3 days and never die |
+| 8 | Daily goal can be set for each weekday |
+| 9 | One streak freeze per week |
+| 10 | 24+ coloured species across 5 rarities; animals roam with a cap of 3 |
+| 11 | Users enter their own subjects; built for anyone |
+| 12 | Allowlist seeds: Google Docs, RevisionDojo, Google |
+| 13 | Default blocklist |
+| 14 | Auto-sorting by keyword plus user-sortable sections |
+| 15 | YouTube counts only when the title matches a subject |
+| 16 | Raw window titles are never stored |
+| 17 | Chrome extension in v2, merged with Focus Lock |
+| 18 | One paper ASCII theme, no dark theme |
+| 19–23 | Medium detail, motion with pause, real clock, sound off, box and block characters allowed |
+| 24–26 | Main window plus widget, tray, launch at login |
+| 27 | Hotkeys set in Settings |
+| 28 | Default notifications |
+| 29 | Free timer, no Pomodoro |
+| 30 | Rich ASCII stats |
+| 31 | Google Calendar in v2 |
+| 32 | CSV and JSON export |
+| 33 | Auto-sync later, schema ready now |
+| 34 | Visiting gardens later |
+| 35 | Milestone unlocks |
+| 36 | Public release later |
+
+## 7. Still open
+- A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.
+- B. Lock-in mode: overlay on blocked apps during manual sessions only, or during auto sessions too? Default: manual only.
+- C. At night the paper stays light; only the sky changes. Is that fine when you study late?
+
+---
+
+## 8. Working notes (added at setup, 2026-12-12)
+
+- Repo: `C:\Users\maxwe\tilth`. Python is `py -3` on this machine (`python` is the Windows Store stub).
+- Model routing for this project: design work (renderer look, ASCII art, sprites, tree shape, Paper theme, panels, chart look) runs on Fable. Spec and tradeoff decisions run on Opus. Bug review, test runs and mechanical edits run on Sonnet or Haiku. Pass `model` and `effort` on every delegated call.
+- The scaffold's default package.json / Cargo identifiers use `tilth` and `com.tilth.app`.
