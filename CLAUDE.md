@@ -120,9 +120,10 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - **Every hotkey can be changed in Settings** (Start/Stop focus, Open garden, Toggle widget). Defaults: `Ctrl+Alt+G` on Windows and `Cmd+Opt+G` on macOS. Conflicts are caught and shown. `[LOCKED]`
 - Notifications: plant added, goal reached, streak at risk at 20:00, each one toggled separately, with quiet hours. `[DEFAULT]`
 
-### 2.9 Look `[LOCKED: one ASCII paper look]`
-- A single theme: "Paper", meaning off-white background, ink-coloured text, and colour only on subject branches, plants and animals. There is **no green-on-black or dark theme.**
-- The time of day shows only in the sky row: sun `( )` by day, moon `)` with stars `.` `*` at night, plus a slight warm or cool tint on the paper.
+### 2.9 Look `[LOCKED: dense 3D ASCII on black, changed 2026-12-12]`
+- A single theme on a **black background**. The garden is dense, shaded, 3D ASCII like `docs/reference/bouquet-glow.jpg` and `docs/reference/lily-bouquet.jpg`: geometry is sampled into points, projected through a camera, lit, and drawn through a glyph ramp, with every glyph coloured on its own. Not sparse hand-placed line art.
+- **Fine glyphs**, about 3x6 CSS px per cell, so petals read as shapes (the lily reference). The P0 Paper theme (off-white, ink text) is retired.
+- The time of day shows only in the sky: sun by day, moon with stars at night, plus a slight warm or cool tint.
 - Motion: leaves sway, animals roam, and a light rain of `'` falls when the daily goal is hit. There is a **Pause motion** button, and the OS reduced-motion setting is respected.
 - Sound is off by default.
 
@@ -275,6 +276,8 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INT
 No column ever holds a raw window title or URL. A rule's `label` is the user's own name for it ("YouTube").
 
 ### 3.4 Renderer
+> Being replaced (2026-12-12): this section describes the P0 sprite-file renderer. The 2.9 look is being prototyped in `proto.html` + `src/proto/`; rewrite this section once the owner approves that prototype.
+
 - The grid is made of cells `{ch, fg, bg}`. Layers are composited from the bottom up: sky, ground, tree, base plants, animals, labels, overlay.
 - Sprite files are plain text where every line has the same width. **A space is transparent**; use U+00A0 for a blank that should be opaque.
 - Each sprite has a colour mask file with the same dimensions and one palette key per cell (`g` leaf, `s` stem, `p` petal, `y` centre, `.` inherit). Species palettes live in `catalog/species.json` (until P4 they live in `catalog/palettes.json`, keyed by sprite id).
@@ -365,7 +368,7 @@ python scripts/gen-banners.py
 | 15 | YouTube counts only when the title matches a subject |
 | 16 | Raw window titles are never stored |
 | 17 | Chrome extension in v2, merged with Focus Lock |
-| 18 | One paper ASCII theme, no dark theme |
+| 18 | One theme: dense shaded 3D ASCII on black, fine glyphs (changed 2026-12-12 from "one paper theme, no dark theme"; see 2.9) |
 | 19–23 | Medium detail, motion with pause, real clock, sound off, box and block characters allowed |
 | 24–26 | Main window plus widget, tray, launch at login |
 | 27 | Hotkeys set in Settings |
