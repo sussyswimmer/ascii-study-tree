@@ -1,24 +1,33 @@
-// Software renderer: projects the point cloud into a glyph grid, then blits glyphs into one pixel buffer.
-// Each cell keeps its nearest point's material and the summed light of the points just behind it.
+// Software renderer: mesh to supersampled depth buffer, depth buffer to glyph cells, glyph masks to one pixel buffer.
 
-import type { GlyphAtlas } from "../render/glyphs";
-import { INK } from "../theme";
-import { BUSH, type Cloud, SOLID, SPECK } from "./garden";
+import { BUSH, type Mesh, SOLID, SPECK, TONES } from "./garden";
 
-/** Density ramps, light to heavy. A cell keeps one ramp for good, so the texture varies without boiling. */
-const RAMPS = [".,:;-=+*o0#@", ".,:;~=+xoO%&"];
-const GLYPHS = RAMPS[0].length;
-/** Shades per material. Colour is quantised to this many steps per hue. */
-const SHADES = 12;
+/** How much the ramp prefers a glyph whose ink is spread over the whole cell, against one a little closer in weight. */
+const EVEN_PULL = 0.2;
+/** Steps in the glyph ramp, lightest ink to heaviest. */
+const LEVELS = 12;
+/** Shades per colour. Colour is quantised to this many steps per tone. */
+const SHADES = 16;
 /** Light above 1 is kept up to this much, for rims and fresh growth. */
-const OVER = 1.2;
-/** Share of a cell's expected points that fills it. Below this the glyph thins out, as at a petal's edge. */
-const COVER = 0.37;
-/** Points this close behind the nearest one share its cell. Anything deeper is hidden. */
-const NEAR_BAND = 0.22;
-/** A cell this much deeper than its upper-left neighbour sits in that neighbour's shadow. */
-const SHADOW_GAP = 0.3;
+const OVER = 1.25;
+/** Depth samples per cell, across and down. Coverage of a cell sets how heavy its glyph is, so edges thin out. */
+const SSX = 2;
+const SSY = 2;
+/** Font size as a share of the cell height: capitals come out about nine tenths of a cell tall. */
+const FILL = 1.25;
+/** Glyph masks are this much bolder than the font draws them. At 3 by 6 pixels the strokes are too faint otherwise. */
+const GAIN = 1.5;
+/** Samples this close behind the nearest one share its cell's light. */
+const NEAR_BAND = 0.25;
+/** Stands for "nothing here" in the depth buffers. */
+const FAR = 1e9;
 const WIND_STEPS = 64;
+/** Cell steps toward the lamp that are checked for something casting a shadow, and how dark each makes it. */
+const SHADOW_STEPS = [
+  [1, 1, 0.42],
+  [3, 2, 0.3],
+  [4, 3, 0.2],
+];
 
 export interface Camera {
   /** Radians around the trunk. 0 looks along -z. */
@@ -32,24 +41,28 @@ export interface Camera {
 export class Raster {
   cols = 0;
   rows = 0;
-  /** Cells drawn and points alive in the last frame. */
+  /** Cells and triangles drawn in the last frame. */
   filled = 0;
-  alive = 0;
+  drawn = 0;
+  /** The glyph ramp picked from the font, lightest first. */
+  glyphs = "";
+  // Per depth sample, reused every frame.
+  private zs = new Float32Array(0);
+  private ls = new Float32Array(0);
+  private ms = new Uint16Array(0);
   // Per cell, reused every frame.
-  private zmin = new Float32Array(0);
-  private lum = new Float32Array(0);
-  private weight = new Float32Array(0);
-  private light = new Float32Array(0);
-  private top = new Int32Array(0);
-  private variant = new Uint8Array(0);
-  // Per point scratch, reused every frame.
-  private readonly cell: Int32Array;
-  private readonly depth: Float32Array;
-  private readonly plum: Float32Array;
-  private readonly pw: Float32Array;
+  private cz = new Float32Array(0);
+  private cl = new Float32Array(0);
+  private cm = new Uint16Array(0);
+  private cc = new Uint8Array(0);
+  // Per vertex scratch, reused every frame: screen place in samples, depth, light.
+  private readonly sx: Float32Array;
+  private readonly sy: Float32Array;
+  private readonly sz: Float32Array;
+  private readonly sl: Float32Array;
   private readonly gust: Uint8Array;
   private readonly wave = new Float32Array(WIND_STEPS);
-  /** Packed 0x00BBGGRR per material and shade. */
+  /** Packed 0x00BBGGRR per colour and shade. */
   private readonly colours: Uint32Array;
   // Glyph alpha masks and the frame's pixels.
   private masks = new Uint8Array(0);
@@ -57,67 +70,103 @@ export class Raster {
   private pixels = new Uint32Array(0);
   private cw = 1;
   private ch = 1;
-  /** Weighted points that fill a cell at the current zoom. */
-  private full = 1;
+  /** Shadow steps grow with zoom, so a shadow keeps its size in the world. */
+  private reach = 1;
 
-  constructor(
-    private readonly cloud: Cloud,
-    private readonly paper: boolean,
-  ) {
-    const n = cloud.count;
-    this.cell = new Int32Array(n);
-    this.depth = new Float32Array(n);
-    this.plum = new Float32Array(n);
-    this.pw = new Float32Array(n);
-    // The wind is one sine table per frame; each point only looks up its own phase.
-    this.gust = Uint8Array.from(cloud.phase, (p) => Math.floor((((p / (Math.PI * 2)) % 1) + 1) * WIND_STEPS) % WIND_STEPS);
-    this.colours = colourTable(cloud.palette, paper);
+  constructor(private readonly mesh: Mesh) {
+    const n = mesh.verts;
+    this.sx = new Float32Array(n);
+    this.sy = new Float32Array(n);
+    this.sz = new Float32Array(n);
+    this.sl = new Float32Array(n);
+    // The wind is one sine table per frame; each vertex only looks up its own phase.
+    this.gust = Uint8Array.from(mesh.phase, (p) => Math.floor((((p / (Math.PI * 2)) % 1) + 1) * WIND_STEPS) % WIND_STEPS);
+    this.colours = colourTable(mesh.palette);
   }
 
-  /** Sizes the grid for a canvas of width by height device pixels. The atlas supplies the glyph shapes. */
-  resize(width: number, height: number, atlas: GlyphAtlas): void {
-    const { cw, ch } = atlas;
+  /** Sizes the grid for a canvas of width by height device pixels, with cells of cw by ch device pixels. */
+  resize(width: number, height: number, cw: number, ch: number, family: string): void {
     this.cw = cw;
     this.ch = ch;
     this.cols = Math.floor(width / cw);
     this.rows = Math.floor(height / ch);
-    const n = this.cols * this.rows;
-    this.zmin = new Float32Array(n);
-    this.lum = new Float32Array(n);
-    this.weight = new Float32Array(n);
-    this.light = new Float32Array(n);
-    this.top = new Int32Array(n);
-    this.variant = Uint8Array.from({ length: n }, (_, i) => (Math.imul(i, 2654435761) >>> 29) % RAMPS.length);
+    const cells = this.cols * this.rows;
+    this.zs = new Float32Array(cells * SSX * SSY);
+    this.ls = new Float32Array(cells * SSX * SSY);
+    this.ms = new Uint16Array(cells * SSX * SSY);
+    this.cz = new Float32Array(cells);
+    this.cl = new Float32Array(cells);
+    this.cm = new Uint16Array(cells);
+    this.cc = new Uint8Array(cells);
     this.image = new ImageData(width, height);
     this.pixels = new Uint32Array(this.image.data.buffer);
 
-    // Each ramp glyph is drawn once, in white. Its alpha is the mask and colour is applied at blit time,
-    // so the atlas holds a couple of dozen glyphs however many colours are on screen.
+    // The ramp is picked from the real font by weighing each glyph's ink, so a step up in light is always a step up in ink.
+    const all = Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i));
     const scratch = document.createElement("canvas");
-    scratch.width = cw * GLYPHS * RAMPS.length;
+    scratch.width = cw * all.length;
     scratch.height = ch;
     const sctx = scratch.getContext("2d", { willReadFrequently: true });
     if (!sctx) throw new Error("2D canvas is not available");
-    RAMPS.forEach((ramp, r) => Array.from(ramp).forEach((glyph, g) => atlas.draw(sctx, glyph, "#ffffff", (r * GLYPHS + g) * cw, 0)));
+    // Capitals fill the cell and the advance is squeezed to fit: at its natural size the font leaves half of every row empty.
+    sctx.font = `${ch * FILL}px "${family}", monospace`;
+    sctx.fillStyle = "#ffffff";
+    const m = sctx.measureText("H");
+    const baseline = (ch + m.actualBoundingBoxAscent) / 2;
+    all.forEach((glyph, g) => {
+      sctx.save();
+      sctx.beginPath();
+      sctx.rect(g * cw, 0, cw, ch); // keep overshoot out of the next glyph
+      sctx.clip();
+      sctx.translate(g * cw, 0);
+      sctx.scale(cw / m.width, 1);
+      sctx.fillText(glyph, 0, baseline);
+      sctx.restore();
+    });
     const rgba = sctx.getImageData(0, 0, scratch.width, ch).data;
-    this.masks = new Uint8Array(GLYPHS * RAMPS.length * cw * ch);
-    for (let g = 0, o = 0; g < GLYPHS * RAMPS.length; g++) {
+    const alpha = (g: number, x: number, y: number): number => rgba[(y * scratch.width + g * cw + x) * 4 + 3];
+    const ink: number[] = [];
+    // Evenness is 1 when ink is spread over every row and column: glyphs that sit in two rows rule a surface with scanlines.
+    const even: number[] = [];
+    const spread = (parts: number[], sum: number): number => 1 - parts.reduce((a, b) => a + Math.abs(b / sum - 1 / parts.length), 0) / 2;
+    all.forEach((_, g) => {
+      const rowInk = new Array<number>(ch).fill(0);
+      const colInk = new Array<number>(cw).fill(0);
       for (let y = 0; y < ch; y++) {
-        for (let x = 0; x < cw; x++) this.masks[o++] = rgba[(y * scratch.width + g * cw + x) * 4 + 3];
+        for (let x = 0; x < cw; x++) {
+          rowInk[y] += alpha(g, x, y);
+          colInk[x] += alpha(g, x, y);
+        }
       }
+      const sum = rowInk.reduce((a, b) => a + b, 0);
+      ink.push(sum);
+      even.push(sum ? spread(rowInk, sum) * spread(colInk, sum) : 0);
+    });
+    const lo = Math.min(...ink.filter((weight) => weight > 0));
+    const hi = Math.max(...ink);
+    const picked: number[] = [];
+    for (let level = 0; level < LEVELS; level++) {
+      const want = lo + ((hi - lo) * level) / (LEVELS - 1);
+      // A glyph serves one level only, or the evenness pull would fold neighbouring levels into one mark.
+      const cost = (g: number): number => (ink[g] && !picked.includes(g) ? Math.abs(ink[g] - want) / (hi - lo) - EVEN_PULL * even[g] : Infinity);
+      picked.push(ink.reduce((best, _, g) => (cost(g) < cost(best) ? g : best), 0));
     }
+    picked.sort((a, b) => ink[a] - ink[b]);
+    this.glyphs = picked.map((g) => all[g]).join("");
+    // Only the alpha is kept. Colour is applied at blit time, so a dozen masks serve every colour on screen.
+    this.masks = new Uint8Array(LEVELS * cw * ch);
+    picked.forEach((g, level) => {
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) this.masks[(level * ch + y) * cw + x] = Math.min(255, alpha(g, x, y) * GAIN);
+      }
+    });
   }
 
-  /**
-   * Fills the cell buffers for one frame. grow runs 0 to 1; time is in seconds, or null to hold still.
-   * focal is in device pixels.
-   */
-  render(cam: Camera, grow: number, time: number | null, focal: number): void {
-    const { cloud, zmin, lum, weight, top, cell, depth, plum, pw, gust, wave, cols, rows, cw, ch } = this;
-    const { pos, from, via, nrm, birth, span, ao, sway, kind, count } = cloud;
-    zmin.fill(Infinity);
-    lum.fill(0);
-    weight.fill(0);
+  /** Fills the depth samples for one frame. time is null to hold still; home is the distance the scene was framed for. */
+  render(cam: Camera, grow: number, time: number | null, focal: number, home: number): void {
+    const { mesh, zs, ls, ms, sx, sy, sz, sl, gust, wave, cols, rows, cw, ch } = this;
+    const { pos, from, via, nrm, birth, span, ao, sway, kind, tone, verts, index, ramp, tris } = mesh;
+    zs.fill(FAR);
     const still = time === null;
     const t = time ?? 0;
     for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(t * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
@@ -126,29 +175,26 @@ export class Raster {
     const cp = Math.cos(cam.pitch);
     const sp = Math.sin(cam.pitch);
     const cy = Math.cos(cam.yaw);
-    const sy = Math.sin(cam.yaw);
-    const bx = sy * cp, by = sp, bz = cy * cp;
-    const rx = cy, rz = -sy;
-    const ux = -sy * sp, uy = cp, uz = -cy * sp;
+    const sn = Math.sin(cam.yaw);
+    const bx = sn * cp, by = sp, bz = cy * cp;
+    const rx = cy, rz = -sn;
+    const ux = -sn * sp, uy = cp, uz = -cy * sp;
     // The key light rides with the camera, high and to the left, like a turntable under a fixed lamp.
     const ll = Math.hypot(0.5, 0.7, 0.55);
-    const lx = (-0.5 * cy + 0.55 * sy) / ll, ly = 0.7 / ll, lz = (0.5 * sy + 0.55 * cy) / ll;
+    const lx = (-0.5 * cy + 0.55 * sn) / ll, ly = 0.7 / ll, lz = (0.5 * sn + 0.55 * cy) / ll;
     const tx = cam.target[0], ty = cam.target[1], tz = cam.target[2];
     const dist = cam.dist;
+    const subX = SSX / cw, subY = SSY / ch;
+    const SW = cols * SSX, SH = rows * SSY;
     const halfW = (cols * cw) / 2;
     const halfH = (rows * ch) / 2;
-    const invCw = 1 / cw, invCh = 1 / ch;
-    const fogNear = dist - 5;
-    // A cell covers more of the world from far away, so it takes more points to fill.
-    const full = (COVER * cloud.density * cw * ch * dist * dist) / (focal * focal);
-    this.full = full;
-    const solid = SOLID, speck = SPECK, bush = BUSH;
-    let alive = 0;
+    const fogNear = dist - 6;
+    this.reach = Math.max(1, Math.min(3, Math.round(home / dist)));
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < verts; i++) {
       const b = birth[i];
       if (grow < b) {
-        cell[i] = -1;
+        sz[i] = 0;
         continue;
       }
       const j = i * 3;
@@ -170,125 +216,207 @@ export class Raster {
         const s = sway[i];
         x += s * wave[g];
         z += s * 0.6 * wave[(g + 16) & 63];
-        if (pk === speck) y += s * wave[(g * 3 + 40) & 63];
+        if (pk === SPECK) y += s * wave[(g * 3 + 40) & 63];
       }
 
       const dx = x - tx, dy = y - ty, dz = z - tz;
       const zc = dist - (dx * bx + dy * by + dz * bz);
       if (zc < 1) {
-        cell[i] = -1;
+        sz[i] = 0;
         continue;
       }
       const inv = focal / zc;
-      const col = Math.floor((halfW + (dx * rx + dz * rz) * inv) * invCw);
-      const row = Math.floor((halfH - (dx * ux + dy * uy + dz * uz) * inv) * invCh);
-      if (col < 0 || row < 0 || col >= cols || row >= rows) {
-        cell[i] = -1;
-        continue;
-      }
+      sx[i] = (halfW + (dx * rx + dz * rz) * inv) * subX;
+      sy[i] = (halfH - (dx * ux + dy * uy + dz * uz) * inv) * subY;
+      sz[i] = zc;
 
       const nx = nrm[j], ny = nrm[j + 1], nz = nrm[j + 2];
       let ndv = nx * bx + ny * by + nz * bz;
       let ndl = nx * lx + ny * ly + nz * lz;
       let shade: number;
-      let w: number;
-      if (pk === solid) {
-        if (ndv <= 0) {
-          cell[i] = -1;
-          continue;
-        }
-        shade = 0.2 + 0.8 * (ndl > 0 ? ndl : 0) + 0.12 * ndv;
-        w = ndv < 0.12 ? 0.12 : ndv;
-      } else if (pk === bush) {
+      if (pk === SOLID) {
+        shade = 0.2 + 0.8 * (ndl > 0 ? ndl : 0) + 0.1 * (ndv > 0 ? ndv : 0);
+      } else if (pk === BUSH) {
         // Wrapped light: the clump's shaded side falls off slowly instead of going black.
-        const wrap = (ndl + 0.3) / 1.3;
-        shade = 0.16 + 0.84 * (wrap > 0 ? wrap : 0);
-        w = 0.7;
-      } else if (pk === speck) {
-        shade = 0.6 + 0.4 * wave[(g * 5 + 9) & 63];
-        w = full * 0.3; // a thin mark, never a heavy glyph
+        const wrap = (ndl + 0.35) / 1.35;
+        shade = 0.34 + 0.66 * (wrap > 0 ? wrap : 0);
+      } else if (pk === SPECK) {
+        shade = 0.7 + 0.5 * wave[(g * 5 + 9) & 63];
       } else {
         if (ndv < 0) {
           ndv = -ndv;
           ndl = -ndl;
         }
-        // Light from behind still comes through a petal, only weaker.
-        shade = 0.3 + (ndl > 0 ? 0.7 * ndl : -0.4 * ndl) + 0.12 * ndv;
-        w = ndv < 0.25 ? 0.25 : ndv;
+        // Light from behind still comes through a petal, only weaker. Faces seen edge-on pick up a rim.
+        shade = 0.3 + (ndl > 0 ? 0.7 * ndl : -0.3 * ndl) + 0.22 * (1 - ndv) * (1 - ndv);
       }
       const fog = (zc - fogNear) / 16;
       shade *= ao[i] * (1 - 0.5 * (fog < 0 ? 0 : fog > 1 ? 1 : fog));
-      shade += young * 0.6; // new growth flashes as it arrives
+      sl[i] = shade + young * 0.6; // new growth flashes as it arrives
+    }
 
-      const idx = row * cols + col;
-      cell[i] = idx;
-      depth[i] = zc;
-      plum[i] = shade * w;
-      pw[i] = w;
-      if (zc < zmin[idx]) {
-        zmin[idx] = zc;
-        top[idx] = i;
+    let drawn = 0;
+    for (let tri = 0; tri < tris; tri++) {
+      const ia = index[tri * 3], ib = index[tri * 3 + 1], ic = index[tri * 3 + 2];
+      const za = sz[ia], zb = sz[ib], zc = sz[ic];
+      if (za === 0 || zb === 0 || zc === 0) continue;
+      const xa = sx[ia], xb = sx[ib], xc = sx[ic];
+      const ya = sy[ia], yb = sy[ib], yc = sy[ic];
+      const minY = ya < yb ? (ya < yc ? ya : yc) : yb < yc ? yb : yc;
+      const maxY = ya > yb ? (ya > yc ? ya : yc) : yb > yc ? yb : yc;
+      if (maxY < 0 || minY >= SH) continue;
+      const minX = xa < xb ? (xa < xc ? xa : xc) : xb < xc ? xb : xc;
+      const maxX = xa > xb ? (xa > xc ? xa : xc) : xb > xc ? xb : xc;
+      if (maxX < 0 || minX >= SW) continue;
+      const area = (xb - xa) * (yc - ya) - (xc - xa) * (yb - ya);
+      if (area > -1e-4 && area < 1e-4) continue;
+      const inv = 1 / area;
+      // Depth, light and tone each lie on a plane over the triangle, so they step by a fixed amount per sample.
+      const la = sl[ia], ma = tone[ia];
+      const dzdx = ((zb - za) * (yc - ya) - (zc - za) * (yb - ya)) * inv;
+      const dzdy = ((zc - za) * (xb - xa) - (zb - za) * (xc - xa)) * inv;
+      const dldx = ((sl[ib] - la) * (yc - ya) - (sl[ic] - la) * (yb - ya)) * inv;
+      const dldy = ((sl[ic] - la) * (xb - xa) - (sl[ib] - la) * (xc - xa)) * inv;
+      const dmdx = ((tone[ib] - ma) * (yc - ya) - (tone[ic] - ma) * (yb - ya)) * inv;
+      const dmdy = ((tone[ic] - ma) * (xb - xa) - (tone[ib] - ma) * (xc - xa)) * inv;
+      const base = ramp[tri] * TONES;
+      let y0 = Math.ceil(minY - 0.5);
+      if (y0 < 0) y0 = 0;
+      let y1 = Math.floor(maxY - 0.5);
+      if (y1 >= SH) y1 = SH - 1;
+      for (let y = y0; y <= y1; y++) {
+        const py = y + 0.5;
+        // Where this row of samples crosses the triangle's edges.
+        let xl = FAR, xr = -FAR;
+        if (ya <= py !== yb <= py) {
+          const x = xa + ((py - ya) * (xb - xa)) / (yb - ya);
+          if (x < xl) xl = x;
+          if (x > xr) xr = x;
+        }
+        if (yb <= py !== yc <= py) {
+          const x = xb + ((py - yb) * (xc - xb)) / (yc - yb);
+          if (x < xl) xl = x;
+          if (x > xr) xr = x;
+        }
+        if (yc <= py !== ya <= py) {
+          const x = xc + ((py - yc) * (xa - xc)) / (ya - yc);
+          if (x < xl) xl = x;
+          if (x > xr) xr = x;
+        }
+        let x0 = Math.ceil(xl - 0.5);
+        if (x0 < 0) x0 = 0;
+        let x1 = Math.floor(xr - 0.5);
+        if (x1 >= SW) x1 = SW - 1;
+        if (x0 > x1) continue;
+        const fx = x0 + 0.5 - xa, fy = py - ya;
+        let z = za + dzdx * fx + dzdy * fy;
+        let l = la + dldx * fx + dldy * fy;
+        let m = ma + dmdx * fx + dmdy * fy;
+        for (let s = y * SW + x0, end = y * SW + x1; s <= end; s++) {
+          if (z < zs[s]) {
+            zs[s] = z;
+            ls[s] = l;
+            ms[s] = base + ((m + 0.5) | 0);
+          }
+          z += dzdx;
+          l += dldx;
+          m += dmdx;
+        }
       }
-      alive++;
+      drawn++;
     }
 
-    for (let i = 0; i < count; i++) {
-      const idx = cell[i];
-      if (idx < 0 || depth[i] > zmin[idx] + NEAR_BAND) continue;
-      lum[idx] += plum[i];
-      weight[idx] += pw[i];
+    // Specks are single samples: a faint mark, never a heavy glyph.
+    const { dots, dotRamp } = mesh;
+    for (let d = 0; d < dots.length; d++) {
+      const i = dots[d];
+      const x = sx[i] | 0, y = sy[i] | 0;
+      if (sz[i] === 0 || sx[i] < 0 || sy[i] < 0 || x >= SW || y >= SH) continue;
+      const s = y * SW + x;
+      if (sz[i] < zs[s]) {
+        zs[s] = sz[i];
+        ls[s] = sl[i];
+        ms[s] = dotRamp[d] * TONES + ((tone[i] + 0.5) | 0);
+      }
     }
-    this.alive = alive;
+    this.drawn = drawn;
   }
 
-  /** Blits the cells filled by render() into the canvas. ox and oy centre the grid. */
+  /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
   paint(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
-    const { lum, weight, light, top, zmin, variant, colours, masks, pixels, image, cols, rows, cw, ch, paper, full } = this;
+    const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach } = this;
     if (!image) return;
-    const mat = this.cloud.mat;
     const width = image.width;
-    const cells = cols * rows;
+    const SW = cols * SSX;
+    const samples = SSX * SSY;
 
-    for (let idx = 0; idx < cells; idx++) {
-      const w = weight[idx];
-      if (w === 0) continue;
-      let l = lum[idx] / w;
-      // Screen-space depth cue. The lamp sits up and to the left, so something nearer on that
-      // side shades this cell, and open air on that side leaves a lit rim.
-      if (idx > cols) {
-        const gap = zmin[idx] - zmin[idx - cols - 1];
-        if (gap > SHADOW_GAP && gap < 4) l *= 0.6;
-        else if (gap < -SHADOW_GAP) l *= 1.12;
+    for (let row = 0, idx = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++, idx++) {
+        const first = row * SSY * SW + col * SSX;
+        let near = FAR;
+        let at = 0;
+        let cover = 0;
+        for (let v = 0; v < SSY; v++) {
+          for (let u = 0, s = first + v * SW; u < SSX; u++, s++) {
+            const z = zs[s];
+            if (z === FAR) continue;
+            cover++;
+            if (z < near) {
+              near = z;
+              at = s;
+            }
+          }
+        }
+        cc[idx] = cover;
+        cz[idx] = near;
+        if (cover === 0) continue;
+        // The nearest surface names the cell's colour. Its light is the mean of the samples on that surface.
+        let sum = 0;
+        let n = 0;
+        for (let v = 0; v < SSY; v++) {
+          for (let u = 0, s = first + v * SW; u < SSX; u++, s++) {
+            if (zs[s] <= near + NEAR_BAND) {
+              sum += ls[s];
+              n++;
+            }
+          }
+        }
+        cl[idx] = sum / n;
+        cm[idx] = ms[at];
       }
-      light[idx] = l;
     }
 
     pixels.fill(0);
     let filled = 0;
     for (let row = 0, idx = 0; row < rows; row++) {
       for (let col = 0; col < cols; col++, idx++) {
-        const w = weight[idx];
-        if (w === 0) continue;
-        // Average with side neighbours on the same surface: gradients stay smooth, edges stay sharp.
-        let l = light[idx] * 2;
-        let n = 2;
-        const z = zmin[idx];
-        if (col > 0 && weight[idx - 1] > 0 && Math.abs(zmin[idx - 1] - z) < 0.4) {
-          l += light[idx - 1];
-          n++;
+        const cover = cc[idx];
+        if (cover === 0) continue;
+        const z = cz[idx];
+        let l = cl[idx];
+        // The lamp is up and to the left: something nearer there shades this cell, open air there leaves a lit rim.
+        let dark = 0;
+        for (let k = 0; k < SHADOW_STEPS.length; k++) {
+          const c = col - SHADOW_STEPS[k][0] * reach;
+          const r = row - SHADOW_STEPS[k][1] * reach;
+          if (c < 0 || r < 0) {
+            if (k === 0) l = l * 1.15 + 0.08;
+            continue;
+          }
+          const gap = z - cz[r * cols + c];
+          if (gap > 0.05 + 0.04 * k && gap < 0.9 + 0.6 * k) {
+            if (SHADOW_STEPS[k][2] > dark) dark = SHADOW_STEPS[k][2];
+          } else if (k === 0 && gap < -0.3) {
+            l = l * 1.15 + 0.08;
+          }
         }
-        if (col + 1 < cols && weight[idx + 1] > 0 && Math.abs(zmin[idx + 1] - z) < 0.4) {
-          l += light[idx + 1];
-          n++;
-        }
-        l = Math.min(1, l / n / OVER) ** 0.85;
-        const cover = 0.4 + 0.6 * Math.min(1, w / full);
-        // Coverage sets the weight of the glyph and light moves it a few steps.
-        // On paper it is the shadows that take the heavy glyphs.
-        const ink = cover * (paper ? 1 - 0.5 * l : 0.42 + 0.58 * l);
-        const glyph = variant[idx] * GLYPHS + Math.min(GLYPHS - 1, (ink * GLYPHS) | 0);
-        const rgb = colours[mat[top[idx]] * SHADES + Math.min(SHADES - 1, (l * SHADES) | 0)];
-        let m = glyph * cw * ch;
+        l *= 1 - dark;
+        const lit = l > OVER ? 1 : l < 0 ? 0 : l / OVER;
+        // Light and edge coverage set the glyph; the 2 by 2 threshold turns each step between glyphs into an even hatch.
+        const weight = (0.3 + 0.7 * lit ** 0.9) * (0.3 + (0.7 * cover) / samples) * LEVELS + (((col & 1) * 2 + (row & 1) * 3) & 3) * 0.25 - 0.375;
+        const level = weight < 0 ? 0 : weight >= LEVELS ? LEVELS - 1 : weight | 0;
+        const rgb = colours[cm[idx] * SHADES + ((lit * (SHADES - 1) + 0.5) | 0)];
+        let m = level * cw * ch;
         let o = (oy + row * ch) * width + ox + col * cw;
         for (let y = 0; y < ch; y++, o += width) {
           for (let x = 0; x < cw; x++) {
@@ -304,30 +432,15 @@ export class Raster {
   }
 }
 
-/** One packed colour per material and shade. Bytes are laid out for little-endian machines. */
-function colourTable(palette: Float32Array, paper: boolean): Uint32Array {
-  const ink = [1, 3, 5].map((i) => parseInt(INK.strong.slice(i, i + 2), 16) / 255);
+/** One packed colour per palette entry and shade. Bytes are laid out for little-endian machines. */
+function colourTable(palette: Float32Array): Uint32Array {
   const table = new Uint32Array((palette.length / 3) * SHADES);
   for (let m = 0; m < palette.length; m += 3) {
-    const base = [palette[m], palette[m + 1], palette[m + 2]];
-    // Paper pigments are held dark enough that a lone dot still reads on the sheet.
-    const luma = 0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2];
-    const pigment = Math.min(1, 0.3 / luma);
     for (let level = 0; level < SHADES; level++) {
-      const t = level / (SHADES - 1);
-      const [r, g, b] = base.map((c, i) => {
-        let v: number;
-        if (paper) {
-          const shadow = 0.5 * (1 - t);
-          v = c * pigment * (1 - shadow) + ink[i] * shadow;
-        } else {
-          // Full light gives the pure hue. Only the over-bright top shades lift toward white.
-          const lit = t * OVER;
-          const white = Math.max(0, lit - 1) * 1.4;
-          v = c * (0.3 + 0.7 * Math.min(1, lit)) * (1 - white) + white;
-        }
-        return Math.round(Math.min(1, v) * 255);
-      });
+      // Full light gives the pure hue. Only the over-bright top shades lift toward white.
+      const lit = (level / (SHADES - 1)) * OVER;
+      const white = Math.max(0, lit - 1) * 1.6;
+      const [r, g, b] = [0, 1, 2].map((i) => Math.round(Math.min(1, palette[m + i] * (0.22 + 0.78 * Math.min(1, lit)) * (1 - white) + white) * 255));
       table[(m / 3) * SHADES + level] = (b << 16) | (g << 8) | r;
     }
   }

@@ -4,9 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tilth garden prototype</title>
-    <script>
-      if (new URLSearchParams(location.search).has("paper")) document.documentElement.className = "paper";
-    </script>
     <style>
       @font-face {
         font-family: "JetBrains Mono";
@@ -19,14 +16,6 @@
         --edge: #4a4f5c;
         --focus: #ffd66b;
         color-scheme: dark;
-      }
-      /* Keep in step with PAPER.day and INK.strong in src/theme.ts. */
-      :root.paper {
-        --sheet: #f1ebdc;
-        --text: #22283a;
-        --edge: #84868b;
-        --focus: #2f4a8a;
-        color-scheme: light;
       }
       html,
       body {
@@ -48,9 +37,6 @@
         filter: blur(9px) saturate(1.5);
         opacity: 0.7;
         pointer-events: none;
-      }
-      .paper #glow {
-        display: none;
       }
       #view {
         touch-action: none;

@@ -1,21 +1,20 @@
-// Prototype page: the garden as shaded 3D ASCII. Open /proto.html.
-// Flags: ?paper (paper sheet instead of black), ?fps (frame cost), ?grow=0.5, ?yaw=40 and ?zoom=2 (hold a pose).
+// Prototype page: the garden as shaded 3D ASCII on black. Flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2.
 
-import { GlyphAtlas } from "../render/glyphs";
 import { FONT_FAMILY } from "../theme";
 import { buildGarden } from "./garden";
 import { type Camera, Raster } from "./raster";
 
 /** Glyph cell in CSS pixels, rounded to whole device pixels so glyphs stay crisp. */
-const CELL = { w: 6, h: 11 };
-const GROW_SECONDS = 6;
+const CELL = { w: 3, h: 6 };
+const GROW_SECONDS = 7;
 const FRAME_MS = 1000 / 30;
 const FOV = 30 * (Math.PI / 180);
 /** How far the idle camera drifts to each side, in radians. */
 const DRIFT = 0.3;
+/** Frames the cost readout averages over: three seconds at full rate. */
+const WINDOW = 90;
 
 const query = new URLSearchParams(location.search);
-const paper = query.has("paper");
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const heldGrow = query.get("grow");
 const still = calm || heldGrow !== null;
@@ -28,21 +27,25 @@ const ctx = canvas?.getContext("2d");
 const glowCtx = glow?.getContext("2d");
 if (!canvas || !glow || !replay || !readout || !ctx || !glowCtx) throw new Error("The prototype page is missing an element");
 
-const cloud = buildGarden();
-const raster = new Raster(cloud, paper);
-// Stand far enough back that the whole tree, plus a margin, fits the height.
-const HOME = (cloud.height + 4.5) / (2 * Math.tan(FOV / 2));
-const NEAR = HOME * 0.58;
-const cam: Camera = { yaw: 0, pitch: 0.16, dist: HOME, target: [0, 0, 0] };
+const mesh = buildGarden();
+const raster = new Raster(mesh);
+// Stand far enough back that the island, the tree and a margin fit the height.
+const HOME = (mesh.top - mesh.floor + 1.8) / (2 * Math.tan(FOV / 2));
+const NEAR = HOME * 0.3;
+// The island's near rim shows below its floor, so the gaze sits a little under the true middle.
+const MIDDLE = (mesh.top + mesh.floor) / 2 - 0.25;
+/** Height the camera settles on when it comes close: the flower heads. */
+const HEADS = 1.9;
+const cam: Camera = { yaw: 0, pitch: 0.16, dist: HOME, target: [0, MIDDLE, 0] };
 
 /** Sets the camera distance. Coming closer lowers the gaze from mid-tree to the flowers at the foot. */
 function zoomTo(dist: number): void {
   cam.dist = Math.min(HOME * 1.4, Math.max(NEAR, dist));
-  cam.target[1] = 2.4 + (cloud.height * 0.36 - 2.4) * Math.min(1, (cam.dist - NEAR) / (HOME - NEAR));
+  cam.target[1] = HEADS + (MIDDLE - HEADS) * Math.min(1, (cam.dist - NEAR) / (HOME - NEAR)) ** 2;
 }
 zoomTo(HOME / Number(query.get("zoom") ?? 1));
 let yaw = Number(query.get("yaw") ?? 0) * (Math.PI / 180);
-let atlas: GlyphAtlas | undefined;
+let cell: { w: number; h: number } | undefined;
 let focal = 1;
 let origin = { x: 0, y: 0 };
 let growStart = performance.now();
@@ -57,12 +60,13 @@ function resize(width: number, height: number): void {
   glow.width = width >> 2;
   glow.height = height >> 2;
   const dpr = window.devicePixelRatio || 1;
-  atlas = new GlyphAtlas(Math.max(1, Math.round(CELL.w * dpr)), Math.max(1, Math.round(CELL.h * dpr)), FONT_FAMILY);
-  raster.resize(width, height, atlas);
-  origin = { x: (width - raster.cols * atlas.cw) >> 1, y: (height - raster.rows * atlas.ch) >> 1 };
+  cell = { w: Math.max(1, Math.round(CELL.w * dpr)), h: Math.max(1, Math.round(CELL.h * dpr)) };
+  raster.resize(width, height, cell.w, cell.h, FONT_FAMILY);
+  origin = { x: (width - raster.cols * cell.w) >> 1, y: (height - raster.rows * cell.h) >> 1 };
   // Fit the tree to the height, or to the width when the window is narrow.
   focal = Math.min(height, width * 0.65) / (2 * Math.tan(FOV / 2));
   dirty = true;
+  if (readout) readout.textContent = `${mesh.tris} triangles, ${mesh.verts} vertices, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
 }
 
 let last = 0;
@@ -70,11 +74,12 @@ let frames = 0;
 let workSum = 0;
 let projectSum = 0;
 let gapSum = 0;
+let gapMax = 0;
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
   const gap = now - last;
-  if (gap < FRAME_MS - 2 || !atlas || !ctx || !glowCtx || !canvas || !glow) return;
+  if (gap < FRAME_MS - 2 || !cell || !ctx || !glowCtx || !canvas || !glow) return;
   last = now;
   if (still && !dirty) return;
   dirty = false;
@@ -82,20 +87,23 @@ function frame(now: number): void {
   const grow = heldGrow !== null ? Number(heldGrow) : calm ? 1 : Math.min(1, (now - growStart) / (GROW_SECONDS * 1000));
   cam.yaw = yaw + (still ? 0 : DRIFT * Math.sin(now * 0.00013));
   const began = performance.now();
-  raster.render(cam, grow, still ? null : now / 1000, focal);
+  raster.render(cam, grow, still ? null : now / 1000, focal, HOME);
   const projected = performance.now();
   raster.paint(ctx, origin.x, origin.y);
-  if (!paper) {
-    glowCtx.clearRect(0, 0, glow.width, glow.height);
-    glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
-  }
+  glowCtx.clearRect(0, 0, glow.width, glow.height);
+  glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
   if (!readout || readout.hidden) return;
   workSum += performance.now() - began;
   projectSum += projected - began;
   gapSum += gap;
-  if (++frames === 30) {
-    readout.textContent = `${(workSum / 30).toFixed(1)} ms work (${(projectSum / 30).toFixed(1)} project), ${(gapSum / 30).toFixed(1)} ms per frame, ${raster.alive} of ${cloud.count} points, ${raster.filled} cells`;
-    frames = workSum = projectSum = gapSum = 0;
+  gapMax = Math.max(gapMax, gap);
+  if (++frames === WINDOW) {
+    const per = gapSum / WINDOW;
+    readout.textContent =
+      `${(workSum / WINDOW).toFixed(1)} ms work (${(projectSum / WINDOW).toFixed(1)} mesh), ` +
+      `${per.toFixed(1)} ms per frame (${(1000 / per).toFixed(1)} fps, slowest ${gapMax.toFixed(0)} ms), grow ${grow.toFixed(2)}, ` +
+      `${raster.drawn} of ${mesh.tris} triangles, ${raster.filled} of ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
+    frames = workSum = projectSum = gapSum = gapMax = 0;
   }
 }
 
@@ -130,6 +138,7 @@ replay.addEventListener("click", () => {
   growStart = performance.now();
 });
 readout.hidden = !query.has("fps");
+
 
 function start(): void {
   if (!canvas) return;
