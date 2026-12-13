@@ -1,6 +1,7 @@
-// Software renderer: mesh to supersampled depth buffer, depth buffer to glyph cells, glyph masks to one pixel buffer.
+// Software renderer: meshes to supersampled depth buffer, depth buffer to glyph cells, glyph masks to one pixel buffer.
 
-import { BUSH, type Mesh, SOLID, SPECK, TONES } from "./garden";
+import { type Camera, sees, type View, viewOf } from "./camera";
+import { BUSH, type Mesh, PALETTE, SOLID, SPECK, TONES, WIND_STEPS } from "./garden";
 
 /** How much the ramp prefers a glyph whose ink is spread over the whole cell, against one a little closer in weight. */
 const EVEN_PULL = 0.2;
@@ -21,7 +22,15 @@ const GAIN = 1.5;
 const NEAR_BAND = 0.25;
 /** Stands for "nothing here" in the depth buffers. */
 const FAR = 1e9;
-const WIND_STEPS = 64;
+/** Light a vertex sinks to at the far edge of the view, and the light below which a cell counts as fading. Shading alone never goes that low. */
+const FADE = 4;
+const FADE_FROM = -0.5;
+/** The ripple's ring: how far it spreads and how wide its crest is, in world units. */
+const RIPPLE_REACH = 6;
+const RIPPLE_WIDTH = 1;
+/** How much light the crest adds, and how many ramp levels heavier its glyphs get. */
+const RIPPLE_LIGHT = 1.2;
+const RIPPLE_LEVELS = 6;
 /** Cell steps toward the lamp that are checked for something casting a shadow, and how dark each makes it. */
 const SHADOW_STEPS = [
   [1, 1, 0.42],
@@ -29,21 +38,46 @@ const SHADOW_STEPS = [
   [4, 3, 0.2],
 ];
 
-export interface Camera {
-  /** Radians around the trunk. 0 looks along -z. */
-  yaw: number;
-  /** Radians above the horizon. */
-  pitch: number;
-  dist: number;
-  target: [number, number, number];
+/** What shows where the mesh leaves a gap: the sky. One entry per cell, row by row. */
+export interface Backdrop {
+  /** Ramp level plus one. 0 leaves the cell black. */
+  level: Uint8Array;
+  /** Colour, packed like the colour table. */
+  rgb: Uint32Array;
+}
+
+/** A shell spreading from a point in the world, seen as a ring where it crosses the ground. age runs from 0, when it starts, to 1, when it is gone. */
+export interface Ripple {
+  x: number;
+  y: number;
+  z: number;
+  age: number;
+}
+
+/** Scatters a cell's place into 0 to 1, the same on every frame, so far ground thins out cell by cell without flicker. */
+const grain = (col: number, row: number): number => ((((col * 73856093) ^ (row * 19349663)) >>> 0) % 101) / 101;
+
+/** Ramp level for a cell's light and its coverage, both 0 to 1. The 2 by 2 threshold turns each step between glyphs into an even hatch. */
+export function levelFor(lit: number, cover: number, col: number, row: number): number {
+  const weight = (0.3 + 0.7 * lit ** 0.9) * (0.3 + 0.7 * cover) * LEVELS + (((col & 1) * 2 + (row & 1) * 3) & 3) * 0.25 - 0.375;
+  return weight < 0 ? 0 : weight >= LEVELS ? LEVELS - 1 : weight | 0;
+}
+
+/** A colour (rgb, 0 to 1) at a light from 0 to 1, packed 0x00BBGGRR. Unlit colour keeps a little of itself, as on the mesh. */
+export function pack(c: ArrayLike<number>, lit: number): number {
+  const [r, g, b] = [0, 1, 2].map((i) => Math.round(Math.min(1, c[i] * (0.22 + 0.78 * Math.min(1, lit))) * 255));
+  return (b << 16) | (g << 8) | r;
 }
 
 export class Raster {
   cols = 0;
   rows = 0;
-  /** Cells and triangles drawn in the last frame. */
+  /** Cells, triangles and meshes drawn in the last frame, and the triangles and vertices of those meshes. */
   filled = 0;
   drawn = 0;
+  shown = 0;
+  tris = 0;
+  verts = 0;
   /** The glyph ramp picked from the font, lightest first. */
   glyphs = "";
   // Per depth sample, reused every frame.
@@ -55,15 +89,17 @@ export class Raster {
   private cl = new Float32Array(0);
   private cm = new Uint16Array(0);
   private cc = new Uint8Array(0);
-  // Per vertex scratch, reused every frame: screen place in samples, depth, light.
-  private readonly sx: Float32Array;
-  private readonly sy: Float32Array;
-  private readonly sz: Float32Array;
-  private readonly sl: Float32Array;
-  private readonly gust: Uint8Array;
+  // Per vertex scratch, reused for every mesh: screen place in samples, depth, light. It grows to the largest mesh seen.
+  private sx = new Float32Array(0);
+  private sy = new Float32Array(0);
+  private sz = new Float32Array(0);
+  private sl = new Float32Array(0);
   private readonly wave = new Float32Array(WIND_STEPS);
-  /** Packed 0x00BBGGRR per colour and shade. */
-  private readonly colours: Uint32Array;
+  /** Packed 0x00BBGGRR per colour and shade, for the part of the shared palette made so far. */
+  private colours: Uint32Array = new Uint32Array(0);
+  /** The camera of the last render, kept so paint can place a cell back in the world. */
+  private cam: Camera | undefined;
+  private view: View | undefined;
   // Glyph alpha masks and the frame's pixels.
   private masks = new Uint8Array(0);
   private image: ImageData | undefined;
@@ -73,15 +109,10 @@ export class Raster {
   /** Shadow steps grow with zoom, so a shadow keeps its size in the world. */
   private reach = 1;
 
-  constructor(private readonly mesh: Mesh) {
-    const n = mesh.verts;
-    this.sx = new Float32Array(n);
-    this.sy = new Float32Array(n);
-    this.sz = new Float32Array(n);
-    this.sl = new Float32Array(n);
-    // The wind is one sine table per frame; each vertex only looks up its own phase.
-    this.gust = Uint8Array.from(mesh.phase, (p) => Math.floor((((p / (Math.PI * 2)) % 1) + 1) * WIND_STEPS) % WIND_STEPS);
-    this.colours = colourTable(mesh.palette);
+  /** Depth of what was drawn in a cell by the last paint, or 0 where nothing was. */
+  depthAt(col: number, row: number): number {
+    const z = col >= 0 && row >= 0 && col < this.cols && row < this.rows ? this.cz[row * this.cols + col] : FAR;
+    return z < FAR ? z : 0;
   }
 
   /** Sizes the grid for a canvas of width by height device pixels, with cells of cw by ch device pixels. */
@@ -162,34 +193,49 @@ export class Raster {
     });
   }
 
-  /** Fills the depth samples for one frame. time is null to hold still; home is the distance the scene was framed for. */
-  render(cam: Camera, grow: number, time: number | null, focal: number, home: number): void {
-    const { mesh, zs, ls, ms, sx, sy, sz, sl, gust, wave, cols, rows, cw, ch } = this;
-    const { pos, from, via, nrm, birth, span, ao, sway, kind, tone, verts, index, ramp, tris } = mesh;
+  /** Fills the depth samples for one frame from the meshes that can be seen. time is in seconds and moves the wind. */
+  render(cam: Camera, grow: number, time: number, meshes: Mesh[]): void {
+    const { zs, wave } = this;
     zs.fill(FAR);
-    const still = time === null;
-    const t = time ?? 0;
-    for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(t * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
+    for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(time * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
+    if (this.colours.length < (PALETTE.length / 3) * SHADES) this.colours = colourTable(PALETTE);
+    const view = viewOf(cam);
+    this.cam = cam;
+    this.view = view;
+    this.reach = Math.max(1, Math.min(3, Math.round(cam.home / cam.dist)));
+    this.drawn = this.shown = this.tris = this.verts = 0;
+    for (const mesh of meshes) {
+      if (!sees(cam, view, mesh.ball[0], mesh.ball[1], mesh.ball[2], mesh.ball[3])) continue;
+      if (mesh.verts > this.sx.length) {
+        this.sx = new Float32Array(mesh.verts);
+        this.sy = new Float32Array(mesh.verts);
+        this.sz = new Float32Array(mesh.verts);
+        this.sl = new Float32Array(mesh.verts);
+      }
+      this.drawn += this.project(mesh, cam, view, grow);
+      this.shown++;
+      this.tris += mesh.tris;
+      this.verts += mesh.verts;
+    }
+  }
 
-    // Camera basis: b points from the target back to the eye, r is screen right, u is screen up.
-    const cp = Math.cos(cam.pitch);
-    const sp = Math.sin(cam.pitch);
-    const cy = Math.cos(cam.yaw);
-    const sn = Math.sin(cam.yaw);
-    const bx = sn * cp, by = sp, bz = cy * cp;
-    const rx = cy, rz = -sn;
-    const ux = -sn * sp, uy = cp, uz = -cy * sp;
+  /** Projects one mesh into the depth samples. Returns how many of its triangles landed in the window. */
+  private project(mesh: Mesh, cam: Camera, view: View, grow: number): number {
+    const { zs, ls, ms, sx, sy, sz, sl, wave, cols, rows, cw, ch } = this;
+    const { pos, from, via, nrm, birth, span, ao, sway, gust, kind, tone, verts, index, ramp, tris } = mesh;
+    const { bx, by, bz, rx, rz, ux, uy, uz } = view;
+    const cy = rx, sn = -rz;
     // The key light rides with the camera, high and to the left, like a turntable under a fixed lamp.
     const ll = Math.hypot(0.5, 0.7, 0.55);
     const lx = (-0.5 * cy + 0.55 * sn) / ll, ly = 0.7 / ll, lz = (0.5 * sn + 0.55 * cy) / ll;
     const tx = cam.target[0], ty = cam.target[1], tz = cam.target[2];
-    const dist = cam.dist;
+    const { dist, focal, farFrom, farDepth } = cam;
     const subX = SSX / cw, subY = SSY / ch;
     const SW = cols * SSX, SH = rows * SSY;
     const halfW = (cols * cw) / 2;
     const halfH = (rows * ch) / 2;
-    const fogNear = dist - 6;
-    this.reach = Math.max(1, Math.min(3, Math.round(home / dist)));
+    const fogNear = dist - cam.hazeFrom;
+    const fogDepth = cam.hazeDepth;
 
     for (let i = 0; i < verts; i++) {
       const b = birth[i];
@@ -212,12 +258,10 @@ export class Raster {
       }
       const pk = kind[i];
       const g = gust[i];
-      if (!still) {
-        const s = sway[i];
-        x += s * wave[g];
-        z += s * 0.6 * wave[(g + 16) & 63];
-        if (pk === SPECK) y += s * wave[(g * 3 + 40) & 63];
-      }
+      const s = sway[i];
+      x += s * wave[g];
+      z += s * 0.6 * wave[(g + 16) & 63];
+      if (pk === SPECK) y += s * wave[(g * 3 + 40) & 63];
 
       const dx = x - tx, dy = y - ty, dz = z - tz;
       const zc = dist - (dx * bx + dy * by + dz * bz);
@@ -250,8 +294,13 @@ export class Raster {
         // Light from behind still comes through a petal, only weaker. Faces seen edge-on pick up a rim.
         shade = 0.3 + (ndl > 0 ? 0.7 * ndl : -0.3 * ndl) + 0.22 * (1 - ndv) * (1 - ndv);
       }
-      const fog = (zc - fogNear) / 16;
+      const fog = (zc - fogNear) / fogDepth;
       shade *= ao[i] * (1 - 0.5 * (fog < 0 ? 0 : fog > 1 ? 1 : fog));
+      // Past the far edge light runs down to -FADE, which paint reads as a cell to thin out and then drop.
+      if (zc > farFrom) {
+        const gone = zc >= farFrom + farDepth ? 1 : (zc - farFrom) / farDepth;
+        shade -= gone * (shade + FADE);
+      }
       sl[i] = shade + young * 0.6; // new growth flashes as it arrives
     }
 
@@ -339,13 +388,16 @@ export class Raster {
         ms[s] = dotRamp[d] * TONES + ((tone[i] + 0.5) | 0);
       }
     }
-    this.drawn = drawn;
+    return drawn;
   }
 
   /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
-  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
-    const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach } = this;
-    if (!image) return;
+  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple): void {
+    const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
+    if (!image || !cam || !view) return;
+    // The ring eases out as it spreads and fades as it goes.
+    const ringAt = ripple ? RIPPLE_REACH * (1 - (1 - ripple.age) ** 3) : 0;
+    const ringGain = ripple ? 1 - ripple.age ** 2 : 0;
     const width = image.width;
     const SW = cols * SSX;
     const samples = SSX * SSY;
@@ -391,31 +443,57 @@ export class Raster {
     for (let row = 0, idx = 0; row < rows; row++) {
       for (let col = 0; col < cols; col++, idx++) {
         const cover = cc[idx];
-        if (cover === 0) continue;
-        const z = cz[idx];
-        let l = cl[idx];
-        // The lamp is up and to the left: something nearer there shades this cell, open air there leaves a lit rim.
-        let dark = 0;
-        for (let k = 0; k < SHADOW_STEPS.length; k++) {
-          const c = col - SHADOW_STEPS[k][0] * reach;
-          const r = row - SHADOW_STEPS[k][1] * reach;
-          if (c < 0 || r < 0) {
-            if (k === 0) l = l * 1.15 + 0.08;
-            continue;
+        let level: number;
+        let rgb: number;
+        // Light below FADE_FROM marks ground past the far edge: it keeps a shrinking share of its cells, then none.
+        const thin = cover !== 0 && cl[idx] < FADE_FROM ? (cl[idx] + FADE) / (FADE + FADE_FROM) : 1;
+        if (cover === 0 || (thin < 1 && thin <= grain(col, row))) {
+          // Nothing of the garden is here, so the sky shows through.
+          if (!sky || sky.level[idx] === 0) continue;
+          level = sky.level[idx] - 1;
+          rgb = sky.rgb[idx];
+        } else {
+          const z = cz[idx];
+          let l = thin < 1 ? 0 : cl[idx];
+          // The lamp is up and to the left: something nearer there shades this cell, open air there leaves a lit rim.
+          let dark = 0;
+          for (let k = 0; k < SHADOW_STEPS.length; k++) {
+            const c = col - SHADOW_STEPS[k][0] * reach;
+            const r = row - SHADOW_STEPS[k][1] * reach;
+            if (c < 0 || r < 0) {
+              if (k === 0) l = l * 1.15 + 0.08;
+              continue;
+            }
+            const gap = z - cz[r * cols + c];
+            if (gap > 0.05 + 0.04 * k && gap < 0.9 + 0.6 * k) {
+              if (SHADOW_STEPS[k][2] > dark) dark = SHADOW_STEPS[k][2];
+            } else if (k === 0 && gap < -0.3) {
+              l = l * 1.15 + 0.08;
+            }
           }
-          const gap = z - cz[r * cols + c];
-          if (gap > 0.05 + 0.04 * k && gap < 0.9 + 0.6 * k) {
-            if (SHADOW_STEPS[k][2] > dark) dark = SHADOW_STEPS[k][2];
-          } else if (k === 0 && gap < -0.3) {
-            l = l * 1.15 + 0.08;
+          l *= 1 - dark;
+          let lift = 0;
+          if (ripple) {
+            // Put the cell back in the world to measure how far it is from the shell. A shell, not a column, so a tall trunk lights only where the ring passes its foot.
+            const k = z / cam.focal;
+            const right = ((col + 0.5) * cw - (cols * cw) / 2) * k;
+            const up = ((rows * ch) / 2 - (row + 0.5) * ch) * k;
+            const back = cam.dist - z;
+            const wx = cam.target[0] + view.bx * back + view.rx * right + view.ux * up;
+            const wy = cam.target[1] + view.by * back + view.uy * up;
+            const wz = cam.target[2] + view.bz * back + view.rz * right + view.uz * up;
+            const off = Math.abs(Math.hypot(wx - ripple.x, wy - ripple.y, wz - ripple.z) - ringAt);
+            if (off < RIPPLE_WIDTH) {
+              const crest = (1 - off / RIPPLE_WIDTH) * ringGain;
+              l += crest * RIPPLE_LIGHT;
+              lift = (crest * RIPPLE_LEVELS + 0.5) | 0;
+            }
           }
+          const lit = l > OVER ? 1 : l < 0 ? 0 : l / OVER;
+          level = Math.min(LEVELS - 1, levelFor(lit, (cover / samples) * thin, col, row) + lift);
+          rgb = colours[cm[idx] * SHADES + ((lit * (SHADES - 1) + 0.5) | 0)];
+          filled++;
         }
-        l *= 1 - dark;
-        const lit = l > OVER ? 1 : l < 0 ? 0 : l / OVER;
-        // Light and edge coverage set the glyph; the 2 by 2 threshold turns each step between glyphs into an even hatch.
-        const weight = (0.3 + 0.7 * lit ** 0.9) * (0.3 + (0.7 * cover) / samples) * LEVELS + (((col & 1) * 2 + (row & 1) * 3) & 3) * 0.25 - 0.375;
-        const level = weight < 0 ? 0 : weight >= LEVELS ? LEVELS - 1 : weight | 0;
-        const rgb = colours[cm[idx] * SHADES + ((lit * (SHADES - 1) + 0.5) | 0)];
         let m = level * cw * ch;
         let o = (oy + row * ch) * width + ox + col * cw;
         for (let y = 0; y < ch; y++, o += width) {
@@ -424,7 +502,6 @@ export class Raster {
             if (a !== 0) pixels[o + x] = (a << 24) | rgb;
           }
         }
-        filled++;
       }
     }
     ctx.putImageData(image, 0, 0);
@@ -433,14 +510,15 @@ export class Raster {
 }
 
 /** One packed colour per palette entry and shade. Bytes are laid out for little-endian machines. */
-function colourTable(palette: Float32Array): Uint32Array {
+function colourTable(palette: number[]): Uint32Array {
   const table = new Uint32Array((palette.length / 3) * SHADES);
   for (let m = 0; m < palette.length; m += 3) {
     for (let level = 0; level < SHADES; level++) {
       // Full light gives the pure hue. Only the over-bright top shades lift toward white.
+      // Colours are rounded to single precision first, as they were when each mesh carried its own palette, so the picture stays the same to the last bit.
       const lit = (level / (SHADES - 1)) * OVER;
       const white = Math.max(0, lit - 1) * 1.6;
-      const [r, g, b] = [0, 1, 2].map((i) => Math.round(Math.min(1, palette[m + i] * (0.22 + 0.78 * Math.min(1, lit)) * (1 - white) + white) * 255));
+      const [r, g, b] = [0, 1, 2].map((i) => Math.round(Math.min(1, Math.fround(palette[m + i]) * (0.22 + 0.78 * Math.min(1, lit)) * (1 - white) + white) * 255));
       table[(m / 3) * SHADES + level] = (b << 16) | (g << 8) | r;
     }
   }

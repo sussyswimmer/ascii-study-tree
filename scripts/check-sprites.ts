@@ -1,5 +1,5 @@
 // Validates ASCII art under assets/sprites and assets/banners. Usage: node scripts/check-sprites.ts [root]
-// Rules live in src/render/sprite-rules.ts, shared with the runtime loader.
+// Rules live in src/render/sprite-rules.ts. The garden is drawn from meshes, so no runtime loader reads these files yet.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import process from "node:process";
@@ -27,7 +27,7 @@ else fail(palPath, 1, "missing palettes.json");
 
 const spriteDir = join(root, "assets/sprites");
 const all = [...walk(spriteDir), ...walk(join(root, "assets/banners"))];
-// The loader's glob is case-sensitive "*.txt", so any other name would be silently ignored at runtime. Dotfiles are skipped.
+// Dotfiles are skipped.
 const files = all.filter((p) => !p.split(/[\\/]/).at(-1)!.startsWith("."));
 for (const p of files) if (!p.endsWith(".txt")) fail(p, 1, "unexpected file (only lowercase .txt allowed)");
 const texts = files.filter((p) => p.endsWith(".txt"));
@@ -42,7 +42,7 @@ for (const p of texts) {
     const mp = p.replace(/\.txt$/, ".color.txt");
     if (!existsSync(mp)) fail(p, 1, "missing sibling .color.txt");
     else {
-      const id = relative(spriteDir, p).replaceAll("\\", "/").replace(/\.txt$/, ""); // same id the loader derives
+      const id = relative(spriteDir, p).replaceAll("\\", "/").replace(/\.txt$/, ""); // the sprite's id: its path under assets/sprites without .txt
       report(p, mp, validateSprite(id, readFileSync(p, "utf8"), readFileSync(mp, "utf8"), palettes));
     }
   }

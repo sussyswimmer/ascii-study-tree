@@ -1,5 +1,5 @@
-// Sprite, colour-mask and banner rules. Pure: no Vite imports, so both the loader
-// (sprites.ts) and scripts/check-sprites.ts (plain Node) run the same checks.
+// Sprite, colour-mask and banner rules. Pure: no Vite imports, because scripts/check-sprites.ts
+// runs them in plain Node.
 
 /** g leaf, s stem, p petal, y centre, . inherit */
 export const MASK_KEYS = "gspy.";
