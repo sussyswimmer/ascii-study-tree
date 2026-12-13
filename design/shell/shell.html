@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en" data-os="win">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Tilth shell prototype</title>
+    <link rel="stylesheet" href="./shell.css" />
+    <script type="module" src="./shell.js"></script>
+  </head>
+
+  <body>
+    <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+      <symbol id="i-garden" viewBox="0 0 24 24">
+        <path d="M5 20h14M12 20v-8M12 12c0-3-2-5-6-5 0 3 2 5 6 5zM12 9c0-3 2-5 6-5 0 3-2 5-6 5z" />
+      </symbol>
+      <symbol id="i-inbox" viewBox="0 0 24 24">
+        <path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h4.5a3.5 3.5 0 0 0 7 0H20" />
+      </symbol>
+      <symbol id="i-stats" viewBox="0 0 24 24">
+        <path d="M5 20v-8M12 20V5M19 20v-5" />
+      </symbol>
+      <symbol id="i-collection" viewBox="0 0 24 24">
+        <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
+      </symbol>
+      <symbol id="i-rules" viewBox="0 0 24 24">
+        <path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6zM9 12l2 2 4-4" />
+      </symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24">
+        <path d="M4 7h8M18 7h2M4 17h2M12 17h8M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z" />
+      </symbol>
+      <symbol id="i-side" viewBox="0 0 24 24">
+        <path d="M4 5h16v14H4zM9 5v14" />
+      </symbol>
+      <symbol id="i-details" viewBox="0 0 24 24">
+        <path d="M4 5h16v14H4zM15 5v14" />
+      </symbol>
+      <symbol id="i-chev" viewBox="0 0 24 24">
+        <path d="M9 6l6 6-6 6" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24">
+        <path d="M12 5v14M5 12h14" />
+      </symbol>
+      <symbol id="i-close" viewBox="0 0 24 24">
+        <path d="M6 6l12 12M18 6L6 18" />
+      </symbol>
+      <symbol id="w-min" viewBox="0 0 10 10">
+        <path d="M0 5h10" />
+      </symbol>
+      <symbol id="w-max" viewBox="0 0 10 10">
+        <path d="M0.5 0.5h9v9h-9z" />
+      </symbol>
+      <symbol id="w-close" viewBox="0 0 10 10">
+        <path d="M0 0l10 10M10 0L0 10" />
+      </symbol>
+    </svg>
+
+    <a class="skip" href="#main">Skip to content</a>
+
+    <div class="app">
+      <aside class="side" id="side" aria-label="Tilth">
+        <div class="side-top" data-tauri-drag-region>
+          <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">\|/</span>
+            <span class="brand-name">Tilth</span>
+          </div>
+          <p class="goal-fig"><span class="vh">Today: </span><span id="goal-now">72</span> of <span id="goal-of">120</span> min</p>
+        </div>
+        <div class="goal" aria-hidden="true">
+          <span class="goal-mini" id="goal-mini">72/120</span>
+          <span class="meter goal-wide" id="goal-wide"></span>
+          <span class="meter goal-rail" id="goal-rail"></span>
+        </div>
+
+        <nav class="side-scroll" id="side-nav" aria-label="Main">
+          <ul class="nav">
+            <li>
+              <button type="button" class="row" data-view="garden" title="Garden">
+                <svg class="ico" aria-hidden="true"><use href="#i-garden" /></svg>
+                <span class="row-label">Garden</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="row" data-view="inbox" title="Inbox">
+                <svg class="ico" aria-hidden="true"><use href="#i-inbox" /></svg>
+                <span class="row-label">Inbox</span>
+                <span class="badge" id="inbox-badge"><span id="inbox-count">2</span><span class="vh"> to review</span></span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="row" data-view="stats" title="Stats">
+                <svg class="ico" aria-hidden="true"><use href="#i-stats" /></svg>
+                <span class="row-label">Stats</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="row" data-view="collection" title="Collection">
+                <svg class="ico" aria-hidden="true"><use href="#i-collection" /></svg>
+                <span class="row-label">Collection</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="row" data-view="rules" title="Rules">
+                <svg class="ico" aria-hidden="true"><use href="#i-rules" /></svg>
+                <span class="row-label">Rules</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="row" data-view="settings" title="Settings">
+                <svg class="ico" aria-hidden="true"><use href="#i-settings" /></svg>
+                <span class="row-label">Settings</span>
+              </button>
+            </li>
+          </ul>
+          <div class="sections" id="sections"></div>
+        </nav>
+      </aside>
+
+      <div class="main">
+        <header class="main-head" data-tauri-drag-region>
+          <button type="button" class="icon-btn" id="side-toggle" aria-controls="side" aria-expanded="true">
+            <svg class="ico" aria-hidden="true"><use href="#i-side" /></svg>
+          </button>
+          <div class="head-title">
+            <span class="dot" id="head-dot" hidden></span>
+            <h1 id="view-title">Garden</h1>
+          </div>
+          <p class="head-context" id="view-context"></p>
+          <div class="head-actions">
+            <button type="button" class="btn btn-small" id="motion-btn" aria-pressed="true">Motion: on</button>
+            <button type="button" class="icon-btn" id="details-toggle" aria-controls="details" aria-expanded="false" hidden>
+              <svg class="ico" aria-hidden="true"><use href="#i-details" /></svg>
+            </button>
+          </div>
+          <div class="caption">
+            <button type="button" tabindex="-1" aria-label="Minimize"><svg aria-hidden="true"><use href="#w-min" /></svg></button>
+            <button type="button" tabindex="-1" aria-label="Maximize"><svg aria-hidden="true"><use href="#w-max" /></svg></button>
+            <button type="button" tabindex="-1" class="caption-close" aria-label="Close"><svg aria-hidden="true"><use href="#w-close" /></svg></button>
+          </div>
+        </header>
+
+        <div class="main-body">
+          <main class="pane" id="main" tabindex="-1" aria-labelledby="view-title">
+            <section class="view view-garden" data-view="garden" hidden>
+              <div class="stage">
+                <img
+                  class="garden-img"
+                  id="garden-img"
+                  src="../../proto-shots/r2-final.png"
+                  width="1100"
+                  height="720"
+                  alt="The garden: one tree with a coloured branch for each subject and flowers around its base, drawn in small characters on black."
+                />
+                <div class="stage-empty" id="stage-empty" hidden>
+                  <pre aria-hidden="true">        .
+~~~~~~~~~~~~~~~~~</pre>
+                  <h2>Nothing planted yet</h2>
+                  <p>Add a subject, then start a session. The tree grows while you study.</p>
+                </div>
+              </div>
+              <div class="ticker" id="ticker" role="log" aria-label="Today" tabindex="0">
+                <ol id="ticker-list"></ol>
+              </div>
+            </section>
+
+            <section class="view view-subject" data-view="subject" hidden>
+              <div class="feed" id="feed" role="log" aria-label="Sessions" tabindex="0">
+                <div class="feed-inner" id="feed-inner"></div>
+              </div>
+            </section>
+
+            <section class="view scroll" data-view="inbox" hidden>
+              <div class="col">
+                <p class="lede" id="inbox-lede"></p>
+                <ol class="reviews" id="reviews"></ol>
+              </div>
+            </section>
+
+            <section class="view scroll" data-view="stats" hidden>
+              <div class="col col-wide">
+                <div class="seg" role="group" aria-label="Date range" id="range">
+                  <button type="button" aria-pressed="false">Today</button>
+                  <button type="button" aria-pressed="false">7 days</button>
+                  <button type="button" aria-pressed="true">30 days</button>
+                  <button type="button" aria-pressed="false">Term</button>
+                  <button type="button" aria-pressed="false">All</button>
+                </div>
+                <dl class="tiles">
+                  <div><dt>Total focused</dt><dd>38<small> h </small>20<small> min</small></dd></div>
+                  <div><dt>Today</dt><dd>72<small> of 120 min</small></dd></div>
+                  <div><dt>Streak</dt><dd>6<small> days, best 9</small></dd></div>
+                  <div><dt>Sessions</dt><dd>61</dd></div>
+                  <div><dt>Average session</dt><dd>38<small> min</small></dd></div>
+                  <div><dt>Focus ratio</dt><dd>86<small> %</small></dd></div>
+                </dl>
+                <h2 class="h">Time by subject</h2>
+                <ul class="by-subject" id="by-subject"></ul>
+                <h2 class="h">Trend <span class="h-note">Placeholder. The real chart is drawn on the glyph grid.</span></h2>
+                <pre class="chart" id="chart" role="img" aria-label="Placeholder trend: focused minutes per day for the last 30 days, with a goal line at 120."></pre>
+              </div>
+            </section>
+
+            <section class="view scroll" data-view="settings" hidden>
+              <form class="col" id="settings-form">
+                <section class="set" role="group" aria-labelledby="set-goal">
+                  <h2 class="h" id="set-goal">Daily goal</h2>
+                  <p class="note">Minutes for each weekday. Reaching the goal makes it a streak day.</p>
+                  <div class="days">
+                    <label class="day"><span>Mon</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="120" /></label>
+                    <label class="day"><span>Tue</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="120" /></label>
+                    <label class="day"><span>Wed</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="120" /></label>
+                    <label class="day"><span>Thu</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="120" /></label>
+                    <label class="day"><span>Fri</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="120" /></label>
+                    <label class="day"><span>Sat</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="60" /></label>
+                    <label class="day"><span>Sun</span><input type="number" inputmode="numeric" min="0" max="720" step="15" value="60" /></label>
+                  </div>
+                </section>
+
+                <section class="set" role="group" aria-labelledby="set-motion">
+                  <h2 class="h" id="set-motion">Motion</h2>
+                  <div class="set-row">
+                    <div>
+                      <p id="pm-label">Pause motion</p>
+                      <p class="note" id="pm-note">Leaves and animals hold still. Turning on reduced motion in your system does the same.</p>
+                    </div>
+                    <button type="button" class="switch" id="pause-motion" role="switch" aria-checked="false" aria-labelledby="pm-label" aria-describedby="pm-note"></button>
+                  </div>
+                </section>
+
+                <section class="set" role="group" aria-labelledby="set-keys">
+                  <h2 class="h" id="set-keys">Hotkeys</h2>
+                  <div class="set-row">
+                    <p id="hk-start">Start or stop focus</p>
+                    <kbd data-hotkey="start"></kbd>
+                    <button type="button" class="btn" data-change="start" aria-describedby="hk-start">Change</button>
+                  </div>
+                  <div class="set-row">
+                    <p id="hk-open">Open garden</p>
+                    <kbd data-hotkey="open"></kbd>
+                    <button type="button" class="btn" data-change="open" aria-describedby="hk-open">Change</button>
+                  </div>
+                  <div class="set-row">
+                    <p id="hk-widget">Show or hide widget</p>
+                    <kbd data-hotkey="widget"></kbd>
+                    <button type="button" class="btn" data-change="widget" aria-describedby="hk-widget">Change</button>
+                  </div>
+                </section>
+              </form>
+            </section>
+
+            <section class="view scroll" data-view="stub" hidden>
+              <div class="col">
+                <p class="lede">This screen is not part of this prototype round.</p>
+              </div>
+            </section>
+
+            <div class="dock" id="dock">
+              <form class="composer" id="composer" aria-label="Start a session">
+                <div class="composer-box">
+                  <label class="chip" id="chip">
+                    <span class="dot" id="chip-dot"></span>
+                    <span class="vh">Subject</span>
+                    <select id="pick"></select>
+                    <svg class="ico chip-chev" aria-hidden="true"><use href="#i-chev" /></svg>
+                  </label>
+                  <label class="vh" for="note" id="note-label">What are you studying?</label>
+                  <input id="note" type="text" maxlength="60" autocomplete="off" placeholder="What are you studying?" />
+                  <kbd class="hint" data-hotkey="start"></kbd>
+                  <button type="submit" class="btn-primary" id="submit">Start</button>
+                </div>
+              </form>
+              <div class="timerbar" id="timerbar" role="group" aria-label="Session running" hidden>
+                <div class="composer-box">
+                  <p class="t-state"><span class="live" aria-hidden="true"></span>Focused</p>
+                  <p class="t-what"><span class="dot" id="t-dot"></span><b id="t-subject"></b><span id="t-note"></span></p>
+                  <p class="t-run"><span id="t-bar"></span><span class="t-legend" id="t-legend"></span></p>
+                  <p class="t-time" id="t-time" role="timer" aria-label="Elapsed"></p>
+                  <button type="button" class="btn" id="stop">Stop</button>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <aside class="details" id="details" aria-label="Subject details" hidden></aside>
+        </div>
+      </div>
+    </div>
+
+    <div class="vh" id="live" aria-live="polite"></div>
+  </body>
+</html>

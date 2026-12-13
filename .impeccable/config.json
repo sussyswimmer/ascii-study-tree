@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "design/shell/shell.html"
+        ],
+        "createdAt": "2026-12-13T05:33:59.418Z",
+        "reason": "Agent triage, not user-confirmed: the only pulse is the .live dot beside the Focused label of a running session, so it tracks live data; it stops under reduced motion and data-motion off (shell.css)."
+      }
+    ]
+  }
+}
