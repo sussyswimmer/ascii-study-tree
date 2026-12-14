@@ -1,9 +1,11 @@
 // Endless seeded country: plot 0 is the island, the rest fill a seeded hex spiral outward. What a plot holds comes from smooth seeded fields over its place (woods, meadow, scrub, glade, rock, clearing), and plot i depends only on (seed, i), so growth never rewrites old plots.
 
-/** The five flower species the renderer can build; a fixed order keeps seeded picks stable across releases. */
-export type Species = "lily" | "daisy" | "tulip" | "bell" | "rose";
+/** The flower species the renderer can build; a fixed order keeps seeded picks stable across releases, so new ones go at the end. */
+export type Species = "lily" | "daisy" | "tulip" | "bell" | "rose" | "poppy" | "cosmos" | "iris" | "cornflower" | "foxglove" | "allium";
 /** All species in pick order, so callers can loop them without retyping the union. */
-export const SPECIES: readonly Species[] = ["lily", "daisy", "tulip", "bell", "rose"];
+export const SPECIES: readonly Species[] = ["lily", "daisy", "tulip", "bell", "rose", "poppy", "cosmos", "iris", "cornflower", "foxglove", "allium"];
+/** Species drawn from the garden's first stream. Later ones draw from their own, so adding a species never moves a garden's hills or woods. */
+const FIRST_SPECIES = 5;
 
 /** Growth points per new plot. 1 point is 1 focused minute, so a plot appears every 4 minutes (spec 2.1: "every few minutes"). */
 export const POINTS_PER_PLOT = 4;
@@ -60,7 +62,7 @@ const TREE_REACH = 4.6;
 /** Furthest anything on a plot reaches from the plot's centre, and the highest anything stands. For culling. */
 export const REACH_MAX = Math.max(CORE + JITTER + TREE_REACH, GROUND_MAX + 1, TUCK_MAX + 1);
 export const TOP_MAX = GROUND_TOP + TREE_MAX;
-/** How far a flower's head can stand above its stem, per unit of size. A tulip's tall cup is the most, at 1.7. */
+/** How far a flower's head can stand above its stem, per unit of size. A foxglove's spire is the most, at 1.85. */
 export const HEAD_ROOM = 1.9;
 /** Longest grass blade the renderer plants (garden.ts: 0.6 by the longest LAND blade, 1.2), and how far one at the rim can lean out past the ground. */
 const BLADE = 0.72;
@@ -270,7 +272,10 @@ function traits(seed: number): Traits {
   const turn = r() * TAU;
   const mirror = r() < 0.5;
   const ringKey = Math.floor(r() * 4294967296);
-  const raw = SPECIES.map(() => 0.08 + r() ** 2);
+  // Every species has a fair share, and each garden still leans toward a few.
+  // The species added after the first five draw from their own stream, so adding one leaves a garden's land, country, trees and small things as they were. Its flowers are drawn afresh.
+  const later = rng(mix((seed ^ 0x5bd1e995) >>> 0));
+  const raw = SPECIES.map((_, i) => 0.3 + (i < FIRST_SPECIES ? r() : later()) ** 2);
   const sum = raw.reduce((a, b) => a + b, 0);
   const hue = (r() - 0.5) * 60;
   const size = 0.85 + 0.3 * r();
@@ -390,7 +395,8 @@ function countryAt(t: Traits, x: number, z: number): Country {
     age: noise(t.keys[4], x / (s * 0.5), z / (s * 0.5)),
     stand: noise(t.keys[5], x / (s * 0.9), z / (s * 0.9)),
     bloom: noise(t.keys[6], du + bend * 0.5, dv + bend * 1.8),
-    kin: spread(noise(t.keys[7], x / (s * 3), z / (s * 3)), 1.6),
+    // Kinds change from one drift to the next: the field follows the drifts' own grain, a little wider than a drift.
+    kin: spread(noise(t.keys[7], du * 0.8 + 31, dv * 0.5 + 17), 1.25),
   };
 }
 
@@ -454,6 +460,8 @@ function indexOf(t: Traits, q: number, r0: number): number {
 // ---- plots ----
 
 interface Shape {
+  /** How wide the head looks per unit of size: across its face, or its height for a cup or a spire. A plot's flower is sized by this, so every kind looks about as big. */
+  span: number;
   /** Head reach per unit of size, from the prototype's petal lengths and tilts. */
   head: number;
   /** Stem height per unit of size, from the prototype's tall / size ratios. */
@@ -466,11 +474,17 @@ interface Shape {
 }
 
 const SHAPES: Record<Species, Shape> = {
-  lily: { head: 1.4, tall: 3.0, nod: 58, arch: 0.1, wide: 1.55 },
-  daisy: { head: 1.3, tall: 2.4, nod: 53, arch: 0.1, wide: 1.2 },
-  tulip: { head: 0.7, tall: 2.8, nod: 9, arch: 0.1, wide: 1.75 },
-  bell: { head: 0.5, tall: 4.0, nod: 0, arch: 0.6, wide: 3.0 },
-  rose: { head: 1.1, tall: 1.2, nod: 50, arch: 0.1, wide: 1.5 },
+  lily: { span: 2.5, head: 1.4, tall: 3.0, nod: 58, arch: 0.1, wide: 1.5 },
+  daisy: { span: 2.6, head: 1.3, tall: 2.4, nod: 53, arch: 0.1, wide: 1.15 },
+  tulip: { span: 2.0, head: 0.7, tall: 2.8, nod: 9, arch: 0.1, wide: 1.1 },
+  bell: { span: 2.6, head: 0.5, tall: 4.0, nod: 0, arch: 0.6, wide: 2.95 },
+  rose: { span: 2.5, head: 1.3, tall: 1.2, nod: 50, arch: 0.1, wide: 1.55 },
+  poppy: { span: 2.0, head: 1.0, tall: 1.7, nod: 42, arch: 0.1, wide: 1.35 },
+  cosmos: { span: 2.3, head: 1.2, tall: 2.6, nod: 50, arch: 0.1, wide: 1.2 },
+  iris: { span: 1.8, head: 0.95, tall: 1.9, nod: 12, arch: 0.1, wide: 1.05 },
+  cornflower: { span: 2.2, head: 1.1, tall: 1.6, nod: 40, arch: 0.1, wide: 1.3 },
+  foxglove: { span: 2.0, head: 0.75, tall: 1.3, nod: 6, arch: 0.1, wide: 0.8 },
+  allium: { span: 1.3, head: 0.7, tall: 2.2, nod: 0, arch: 0.1, wide: 0.85 },
 };
 
 interface TreeForm {
@@ -735,9 +749,10 @@ function build(t: Traits, index: number, wanted?: (x: number, z: number, radius:
   if (c.bloom > DRIFT && biome !== "rocky" && !ring) {
     blooms = 2 + Math.floor(((c.bloom - DRIFT) / (1 - DRIFT)) * 3 + rand());
     if (biome === "woodland") blooms = Math.ceil(blooms / 2);
-    // Under trees the drifts are mostly bluebells.
-    species = (biome === "woodland" || biome === "glade") && c.kin < 0.75 ? "bell" : SPECIES[pick(t.weights, c.kin)];
-    palette = Math.floor(c.kin * 6);
+    // Under trees bluebells lead the drifts, with foxgloves close behind; the rest follow the garden's own mix.
+    const shade = biome === "woodland" || biome === "glade";
+    species = shade && c.kin < 0.5 ? "bell" : shade && c.kin < 0.57 ? "foxglove" : SPECIES[pick(t.weights, c.kin)];
+    palette = Math.floor(c.kin * 24);
   } else if (!ring && rand() < STANDS[biome]) {
     blooms = 1 + Math.floor(rand() ** 2 * 3);
     species = SPECIES[pick(t.weights, rand())];
@@ -745,7 +760,8 @@ function build(t: Traits, index: number, wanted?: (x: number, z: number, radius:
   }
   for (let i = 0; i < blooms; i++) {
     const s = SHAPES[species];
-    let scale = (0.24 + 0.2 * rand()) * t.size;
+    // Sized by how big the head looks, so a wide-faced lily and a narrow tulip come out alike.
+    let scale = ((0.64 + 0.24 * rand()) * t.size) / s.span;
     let tall = scale * s.tall * (0.8 + 0.4 * rand());
     const lean = 0.25 * rand();
     let reach = scale * s.head + tall * (Math.sin(lean) + s.arch);

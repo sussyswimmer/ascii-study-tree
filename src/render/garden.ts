@@ -2,7 +2,7 @@
 
 import demo from "../../assets/catalog/demo.json";
 import { subjectColor } from "../theme";
-import { type Biome, type FlowerSpec, groundAt as landAt, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, type TreeSpec } from "../world/world";
+import { type Biome, type FlowerSpec, groundAt as landAt, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, SPECIES, type TreeSpec } from "../world/world";
 
 /** Colours per ramp. A vertex picks its colour by a place along its ramp, so a petal can fade from base to tip. */
 export const TONES = 12;
@@ -350,6 +350,8 @@ interface PetalShape {
   cup: number;
   ruffle: number;
   outline: (u: number) => number;
+  /** How far the tip is cut back between its three teeth, as a share of the length. */
+  notch?: number;
 }
 
 /** One petal as a surface: a lean profile along its length, a cupped cross section, a ruffled edge. */
@@ -366,7 +368,8 @@ function petalSurf(base: V3, h: V3, rho: V3, q: PetalShape, phase: number): Surf
     Z.push(Z[k - 1] + (Math.cos(th) * q.len) / STEPS);
   }
   return (u0, v) => {
-    const u = clamp01(u0);
+    // A toothed tip: the petal stops short between its teeth.
+    const u = clamp01(u0) * (q.notch ? 1 - q.notch * (1 - Math.abs(Math.cos(v * Math.PI * 1.5))) : 1);
     const x = u * STEPS;
     const k = Math.floor(x);
     const f = x - k;
@@ -396,6 +399,9 @@ const lance = (u: number): number => Math.sin(Math.PI * u ** 0.75) ** 0.9;
 const oblong = (u: number): number => Math.sqrt(1 - u ** 6) * Math.min(1, 0.35 + 4 * u);
 const ovate = (u: number): number => Math.sin(Math.PI * u ** 0.85) ** 0.55;
 const round = (u: number): number => Math.sin(Math.PI * u ** 1.1) ** 0.4;
+/** Widens from a narrow foot and ends square, for petals with a cut or toothed tip. */
+const wedge = (u: number): number => Math.min(1, 0.2 + 1.3 * u);
+const fan = (u: number): number => 0.14 + 0.86 * u ** 1.5;
 
 // ---- flower heads: c is the centre, h the way the flower faces, size scales the whole head ----
 
@@ -500,6 +506,123 @@ const bell: Head = (c, h, size, birth, sway, petals) => {
   sheet(surf(size), cut(8), cut(18, true), tones, (u) => [0.15 + 0.6 * u + (u > 0.9 ? 0.25 : 0), (0.8 + 0.2 * u) * (u > 0.9 ? 1.3 : 1)], { origin: c, birth, span: 0.17, sway, bud: surf(0.35 * size), closed: true });
 };
 
+/** A small dome on a flower's middle: an eye or a seed pod, pale on top. */
+function dome(c: V3, h: V3, R: number, rise: number, tones: number, birth: number, sway: number): void {
+  const rho = perp(h);
+  const tau = cross(h, rho);
+  sheet((u, v) => {
+    const r = R * Math.sin((u * Math.PI) / 2);
+    return add(add(add(c, h, rise * Math.cos((u * Math.PI) / 2)), rho, r * Math.cos(v * Math.PI)), tau, r * Math.sin(v * Math.PI));
+  }, cut(3), cut(8, true), tones, (u) => [0.85 - 0.6 * u + rand() * 0.15, 1.05 - 0.25 * u], { origin: c, birth, span: 0.14, sway, closed: true });
+}
+
+/** Six broad crinkled petals in a shallow bowl, black at the foot, around a pale green seed pod. */
+const poppy: Head = (c, h, size, birth, sway, petals, accent) => {
+  const tones = hexRamp(petals);
+  const rho = perp(h);
+  for (let k = 0; k < 6; k++) {
+    const inner = k % 2;
+    const q: PetalShape = { len: (1.1 - inner * 0.12) * size, hw: 0.7 * size, tilt: [52 - inner * 10, 76 - inner * 12], pw: 1, cup: 0.4, ruffle: 0.2, outline: round };
+    petal(c, h, turn(rho, h, k * 60 * RAD), q, [10, -8], tones, birth + inner * 0.02, sway,
+      (u, v) => [u < 0.3 ? 0 : 0.3 + 0.58 * u + 0.1 * v * v, (0.5 + 0.5 * clamp01(u * 2)) * (1 - inner * 0.15)], 8, 6);
+  }
+  dome(add(c, h, 0.04 * size), h, 0.2 * size, 0.26 * size, hexRamp(accent), birth + 0.03, sway);
+};
+
+/** Eight broad flat petals with squared, toothed tips in one ring around a small golden eye. */
+const cosmos: Head = (c, h, size, birth, sway, petals, accent) => {
+  const tones = hexRamp(petals);
+  const rho = perp(h);
+  for (let k = 0; k < 8; k++) {
+    const back = k % 2;
+    const away = turn(rho, h, (k / 8) * TAU);
+    const q: PetalShape = { len: 1.02 * size, hw: 0.33 * size, tilt: [76 + back * 6, 84 + back * 8], pw: 1, cup: 0.25, ruffle: 0.06, outline: wedge, notch: 0.14 };
+    // Each petal is pleated along its length, deep in colour at the foot and pale at the teeth.
+    petal(add(c, away, 0.15 * size), h, away, q, [4, 16], tones, birth + back * 0.015, sway,
+      (u, v) => [0.1 + 0.8 * u ** 0.8 - 0.1 * Math.abs(Math.sin(v * Math.PI * 1.5)), (0.55 + 0.45 * clamp01(u * 2)) * (1 - back * 0.2)], 6, 6);
+  }
+  dome(c, h, 0.21 * size, 0.14 * size, hexRamp(accent), birth, sway);
+};
+
+/** Three broad falls that arch out and hang, each with a golden beard, under three pale standards closed into a flame. */
+const iris: Head = (c, h, size, birth, sway, petals) => {
+  const tones = hexRamp(petals);
+  const rho = perp(h);
+  for (let k = 0; k < 3; k++) {
+    const fall: PetalShape = { len: 1.2 * size, hw: 0.44 * size, tilt: [45, 172], pw: 1.2, cup: -0.25, ruffle: 0.12, outline: ovate };
+    petal(c, h, turn(rho, h, k * 120 * RAD), fall, [6, 14], tones, birth, sway,
+      (u, v) => [u < 0.5 && Math.abs(v) < 0.4 ? 0 : 0.2 + 0.28 * u + 0.12 * v * v, 0.55 + 0.45 * clamp01(u * 2.5)], 10, 6);
+    const standard: PetalShape = { len: 1.15 * size, hw: 0.46 * size, tilt: [38, -18], pw: 0.7, cup: 0.7, ruffle: 0.1, outline: ovate };
+    petal(add(c, h, 0.05 * size), h, turn(rho, h, (k * 120 + 60) * RAD), standard, [10, -12], tones, birth + 0.02, sway,
+      (u) => [0.55 + 0.4 * u, 0.65 + 0.35 * u], 8, 6);
+  }
+};
+
+/** A frilly wheel of flared, deep-toothed florets around a dark tufted heart. */
+const cornflower: Head = (c, h, size, birth, sway, petals, accent) => {
+  const tones = hexRamp(petals);
+  const heart = hexRamp(accent);
+  const rho = perp(h);
+  const florets = 10;
+  for (let k = 0; k < florets; k++) {
+    const up = k % 2;
+    const away = turn(rho, h, (k / florets) * TAU);
+    const q: PetalShape = { len: (0.92 + 0.14 * up) * size, hw: 0.31 * size, tilt: [52 + up * 10, 70 + up * 12], pw: 1, cup: 0.5, ruffle: 0.14, outline: fan, notch: 0.3 };
+    petal(add(c, away, 0.12 * size), h, away, q, [5, 10], tones, birth + up * 0.02, sway, (u) => [0.08 + 0.82 * u, 0.5 + 0.5 * u], 5, 6);
+  }
+  for (let k = 0; k < 7; k++) {
+    const q: PetalShape = { len: (0.56 - 0.02 * k) * size, hw: 0.11 * size, tilt: [6 + 4 * k, 16 + 6 * k], pw: 1, cup: 0.3, ruffle: 0, outline: lance };
+    petal(c, h, turn(rho, h, k * 2.4), q, [2, 6], heart, birth + 0.03, sway, (u) => [0.25 + 0.7 * u, 0.8 + 0.2 * u], 3, 2);
+  }
+};
+
+/** A spire of drooping bells with pale lips, largest at the foot and tapering to green buds. */
+const foxglove: Head = (c, h, size, birth, sway, petals, accent) => {
+  const tones = hexRamp(petals);
+  const green = hexRamp(accent);
+  const rho = perp(h);
+  const at = (s: number): V3 => add(c, h, 1.7 * size * s);
+  tube([0, 0.5, 1].map((s): Node => ({ p: at(s), t: h, r: (0.04 - 0.02 * s) * size, birth: birth + 0.04 * s, sway })), green, { span: 0.1, sides: 4, origin: c });
+  const bells = 10;
+  for (let k = 0; k < bells; k++) {
+    const s = k / bells;
+    // The golden angle carries the bells round the spire, so none hangs straight over another.
+    const dir = norm(add(mul(turn(rho, h, k * 2.4), 0.9), h, -0.5));
+    const a = perp(dir);
+    const b = cross(dir, a);
+    const foot = at(0.06 + 0.8 * s);
+    const surf = (m: number): Surf => (u, v) => {
+      const r = m * (0.14 + 0.3 * (1 - (1 - u) ** 2) + 0.14 * u ** 6);
+      return add(add(add(foot, dir, m * 0.95 * u), a, r * Math.cos(v * Math.PI)), b, r * Math.sin(v * Math.PI));
+    };
+    const big = size * (0.64 - 0.34 * s);
+    sheet(surf(big), cut(4), cut(8, true), tones, (u) => [0.18 + 0.45 * u + (u > 0.8 ? 0.3 : 0), (0.75 + 0.25 * u) * (u > 0.8 ? 1.25 : 1)],
+      { origin: foot, birth: birth + 0.02 + 0.05 * s, span: 0.15, sway, bud: surf(big * 0.35), closed: true });
+  }
+  for (let k = 0; k < 3; k++) bead(at(0.88 + 0.06 * k), (0.09 - 0.02 * k) * size, green, c, birth + 0.08, sway);
+};
+
+/** A round ball of small pointed florets on a bare stem. */
+const allium: Head = (c, h, size, birth, sway, petals) => {
+  const tones = hexRamp(petals);
+  const rho = perp(h);
+  const tau = cross(h, rho);
+  const R = 0.62 * size;
+  const heart = add(c, h, R);
+  const at = (d: V3, r: number): V3 => add(add(add(heart, rho, d[0] * r), h, d[1] * r), tau, d[2] * r);
+  // A dark core keeps the ball from being seen through.
+  sheet((u, v) => at([Math.sin(u * Math.PI) * Math.cos(v * Math.PI), Math.cos(u * Math.PI), Math.sin(u * Math.PI) * Math.sin(v * Math.PI)], 0.6 * R),
+    cut(4), cut(8, true), tones, () => [0.15, 0.75], { origin: c, birth, span: 0.12, sway, kind: SOLID, closed: true });
+  const florets = cut(56);
+  for (let j = 0; j < florets; j++) {
+    const y = 1 - ((j + 0.5) / florets) * 2;
+    const ring = Math.sqrt(1 - y * y);
+    const d: V3 = [ring * Math.cos(j * 2.4), y, ring * Math.sin(j * 2.4)];
+    const base = at(d, 0.5 * R);
+    leaf(base, norm(sub(at(d, R), base)), 0.5 * R, 0.5, birth + 0.02 + 0.04 * rand(), tones, sway, 0.3 + rand() * 0.5, { ao: 0.85 + 0.3 * clamp01((y + 0.7) / 1.4), nu: 2 });
+  }
+};
+
 interface Foliage {
   count: number;
   len: number;
@@ -548,18 +671,53 @@ const DAISY_LEAVES: Foliage = { count: 5, len: 0.7, wide: 0.3, lo: 0.02, hi: 0.1
 const TULIP_LEAVES: Foliage = { count: 2, len: 2.1, wide: 0.15, lo: 0.03, hi: 0.08, lift: 2.4 };
 const ROSE_LEAVES: Foliage = { count: 5, len: 0.6, wide: 0.42, lo: 0.2, hi: 0.8, lift: 0.5 };
 const BELL_LEAVES: Foliage = { count: 4, len: 1.7, wide: 0.07, lo: 0.02, hi: 0.06, lift: 2.6 };
+const POPPY_LEAVES: Foliage = { count: 5, len: 0.8, wide: 0.28, lo: 0.02, hi: 0.2, lift: 0.6 };
+const COSMOS_LEAVES: Foliage = { count: 7, len: 0.7, wide: 0.08, lo: 0.1, hi: 0.75, lift: 0.9 };
+const IRIS_LEAVES: Foliage = { count: 4, len: 2.0, wide: 0.09, lo: 0.02, hi: 0.06, lift: 3.2 };
+const CORNFLOWER_LEAVES: Foliage = { count: 6, len: 0.6, wide: 0.1, lo: 0.1, hi: 0.7, lift: 1.0 };
+const FOXGLOVE_LEAVES: Foliage = { count: 6, len: 0.9, wide: 0.34, lo: 0.02, hi: 0.12, lift: 0.45 };
+const ALLIUM_LEAVES: Foliage = { count: 3, len: 1.3, wide: 0.1, lo: 0.02, hi: 0.05, lift: 1.4 };
+const EYE = ["#fff06a", "#ffc21a", "#e07a00"];
+const POD = ["#2c3c14", "#7c9438", "#dcdc7a"];
+const TUFT = ["#2a0a3a", "#6a1a8a", "#b04ad0"];
+const SPIRE = ["#174a20", "#2f8a3c", "#9ad06a"];
 
 // Tall ones stand behind, short ones in front, and the arc straight ahead of the camera stays clear of the trunk.
+// Heads are sized by what the first camera sees: a kind with a wide face gets a smaller size, and a flower in front a smaller one than its like at the back, so no head outweighs the rest.
 const FLOWERS: Flower[] = [
-  { head: lily, az: -40, dist: 3.7, tall: 3.2, size: 1.25, nod: 60, leaves: LILY_LEAVES, petals: ["#c8e070", "#c0085a", "#ff2a86", "#ff86be", "#fff0f6"], accent: ["#dff5b0", "#c2560e"] },
-  { head: daisy, az: 28, dist: 4.0, tall: 1.9, size: 1.2, nod: 56, leaves: DAISY_LEAVES, petals: ["#8f88c8", "#e4e0f8", "#ffffff"], accent: ["#fff06a", "#ffc21a", "#e07a00"] },
-  { head: tulip, az: 100, dist: 3.8, tall: 3.6, size: 1.2, nod: 10, leaves: TULIP_LEAVES, petals: ["#5a0610", "#d0141e", "#ff3a2c", "#ff7a3a", "#ffd24a"], accent: [] },
-  { head: rose, az: -70, dist: 4.7, tall: 1.3, size: 1.25, nod: 50, leaves: ROSE_LEAVES, petals: ["#3a0010", "#8e0024", "#e00a3c", "#ff4a70", "#ffb0c0"], accent: [] },
-  { head: bell, az: 75, dist: 5.0, tall: 4.2, size: 0.85, nod: 0, hang: true, leaves: BELL_LEAVES, petals: ["#3a4ce0", "#5a7cff", "#8fb0ff", "#dce8ff"], accent: [] },
-  { head: lily, az: -110, dist: 4.5, tall: 3.9, size: 1.0, nod: 55, leaves: LILY_LEAVES, petals: ["#f6e27a", "#d03a00", "#ff7a10", "#ffb04a", "#fff0c0"], accent: ["#fff2c0", "#6a2a08"] },
-  { head: daisy, az: 150, dist: 4.2, tall: 3.6, size: 1.0, nod: 50, leaves: DAISY_LEAVES, petals: ["#e08a00", "#ffc81a", "#fff08a"], accent: ["#b8742a", "#7a4212", "#3a1c08"] },
-  { head: tulip, az: -20, dist: 4.6, tall: 1.1, size: 0.85, nod: 8, leaves: TULIP_LEAVES, petals: ["#2a0a52", "#6a2fc4", "#a468ff", "#cfa8ff", "#f6eaff"], accent: [] },
-  { head: rose, az: 62, dist: 4.9, tall: 1.0, size: 1.1, nod: 52, leaves: ROSE_LEAVES, petals: ["#6a2410", "#d0603a", "#ff9a6a", "#ffc8a0", "#fff4e4"], accent: [] },
+  { head: rose, az: -80, dist: 4.7, tall: 1.0, size: 0.74, nod: 50, leaves: ROSE_LEAVES, petals: ["#3a0010", "#8e0024", "#e00a3c", "#ff4a70", "#ffb0c0"], accent: [] },
+  { head: cosmos, az: -41, dist: 4.6, tall: 1.4, size: 0.78, nod: 52, leaves: COSMOS_LEAVES, petals: ["#7a0a50", "#d82a8a", "#ff62b4", "#ff9ed2", "#ffe0f2"], accent: EYE },
+  { head: poppy, az: -17, dist: 4.6, tall: 1.2, size: 0.9, nod: 48, leaves: POPPY_LEAVES, petals: ["#0c0406", "#a80a10", "#f02414", "#ff5a2c", "#ffa66a"], accent: POD },
+  { head: daisy, az: 19, dist: 4.6, tall: 1.3, size: 0.72, nod: 54, leaves: DAISY_LEAVES, petals: ["#8f88c8", "#e4e0f8", "#ffffff"], accent: EYE },
+  { head: cornflower, az: 42, dist: 4.55, tall: 1.4, size: 0.83, nod: 46, leaves: CORNFLOWER_LEAVES, petals: ["#101a70", "#2038d0", "#3c68ff", "#78a4ff", "#cfe0ff"], accent: TUFT },
+  { head: tulip, az: 80, dist: 4.7, tall: 1.1, size: 1.05, nod: 8, leaves: TULIP_LEAVES, petals: ["#7a5a00", "#d8a800", "#ffd420", "#fff06a", "#fffbd0"], accent: [] },
+  { head: lily, az: -55, dist: 2.95, tall: 2.4, size: 0.9, nod: 55, leaves: LILY_LEAVES, petals: ["#f6e27a", "#d03a00", "#ff7a10", "#ffb04a", "#fff0c0"], accent: ["#fff2c0", "#6a2a08"] },
+  { head: lily, az: 55, dist: 2.95, tall: 2.5, size: 0.9, nod: 60, leaves: LILY_LEAVES, petals: ["#c8e070", "#c0085a", "#ff2a86", "#ff86be", "#fff0f6"], accent: ["#dff5b0", "#c2560e"] },
+  { head: allium, az: -103, dist: 4.3, tall: 1.9, size: 1.75, nod: 0, leaves: ALLIUM_LEAVES, petals: ["#3a1272", "#7a3ac8", "#b070ff", "#dcb4ff", "#f8ecff"], accent: [] },
+  { head: foxglove, az: -160, dist: 3.8, tall: 1.5, size: 1.3, nod: 5, leaves: FOXGLOVE_LEAVES, petals: ["#4a0a44", "#b0248a", "#e85ab4", "#ffa2da", "#fff0fa"], accent: SPIRE },
+  { head: iris, az: 155, dist: 3.9, tall: 3.2, size: 1.25, nod: 12, leaves: IRIS_LEAVES, petals: ["#ffd040", "#2a1470", "#5632cc", "#9478ff", "#e4dcff"], accent: [] },
+  { head: tulip, az: 123, dist: 4.2, tall: 3.3, size: 1.2, nod: 10, leaves: TULIP_LEAVES, petals: ["#5a0610", "#d0141e", "#ff3a2c", "#ff7a3a", "#ffd24a"], accent: [] },
+  { head: bell, az: 88, dist: 4.7, tall: 3.9, size: 0.85, nod: 0, hang: true, leaves: BELL_LEAVES, petals: ["#3a4ce0", "#5a7cff", "#8fb0ff", "#dce8ff"], accent: [] },
+];
+
+/** A species' colours, leaves and the head size its stem and leaves are drawn for. A plot's flower takes all of these from one pattern. */
+type Pattern = Omit<Flower, "az" | "dist">;
+/** The island's flower of a kind in other colours. Nothing if the island has none of that kind. */
+const wild = (head: Head, petals: string[], accent: string[]): Pattern[] => FLOWERS.filter((f) => f.head === head).slice(0, 1).map((f) => ({ ...f, petals, accent }));
+/** Colourways that grow only out in the world. With the island's own flowers they are the patterns a plot's flower is built from. */
+const WILD: Pattern[] = [
+  ...wild(daisy, ["#e08a00", "#ffc81a", "#fff08a"], ["#b8742a", "#7a4212", "#3a1c08"]),
+  ...wild(rose, ["#6a2410", "#d0603a", "#ff9a6a", "#ffc8a0", "#fff4e4"], []),
+  ...wild(tulip, ["#2a0a52", "#6a2fc4", "#a468ff", "#cfa8ff", "#f6eaff"], []),
+  ...wild(poppy, ["#1a0a04", "#d04a00", "#ff8a10", "#ffb83a", "#ffe890"], POD),
+  ...wild(poppy, ["#2a0a1a", "#d0507a", "#ff8aa8", "#ffc4d0", "#fff4f4"], POD),
+  ...wild(cosmos, ["#a0105a", "#f060a8", "#ffc0e0", "#fff0f8", "#ffffff"], EYE),
+  ...wild(cosmos, ["#3a0018", "#8a0a3a", "#c8145a", "#f04a8a", "#ff9ac0"], EYE),
+  ...wild(iris, ["#b05a00", "#c89a00", "#f0c81a", "#ffe45a", "#fff8c0"], []),
+  ...wild(iris, ["#ffc830", "#3a5ac0", "#8aa8f0", "#d0e0ff", "#ffffff"], []),
+  ...wild(cornflower, ["#5a0a40", "#b02a80", "#e860b0", "#ffa0d4", "#ffe0f2"], TUFT),
+  ...wild(foxglove, ["#8a7a50", "#e0d8b0", "#fff8e0", "#ffffff"], SPIRE),
+  ...wild(allium, ["#5a6a5a", "#b8c8b8", "#f0f8f0", "#ffffff"], []),
 ];
 
 function flower(f: Omit<Flower, "az" | "dist">, stand: Stand, stemTones: number, leafTones: number): void {
@@ -1338,8 +1496,24 @@ const AROUND = [32, 16, 8];
 const RINGS = [3, 2, 1];
 /** A plot's flowers are about a third the size of the island's, so half the mesh density still puts more triangles under each cell. */
 const PLOT_FINE = 0.5;
-/** Per species, for the light version: how wide the head is against its size, and how far its rim lifts into a cup. */
-const PUFFS: Record<Species, [spread: number, cup: number]> = { lily: [1.2, 0.35], daisy: [1.05, 0.1], tulip: [0.55, 1.6], bell: [0.5, 1.4], rose: [0.85, 0.6] };
+/** A head's outline for the light version, per unit of size: radius and height from its foot (u 0) to its rim or tip (u 1). */
+type Profile = (u: number) => [r: number, z: number];
+/** A cup this wide at the rim, whose rim lifts by `cup` of that width. */
+const cupOf = (spread: number, cup: number): Profile => (u) => [spread * u, spread * cup * u * u];
+const PUFFS: Record<Species, Profile> = {
+  lily: cupOf(1.2, 0.35),
+  daisy: cupOf(1.05, 0.1),
+  tulip: cupOf(0.55, 1.6),
+  bell: cupOf(0.5, 1.4),
+  rose: cupOf(0.85, 0.6),
+  poppy: cupOf(0.9, 0.45),
+  cosmos: cupOf(1.05, 0.08),
+  iris: cupOf(0.75, 0.9),
+  cornflower: cupOf(0.9, 0.35),
+  // A spire narrows to its tip, and a ball closes over its top.
+  foxglove: (u) => [0.5 * (1 - 0.85 * u), 1.75 * u],
+  allium: (u) => [0.64 * Math.sin(Math.PI * u), 0.64 * (1 - Math.cos(Math.PI * u))],
+};
 /** How far a plot's rim sits below the lie of the land, and how far its earth shows below the rim. Neighbours overlap, so the dip only shows at the world's edge. */
 const PLOT_DROP = 0.18;
 const SKIRT = 0.7;
@@ -1347,7 +1521,9 @@ const SKIRT = 0.7;
 const SWAY_ROOM = 0.15;
 /** Flower hues are rounded to this many degrees, so the palette stays small. */
 const HUE_STEP = 8;
-const HEADS_OF: Record<Species, Head> = { lily, daisy, tulip, bell, rose };
+const HEADS_OF: Record<Species, Head> = { lily, daisy, tulip, bell, rose, poppy, cosmos, iris, cornflower, foxglove, allium };
+/** The patterns of each species: the island's flowers first, then the wild colourways. */
+const KIN = new Map<Species, Pattern[]>(SPECIES.map((s) => [s, [...FLOWERS, ...WILD].filter((k) => k.head === HEADS_OF[s])]));
 
 /** Ground and grass of each kind of country, dark to light, and how long its grass grows against a meadow's. All kept dark, so the ground carries the garden without competing. */
 const LAND: Record<Biome, { turf: string[]; blades: string[]; blade: number }> = {
@@ -1378,9 +1554,12 @@ function puff(f: FlowerSpec, petals: string[], base: V3, start: number, stems: n
   const h: V3 = hang ? [0, -1, 0] : norm(add(mul(UP, Math.cos(f.nod * RAD)), away, Math.sin(f.nod * RAD)));
   const rho = perp(h);
   const tau = cross(h, rho);
-  const [spread, cup] = PUFFS[f.species];
-  const shape = (r: number): Surf => (u, v) => add(add(add(top, rho, r * u * Math.cos(v * Math.PI)), tau, r * u * Math.sin(v * Math.PI)), h, r * cup * u * u);
-  sheet(shape(spread * f.scale), 2, 6, hexRamp(petals), (u) => [0.15 + 0.7 * u, 0.55 + 0.5 * u], { origin: top, birth: start + 0.13, span: 0.17, sway, bud: shape(spread * f.scale * 0.35), closed: true });
+  const profile = PUFFS[f.species];
+  const shape = (k: number): Surf => (u, v) => {
+    const [r, z] = profile(u);
+    return add(add(add(top, rho, k * r * Math.cos(v * Math.PI)), tau, k * r * Math.sin(v * Math.PI)), h, k * z);
+  };
+  sheet(shape(f.scale), 2, 6, hexRamp(petals), (u) => [0.15 + 0.7 * u, 0.55 + 0.5 * u], { origin: top, birth: start + 0.13, span: 0.17, sway, bud: shape(f.scale * 0.35), closed: true });
 }
 
 /** One plot of the grown world: its patch of the rolling ground, grass, trees, small things and flowers. `world` is the garden's seed, which gives the lie of the land. */
@@ -1434,8 +1613,8 @@ function plot(p: Plot, detail: Detail, seed: number, world: number): void {
   const leaves = hexRamp(LEAVES);
   fine = PLOT_FINE;
   p.flowers.forEach((f, i) => {
-    // The island's flowers of the same species are the patterns: one of them lends its colours and leaves.
-    const kin = FLOWERS.filter((k) => k.head === HEADS_OF[f.species]);
+    // The island's flowers of the same species are the patterns, with the wild colourways: one of them lends its colours and leaves.
+    const kin = KIN.get(f.species) ?? FLOWERS;
     const like = kin[f.variant % kin.length];
     const away: V3 = [Math.sin(f.yaw), 0, Math.cos(f.yaw)];
     const base: V3 = [f.x, f.y, f.z];

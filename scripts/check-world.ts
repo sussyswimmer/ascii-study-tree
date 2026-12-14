@@ -1,4 +1,4 @@
-// Asserts the seeded world generator's contract: determinism, append-only growth, seed variety, culling, growth curve, speed, where things may stand, unbroken rolling ground, the land's edge, and the ecosystem (regions, trees, small things, landmarks, few flowers, honest bounds).
+// Asserts the seeded world generator's contract: determinism, append-only growth, a pinned land per seed, seed variety, culling, growth curve, speed, where things may stand, unbroken rolling ground, the land's edge, and the ecosystem (regions, trees, small things, landmarks, few flowers, honest bounds).
 // Usage: node scripts/check-world.ts
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import {
   FLOOR,
   GROUND_TOP,
   groundAt,
+  hash32,
   HEAD_ROOM,
   ISLAND_RADIUS,
   JITTER,
@@ -68,6 +69,28 @@ for (const s of SEEDS) {
   }
 }
 ok("append-only");
+
+// 2b. The land of a seed is pinned. Once a garden's seed is stored (P2), a change here moves a user's garden, so it has to be meant.
+// Flowers are left out while their look is still being worked on.
+const PINNED: [seed: number, land: number][] = [
+  [0, 0x1691de73],
+  [12345, 0xfbb3a544],
+  [0xdeadbeef, 0xa82d4ed3],
+];
+for (const [s, want] of PINNED) {
+  let land = s >>> 0;
+  /** Folds a number in at four decimal places, so a last-bit difference between machines does not show. */
+  const fold = (v: number): void => {
+    land = hash32(land, Math.round(v * 1e4) | 0);
+  };
+  for (const p of allPlots(s, 6000)) {
+    for (const v of [p.x, p.z, p.radius, p.height, p.tint, p.tufts, p.reach, BIOMES.indexOf(p.biome), p.landmark === null ? -1 : LANDMARKS.indexOf(p.landmark), ...p.outline]) fold(v);
+    for (const t of p.trees) for (const v of [TREE_KINDS.indexOf(t.kind), t.x, t.y, t.z, t.height, t.crown, t.girth, t.yaw, t.lean, t.hue, t.variant, t.reach]) fold(v);
+    for (const q of p.props) for (const v of [PROP_KINDS.indexOf(q.kind), q.x, q.y, q.z, q.size, q.yaw, q.hue, q.variant, q.reach, q.rise]) fold(v);
+  }
+  assert.equal(land, want, `seed ${s}: the land moved (now 0x${land.toString(16)}). Plot places, ground, country, trees or small things differ from the pinned garden. If that is meant, update PINNED and say so in the commit`);
+}
+ok("the land of a seed is pinned: plot places, ground, country, trees and small things (1501 plots x 3 seeds)");
 
 // 3. Different seeds give different gardens.
 for (const [a, b] of [[1, 2], [12345, 54321], [0xdeadbeef, 0xfeedface]]) {
@@ -360,7 +383,7 @@ for (const s of SEEDS) {
       `${heights[0].toFixed(1)} ${heights[heights.length >> 1].toFixed(1)} ${heights[heights.length - 1].toFixed(1)}   ${(same / pairs).toFixed(2)} vs ${dice.toFixed(2)}`,
   );
 }
-ok("ecosystem over 3750 plots x 6 seeds: 6 kinds of country in regions, 5 trees, 11 small things, 4 landmarks, 5 flowers; sizes range; bounds hold; nothing NaN");
+ok("ecosystem over 3750 plots x 6 seeds: 6 kinds of country in regions, 5 trees, 11 small things, 4 landmarks, 11 flowers; sizes range; bounds hold; nothing NaN");
 console.log(`\n  the country at 15000 points: share of plots and trees a plot, for ${BIOMES.join(", ")}`);
 console.log("        seed  " + BIOMES.map((b) => b.padEnd(9)).join("  ") + "  trees  things  flowers a plot   tree heights    neighbours agree vs dice");
 for (const row of table) console.log(row);
