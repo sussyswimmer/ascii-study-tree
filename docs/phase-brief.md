@@ -4,9 +4,9 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P1 (renderer), done on the Mac and waiting for the owner to close it.** What is left needs him: a look at the flower rework, the click decision, a run on the Windows PC, and the commit. P2 has not started. The spec says no phase starts before the one before it meets its done-when.
+- Current phase: **P1 (renderer), done on the Mac and waiting for the owner to close it.** What is left needs him: a look at the flower rework, the click decision and a run on the Windows PC. The Mac work is on `main` (commits `9e3600b` to `8142be3`, pushed 2026-12-14). P2 has not started. The spec says no phase starts before the one before it meets its done-when.
 - Passing on `main`: `npm run typecheck`, `check:sprites`, `check:world`, `check:camera`, `npm run build`. `dist/index.html` has no inline style or script.
-- The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac with every uncommitted change in place (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.
+- The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.
 - The owner approved the look on 2026-12-13 in the running app: he picked 6x12 px glyph cells with the glow at 0.35 ("this level is the best"), then asked for more kinds of flower at about equal sizes. That rework (eleven species) is built and reviewed; he has not yet said whether it is what he wanted. He has not looked at the shell prototype. Most screenshots in `docs/shots/` are older than both changes; `p1-6x12-*` show the current look.
 
 ## P1 audit (code read only, nothing run)
@@ -29,7 +29,7 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## P1: what has to be done
 
-Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server, nothing committed yet): items 1 to 6 are done on the Mac. Details below each item. What is left is under "Open decisions for the owner".
+Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server; committed as `9e3600b` to `8142be3`): items 1 to 6 are done on the Mac. Details below each item. What is left is under "Open decisions for the owner".
 
 1. **Run it and measure.** Done on the Mac at 1100x720, seed 7, at the approved 6x12 px cells (183x60 cells), 2026-12-14:
    - Home view, average work per frame: `?points=0` 6 ms, `600` 10 ms, `15000` 12.5 ms, `100000` 12.5 ms (worst 13.7). All at 30 fps, slowest frame 34 ms. At the first 3x6 px cells (366x120) the same views cost 6.2, 12.1, 17.1 and 17.1 ms.
@@ -45,7 +45,7 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server, nothing co
    - Found and fixed: `src/main.ts` `resize`: cell size came from `devicePixelRatio` while the canvas came from the device-pixel box. A window that reports 1 over a 2x backing store got four times the cells. The reported ratio now wins only while the canvas agrees with it within 5%.
    - Added: the `?fps` readout shows pick time (plot lookup and builds), average and worst.
 3. **Owner reviews the look**: done 2026-12-13 in the running app. He chose 6x12 px cells and a glow of 0.35 (`CELL` and `GLOW` in `src/theme.ts`) and called that level the best. He then asked for "more variety of flowers" at "more like equal sized flowers". Built the same evening: eleven species (poppy, cosmos, iris, cornflower, foxglove and allium added), each sized by how wide its head looks. Still to hear: whether the flower rework is what he wanted.
-4. **Apply the spec edits**: done 2026-12-14, not committed. `CLAUDE.md` and `CHANGELOG.md` now carry the drafts, which were first brought up to date with the code: 6x12 cells, eleven flower species, the ecosystem in 2.13, decision 3 amended for scenery trees, decision 38 with the click target as a default, `check:camera`, the `?cell` and `?glow` flags, and the 2026-12-14 numbers. They cover 2.2, 2.9, the new section 2.13, 3, 3.4, the P1 row in 4 and decisions 3, 18, 37 and 38. The copies in `docs/drafts/` match the live files and can be deleted. Spec 7 question C asks about the paper theme at night; decision 18 retired that theme, so the question no longer applies.
+4. **Apply the spec edits**: done 2026-12-14 (commit `50944d7`). `CLAUDE.md` and `CHANGELOG.md` now carry the drafts, which were first brought up to date with the code: 6x12 cells, eleven flower species, the ecosystem in 2.13, decision 3 amended for scenery trees, decision 38 with the click target as a default, `check:camera`, the `?cell` and `?glow` flags, and the 2026-12-14 numbers. They cover 2.2, 2.9, the new section 2.13, 3, 3.4, the P1 row in 4 and decisions 3, 18, 37 and 38. The copies in `docs/drafts/` match the live files and can be deleted. Spec 7 question C asks about the paper theme at night; decision 18 retired that theme, so the question no longer applies.
 5. **Full `npm run check`**: passes on the Mac (Rust 1.95) on 2026-12-14 with every change in place, clippy and cargo test included. `npm run build` passes and `dist/index.html` has no inline style or script. The CHANGELOG note has the Mac numbers. Rerun on the Windows PC.
 6. **Independent review** of the whole P1 diff (`77206ba..HEAD` plus the Mac fixes): done on the Mac, 2026-12-13, by three Sonnet agents (render pipeline and input; `garden.ts`; world and terrain). None had written the code.
    - World and terrain: no defects. Plot lookup matched brute force at tile and ring edges for many seeds, up to 1e10 points.
@@ -77,7 +77,7 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server, nothing co
 3. A click goes to the drawn thing under the pointer, now the default in the spec. Keep that, or go to the ground behind it?
 4. Spec section 7 questions A and B. Defaults apply until answered. C no longer applies (it was about the paper theme).
 5. Mac checks need the MacBook (P8).
-6. Run `npm run check` and the app on the Windows PC, then commit the P1 work. Nothing from the two Mac sessions is committed yet.
+6. Pull `main` on the Windows PC, then run `npm run check` and the app there. The Mac work is committed and pushed.
 
 ## Rules that still hold
 
