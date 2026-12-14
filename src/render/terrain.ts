@@ -18,7 +18,10 @@ export const CAP_TILES = 160;
 /** Time a frame may spend looking up and building. Past it, plots wait for the next frame in a cheaper form. Bare ground gets a little longer, so new land shows at once. */
 const BUILD_MS = 4;
 const BARE_MS = 2;
-const DETAILS: Detail[] = [0, 1, 2];
+/** Built details that may stand in for each wanted one while it waits, nearest first. A coarser one wins a tie: it is cheaper to draw. */
+const STAND_INS: Record<Detail, Detail[]> = { 0: [1, 2], 1: [2, 0], 2: [1, 0] };
+/** Expected ms of one build at each detail before any has been timed, measured on a 100000-point garden. */
+const FIRST_COST: Record<Detail, number> = { 0: 1.3, 1: 0.4, 2: 0.06 };
 const CORNERS = [
   [-1, -1],
   [1, -1],
@@ -45,7 +48,11 @@ export class Terrain {
   verts = 0;
   /** Plots shown in the last frame at each detail. */
   readonly shown = [0, 0, 0];
-  /** True when the last frame ran out of time and showed some plots in a cheaper form, or not yet. */
+  /** Expected ms of one build at each detail, learned from the builds so far. */
+  private readonly cost = [FIRST_COST[0], FIRST_COST[1], FIRST_COST[2]];
+  /** Builds started in the current frame. */
+  private built = 0;
+  /** True when the last frame ran out of time and showed some plots in another form, or not yet. */
   waiting = false;
 
   constructor(
@@ -68,6 +75,7 @@ export class Terrain {
   /** Adds the meshes of every plot the camera can see to `out`. Cost follows what is in view, not the size of the garden. */
   pick(cam: Camera, view: View, out: Mesh[]): void {
     this.waiting = false;
+    this.built = 0;
     this.shown.fill(0);
     if (this.count < 2) return;
     const deadline = performance.now() + BUILD_MS;
@@ -137,22 +145,41 @@ export class Terrain {
     return touch(this.tiles, key, inside);
   }
 
-  /** The mesh of a plot at the wanted detail, or at the nearest cheaper one when the frame has no time left to build it. Nothing comes back when even bare ground has to wait. */
+  /**
+   * The mesh of a plot at the wanted detail, built now when it fits in what is left of the frame's time.
+   * When it does not, a mesh already built for the plot stands in, nearest detail first, so the plot shows and no build is wasted.
+   * Failing that, bare ground, which gets a little longer so new land shows at once. Nothing comes back when even that has to wait.
+   */
   private mesh(p: Plot, want: Detail, deadline: number): Mesh | undefined {
-    for (const detail of DETAILS) {
-      if (detail < want) continue;
-      const key = p.index * 3 + detail;
-      let mesh = this.meshes.get(key);
-      if (!mesh && performance.now() <= deadline + (detail === 2 ? BARE_MS : 0)) {
-        mesh = buildMesh([{ kind: "plot", plot: p, detail, world: this.seed }], hash32(this.seed, p.index));
-        this.verts += mesh.verts;
-      }
-      if (mesh) {
-        this.shown[detail]++;
-        return touch(this.meshes, key, mesh);
-      }
-      this.waiting = true;
+    const wanted = this.meshes.get(p.index * 3 + want) ?? this.build(p, want, deadline);
+    if (wanted) return this.show(p, want, wanted);
+    this.waiting = true;
+    for (const detail of STAND_INS[want]) {
+      const built = this.meshes.get(p.index * 3 + detail);
+      if (built) return this.show(p, detail, built);
     }
-    return undefined;
+    const bare = want === 2 ? undefined : this.build(p, 2, deadline);
+    return bare && this.show(p, 2, bare);
+  }
+
+  private show(p: Plot, detail: Detail, mesh: Mesh): Mesh {
+    this.shown[detail]++;
+    return touch(this.meshes, p.index * 3 + detail, mesh);
+  }
+
+  /**
+   * Builds a plot's mesh when its expected cost still fits before the deadline. The expectation rises at once after a slow build and falls back slowly.
+   * The first build of a frame starts whenever there is time left at all, so one slow build cannot lock a detail out for good.
+   */
+  private build(p: Plot, detail: Detail, deadline: number): Mesh | undefined {
+    const began = performance.now();
+    const end = deadline + (detail === 2 ? BARE_MS : 0);
+    if (began > end || (this.built > 0 && began + this.cost[detail] > end)) return undefined;
+    this.built++;
+    const mesh = buildMesh([{ kind: "plot", plot: p, detail, world: this.seed }], hash32(this.seed, p.index));
+    const took = performance.now() - began;
+    this.cost[detail] += (took - this.cost[detail]) * (took > this.cost[detail] ? 0.5 : 0.05);
+    this.verts += mesh.verts;
+    return mesh;
   }
 }

@@ -16,7 +16,7 @@ const SSX = 2;
 const SSY = 2;
 /** Font size as a share of the cell height: capitals come out about nine tenths of a cell tall. */
 const FILL = 1.25;
-/** Glyph masks are this much bolder than the font draws them. At 3 by 6 pixels the strokes are too faint otherwise. */
+/** Glyph masks are this much bolder than the font draws them. In small cells the strokes are too faint otherwise. */
 const GAIN = 1.5;
 /** Samples this close behind the nearest one share its cell's light. */
 const NEAR_BAND = 0.25;
@@ -198,7 +198,7 @@ export class Raster {
     const { zs, wave } = this;
     zs.fill(FAR);
     for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(time * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
-    if (this.colours.length < (PALETTE.length / 3) * SHADES) this.colours = colourTable(PALETTE);
+    if (this.colours.length < (PALETTE.length / 3) * SHADES) this.colours = colourTable(PALETTE, this.colours);
     const view = viewOf(cam);
     this.cam = cam;
     this.view = view;
@@ -509,16 +509,23 @@ export class Raster {
   }
 }
 
-/** One packed colour per palette entry and shade. Bytes are laid out for little-endian machines. */
-function colourTable(palette: number[]): Uint32Array {
+/**
+ * One packed colour per palette entry and shade. Entries already in `known` are copied over, so a palette that grows as new plots are built costs only its new entries.
+ * Bytes are laid out for little-endian machines.
+ */
+function colourTable(palette: number[], known: Uint32Array): Uint32Array {
   const table = new Uint32Array((palette.length / 3) * SHADES);
-  for (let m = 0; m < palette.length; m += 3) {
+  table.set(known);
+  for (let m = (known.length / SHADES) * 3; m < palette.length; m += 3) {
     for (let level = 0; level < SHADES; level++) {
       // Full light gives the pure hue. Only the over-bright top shades lift toward white.
       // Colours are rounded to single precision first, as they were when each mesh carried its own palette, so the picture stays the same to the last bit.
       const lit = (level / (SHADES - 1)) * OVER;
       const white = Math.max(0, lit - 1) * 1.6;
-      const [r, g, b] = [0, 1, 2].map((i) => Math.round(Math.min(1, Math.fround(palette[m + i]) * (0.22 + 0.78 * Math.min(1, lit)) * (1 - white) + white) * 255));
+      const keep = 0.22 + 0.78 * Math.min(1, lit);
+      const r = Math.round(Math.min(1, Math.fround(palette[m]) * keep * (1 - white) + white) * 255);
+      const g = Math.round(Math.min(1, Math.fround(palette[m + 1]) * keep * (1 - white) + white) * 255);
+      const b = Math.round(Math.min(1, Math.fround(palette[m + 2]) * keep * (1 - white) + white) * 255);
       table[(m / 3) * SHADES + level] = (b << 16) | (g << 8) | r;
     }
   }

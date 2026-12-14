@@ -2,8 +2,11 @@
 
 export const FONT_FAMILY = "JetBrains Mono";
 
-/** Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. */
-export const CELL = { w: 3, h: 6 } as const;
+/** Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. Large enough that each glyph can be read as a character: the owner wants to see what the picture is made of. */
+export const CELL = { w: 6, h: 12 } as const;
+
+/** Share of the blurred glow layer that is drawn, 0 to 1. A full glow fills the gaps between glyphs and hides them. */
+export const GLOW = 0.35;
 
 /** Sky colours. Each disc runs from its rim to its middle. The glow tints are laid over the blurred copy of the frame. */
 export const SKY = {

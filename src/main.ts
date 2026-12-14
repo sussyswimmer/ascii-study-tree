@@ -1,11 +1,11 @@
-// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden).
+// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer).
 
 import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
 import { buildMesh, type Mesh, type Thing } from "./render/garden";
 import { type Backdrop, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
-import { CELL, FONT_FAMILY, SKY } from "./theme";
+import { CELL, FONT_FAMILY, GLOW, SKY } from "./theme";
 import { newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The grown world's plots are added around it each frame. */
@@ -50,6 +50,11 @@ function flag<T>(name: string, fallback: T): number | T {
 const heldGrow = flag("grow", null);
 const heldHour = flag("hour", null);
 const points = Math.max(0, flag("points", 0));
+/** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
+const cellWidth = Math.min(12, Math.max(2, flag("cell", CELL.w)));
+const cellCss = { w: cellWidth, h: (cellWidth * CELL.h) / CELL.w };
+/** Share of the glow layer drawn, 0 to 1. Less glow shows each glyph more plainly. */
+const glowShare = Math.min(1, Math.max(0, flag("glow", GLOW)));
 
 /** The garden's seed: the one in the address, or one drawn the first time and kept. */
 function gardenSeed(): number {
@@ -110,7 +115,7 @@ let growStart = performance.now();
 let clock = 0;
 let dirty = true;
 /** The press under way: which pointer, where and when it began, whether it has moved far enough to be a drag, and whether the wheel turned since. */
-let press: { id: number; x: number; y: number; at: number; drag: boolean; zoomed: boolean } | undefined;
+let press: { id: number; x: number; y: number; at: number; drag: boolean; zoomed: boolean; lastX: number; lastY: number } | undefined;
 /** The ring spreading from the last click, and when it began. */
 let ripple: { x: number; z: number; at: number } | undefined;
 let raf = 0;
@@ -120,6 +125,9 @@ let frames = 0;
 let workSum = 0;
 let workMax = 0;
 let projectSum = 0;
+/** Of the mesh time, the part spent finding plots and building their meshes. */
+let pickSum = 0;
+let pickMax = 0;
 let gapSum = 0;
 let gapMax = 0;
 
@@ -147,23 +155,27 @@ function draw(now: number, size: { w: number; h: number }): void {
   dirty = false;
   // A long gap is a pause or a hidden window, not motion to catch up on.
   if (!paused) clock += Math.min(gap, 100);
-  const grow = heldGrow ?? (paused ? 1 : Math.min(1, (now - growStart) / (GROW_SECONDS * 1000)));
+  // The frame time can trail performance.now() taken at a click by a few ms, so neither may start below 0.
+  const grow = heldGrow ?? (paused ? 1 : Math.min(1, Math.max(0, (now - growStart) / (GROW_SECONDS * 1000))));
   rig.aim(clock);
   if (rig.gliding) rig.step(Math.min(gap, 100));
-  const age = ripple ? (now - ripple.at) / RIPPLE_MS : 1;
+  const age = ripple ? Math.max(0, (now - ripple.at) / RIPPLE_MS) : 1;
   if (age >= 1) ripple = undefined;
 
   const began = performance.now();
   scene.length = 0;
   scene.push(mesh);
   terrain.pick(rig.cam, viewOf(rig.cam), scene);
+  const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene);
   const projected = performance.now();
   raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age });
   // Plots that had to wait for their mesh, a glide and a ripple all need another frame, paused or not.
   if (terrain.waiting || rig.gliding || ripple) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
+  glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
+  glowCtx.globalAlpha = 1;
   // The tint lands only where the glow already has light, so black stays black.
   glowCtx.globalCompositeOperation = "source-atop";
   glowCtx.fillStyle = night ? SKY.glowNight : SKY.glowDay;
@@ -175,18 +187,20 @@ function draw(now: number, size: { w: number; h: number }): void {
   workSum += work;
   workMax = Math.max(workMax, work);
   projectSum += projected - began;
+  pickSum += picked - began;
+  pickMax = Math.max(pickMax, picked - began);
   gapSum += gap;
   gapMax = Math.max(gapMax, gap);
   if (++frames === WINDOW) {
     const per = gapSum / WINDOW;
     const [full, light, bare] = terrain.shown;
     readout.textContent =
-      `${(workSum / WINDOW).toFixed(1)} ms work (worst ${workMax.toFixed(1)}, ${(projectSum / WINDOW).toFixed(1)} mesh), ` +
+      `${(workSum / WINDOW).toFixed(1)} ms work (worst ${workMax.toFixed(1)}, ${(projectSum / WINDOW).toFixed(1)} mesh, ${(pickSum / WINDOW).toFixed(1)} pick, worst ${pickMax.toFixed(1)}), ` +
       `${per.toFixed(1)} ms per frame (${(1000 / per).toFixed(1)} fps, slowest ${gapMax.toFixed(0)} ms), grow ${grow.toFixed(2)}, ` +
       `${raster.drawn} of ${raster.tris} triangles, ${raster.verts} vertices, ${raster.filled} of ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}, ${size.w}x${size.h} px cells, ` +
       `plots ${full} full ${light} light ${bare} bare, cache ${terrain.pieces} meshes ${terrain.verts} of ${CAP_VERTS} vertices, ${terrain.tilesHeld} of ${CAP_TILES} tiles, ` +
       `at ${rig.cam.target[0].toFixed(1)} ${rig.cam.target[2].toFixed(1)}`;
-    frames = workSum = workMax = projectSum = gapSum = gapMax = 0;
+    frames = workSum = workMax = projectSum = pickSum = pickMax = gapSum = gapMax = 0;
   }
 }
 
@@ -207,9 +221,12 @@ function resize(width: number, height: number): void {
   // The glow is a quarter-size copy that CSS blurs back up to full size.
   glow.width = width >> 2;
   glow.height = height >> 2;
-  const dpr = window.devicePixelRatio || 1;
+  // Device pixels per CSS pixel. The reported ratio is exact, so it wins while the canvas agrees with it; an emulated window can report 1 over a 2x backing store, and then the canvas is believed.
+  const reported = window.devicePixelRatio || 1;
+  const measured = canvas.clientWidth > 0 ? width / canvas.clientWidth : reported;
+  const dpr = Math.abs(measured - reported) <= reported * 0.05 ? reported : measured;
   // Whole device pixels per cell keep the glyphs crisp at any scale factor.
-  cell = { w: Math.max(1, Math.round(CELL.w * dpr)), h: Math.max(1, Math.round(CELL.h * dpr)) };
+  cell = { w: Math.max(1, Math.round(cellCss.w * dpr)), h: Math.max(1, Math.round(cellCss.h * dpr)) };
   raster.resize(width, height, cell.w, cell.h, FONT_FAMILY);
   origin = { x: (width - raster.cols * cell.w) >> 1, y: (height - raster.rows * cell.h) >> 1 };
   fitted = rig.fit(width, height);
@@ -265,7 +282,7 @@ function travelTo(clientX: number, clientY: number): void {
 canvas.addEventListener("pointerdown", (e) => {
   // A second finger or another button is not a press, and must not replace the one under way.
   if (!e.isPrimary || e.button !== 0) return;
-  press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, drag: false, zoomed: false };
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, drag: false, zoomed: false, lastX: e.clientX, lastY: e.clientY };
   canvas.setPointerCapture(e.pointerId);
 });
 canvas.addEventListener("pointermove", (e) => {
@@ -278,7 +295,10 @@ canvas.addEventListener("pointermove", (e) => {
   // The view holds still until the pointer has left the click's slack, so a click never nudges it.
   if (!press.drag && Math.hypot(e.clientX - press.x, e.clientY - press.y) < CLICK_PX) return;
   press.drag = true;
-  rig.turn(e.movementX, e.movementY);
+  // Turn by the whole way since the last turn, so the slack the click allowed is not lost from the start of the drag.
+  rig.turn(e.clientX - press.lastX, e.clientY - press.lastY);
+  press.lastX = e.clientX;
+  press.lastY = e.clientY;
   redraw();
 });
 canvas.addEventListener("pointerup", (e) => {

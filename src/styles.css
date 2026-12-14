@@ -10,7 +10,10 @@
   --sheet: #000000;
   --text: #c4c8d2;
   --muted: #8a8f9c;
-  --edge: #4a4f5c;
+  /* 3.3:1 on black, so a button's border can be seen. */
+  --edge: #5a5f6c;
+  /* A pressed button keeps its text at 4.9:1. */
+  --press: #4a4f5c;
   --focus: #ffd66b;
   color-scheme: dark;
 }
@@ -92,7 +95,7 @@ button:hover {
 }
 
 button:active {
-  background: var(--edge);
+  background: var(--press);
 }
 
 button:focus-visible {
