@@ -116,3 +116,20 @@ button:disabled {
   top: 12px;
   left: 12px;
 }
+
+/* A branch label under the pointer can be clicked. */
+#view.on-label {
+  cursor: pointer;
+}
+
+/* Read by screen readers, not shown: the tree's branches as text. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

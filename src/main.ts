@@ -1,15 +1,19 @@
-// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer).
+// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer),
+// ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow).
 
+import demo from "../assets/catalog/demo.json";
 import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
-import { buildMesh, type Mesh, type Thing } from "./render/garden";
-import { type Backdrop, Raster } from "./render/raster";
+import { buildMesh, buildTree, type Mesh, subjectGlow, type Thing } from "./render/garden";
+import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
+import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
-import { CELL, FONT_FAMILY, GLOW, SKY } from "./theme";
+import { newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
+import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
 import { newSeed, SPACING, worldReach } from "./world/world";
 
-/** The island and what stands on it, in the order it is built. The grown world's plots are added around it each frame. */
-const GARDEN: Thing[] = [{ kind: "island" }, { kind: "tree" }, { kind: "flowers" }, { kind: "specks" }];
+/** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
+const GARDEN: Thing[] = [{ kind: "island" }, { kind: "flowers" }, { kind: "specks" }];
 const GROW_SECONDS = 7;
 const FRAME_MS = 1000 / 30;
 const SKY_REFRESH_MS = 15_000;
@@ -19,6 +23,15 @@ const WINDOW = 90;
 const CLICK_PX = 5;
 const CLICK_MS = 400;
 const RIPPLE_MS = 600;
+/** The newest growth glints for this long, starting this much brighter. */
+const GLINT_MS = 1600;
+const GLINT_LIGHT = 0.9;
+/** Wood the tree must gain, in world units, before the gain is shown as a glint: about one glyph cell at the home view. Less would glint every minute for growth nobody can see. */
+const GLINT_EVERY = 0.13;
+/** With ?live, the tree is rebuilt at most this often. */
+const LIVE_MS = 500;
+/** Longest subject name a label shows, in letters. */
+const NAME_MAX = 14;
 /** Share of the camera's distance one arrow key press moves the view. */
 const KEY_STEP = 0.12;
 // shortcut: one stored key each, replaced by the settings table and tree.seed in P2.
@@ -49,7 +62,8 @@ function flag<T>(name: string, fallback: T): number | T {
 }
 const heldGrow = flag("grow", null);
 const heldHour = flag("hour", null);
-const points = Math.max(0, flag("points", 0));
+const givenPoints = flag("points", null);
+const points = Math.max(0, givenPoints ?? 0);
 /** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
 const cellWidth = Math.min(12, Math.max(2, flag("cell", CELL.w)));
 const cellCss = { w: cellWidth, h: (cellWidth * CELL.h) / CELL.w };
@@ -80,6 +94,7 @@ const homeButton = need<HTMLButtonElement>("#home");
 const motion = need<HTMLButtonElement>("#motion");
 const note = need<HTMLElement>("#motion-note");
 const readout = need<HTMLOutputElement>("#fps");
+const branches = need<HTMLUListElement>("#branches");
 function pen(target: HTMLCanvasElement): CanvasRenderingContext2D {
   const made = target.getContext("2d");
   if (!made) throw new Error("2D canvas is not available");
@@ -88,12 +103,49 @@ function pen(target: HTMLCanvasElement): CanvasRenderingContext2D {
 const ctx = pen(canvas);
 const glowCtx = pen(glow);
 
-const mesh = buildMesh(GARDEN);
+/** A subject as the garden shows it. Until P2 these are placeholders from demo.json. */
+interface Subject extends SubjectIn {
+  name: string;
+  color: string;
+  /** Focused minutes, for the label's hours. */
+  minutes: number;
+}
+
+// shortcut: placeholder subjects, replaced by the store's subjects in P2.
+/** The placeholder subjects. ?points shares that many points among them as demo.json does; without it they keep demo.json's own. */
+function demoSubjects(): Subject[] {
+  const count = Math.max(0, Math.min(48, Math.floor(flag("subjects", demo.subjects.length))));
+  const leaf = flag("leaf", null);
+  const picked = Array.from({ length: count }, (_, i) => {
+    const from = demo.subjects[i % demo.subjects.length];
+    const round = Math.floor(i / demo.subjects.length);
+    // Past the listed ones, the same subjects come round again with fewer points and a number to tell them apart.
+    return { name: round ? `${from.name} ${round + 1}` : from.name, points: from.points / (1 + round), leaf: from.leaf };
+  });
+  const sum = picked.reduce((total, s) => total + s.points, 0);
+  const scale = givenPoints === null || sum === 0 ? 1 : points / sum;
+  return picked.map((s, i) => ({
+    key: `demo-${i}`,
+    name: s.name,
+    color: subjectColor(i),
+    points: s.points * scale,
+    minutes: s.points * scale,
+    leaf: leaf === null ? s.leaf : Math.min(1, Math.max(0, leaf)),
+  }));
+}
+
+const seed = gardenSeed();
+const subjects = demoSubjects();
+const isle = buildMesh(GARDEN);
+let shape = treeShape({ seed, subjects });
+/** The shape whose growth was last shown with a glint. Growth is measured against it. */
+let glinted: TreeShape = shape;
+let tree = buildTree(shape, subjects.map((s) => s.color), seed);
 const raster = new Raster();
-const rig = new Rig(mesh);
+const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, tree.top), floor: isle.floor });
+const rig = new Rig(bounds());
 rig.heading = flag("yaw", 0) * (Math.PI / 180);
 rig.zoomTo(rig.cam.home / flag("zoom", 1));
-const seed = gardenSeed();
 const terrain = new Terrain(seed, points);
 // The land ends at the last finished ring. The ring being filled lies one spacing further out, so travel reaches that far.
 rig.limit = (x, z) => worldReach(seed, points, x, z) + SPACING;
@@ -118,6 +170,17 @@ let dirty = true;
 let press: { id: number; x: number; y: number; at: number; drag: boolean; zoomed: boolean; lastX: number; lastY: number } | undefined;
 /** The ring spreading from the last click, and when it began. */
 let ripple: { x: number; z: number; at: number } | undefined;
+/** When the newest growth began to glint, or 0 when nothing glints, and the limbs that glint. */
+let glintAt = 0;
+let glintLimbs: ReadonlySet<number> | undefined;
+/** Labels as last placed on the grid, their held places, the one under the pointer and the one a click pinned open. */
+let labels: Placed[] = [];
+const heldLabels = new Map<number, Held>();
+let hotLabel: number | undefined;
+let pinnedLabel: number | undefined;
+/** Where the pointer last was over the garden, in CSS pixels, while it is there. */
+let pointerAt: { x: number; y: number } | undefined;
+const drawnLabels: Label[] = [];
 let raf = 0;
 let last = 0;
 
@@ -161,17 +224,20 @@ function draw(now: number, size: { w: number; h: number }): void {
   if (rig.gliding) rig.step(Math.min(gap, 100));
   const age = ripple ? Math.max(0, (now - ripple.at) / RIPPLE_MS) : 1;
   if (age >= 1) ripple = undefined;
+  const glintAge = glintAt ? Math.max(0, (now - glintAt) / GLINT_MS) : 1;
+  if (glintAge >= 1) glintAt = 0;
 
   const began = performance.now();
   scene.length = 0;
-  scene.push(mesh);
+  scene.push(isle, tree);
   terrain.pick(rig.cam, viewOf(rig.cam), scene);
   const picked = performance.now();
-  raster.render(rig.cam, grow, clock / 1000, scene);
+  raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
   const projected = performance.now();
-  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age });
-  // Plots that had to wait for their mesh, a glide and a ripple all need another frame, paused or not.
-  if (terrain.waiting || rig.gliding || ripple) dirty = true;
+  placeLabels(grow);
+  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age }, drawnLabels);
+  // Plots that had to wait for their mesh, a glide, a ripple and a glint all need another frame, paused or not.
+  if (terrain.waiting || rig.gliding || ripple || glintAt) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
   glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
@@ -204,6 +270,64 @@ function draw(now: number, size: { w: number; h: number }): void {
   }
 }
 
+/** A subject's label: its name in brackets, with its hours while the pointer is on it or a click has pinned it open. */
+function labelText(i: number): string {
+  const s = subjects[i];
+  const name = [...s.name].length > NAME_MAX ? `${[...s.name].slice(0, NAME_MAX - 1).join("")}~` : s.name;
+  return i === hotLabel || i === pinnedLabel ? `[${name} ${hoursText(s.minutes)}]` : `[${name}]`;
+}
+
+/** Finds each label's cell for the frame just rendered. A label shows once its bough has grown in. */
+function placeLabels(grow: number): void {
+  const wants: Want[] = [];
+  for (const anchor of shape.anchors) {
+    if (grow < anchor.birth + 0.06) continue;
+    const at = raster.cellOf(anchor.at[0], anchor.at[1], anchor.at[2]);
+    // Far off, the tree thins out to black (spec 3.4). Its labels go with it, so none is left hanging over empty land.
+    if (at && at[2] < rig.cam.farFrom + rig.cam.farDepth * 0.5) wants.push({ id: anchor.subject, col: at[0], row: at[1], cells: raster.cellsOf(labelText(anchor.subject)), weight: subjects[anchor.subject].points });
+  }
+  labels = layout(wants, raster.cols, raster.rows, heldLabels);
+  drawnLabels.length = 0;
+  for (const p of labels) drawnLabels.push({ col: p.col, row: p.row, text: labelText(p.id), rgb: pack(subjectGlow(subjects[p.id].color), 1) });
+  // The view can move under a pointer at rest (zoom, keys, a glide, the drift, a taller tree), so what the pointer is on is asked again after every layout.
+  if (!press && pointerAt) hover(labelUnder(pointerAt.x, pointerAt.y));
+}
+
+/**
+ * Shows the tree for the subjects' points as they are now. The tree is rebuilt whole (tens of milliseconds for a few subjects, more with many) and it is
+ * continuous: one more point only lengthens what is there.
+ * Once it has gained about a cell of wood since the last glint, the limbs that grew glint once (spec 2.2). With motion paused the growth just appears.
+ */
+function regrow(): void {
+  const next = treeShape({ seed, subjects });
+  const gained = next.wood - glinted.wood >= GLINT_EVERY || next.limbs.length !== glinted.limbs.length;
+  if (gained) {
+    glintLimbs = paused ? undefined : newestGrowth(glinted, next);
+    glinted = next;
+    glintAt = glintLimbs && glintLimbs.size > 0 ? performance.now() : 0;
+  } else if (!glintAt || performance.now() - glintAt >= GLINT_MS) {
+    glintLimbs = undefined;
+  }
+  shape = next;
+  // A rebuild while a glint is still fading keeps its marks: limb ids never change, so the same limbs go on glinting to the end.
+  tree = buildTree(shape, subjects.map((s) => s.color), seed, glintLimbs);
+  // A taller tree needs the camera a little further back.
+  rig.frame(bounds());
+  listBranches();
+  redraw();
+}
+
+/** The subjects and their hours as text, for readers who cannot see the labels. */
+function listBranches(): void {
+  branches.replaceChildren(
+    ...subjects.map((s) => {
+      const item = document.createElement("li");
+      item.textContent = `${s.name}: ${hoursText(s.minutes)}`;
+      return item;
+    }),
+  );
+}
+
 /** Rebuilds the sky for the hour it is now. */
 function refreshSky(): void {
   if (!cell || document.hidden) return;
@@ -230,7 +354,7 @@ function resize(width: number, height: number): void {
   raster.resize(width, height, cell.w, cell.h, FONT_FAMILY);
   origin = { x: (width - raster.cols * cell.w) >> 1, y: (height - raster.rows * cell.h) >> 1 };
   fitted = rig.fit(width, height);
-  readout.textContent = `${mesh.tris} triangles, ${mesh.verts} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
+  readout.textContent = `${isle.tris + tree.tris} triangles, ${isle.verts + tree.verts} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
   refreshSky();
 }
 
@@ -249,6 +373,8 @@ function setPaused(next: boolean): void {
   // A pause is a wish for no motion, so a glide ends where it was going and the ring goes.
   rig.settle();
   ripple = undefined;
+  glintAt = 0;
+  glintLimbs = undefined;
   showMotion();
   redraw();
 }
@@ -285,7 +411,30 @@ canvas.addEventListener("pointerdown", (e) => {
   press = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, drag: false, zoomed: false, lastX: e.clientX, lastY: e.clientY };
   canvas.setPointerCapture(e.pointerId);
 });
+/** The label under a place in the window, given in CSS pixels. */
+function labelUnder(clientX: number, clientY: number): number | undefined {
+  if (!cell) return undefined;
+  const box = canvas.getBoundingClientRect();
+  const x = ((clientX - box.left) * canvas.width) / box.width - origin.x;
+  const y = ((clientY - box.top) * canvas.height) / box.height - origin.y;
+  return labelAt(labels, Math.floor(x / cell.w), Math.floor(y / cell.h));
+}
+
+/** Marks the label under the pointer, so it shows its hours. */
+function hover(next: number | undefined): void {
+  if (next === hotLabel) return;
+  hotLabel = next;
+  canvas.classList.toggle("on-label", next !== undefined);
+  redraw();
+}
+
+canvas.addEventListener("pointerleave", () => {
+  pointerAt = undefined;
+  hover(undefined);
+});
 canvas.addEventListener("pointermove", (e) => {
+  pointerAt = { x: e.clientX, y: e.clientY };
+  if (!press) hover(labelUnder(e.clientX, e.clientY));
   if (!press || e.pointerId !== press.id) return;
   // The button came up unseen (lost pointerup), or a right-button drag: no turning.
   if ((e.buttons & 1) === 0) {
@@ -304,7 +453,15 @@ canvas.addEventListener("pointermove", (e) => {
 canvas.addEventListener("pointerup", (e) => {
   if (!press || e.pointerId !== press.id) return;
   // A zoom since the press makes the last painted depth stale, so the click would land off.
-  if (!press.drag && !press.zoomed && e.button === 0 && e.timeStamp - press.at <= CLICK_MS) travelTo(e.clientX, e.clientY);
+  if (!press.drag && !press.zoomed && e.button === 0 && e.timeStamp - press.at <= CLICK_MS) {
+    const label = labelUnder(e.clientX, e.clientY);
+    // shortcut: a click on a label pins its hours open (a touch screen has no hover). It opens the Subject panel once that exists (P2).
+    if (label === undefined) travelTo(e.clientX, e.clientY);
+    else {
+      pinnedLabel = pinnedLabel === label ? undefined : label;
+      redraw();
+    }
+  }
   press = undefined;
 });
 canvas.addEventListener("pointercancel", (e) => {
@@ -371,7 +528,26 @@ function start(): void {
   document.addEventListener("visibilitychange", refreshSky);
 }
 
+/** ?live: study the first subject at this many points a second, so growth can be watched without waiting for real minutes. */
+function startLive(rate: number): void {
+  let before = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const first = subjects[0];
+    if (!document.hidden && first) {
+      const gain = (rate * (now - before)) / 1000;
+      first.points += gain;
+      first.minutes += gain;
+      regrow();
+    }
+    before = now;
+  }, LIVE_MS);
+}
+
 readout.hidden = !query.has("fps");
+listBranches();
+const live = flag("live", 0);
+if (live > 0) startLive(live);
 showMotion();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);

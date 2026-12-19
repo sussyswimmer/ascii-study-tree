@@ -100,8 +100,8 @@ export class Rig {
   heading = 0;
   /** How far from the tree the target may travel toward (x, z), in world units. The grown world sets it. */
   limit: (x: number, z: number) => number = () => 0;
-  private readonly near: number;
-  private readonly middle: number;
+  private near = 0;
+  private middle = 0;
   /** Where the target is gliding to on the ground (x, z), and how fast it moves. */
   private readonly goal = [0, 0];
   /** The place last asked for, before the soft edge eases it. pan starts here, so a key and its opposite cancel out. */
@@ -109,26 +109,39 @@ export class Rig {
   private readonly speed = [0, 0];
 
   constructor(bounds: Bounds) {
+    this.cam = {
+      yaw: 0,
+      pitch: 0.16,
+      dist: 1,
+      target: [0, 0, 0],
+      focal: 1,
+      halfW: 1,
+      halfH: 1,
+      home: 1,
+      hazeFrom: 6,
+      hazeDepth: 16,
+      farFrom: 1,
+      farDepth: 30,
+    };
+    this.frame(bounds);
+  }
+
+  /**
+   * Frames the scene between these heights. The tree grows, so this is called again when it does:
+   * the view keeps its zoom as a share of the home distance, and the gaze follows.
+   */
+  frame(bounds: Bounds): void {
+    const { cam } = this;
+    const share = cam.dist / cam.home;
     // Stand far enough back that the island, the tree and a margin fit the height.
     const home = (bounds.top - bounds.floor + 1.8) / (2 * Math.tan(FOV / 2));
     this.near = home * 0.3;
     // The island's near rim shows below its floor, so the gaze sits a little under the true middle.
     this.middle = (bounds.top + bounds.floor) / 2 - 0.25;
-    this.cam = {
-      yaw: 0,
-      pitch: 0.16,
-      dist: home,
-      target: [0, this.middle, 0],
-      focal: 1,
-      halfW: 1,
-      halfH: 1,
-      home,
-      hazeFrom: 6,
-      hazeDepth: 16,
-      // The fade starts behind the island at the widest zoom, so the home view never thins.
-      farFrom: home * 1.4 + 16,
-      farDepth: 30,
-    };
+    cam.home = home;
+    // The fade starts behind the island at the widest zoom, so the home view never thins.
+    cam.farFrom = home * 1.4 + 16;
+    this.zoomTo(home * share);
   }
 
   /** Sets the distance. Coming closer lowers the gaze from mid-tree to the flowers at the foot. */

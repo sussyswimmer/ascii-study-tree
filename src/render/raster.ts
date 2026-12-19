@@ -54,6 +54,15 @@ export interface Ripple {
   age: number;
 }
 
+/** A line of text laid over the picture, starting at a cell. It is drawn on a black plate one cell wider on each side, so it reads over anything. */
+export interface Label {
+  col: number;
+  row: number;
+  text: string;
+  /** Colour, packed like the colour table. */
+  rgb: number;
+}
+
 /** Scatters a cell's place into 0 to 1, the same on every frame, so far ground thins out cell by cell without flicker. */
 const grain = (col: number, row: number): number => ((((col * 73856093) ^ (row * 19349663)) >>> 0) % 101) / 101;
 
@@ -108,6 +117,9 @@ export class Raster {
   private ch = 1;
   /** Shadow steps grow with zoom, so a shadow keeps its size in the world. */
   private reach = 1;
+  /** Alpha masks of the label texts drawn so far at this cell size, each a whole number of cells wide. */
+  private readonly texts = new Map<string, { cells: number; alpha: Uint8Array }>();
+  private family = "monospace";
 
   /** Depth of what was drawn in a cell by the last paint, or 0 where nothing was. */
   depthAt(col: number, row: number): number {
@@ -119,6 +131,8 @@ export class Raster {
   resize(width: number, height: number, cw: number, ch: number, family: string): void {
     this.cw = cw;
     this.ch = ch;
+    this.family = family;
+    this.texts.clear();
     this.cols = Math.floor(width / cw);
     this.rows = Math.floor(height / ch);
     const cells = this.cols * this.rows;
@@ -193,8 +207,58 @@ export class Raster {
     });
   }
 
-  /** Fills the depth samples for one frame from the meshes that can be seen. time is in seconds and moves the wind. */
-  render(cam: Camera, grow: number, time: number, meshes: Mesh[]): void {
+  /** Cells a label's text takes. */
+  cellsOf(text: string): number {
+    return this.textMask(text).cells;
+  }
+
+  /**
+   * A text as one alpha mask, drawn the way the ramp's glyphs are: capitals fill the cell and the advance is squeezed to the cell's width.
+   * Letters the bundled font lacks come from the system's fonts at their own width, so a subject can be named in any script.
+   */
+  private textMask(text: string): { cells: number; alpha: Uint8Array } {
+    const known = this.texts.get(text);
+    if (known) return known;
+    const { cw, ch } = this;
+    const scratch = document.createElement("canvas");
+    const probe = scratch.getContext("2d", { willReadFrequently: true });
+    if (!probe) throw new Error("2D canvas is not available");
+    const font = `${ch * FILL}px "${this.family}", monospace`;
+    probe.font = font;
+    const m = probe.measureText("H");
+    const squeeze = cw / m.width;
+    const cells = Math.max(1, Math.ceil((probe.measureText(text).width * squeeze) / cw - 0.01));
+    scratch.width = cells * cw;
+    scratch.height = ch;
+    // Sizing a canvas resets its state.
+    probe.font = font;
+    probe.fillStyle = "#ffffff";
+    probe.scale(squeeze, 1);
+    probe.fillText(text, 0, (ch + m.actualBoundingBoxAscent) / 2);
+    const rgba = probe.getImageData(0, 0, scratch.width, ch).data;
+    const alpha = new Uint8Array(scratch.width * ch);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = Math.min(255, rgba[i * 4 + 3] * GAIN);
+    const made = { cells, alpha };
+    this.texts.set(text, made);
+    return made;
+  }
+
+  /** The cell a place in the world is drawn in by the last render, as fractions of a cell from the grid's top left, with its depth. Nothing for a place behind the eye. */
+  cellOf(x: number, y: number, z: number): [col: number, row: number, depth: number] | undefined {
+    const { cam, view } = this;
+    if (!cam || !view) return undefined;
+    const dx = x - cam.target[0], dy = y - cam.target[1], dz = z - cam.target[2];
+    const depth = cam.dist - (dx * view.bx + dy * view.by + dz * view.bz);
+    if (depth < 1) return undefined;
+    const inv = cam.focal / depth;
+    return [((this.cols * this.cw) / 2 + (dx * view.rx + dz * view.rz) * inv) / this.cw, ((this.rows * this.ch) / 2 - (dx * view.ux + dy * view.uy + dz * view.uz) * inv) / this.ch, depth];
+  }
+
+  /**
+   * Fills the depth samples for one frame from the meshes that can be seen. time is in seconds and moves the wind.
+   * glint is extra light on the newest growth of a mesh that has some: it rises to its full strength when growth arrives and fades to 0.
+   */
+  render(cam: Camera, grow: number, time: number, meshes: Mesh[], glint = 0): void {
     const { zs, wave } = this;
     zs.fill(FAR);
     for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(time * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
@@ -212,7 +276,7 @@ export class Raster {
         this.sz = new Float32Array(mesh.verts);
         this.sl = new Float32Array(mesh.verts);
       }
-      this.drawn += this.project(mesh, cam, view, grow);
+      this.drawn += this.project(mesh, cam, view, grow, glint);
       this.shown++;
       this.tris += mesh.tris;
       this.verts += mesh.verts;
@@ -220,7 +284,7 @@ export class Raster {
   }
 
   /** Projects one mesh into the depth samples. Returns how many of its triangles landed in the window. */
-  private project(mesh: Mesh, cam: Camera, view: View, grow: number): number {
+  private project(mesh: Mesh, cam: Camera, view: View, grow: number, glint: number): number {
     const { zs, ls, ms, sx, sy, sz, sl, wave, cols, rows, cw, ch } = this;
     const { pos, from, via, nrm, birth, span, ao, sway, gust, kind, tone, verts, index, ramp, tris } = mesh;
     const { bx, by, bz, rx, rz, ux, uy, uz } = view;
@@ -302,6 +366,11 @@ export class Raster {
         shade -= gone * (shade + FADE);
       }
       sl[i] = shade + young * 0.6; // new growth flashes as it arrives
+    }
+    // The newest growth of a tree that has just grown glints once.
+    const fresh = mesh.fresh;
+    if (fresh && glint > 0) {
+      for (let i = 0; i < verts; i++) if (fresh[i] !== 0) sl[i] += glint;
     }
 
     let drawn = 0;
@@ -392,7 +461,7 @@ export class Raster {
   }
 
   /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
-  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple): void {
+  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[]): void {
     const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
     if (!image || !cam || !view) return;
     // The ring eases out as it spreads and fades as it goes.
@@ -504,8 +573,31 @@ export class Raster {
         }
       }
     }
+    if (labels) for (const label of labels) this.write(label, ox, oy, width);
     ctx.putImageData(image, 0, 0);
     this.filled = filled;
+  }
+
+  /** Lays one label into the pixel buffer: a black plate, then its text. Cells outside the grid are left out. */
+  private write(label: Label, ox: number, oy: number, width: number): void {
+    const { pixels, cols, rows, cw, ch } = this;
+    const { cells, alpha } = this.textMask(label.text);
+    if (label.row < 0 || label.row >= rows) return;
+    const r = label.rgb & 255, g = (label.rgb >> 8) & 255, b = (label.rgb >> 16) & 255;
+    const top = oy + label.row * ch;
+    for (let c = -1; c <= cells; c++) {
+      const col = label.col + c;
+      if (col < 0 || col >= cols) continue;
+      const inText = c >= 0 && c < cells;
+      for (let y = 0; y < ch; y++) {
+        const o = (top + y) * width + ox + col * cw;
+        for (let x = 0; x < cw; x++) {
+          const a = inText ? alpha[y * cells * cw + c * cw + x] : 0;
+          // Opaque, so neither the picture nor its glow shows through the plate.
+          pixels[o + x] = 0xff000000 | (((b * a) / 255) << 16) | (((g * a) / 255) << 8) | ((r * a) / 255);
+        }
+      }
+    }
   }
 }
 
