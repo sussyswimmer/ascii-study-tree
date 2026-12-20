@@ -39,6 +39,53 @@ const SHADOW_STEPS = [
   [4, 3, 0.2],
 ];
 
+/** A letter wider than this many cells, squeezed as the ramp's glyphs are, takes two cells: CJK letters do, Latin ones never. */
+const WIDE = 1.3;
+
+/** Where text sits in a cell: capitals centred top to bottom. */
+const baselineFor = (ch: number, ascent: number): number => (ch + ascent) / 2;
+
+/**
+ * Joining, right-to-left and headline scripts: a label in one is drawn whole, so the browser can order, join and shape its letters, and a word's headline
+ * (Devanagari, Bengali) runs unbroken.
+ */
+const WHOLE =
+  /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Mongolian}\p{Script=Adlam}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Tibetan}\p{Script=Myanmar}\p{Script=Khmer}]/u;
+
+const ASCII = /^[\x20-\x7e]+$/;
+/** The least a whole-drawn run is squeezed across, as a share of its natural width. */
+const WHOLE_SQUEEZE = 0.85;
+
+/**
+ * Cuts a label into runs of plain ASCII, runs in a script drawn whole (words of one such script with the spaces between them), and single other letters.
+ */
+function textPieces(text: string): { kind: "ascii" | "whole" | "letter"; segment: string }[] {
+  const out: { kind: "ascii" | "whole" | "letter"; segment: string }[] = [];
+  const letters = graphemes(text);
+  for (let i = 0; i < letters.length; i++) {
+    const g = letters[i];
+    const kind = WHOLE.test(g) ? "whole" : ASCII.test(g) ? "ascii" : "letter";
+    const prev = out[out.length - 1];
+    // A space between two words drawn whole belongs to them, so the browser lays the phrase out as one.
+    if (kind === "ascii" && g === " " && prev?.kind === "whole") {
+      let j = i;
+      while (letters[j] === " ") j++;
+      if (j < letters.length && WHOLE.test(letters[j])) {
+        prev.segment += letters.slice(i, j).join("");
+        i = j - 1;
+        continue;
+      }
+    }
+    if (prev && kind !== "letter" && prev.kind === kind) prev.segment += g;
+    else out.push({ kind, segment: g });
+  }
+  return out;
+}
+
+/** A text's letters, keeping an accented letter or an emoji sequence whole where the engine can tell. */
+const graphemes = (text: string): string[] =>
+  typeof Intl.Segmenter === "function" ? [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)].map((s) => s.segment) : [...text];
+
 /** The rain's colour, a pale blue that reads on black by day and by night. */
 const RAIN_RGB = pack([0.62, 0.74, 0.92], 1);
 
@@ -65,6 +112,8 @@ export interface Label {
   text: string;
   /** Colour, packed like the colour table. */
   rgb: number;
+  /** How far the label has faded, 1 when not at all. Its black plate fades with it, so a dim far label does not hide brighter land behind it. */
+  light?: number;
 }
 
 /** Scatters a cell's place into 0 to 1, the same on every frame, so far ground thins out cell by cell without flicker. */
@@ -161,7 +210,7 @@ export class Raster {
     sctx.font = `${ch * FILL}px "${family}", monospace`;
     sctx.fillStyle = "#ffffff";
     const m = sctx.measureText("H");
-    const baseline = (ch + m.actualBoundingBoxAscent) / 2;
+    const baseline = baselineFor(ch, m.actualBoundingBoxAscent);
     all.forEach((glyph, g) => {
       sctx.save();
       sctx.beginPath();
@@ -188,7 +237,10 @@ export class Raster {
         }
       }
       const sum = rowInk.reduce((a, b) => a + b, 0);
-      ink.push(sum);
+      // A glyph whose ink lies in a single row is a lone dash, or was cut down to one by the cell (WebKit draws '_' a pixel lower than Chromium, leaving a
+      // sliver of it): as the faintest glyph it would rule the dimmest surfaces with lines, so it is not a glyph of the ramp.
+      const sliver = rowInk.filter((v) => v > 0).length === 1;
+      ink.push(sliver ? 0 : sum);
       even.push(sum ? spread(rowInk, sum) * spread(colInk, sum) : 0);
     });
     const lo = Math.min(...ink.filter((weight) => weight > 0));
@@ -218,7 +270,13 @@ export class Raster {
 
   /**
    * A text as one alpha mask, drawn the way the ramp's glyphs are: capitals fill the cell and the advance is squeezed to the cell's width.
-   * Letters the bundled font lacks come from the system's fonts at their own width, so a subject can be named in any script.
+   * The text is cut into pieces, each on whole cells, so a label in any script keeps to the grid:
+   * - a run of plain ASCII is drawn in one go, a letter a cell, so the bundled font's ligatures and overhangs come out as they always have;
+   * - a run in a joining, right-to-left or headline script is drawn whole, so the browser orders, joins and shapes it, fitted to the cell's height and
+   *   given the cells it then needs;
+   * - any other letter (a grapheme, so an accented letter or an emoji sequence stays whole) gets a cell, or two when it is wide, as CJK letters are. A wide
+   *   letter is centred in its cells and shrunk to fit when taller; a narrow one keeps the ramp's baseline and, if its ink rises more than a pixel above the
+   *   cell (an accented capital), is pressed down onto the baseline until it fits. Letters the bundled font lacks come from the system's fonts.
    */
   private textMask(text: string): { cells: number; alpha: Uint8Array } {
     const known = this.texts.get(text);
@@ -231,14 +289,51 @@ export class Raster {
     probe.font = font;
     const m = probe.measureText("H");
     const squeeze = cw / m.width;
-    const cells = Math.max(1, Math.ceil((probe.measureText(text).width * squeeze) / cw - 0.01));
+    const baseline = baselineFor(ch, m.actualBoundingBoxAscent);
+    // Scripts drawn whole come from system fonts whose letters need more room than the bundled font's advance gives.
+    const wholeSqueeze = Math.max(squeeze, WHOLE_SQUEEZE);
+    const pieces = textPieces(text).map(({ kind, segment }) => {
+      const size = probe.measureText(segment);
+      const up = size.actualBoundingBoxAscent, down = size.actualBoundingBoxDescent;
+      if (kind === "ascii") return { kind, segment, cells: segment.length, sx: squeeze, sy: 1, y: baseline, width: segment.length * cw };
+      // A pixel of margin top to bottom, since measured heights are rounded.
+      const fit = Math.min(1, ch / (up + down + 1));
+      const centre = (k: number): number => (ch - (up + down) * k) / 2 + up * k;
+      if (kind === "whole") {
+        const width = size.width * wholeSqueeze * fit;
+        return { kind, segment, cells: Math.max(1, Math.ceil(width / cw - 0.01)), sx: wholeSqueeze * fit, sy: fit, y: centre(fit), width };
+      }
+      const width = size.width * squeeze;
+      const cells = width > cw * WIDE ? 2 : 1;
+      const room = cells * cw;
+      if (cells === 2) {
+        const k = Math.min(fit, width > room ? room / width : 1);
+        return { kind, segment, cells, sx: squeeze * k, sy: k, y: centre(k), width: width * k };
+      }
+      const k = width > room ? room / width : 1;
+      const press = up > baseline + 1 ? baseline / up : 1;
+      return { kind, segment, cells, sx: squeeze * k, sy: press, y: baseline, width: width * k };
+    });
+    const cells = Math.max(1, pieces.reduce((n, piece) => n + piece.cells, 0));
     scratch.width = cells * cw;
     scratch.height = ch;
     // Sizing a canvas resets its state.
     probe.font = font;
     probe.fillStyle = "#ffffff";
-    probe.scale(squeeze, 1);
-    probe.fillText(text, 0, (ch + m.actualBoundingBoxAscent) / 2);
+    let at = 0;
+    for (const piece of pieces) {
+      const room = piece.cells * cw;
+      probe.save();
+      probe.beginPath();
+      probe.rect(at * cw, 0, room, ch);
+      probe.clip();
+      // Centred in its cells when narrower than them.
+      probe.translate(at * cw + (room - piece.width) / 2, piece.y);
+      probe.scale(piece.sx, piece.sy);
+      probe.fillText(piece.segment, 0, 0);
+      probe.restore();
+      at += piece.cells;
+    }
     const rgba = probe.getImageData(0, 0, scratch.width, ch).data;
     const alpha = new Uint8Array(scratch.width * ch);
     for (let i = 0; i < alpha.length; i++) alpha[i] = Math.min(255, rgba[i * 4 + 3] * GAIN);
@@ -595,13 +690,15 @@ export class Raster {
     }
   }
 
-  /** Lays one label into the pixel buffer: a black plate, then its text. Cells outside the grid are left out. */
+  /** Lays one label into the pixel buffer: a black plate, as faded as the label, then its text. Cells outside the grid are left out. */
   private write(label: Label, ox: number, oy: number, width: number): void {
     const { pixels, cols, rows, cw, ch } = this;
     const { cells, alpha } = this.textMask(label.text);
     if (label.row < 0 || label.row >= rows) return;
     const r = label.rgb & 255, g = (label.rgb >> 8) & 255, b = (label.rgb >> 16) & 255;
     const top = oy + label.row * ch;
+    // Share of what lies under the plate that still shows: none for a label at full light.
+    const show = 1 - Math.min(1, Math.max(0, label.light ?? 1));
     for (let c = -1; c <= cells; c++) {
       const col = label.col + c;
       if (col < 0 || col >= cols) continue;
@@ -610,8 +707,15 @@ export class Raster {
         const o = (top + y) * width + ox + col * cw;
         for (let x = 0; x < cw; x++) {
           const a = inText ? alpha[y * cells * cw + c * cw + x] : 0;
-          // Opaque, so neither the picture nor its glow shows through the plate.
-          pixels[o + x] = 0xff000000 | (((b * a) / 255) << 16) | (((g * a) / 255) << 8) | ((r * a) / 255);
+          // Opaque, so the glow does not show through the plate; the picture shows through only as the label fades.
+          const under = show === 0 ? 0 : pixels[o + x];
+          // A glyph's pixel keeps its coverage in the alpha byte, and that is how much of its colour shows.
+          const k = (show * (255 - a) * (under >>> 24)) / (255 * 255);
+          pixels[o + x] =
+            0xff000000 |
+            (((b * a) / 255 + ((under >>> 16) & 255) * k) << 16) |
+            (((g * a) / 255 + ((under >>> 8) & 255) * k) << 8) |
+            ((r * a) / 255 + (under & 255) * k);
         }
       }
     }
