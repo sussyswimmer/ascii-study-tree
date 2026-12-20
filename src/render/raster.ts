@@ -2,6 +2,7 @@
 
 import { type Camera, sees, type View, viewOf } from "./camera";
 import { BUSH, type Mesh, PALETTE, SOLID, SPECK, TONES, WIND_STEPS } from "./garden";
+import { DROP, type Drop } from "./rain";
 
 /** How much the ramp prefers a glyph whose ink is spread over the whole cell, against one a little closer in weight. */
 const EVEN_PULL = 0.2;
@@ -37,6 +38,9 @@ const SHADOW_STEPS = [
   [3, 2, 0.3],
   [4, 3, 0.2],
 ];
+
+/** The rain's colour, a pale blue that reads on black by day and by night. */
+const RAIN_RGB = pack([0.62, 0.74, 0.92], 1);
 
 /** What shows where the mesh leaves a gap: the sky. One entry per cell, row by row. */
 export interface Backdrop {
@@ -461,7 +465,7 @@ export class Raster {
   }
 
   /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
-  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[]): void {
+  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[], rain?: readonly Drop[]): void {
     const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
     if (!image || !cam || !view) return;
     // The ring eases out as it spreads and fades as it goes.
@@ -573,9 +577,22 @@ export class Raster {
         }
       }
     }
+    // Rain falls in front of the garden and behind the labels, so a name is never hidden.
+    if (rain) for (const drop of rain) this.drop(drop, ox, oy, width);
     if (labels) for (const label of labels) this.write(label, ox, oy, width);
     ctx.putImageData(image, 0, 0);
     this.filled = filled;
+  }
+
+  /** Draws one raindrop over its cell: whatever the cell held gives way to the drop's glyph, so the drop reads as a drop and not as a heavier glyph. */
+  private drop(drop: Drop, ox: number, oy: number, width: number): void {
+    const { pixels, cols, rows, cw, ch } = this;
+    if (drop.col < 0 || drop.col >= cols || drop.row < 0 || drop.row >= rows) return;
+    const { alpha } = this.textMask(DROP);
+    let o = (oy + drop.row * ch) * width + ox + drop.col * cw;
+    for (let y = 0, m = 0; y < ch; y++, o += width) {
+      for (let x = 0; x < cw; x++, m++) pixels[o + x] = alpha[m] === 0 ? 0 : (alpha[m] << 24) | RAIN_RGB;
+    }
   }
 
   /** Lays one label into the pixel buffer: a black plate, then its text. Cells outside the grid are left out. */

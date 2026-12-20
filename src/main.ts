@@ -1,16 +1,18 @@
 // Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer),
-// ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow).
+// ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow),
+// ?rain (the goal rain, as when the day's goal is hit).
 
 import demo from "../assets/catalog/demo.json";
 import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
 import { buildMesh, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
+import { rainAt, showerEnd } from "./render/rain";
 import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
 import { newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
-import { newSeed, SPACING, worldReach } from "./world/world";
+import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
 const GARDEN: Thing[] = [{ kind: "island" }, { kind: "flowers" }, { kind: "specks" }];
@@ -176,6 +178,9 @@ let ripple: { x: number; z: number; at: number } | undefined;
 /** When the newest growth began to glint, or 0 when nothing glints, and the limbs that glint. */
 let glintAt = 0;
 let glintLimbs: ReadonlySet<number> | undefined;
+/** When the goal rain began, or 0 when none falls, and how many showers there have been, which picks each shower's drops. */
+let rainFrom = 0;
+let showers = 0;
 /** Labels as last placed on the grid, their held places, the one under the pointer and the one a click pinned open. */
 let labels: Placed[] = [];
 const heldLabels = new Map<number, Held>();
@@ -238,9 +243,11 @@ function draw(now: number, size: { w: number; h: number }): void {
   raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
   const projected = performance.now();
   placeLabels(grow);
-  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age }, drawnLabels);
-  // Plots that had to wait for their mesh, a glide, a ripple and a glint all need another frame, paused or not.
-  if (terrain.waiting || rig.gliding || ripple || glintAt) dirty = true;
+  if (rainFrom && now - rainFrom >= showerEnd(raster.rows)) rainFrom = 0;
+  const rain = rainFrom ? rainAt(hash32(seed, showers), raster.cols, raster.rows, Math.max(0, now - rainFrom)) : undefined;
+  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age }, drawnLabels, rain);
+  // Plots that had to wait for their mesh, a glide, a ripple, a glint and rain all need another frame, paused or not.
+  if (terrain.waiting || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
   glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
@@ -370,6 +377,17 @@ function showMotion(): void {
   replay.hidden = paused || heldGrow !== null;
 }
 
+/**
+ * Starts the goal rain (spec 2.9): a light rain of ' over the garden for about 15 s. P2 calls this when the day's goal is hit; until then ?rain shows it.
+ * With motion paused there is no rain.
+ */
+function shower(): void {
+  if (paused) return;
+  showers++;
+  rainFrom = performance.now();
+  schedule();
+}
+
 function setPaused(next: boolean): void {
   paused = next;
   // Either way the finished garden shows: a pause never restarts the intro.
@@ -379,6 +397,7 @@ function setPaused(next: boolean): void {
   ripple = undefined;
   glintAt = 0;
   glintLimbs = undefined;
+  rainFrom = 0;
   showMotion();
   redraw();
 }
@@ -552,6 +571,7 @@ readout.hidden = !query.has("fps");
 listBranches();
 const live = flag("live", 0);
 if (live > 0) startLive(live);
+if (query.has("rain")) shower();
 showMotion();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);
