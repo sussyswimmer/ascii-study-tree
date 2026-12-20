@@ -3,7 +3,7 @@
 // ?rain (the goal rain, as when the day's goal is hit).
 
 import demo from "../assets/catalog/demo.json";
-import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
+import { Rig, pointUnder, viewOf } from "./render/camera";
 import { buildMesh, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
 import { rainAt, showerEnd } from "./render/rain";
@@ -30,6 +30,14 @@ const GLINT_MS = 1600;
 const GLINT_LIGHT = 0.9;
 /** Wood the tree must gain, in world units, before the gain is shown as a glint: about one glyph cell at the home view. Less would glint every minute for growth nobody can see. */
 const GLINT_EVERY = 0.13;
+/** Share of the far fade by which a crown's cells are down to their dimmest colour, and that colour's share of full (raster.ts: an unlit cell keeps 0.22). */
+const LABEL_DARK = 0.2;
+const LABEL_KEEP = 0.22;
+/** A label dimmer than this is left out: at that point its crown has almost thinned away too. */
+const LABEL_LEAST = 0.05;
+/** Time a paused frame may spend building land, once input has been quiet this long. While the user moves the view the usual budget holds, so it stays responsive. */
+const PAUSED_BUILD_MS = 50;
+const QUIET_MS = 250;
 /** With ?live, the tree is rebuilt at most this often. */
 const LIVE_MS = 500;
 /** Longest subject name a label shows, in letters. */
@@ -173,8 +181,8 @@ let clock = 0;
 let dirty = true;
 /** The press under way: which pointer, where and when it began, whether it has moved far enough to be a drag, and whether the wheel turned since. */
 let press: { id: number; x: number; y: number; at: number; drag: boolean; zoomed: boolean; lastX: number; lastY: number } | undefined;
-/** The ring spreading from the last click, and when it began. */
-let ripple: { x: number; z: number; at: number } | undefined;
+/** The ring spreading from the last click, from the place clicked (a crown as well as the ground), and when it began. */
+let ripple: { x: number; y: number; z: number; at: number } | undefined;
 /** When the newest growth began to glint, or 0 when nothing glints, and the limbs that glint. */
 let glintAt = 0;
 let glintLimbs: ReadonlySet<number> | undefined;
@@ -190,7 +198,13 @@ let pinnedLabel: number | undefined;
 let pointerAt: { x: number; y: number } | undefined;
 const drawnLabels: Label[] = [];
 let raf = 0;
+/** The latest size the observer reported, applied by the next frame the 30 fps gate lets through. A burst of callbacks costs one resize. */
+let wanted: { w: number; h: number } | undefined;
+/** When the user last moved the view. */
+let inputAt = -Infinity;
+/** The 30 fps grid's last step, and when the last frame was really drawn. */
 let last = 0;
+let drawnAt = 0;
 
 let frames = 0;
 let workSum = 0;
@@ -214,15 +228,31 @@ function redraw(): void {
 
 function tick(now: number): void {
   raf = 0;
-  if (document.hidden || !cell || (paused && !dirty)) return;
-  // 30 fps cap: a frame that comes early waits for the next one.
-  if (now - last >= FRAME_MS - 2) draw(now, cell);
+  if (document.hidden || (!cell && !wanted) || (paused && !dirty)) return;
+  // 30 fps cap: a frame that comes early waits for the next one. A new size is applied in the same step, since resizing clears the canvas; until then the
+  // old frame stays, stretched by the page.
+  if (gateOpen(now)) {
+    if (wanted) {
+      resize(wanted.w, wanted.h);
+      wanted = undefined;
+    }
+    if (cell) draw(now, cell);
+  }
   if (!paused || dirty) schedule();
 }
 
+/**
+ * Whether a frame may be drawn now. Frames keep to a 30 a second grid: each draw moves the grid on by one frame, not to the moment it was drawn, so 2 ms of
+ * slack for a frame that comes a little early never adds up to more than 30 a second, on any display. After a pause or a hidden spell the grid starts again.
+ */
+function gateOpen(now: number): boolean {
+  return now - last >= FRAME_MS - 2;
+}
+
 function draw(now: number, size: { w: number; h: number }): void {
-  const gap = now - last;
-  last = now;
+  const gap = now - drawnAt;
+  drawnAt = now;
+  last = now - last >= 2 * FRAME_MS - 2 ? now : last + FRAME_MS;
   dirty = false;
   // A long gap is a pause or a hidden window, not motion to catch up on.
   if (!paused) clock += Math.min(gap, 100);
@@ -238,14 +268,16 @@ function draw(now: number, size: { w: number; h: number }): void {
   const began = performance.now();
   scene.length = 0;
   scene.push(isle, ...tree);
-  terrain.pick(rig.cam, viewOf(rig.cam), scene);
+  // Paused, the finished garden should show at once (spec 3.4), so a frame may build for longer and the land comes in a few frames, not over seconds.
+  // Not while the view is being moved, though: then a long frame would make every step of the move lag.
+  terrain.pick(rig.cam, viewOf(rig.cam), scene, paused && now - inputAt >= QUIET_MS ? PAUSED_BUILD_MS : undefined);
   const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
   const projected = performance.now();
   placeLabels(grow);
   if (rainFrom && now - rainFrom >= showerEnd(raster.rows)) rainFrom = 0;
   const rain = rainFrom ? rainAt(hash32(seed, showers), raster.cols, raster.rows, Math.max(0, now - rainFrom)) : undefined;
-  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: GROUND, z: ripple.z, age }, drawnLabels, rain);
+  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: ripple.y, z: ripple.z, age }, drawnLabels, rain);
   // Plots that had to wait for their mesh, a glide, a ripple, a glint and rain all need another frame, paused or not.
   if (terrain.waiting || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
@@ -287,18 +319,40 @@ function labelText(i: number): string {
   return i === hotLabel || i === pinnedLabel ? `[${name} ${hoursText(s.minutes)}]` : `[${name}]`;
 }
 
+/**
+ * How bright a label is at a depth, 0 to 1, following its crown through the far fade (raster.ts). A crown's light falls by gone * (light + 4), so its cells
+ * reach their dimmest colour about LABEL_DARK of the way in; from about a quarter of the way they thin out, keeping 1.3 * (1 - gone) of them, until none is
+ * left at the end. The label dims to that colour, then fades with the share of cells kept, and is left out once it is too dim to matter.
+ */
+function labelLight(depth: number): number {
+  const gone = (depth - rig.cam.farFrom) / rig.cam.farDepth;
+  if (gone <= 0) return 1;
+  const lit = gone >= LABEL_DARK ? LABEL_KEEP : 1 - ((1 - LABEL_KEEP) * gone) / LABEL_DARK;
+  const k = lit * Math.min(1, 1.3 * (1 - gone));
+  return k < LABEL_LEAST ? 0 : k;
+}
+
+/** A packed colour (0x00BBGGRR) scaled toward black. */
+const dim = (rgb: number, k: number): number =>
+  k >= 1 ? rgb : (Math.round((rgb >>> 16 & 255) * k) << 16) | (Math.round((rgb >>> 8 & 255) * k) << 8) | Math.round((rgb & 255) * k);
+
 /** Finds each label's cell for the frame just rendered. A label shows once its bough has grown in. */
 function placeLabels(grow: number): void {
   const wants: Want[] = [];
   for (const anchor of shape.anchors) {
     if (grow < anchor.birth + 0.06) continue;
     const at = raster.cellOf(anchor.at[0], anchor.at[1], anchor.at[2]);
-    // Far off, the tree thins out to black (spec 3.4). Its labels go with it, so none is left hanging over empty land.
-    if (at && at[2] < rig.cam.farFrom + rig.cam.farDepth * 0.5) wants.push({ id: anchor.subject, col: at[0], row: at[1], cells: raster.cellsOf(labelText(anchor.subject)), weight: subjects[anchor.subject].points });
+    // Far off, the tree thins out to black (spec 3.4). Its labels dim with it and go when its crown has no light left, so none hangs over empty land.
+    if (at && labelLight(at[2]) > 0) wants.push({ id: anchor.subject, col: at[0], row: at[1], cells: raster.cellsOf(labelText(anchor.subject)), weight: subjects[anchor.subject].points });
   }
   labels = layout(wants, raster.cols, raster.rows, heldLabels);
   drawnLabels.length = 0;
-  for (const p of labels) drawnLabels.push({ col: p.col, row: p.row, text: labelText(p.id), rgb: pack(subjectGlow(subjects[p.id].color), 1) });
+  for (const p of labels) {
+    const anchor = shape.anchors.find((a) => a.subject === p.id);
+    const depth = anchor ? (raster.cellOf(anchor.at[0], anchor.at[1], anchor.at[2])?.[2] ?? 0) : 0;
+    const light = labelLight(depth);
+    drawnLabels.push({ col: p.col, row: p.row, text: labelText(p.id), rgb: dim(pack(subjectGlow(subjects[p.id].color), 1), light), light });
+  }
   // The view can move under a pointer at rest (zoom, keys, a glide, the drift, a taller tree), so what the pointer is on is asked again after every layout.
   if (!press && pointerAt) hover(labelUnder(pointerAt.x, pointerAt.y));
 }
@@ -345,9 +399,18 @@ function refreshSky(): void {
   const date = new Date();
   const hour = heldHour ?? date.getHours() + date.getMinutes() / 60;
   night = isNight(hour);
-  sky = buildSky(hour, raster.cols, raster.rows, cell.w, cell.h, fitted);
-  redraw();
+  const next = buildSky(hour, raster.cols, raster.rows, cell.w, cell.h, fitted);
+  // While paused a frame is drawn only when something changes, and most refreshes leave the sky as it was.
+  const same = sky !== undefined && sameCells(sky.level, next.level) && sameCells(sky.rgb, next.rgb);
+  sky = next;
+  if (!same) redraw();
 }
+
+const sameCells = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+};
 
 function resize(width: number, height: number): void {
   if (width < 1 || height < 1) return;
@@ -421,10 +484,16 @@ function travelTo(clientX: number, clientY: number): void {
   const y = ((clientY - box.top) * canvas.height) / box.height - origin.y;
   // What is drawn under the pointer is the place meant: a flower's own spot, not the ground far behind it.
   const depth = raster.depthAt(Math.floor(x / cell.w), Math.floor(y / cell.h));
-  const spot = groundUnder(rig.cam, viewOf(rig.cam), x - (raster.cols * cell.w) / 2, (raster.rows * cell.h) / 2 - y, depth);
+  const spot = pointUnder(rig.cam, viewOf(rig.cam), x - (raster.cols * cell.w) / 2, (raster.rows * cell.h) / 2 - y, depth);
   if (!spot) return;
-  rig.travel(spot[0], spot[1], !paused);
-  if (!paused) ripple = { x: spot[0], z: spot[1], at: performance.now() };
+  rig.travel(spot[0], spot[2], !paused);
+  if (!paused) ripple = { x: spot[0], y: spot[1], z: spot[2], at: performance.now() };
+  moved();
+}
+
+/** The user moved the view: draw it, and keep frames short for a moment, since more moves may follow. */
+function moved(): void {
+  inputAt = performance.now();
   redraw();
 }
 
@@ -471,7 +540,7 @@ canvas.addEventListener("pointermove", (e) => {
   rig.turn(e.clientX - press.lastX, e.clientY - press.lastY);
   press.lastX = e.clientX;
   press.lastY = e.clientY;
-  redraw();
+  moved();
 });
 canvas.addEventListener("pointerup", (e) => {
   if (!press || e.pointerId !== press.id) return;
@@ -492,7 +561,7 @@ canvas.addEventListener("pointercancel", (e) => {
 });
 homeButton.addEventListener("click", () => {
   rig.travel(0, 0, !paused);
-  redraw();
+  moved();
 });
 /** Arrow keys as steps across the screen: right, and ahead into the view. */
 const KEYS: Record<string, [right: number, ahead: number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
@@ -503,7 +572,7 @@ window.addEventListener("keydown", (e) => {
   else if (e.key === "Home") rig.travel(0, 0, !paused);
   else return;
   e.preventDefault();
-  redraw();
+  moved();
 });
 canvas.addEventListener(
   "wheel",
@@ -511,24 +580,10 @@ canvas.addEventListener(
     e.preventDefault();
     if (press) press.zoomed = true;
     rig.zoomTo(rig.cam.dist * Math.exp(e.deltaY * 0.001));
-    redraw();
+    moved();
   },
   { passive: false },
 );
-
-/** The latest size the observer reported and the frame that will apply it. A burst of callbacks costs one resize. */
-let wanted: { w: number; h: number } | undefined;
-let resizeRaf = 0;
-
-function applyResize(now: number): void {
-  resizeRaf = 0;
-  if (!wanted) return;
-  const { w, h } = wanted;
-  wanted = undefined;
-  resize(w, h);
-  // Resizing clears the canvas, so paint at once instead of showing it blank until the 30 fps gate opens.
-  if (cell && !document.hidden) draw(now, cell);
-}
 
 function start(): void {
   const observer = new ResizeObserver(([entry]) => {
@@ -538,17 +593,43 @@ function start(): void {
       w: exact ? exact.inlineSize : Math.round(entry.contentRect.width * dpr),
       h: exact ? exact.blockSize : Math.round(entry.contentRect.height * dpr),
     };
-    if (resizeRaf === 0) resizeRaf = requestAnimationFrame(applyResize);
+    // A new size changes the framing and can bring new land into view, so a paused frame keeps the short build budget while the window is being resized.
+    // The first size, at opening, is not a move: a garden opened paused should fill in at once.
+    if (cell) moved();
+    else redraw();
   });
   try {
     observer.observe(canvas, { box: "device-pixel-content-box" });
   } catch {
     observer.observe(canvas); // WebKit has no device-pixel box; contentRect * DPR is close enough
+    watchRatio();
   }
   growStart = performance.now();
   // The sky follows the real clock. Nothing is drawn while the window is hidden; coming back catches up.
   if (heldHour === null) setInterval(refreshSky, SKY_REFRESH_MS);
-  document.addEventListener("visibilitychange", refreshSky);
+  document.addEventListener("visibilitychange", () => {
+    refreshSky();
+    // Frames stop while hidden. Coming back starts them again, whether or not the sky changed meanwhile; paused, only a frame that was owed is drawn.
+    schedule();
+  });
+}
+
+/**
+ * WebKit's observer sees only the CSS box, which does not change when the window moves to a display with another scale, so the scale itself is watched.
+ * Each query matches one ratio, so it is asked again for the new one after every change.
+ */
+function watchRatio(): void {
+  const dpr = window.devicePixelRatio || 1;
+  window.matchMedia(`(resolution: ${dpr}dppx)`).addEventListener(
+    "change",
+    () => {
+      const next = window.devicePixelRatio || 1;
+      wanted = { w: Math.round(canvas.clientWidth * next), h: Math.round(canvas.clientHeight * next) };
+      moved();
+      watchRatio();
+    },
+    { once: true },
+  );
 }
 
 /** ?live: study the first subject at this many points a second, so growth can be watched without waiting for real minutes. */
