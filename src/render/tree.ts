@@ -56,16 +56,16 @@ const TRUNK_FOOT = -0.3;
 const TIP = 1.04;
 /** Share of the intro's timeline the trunk takes to rise, and a limb takes per world unit. */
 const TRUNK_SPAN = 0.3;
-const LIMB_SPAN = 0.045;
+export const LIMB_SPAN = 0.045;
 /** Leaf pad radius by limb depth, and the limb length at which a pad is full size. */
 const PAD_R = [0.9, 0.78, 0.64];
 const PAD_FULL = [2, 1.2, 0.6];
 /** A new tree's tuft of leaves: its radius, and the bough length by which it has given way to the boughs' own leaves. */
-const SPROUT_TUFT = 0.4;
-const SPROUT_GONE = 1.4;
+export const SPROUT_TUFT = 0.4;
+export const SPROUT_GONE = 1.4;
 /** A label is shared among the pads within about this height of its crown's top, and a new limb counts in full once it is this long. */
-const ANCHOR_BAND = 0.2;
-const ANCHOR_BUD = 0.5;
+export const ANCHOR_BAND = 0.2;
+export const ANCHOR_BUD = 0.5;
 /** Where boughs leave the trunk, as shares of its height: the first subject lowest. Many subjects start lower so they keep apart. */
 const ATTACH_TOP = 0.95;
 const ATTACH_LOW = 0.5;

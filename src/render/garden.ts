@@ -823,7 +823,7 @@ export const subjectGlow = (color: string): V3 => glow(hex(color));
 
 const BARK = ["#2e1c10", "#6e4a2c", "#b08052", "#f0d8ac"];
 /** Length at a grown limb's tip that glints with its leaves. */
-const FRESH_TIP = 0.6;
+export const FRESH_TIP = 0.6;
 /**
  * The most leaves the whole tree draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so past this
  * (about a dozen subjects of 100 hours each) every pad is thinned by the same share. The crowns stay full to the eye: their cores still fill them.
