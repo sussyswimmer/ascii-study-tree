@@ -9,6 +9,13 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 - The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.
 - The owner approved the look on 2026-12-13 in the running app: he picked 6x12 px glyph cells with the glow at 0.35 ("this level is the best"), then asked for more kinds of flower at about equal sizes. That rework (eleven species) is built and reviewed; he has not yet said whether it is what he wanted. He has not looked at the shell prototype. Most screenshots in `docs/shots/` are older than both changes; `p1-6x12-*` show the current look.
 
+## Update, 2026-12-19: the study tree
+
+- At the owner's request the renderer half of P3 was built ahead of P2, on the branch `claude/brave-tesla-z2vmk1`: `src/render/tree.ts` (a growth-continuous tree from seed and points), its mesh, the glint on new growth, branch labels with hours, and `npm run check:tree`. `CLAUDE.md` section 4 records the exception. Details are in `CHANGELOG.md`.
+- It runs on placeholder subjects and the `?points=`, `?subjects=`, `?leaf=` and `?live=` flags. P3 still owes real points, leaf density from real days, multipliers, streaks and goals, all of which wait for P2.
+- New questions for the owner are in `CLAUDE.md` section 7 (D: the tree's size and pace; E: the island's placeholder flowers hide a young tree).
+- Nothing else below has changed: P1 still waits for the owner to close it, and P2 has not started.
+
 ## P1 audit (code read only, nothing run)
 
 | # | Item | Status | Note |
@@ -60,7 +67,7 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server; committed 
 | # | Phase | Done when (spec section 4) | Notes |
 |---|---|---|---|
 | P2 | Data + manual sessions | Migrations; onboarding for subjects and sections; drag-sorting; Start/Stop focus; survives a restart | Replaces the P1 stopgaps: `tilth.seed` becomes `tree.seed` in SQLite, `tilth.motion` moves to the settings table, `assets/catalog/demo.json` goes. If the shell is approved, its sidebar and composer become the P2 screens |
-| P3 | Tree + growth | `tree.ts` draws the same tree from seed and points; live growth in a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule | |
+| P3 | Tree + growth | `tree.ts` draws the same tree from seed and points; live growth in a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule | Renderer half built 2026-12-19 (see the update above). Left: real points, leaf density from real days, multipliers, streaks, goals |
 | P4 | Plants + animals | 24+ species, rarity rolls, Collection screen, animals with unlocks, on-screen cap and avoidance | |
 | P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that finds no window-title text in the DB | Section 7 questions A and B apply here |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export | |

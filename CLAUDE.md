@@ -58,15 +58,16 @@ Rejected: Electron (installers over 150 MB and heavy at idle), separate WinUI an
 
 ### 2.2 The tree `[LOCKED: slow outward growth]`
 - One central tree for the whole garden.
-- **Trunk** height and thickness scale with total focused time: `height = min(H_max, a * sqrt(total_points))`.
-- **One branch per subject**, coloured with that subject's colour. Branches leave the trunk at heights set by the subject's order, alternating left and right. Branch length is `b * sqrt(subject_points)`, and the branch forks every `k` cells.
-- **Leaves** (`& @ % *`) sit at branch tips and forks. How dense they are depends on that subject's last 7 days of study. A subject left alone for 3 days or more thins to bare twigs. Nothing ever dies, and leaves come back once you study that subject again.
+- **Trunk** height and thickness scale with total focused time: `height = min(H_max, a * sqrt(total_points))`. `[DEFAULT]` `a` is 0.17 and `H_max` is 10 units, reached near 58 total hours. Thickness is 0.08 of the height, up to 0.9. A new garden shows a sprout 0.45 high with one tuft of leaves. The tuft gives way as the first branch grows and is gone about 50 minutes into one subject, so the first minutes of study never make the plant smaller.
+- **One branch per subject**, coloured with that subject's colour. Branches leave the trunk at heights set by the subject's order, alternating left and right; later subjects sit higher, and a lone subject's branch is the crown. Branch length is `b * sqrt(subject_points)`, and the branch forks every `k` cells. `[DEFAULT]` `b` is 0.2 and `k` is 1.35 units. Past 6.5 units (about 18 hours in one subject) a branch eases toward 8.5 and never passes it; its side branches grow to 2.5 and their twigs to 1.2, so a subject has at most 13 limbs.
+- **Leaves** sit in clumps at branch tips, drawn through the glyph ramp like everything else (2.9). How dense they are depends on that subject's last 7 days of study: full at 2 hours or more in the week, thinner after 1 and 2 idle days. A subject left alone for 3 days or more thins to bare twigs. Nothing ever dies, and leaves come back once you study that subject again. Leaf density never changes the wood.
 - The growth is **procedural and deterministic**: the same seed and the same points always draw the same tree. Store `tree.seed` and recompute the shape from points. Never store the drawing itself.
-- The newest cell of growth flashes once (a short highlight) when it appears.
+- The growth is **continuous**: every limb's line is fixed by the seed and the subject's own key, never by the subject's order or by another subject's points. A point of study only lengthens limbs and opens new buds; no limb moves, shrinks or disappears, and reordering subjects moves whole branches without reshaping them. `npm run check:tree` asserts this, and pins the shape of three seeds so a change to the tree has to be meant.
+- The newest growth flashes once (a short highlight) when it appears: the limb that grew most in the studied subject, and any new limb, light up for 1.6 s each time the tree has gained 0.13 units of wood. With motion paused there is no flash.
 - **The garden grows outward without limit.** Around the tree, new ground "plots" spread in rings, one plot for every 4 growth points, with no cap (2.13). Each plot is a piece of seeded country: turf and grass with trees, bushes, rocks and, now and then, a drift of flowers (2.13). The study tree stays the only tree that grows from study (decision 3).
 - Each garden draws a random seed once, when it is made, and keeps it (`tree.seed` from P2; until then a `localStorage` key). Plot `i` depends only on the seed and `i`, so growth only ever adds plots: no plot already shown ever changes, and the same seed and points always give the same world.
 - The camera opens framed on the island and the tree (fitted to the window's height, or its width when the window is narrow) and drifts slowly from side to side. Glyph cells keep their size at every zoom: the view never shrinks to fit the world. Once the world is bigger than the window, the user travels across it (2.9), and the land fades out to black in the distance.
-- Labels on branches show the subject name (`[ECON]`). Hovering shows hours; clicking opens the Subject panel.
+- Labels above each subject's crown show the subject name (`[ECON]`), written in the glyph grid in the subject's colour. They keep off each other and off the window's edges, a subject with no points has no label yet, and far from the tree the labels go when the tree fades out. A label moves smoothly as its crown grows; it never leaps from one side of the crown to the other. Hovering shows hours; clicking opens the Subject panel (P2; until then a click keeps the hours showing). The same names and hours are in a list for screen readers.
 
 ### 2.3 Base plants and rarity `[LOCKED: variety, colour]`
 Every completed session plants one plant around the base, chosen from a catalogue of at least 24 species, each with its own sprite and colour palette.
@@ -193,7 +194,7 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 - **Level of detail**: plots within 10 units of where the camera looks are built in full; out to 24 units they keep a quarter of their grass, and trees, small things and flowers become plain shapes; further out they are bare ground, with each tree a stem and one shape so the skyline holds. Past a fixed far distance the land thins out to black, so a frame draws a bounded area however big the world is.
 - **Bounded cache**: plots are looked up in square tiles 16 units wide and their meshes are built the first time they show. At most 400,000 vertices of meshes and 160 tiles are kept, dropping the least recently shown first; what the current frame shows is never dropped. A frame spends about 4 ms at most on lookups and building (2 ms more for bare ground); the rest waits for later frames in a cheaper form.
 - **Cost follows the view**, not the size of the garden: `npm run check:world` asserts that finding the plots in a 60 x 40 area at a million points takes under 5 ms (median).
-- Until real points exist (P2, P3), the point total comes from the `?points=` dev flag and is 0 by default.
+- Until real points exist (P2), the point total comes from the `?points=` dev flag and is 0 by default. With the flag, the placeholder subjects share those points, so the tree and the land grow together; without it, the placeholder tree stands on the island alone.
 
 ---
 
@@ -208,6 +209,7 @@ tilth/
     check-sprites.ts        # width, charset and colour-mask validator (CI gate)
     check-world.ts          # seeded world contract: determinism, append-only, pinned land, culling, growth curve, speed (CI gate)
     check-camera.ts         # camera contract: pan, glide, travel limit (CI gate)
+    check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, speed (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
@@ -215,7 +217,7 @@ tilth/
     sprites/decor/
     catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
-    catalog/demo.json       # P0 placeholder data; the tree's subjects and seed still come from it; removed in P2
+    catalog/demo.json       # P0 placeholder data; the tree's subjects still come from it; removed in P2
     fonts/JetBrainsMono-Regular.ttf
   src/
     main.ts                 # frame loop, input (click, drag, wheel, keys), pause, dev flags
@@ -223,12 +225,14 @@ tilth/
       world.ts              # seeded endless plots: plot i from (seed, i), growth curve, culling (pure)
     render/
       camera.ts             # orbit camera, fit to window, travel limit, glide, ground under the pointer
-      garden.ts             # meshes: island, placeholder tree, flowers, specks, ground plots at 3 details
+      garden.ts             # meshes: island, the study tree's skin, flowers, specks, ground plots at 3 details
       terrain.ts            # plots in view, level of detail, bounded mesh and tile cache
-      raster.ts             # triangle rasteriser, depth, lighting, glyph ramp, ripple, blit
+      raster.ts             # triangle rasteriser, depth, lighting, glyph ramp, ripple, glint, labels, blit
       sky.ts                # sun, moon and stars backdrop from the hour
       sprite-rules.ts       # sprite, mask and banner rules used by check:sprites
-      tree.ts               # procedural tree from seed + points (P3)
+      tree.ts               # the study tree's skeleton from seed + points: trunk, limbs, leaf pads, label anchors (pure)
+      labels.ts             # where branch labels go on the grid, and the hours text (pure)
+      vec.ts                # small vector helpers shared by the meshes and the tree
       animals.ts            # roaming agents, perching, cap, avoidance (P4)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
     ui/                     # Preact panels
@@ -299,7 +303,7 @@ No column ever holds a raw window title or URL. A rule's `label` is the user's o
 ### 3.4 Renderer
 The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D canvas (2.9).
 
-- **Meshes** (`garden.ts`): the island, the tree, the island's flowers, floating specks and every ground plot, with its scenery trees, small things and flowers, are built as triangle meshes. Each vertex carries its place, normal, colour (a tone on a shared colour ramp), the moment it grows in, baked shade, how far it sways, and a kind that sets how it is lit: solid, sheet (petals and leaves, lit on both sides), bush (a leaf clump lit as one mass) or speck. The same things and seed always give the same mesh. Until `tree.ts` (P3) the tree is a placeholder built from `catalog/demo.json`.
+- **Meshes** (`garden.ts`): the island, the tree, the island's flowers, floating specks and every ground plot, with its scenery trees, small things and flowers, are built as triangle meshes. Each vertex carries its place, normal, colour (a tone on a shared colour ramp), the moment it grows in, baked shade, how far it sways, and a kind that sets how it is lit: solid, sheet (petals and leaves, lit on both sides), bush (a leaf clump lit as one mass) or speck. The same things and seed always give the same mesh. The study tree's skeleton comes from `tree.ts` (2.2) and `buildTree` skins it with bark, twigs and leaf clumps; each limb draws its own random numbers from its id, so rebuilding a grown tree does not reshuffle the bark. The tree uses the garden's seed. Until P2 its subjects are placeholders from `catalog/demo.json`. The tree draws at most 7,000 leaves: past that (about a dozen subjects of 100 hours each) every clump is thinned by the same share, so a frame's cost stays bounded however much is studied.
 - **Camera** (`camera.ts`): orbits a target on the ground with a 30 degree field of view. Turn and tilt come from dragging (tilt is clamped), plus a slow idle drift; distance is 0.3 to 1.4 times the home distance, and coming close lowers the gaze to the flower heads. A click lands on the surface drawn under the pointer, or on a ground plane where nothing is drawn. Travel glides on a critically damped spring and settles in under a second.
 - **Rasteriser** (`raster.ts`): triangles are filled into a depth buffer at 2 x 2 samples per cell, with depth tested per sample and light and colour interpolated across each triangle.
 - **Lighting**: one key lamp high and to the left that turns with the camera. Petals seen from behind are lit more weakly and pick up a rim at grazing angles. Cells with something nearer just up and to the left are shaded; open air there gives them a lit rim.
@@ -308,10 +312,11 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Cells**: 6 x 12 CSS px (`CELL` in `theme.ts`), rounded to whole device pixels so glyphs stay crisp. Glyphs are kept as alpha masks and blitted into one pixel buffer per frame.
 - **Depth and haze**: light dims by up to half with distance in front of the target. Past a far distance the land thins out cell by cell to black, which also bounds what a frame can show (2.13).
 - **Sky** (`sky.ts`): fills the cells the garden leaves empty. The sun is up from 06:00 to 18:00; at night a shaded moon and seeded stars. The disc climbs the left of the sky, highest at midday or midnight. It follows the real clock, rebuilt every 15 s and when the window comes back.
-- **Growth and sway**: on opening, the garden grows in over 7 s and new growth flashes brighter (**Replay growth** shows it again). Each vertex sways by its own amount on a shared wind wave, phased by its place so neighbours move together like a gust, more with height and distance from the trunk.
+- **Growth and sway**: on opening, the garden grows in over 7 s and new growth flashes brighter (**Replay growth** shows it again). While the tree grows, its mesh is rebuilt from the new points, the newest growth glints (2.2) and the camera's framing follows the tree's height. Each vertex sways by its own amount on a shared wind wave, phased by its place so neighbours move together like a gust, more with height and distance from the trunk.
 - **Ripple**: a ring spreading 6 units from the clicked spot over 0.6 s, lighting the glyphs it crosses and making them heavier.
+- **Labels** (`labels.ts`, `raster.ts`): each branch label is projected from an anchor above its subject's crown and written into the grid as real text on a black plate, one glyph a cell, in any script the system fonts cover. Heavier subjects are placed first; a label that would touch another moves up or down a few rows or is left out, and a placed label holds its cell against small drifts of the camera.
 - **Frame loop**: at most 30 fps. No frames while the window is hidden. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide and the ripple stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
-- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer).
+- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow).
 - **Sprite files**: `assets/sprites/` is no longer drawn by the garden. `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`), so they stay valid until it is decided whether species and animals (2.3, 2.4) come back as sprites or are built as meshes.
 
 ### 3.5 Tracker edge cases
@@ -326,14 +331,14 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
 | P0 | Scaffold | The Tauri window opens on Windows; a static ASCII scene renders; the banner is generated; `check:sprites` exists |
 | P1 | Renderer | The garden draws as dense shaded 3D ASCII on black at 6 x 12 px cells (2.9, 3.4); the sky follows the real clock (sun by day, moon and stars at night); leaves and flowers sway; Pause motion and the OS reduced-motion setting stop all motion; frames are capped at 30 fps and stop while the window is hidden; the world grows outward from the point total in seeded plots (2.13) and `check:world` passes; a click glides the camera to the clicked spot with a ripple, drag turns, the wheel zooms, arrow keys and Home move the view; memory stays bounded however large the world grows |
 | P2 | Data + manual sessions | Migrations; onboarding where you enter subjects and sections; drag-sorting; Start/Stop focus; the app survives a restart |
-| P3 | Tree + growth | `tree.ts` draws the same tree every time from seed and points; growth appears live during a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule |
+| P3 | Tree + growth | `tree.ts` draws the same tree every time from seed and points (built early, see the note below); growth appears live during a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule |
 | P4 | Plants + animals | Species catalogue (24+), rarity rolls, the Collection screen, animals with unlocks, the on-screen cap and avoidance |
 | P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that searches the DB for window-title text and finds none |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
@@ -345,12 +350,14 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. What P3 still owes waits for P2: real points from sessions, leaf density from real days, multipliers, streaks and goals.
+
 ---
 
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`).
+- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -360,8 +367,9 @@ Do not start a phase until the one before it meets its "done when".
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
+npm run check:tree      # study tree contract only (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py
 ```
@@ -403,11 +411,14 @@ py -3 scripts/gen-banners.py
 | 36 | Public release later |
 | 37 | The garden grows outward without limit: one ground plot per 4 points in rings around the one tree; each garden draws a random seed once, and plot `i` depends only on the seed and `i` (see 2.2, 2.13) |
 | 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). `[DEFAULT]` The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it |
+| 39 | The study tree's size and pace `[DEFAULT]`: the trunk tops out at 10 units near 58 total hours; a subject's branch reaches 6.5 units at about 18 hours and eases toward 8.5 after that. Growth is continuous: study only ever lengthens limbs and opens buds (see 2.2) |
 
 ## 7. Still open
 - A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.
 - B. Lock-in mode: overlay on blocked apps during manual sessions only, or during auto sessions too? Default: manual only.
-- C. At night the paper stays light; only the sky changes. Is that fine when you study late?
+- C. Closed 2026-12-12: the Paper theme is retired and the one theme is black (2.9), so the question no longer applies.
+- D. The tree's mature size and pace (decision 39) are defaults: is about 18 hours for a full branch and 58 hours for a full trunk the right pace? What the cap costs: past about 40 hours in one subject the tree shows a change only every 10 hours or so, and past a few hundred hours it shows none, though the land still gains a plot every 4 minutes. The other choice is no cap, so branches keep to `b * sqrt(points)` and an old tree spreads far over the land.
+- E. The island's placeholder flowers stand taller than a young tree, so a tree under about 2 hours is hidden behind them from the home view. They give way to base plants in P4; should they be thinned before then?
 
 ---
 

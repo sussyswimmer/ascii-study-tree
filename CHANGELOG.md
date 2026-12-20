@@ -1,5 +1,33 @@
 # Changelog
 
+## P3 Tree, renderer half (built before P2 at the owner's request)
+
+Present:
+- `src/render/tree.ts`: the study tree's skeleton from the garden's seed and each subject's points (spec 2.2). The trunk follows `min(10, 0.17 * sqrt(total points))` from a 0.45 sprout; each subject has one branch of `0.2 * sqrt(points)` that forks every 1.35 units, eases toward 8.5 past 6.5, and carries side branches and twigs. Pure, no I/O.
+- Growth is continuous. Every random number is keyed by the seed, the subject's own key, the limb and the step, so a point of study only lengthens limbs and opens buds. Nothing moves, shrinks or disappears, a subject's branch does not depend on any other subject's points, and reordering subjects moves whole branches without reshaping them.
+- A new garden's sprout carries a tuft of leaves that gives way as the first branch grows, so the first minutes of study never make the plant smaller.
+- Leaves thin with neglect: density comes from a subject's last 7 days, falls after 1 and 2 idle days, and is bare twigs after 3. The wood never changes with it.
+- `buildTree` in `src/render/garden.ts` skins the skeleton with bark, twigs and leaf clumps. Each limb draws from its own stream, so a rebuilt tree keeps its bark. The tree draws at most 7,000 leaves; past that every clump is thinned by the same share. The island, its flowers and its specks are vertex for vertex what they were.
+- Live growth: when points change the tree is rebuilt, the camera's framing follows its height, and the newest growth glints for 1.6 s once the tree has gained 0.13 units of wood. With motion paused the growth just appears.
+- Branch labels (`src/render/labels.ts`, `raster.ts`): `[NAME]` above each subject's crown, written in the glyph grid in the subject's colour on a black plate. Labels keep off each other and the edges, hold still under the camera's drift, move smoothly as a crown grows and go when the tree fades out in the distance. Hovering shows the hours; a click keeps them showing until the Subject panel exists (P2). A visually hidden list gives screen readers the same names and hours.
+- The tree now uses the garden's seed, so the tree and the land come from one seed.
+- `scripts/check-tree.ts` (`npm run check:tree`, part of `npm run check`) asserts determinism, the growth curve, structure, continuity over single points, subject independence, layout for 1 to 30 subjects, edge cases, leaf density, newest growth, the mesh, the pinned island, the pinned tree of three seeds, label layout, speed and the sprout. It runs in about 7 s. It was checked by sabotage: about 500 single-line changes to the tree, the labels and the mesh across four rounds, each caught except a few tuning changes that only the pinned shapes guard and three timing changes within the speed limits' slack.
+- Dev flags: `?subjects=9`, `?leaf=0.1`, `?live=30`. `?points=` now also sets the tree's points, shared among the placeholder subjects.
+- `src/render/vec.ts` holds the vector helpers the meshes and the tree share. `assets/catalog/demo.json` keeps only the placeholder subjects.
+
+Demo: `npm run dev`, then open `/?points=600&live=30` and watch the first branch grow, fork and glint; `/?points=60000&subjects=9` shows an old tree with nine subjects; `/?leaf=0.08` shows a neglected one.
+
+Verified in Chromium on Linux (2026-12-19): the full `npm run check` passes. At 1100x720 with `?points=600&live=40` a frame's work averages 9 to 10 ms (worst 12) at 30 fps while the tree is rebuilt twice a second. The shape of 24 subjects at 100 hours each takes about 1 ms and the placeholder tree's mesh about 32 ms. Not yet run on the Windows PC or in the Tauri window.
+
+Still owed by P3, waiting for P2: real points from sessions, leaf density from real days, multipliers, streaks and goals per weekday.
+
+Known limits:
+- The tree's growth is capped (spec decision 39, a default). Past about 40 hours in one subject it shows a change only every 10 hours or so, and past a few hundred hours none. Spec section 7 question D asks the owner whether to keep the cap.
+- Rebuilding the tree's mesh takes about 35 ms for four subjects and about 250 ms for 24 subjects of 100 hours each, once per growth tick. Caching each limb's mesh would cut that; it is not built.
+- The island's placeholder flowers stand taller than a young tree, so a tree under about 2 hours is hidden behind them from the home view.
+- Subject colours repeat after eight subjects until the colour picker exists (P2).
+- With many subjects on a small window some labels are left out; the most studied are kept.
+
 ## P1 Renderer
 
 Present:
