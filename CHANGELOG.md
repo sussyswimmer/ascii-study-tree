@@ -1,5 +1,35 @@
 # Changelog
 
+## P1 acceptance audit (2026-12-20)
+
+Every clause of P1's "done when" was checked again with evidence, by eight agents in parallel (look and sky, motion, frames, world, travel, memory, the Tauri window, and every number the spec states), each reported defect then reproduced by a second agent before it counted. No blocker was found. Sixteen defects were confirmed, all minor or nits. The fixes were then measured again by two more rounds of agents against the same repros, and what those rounds found in the fixes themselves (a resize never applied while motion ran, frames not restarting after a hidden spell, right-to-left names reversed, panning slowed while paused) was fixed before anything was committed.
+
+Verified:
+- In Chromium: 6x12 px cells at device scale 1, 1.25, 1.5 and 2; black background; the sun 06:00 to 18:00 and the moon and seeded stars at night, following a faked real clock across 18:00 without a reload; sway; Pause motion and reduced motion (at load and switched live) stop sway, drift, the intro, the glide, the ripple, the glint and the rain; the pause is remembered; no frames while hidden; `check:world`, `check:camera` and every radius in spec 2.13; the same seed and points give the same picture, and 4 more points only add land; the click goes to the thing drawn under the pointer; the travel limit; memory flat over a 705 s journey to the edge of a 100,000-point garden (heap 10 to 17 MB after GC, the mesh cache within 400,000 vertices and 160 tiles).
+- In the real Tauri window, for the first time: on Linux under Xvfb with WebKitGTK 2.52, the app builds, opens a 1100x720 window and draws the garden, with the dev server and with the built assets. Under the production CSP there are no violations. Click, keys, wheel, drag, resize, Pause motion and hiding all work.
+
+Fixed:
+- A click on a crown rippled from the ground at the tree's foot; the ring now starts at the place clicked (`pointUnder` in `camera.ts`).
+- The 30 fps cap let through up to 31.9 fps on uncapped or 63 Hz displays, and a window being resized painted at the display's rate (about 58 fps). Frames now keep to a 30 a second grid (30.0 fps on average at every display rate tried, from 30 Hz to uncapped), and a new window size is applied by the next frame the grid lets through.
+- While paused, the sky's 15 s refresh drew a frame even when the sky had not changed. It now draws only when it has.
+- Labels stayed bright over a crown that had faded to nothing far away, then vanished at once. They now dim with the crown to its dimmest colour, fade as its cells thin out, and go when almost none are left.
+- A garden opened paused filled in its land over 2 to 8 s. A paused frame may now build for 50 ms once the view and the window have been still for a quarter of a second, so the finished garden shows within a few frames (0.6 s at 15,000 points, 0.8 s at 100,000) and moving the view stays responsive.
+- One slow plot build could start just before the 4 ms budget ran out and push a frame to 10 to 20 ms of building. The first build of a frame now starts without a cost check only in the frame's first millisecond, and a cost learned from one slow build eases each frame it shuts a detail out with half the budget or more still left, so a detail is never locked out and a fair estimate is not pulled down.
+- A label in a script the bundled font lacks (CJK) drew its letters at their own width, off the cell grid. Each letter now takes a cell, or two when it is wide; a wide letter is centred in its cells and shrunk to fit when taller, so Hangul and CJK letters keep their lowest strokes, and an accented capital (Ñ, É) is pressed down until its accent fits. A run in a joining, right-to-left or headline script (Arabic, Hebrew, Devanagari, Bengali and the like) is drawn whole, fitted to the cell's height and given the cells it then needs, so it reads in order with its letters joined and its dots and tails whole. Plain ASCII is still drawn in one go, so every ASCII label, ligatures included, is byte for byte what it was. A far label's black plate now fades with it, so it no longer hides brighter land as a dark bar.
+- In WebKit (Linux, and macOS in P8) the glyph ramp had a one-row sliver of `_` as its faintest glyph, cut off by the cell's bottom edge, which would rule the dimmest surfaces with lines. Chromium had the same sliver at device scale 2 and 2.5 (12x24 and 15x30 device pixels a cell), where its ramp began `_.:`. A glyph whose ink lies in a single row is no longer picked. Chromium's ramp is unchanged at scales 1, 1.25 and 1.5 (`` `'~/\vCSQ%MW ``); at scale 2 it now begins with `` `'~ `` instead of `_.:`, so on a Retina or 200% display the dimmest surfaces lose their ruled look. The engines still draw glyphs a little differently, so WebKit's ramp is not glyph for glyph Chromium's.
+- In WebKit the window's size was watched in CSS pixels only, so moving it to a display with another scale left blurry or wrongly sized glyphs until the next resize. The scale is now watched too (not yet seen on a real second display).
+- The Tauri window showed off-white for about 0.3 s at launch. It now opens black (`backgroundColor` in `tauri.conf.json`).
+- `devCsp` was never applied: Tauri sends it only for its own asset protocol, and a dev run loads the page from the dev server. The dev server now sends it on every response, a 304 included, and allows the HMR socket on the dev host when `TAURI_DEV_HOST` is set (`vite.config.ts`). A dev run breaks on an inline script as the built app does; inline styles still pass in dev, since Vite injects its own.
+- The spec said plot centres are nudged up to 0.3 (it is 0.7, and 0.3 in the first ring), the glow is drawn at a third strength (a quarter), and every glide settles in under a second (a long trip home takes up to about 1.5 s). The spec now says what the code does.
+
+Known limits:
+- In WebKitGTK under Xvfb (software compositing) the glow layer's CSS blur costs enough to drop the frame rate to 12 to 21 fps; without it the window holds 30. Windows uses WebView2 (Chromium), which held 30 here. macOS uses WebKit, so P8 should measure it there and, if it costs as much, blur the glow in the canvas instead.
+- `?live` grows the tree but not the land: the terrain takes its point total once, at opening. Growing the land in place (a new plot every 4 points) waits for real points in P2.
+- Marks below a letter (Ç, ş, ą) are cut at the cell's bottom, as the descenders of g and p always have been: the baseline sits too near the bottom to press them in.
+- The 30 fps grid is a long-run average: a window of exactly one second that starts on a frame can hold 31, and after a late frame the next one comes on time for the grid, so sooner than 33 ms.
+- While travelling far at 100,000 points on a busy machine, one plot build in about a hundred runs 15 to 24 ms, two or three times its usual cost, when garbage collection lands inside it. The budget cannot stop a build once started; splitting full builds into resumable pieces would.
+- Still not run on the Windows PC.
+
 ## P3 Tree, renderer half (built before P2 at the owner's request)
 
 Present:
@@ -35,7 +65,7 @@ Known limits:
 Present:
 - Dense shaded 3D ASCII on black (spec 2.9, 3.4). The P0 glyph-grid renderer (`src/render/grid.ts`, `glyphs.ts`, `sprites.ts`, `scene.ts`), the Paper theme, `proto.html` and `src/proto/` are gone.
 - `src/render/garden.ts` builds triangle meshes for the island, the placeholder tree, the island's flowers, floating specks and each ground plot with its scenery trees, small things and flowers. There are eleven flower species, sized so their heads look about alike. Every vertex carries its colour tone, growth timing, baked shade and sway.
-- `src/render/raster.ts`: software triangle rasteriser with a 2 x 2 sample depth buffer per cell, a key lamp that turns with the camera, screen-space shadows and rims, haze and a far fade to black. A 12-step glyph ramp is picked from JetBrains Mono by measured ink coverage, and every glyph takes its own colour. Cells are 6 x 12 CSS px, rounded to whole device pixels (the canvas's own backing size is believed when the window reports a pixel ratio it does not match), with a blurred, tinted glow layer behind, drawn at about a third strength.
+- `src/render/raster.ts`: software triangle rasteriser with a 2 x 2 sample depth buffer per cell, a key lamp that turns with the camera, screen-space shadows and rims, haze and a far fade to black. A 12-step glyph ramp is picked from JetBrains Mono by measured ink coverage, and every glyph takes its own colour. Cells are 6 x 12 CSS px, rounded to whole device pixels (the canvas's own backing size is believed when the window reports a pixel ratio it does not match), with a blurred, tinted glow layer behind, drawn at about a quarter strength (GLOW 0.35 under the layer's 0.7 opacity; corrected 2026-12-20, the look is unchanged).
 - `src/render/sky.ts`: the sky fills empty cells from the real clock. Sun from 06:00 to 18:00, a shaded moon and stars at night, rebuilt every 15 s and when the window comes back.
 - Sway: leaves and flowers move on a shared wind wave, phased by place so neighbours move together. The garden grows in over 7 s on opening, with a **Replay growth** button.
 - **Pause motion** button (remembered between runs) and the OS reduced-motion setting: no sway, drift, intro, glide or ripple, and frames are drawn only when something changes. Frames are capped at 30 fps and stop while the window is hidden.
@@ -49,9 +79,9 @@ Verified on macOS in Chrome (2026-12-14): the full `npm run check` passes, clipp
 
 Notes for later phases:
 - The point total comes from the `?points=` flag (default 0, the island alone) until P2 and P3 supply real points.
-- The `localStorage` keys `tilth.seed` and `tilth.motion` move to `tree.seed` and the settings table in P2. The tree still takes its subjects and seed from `assets/catalog/demo.json`; in P2 the tree and the world should share `tree.seed`.
+- The `localStorage` keys `tilth.seed` and `tilth.motion` move to `tree.seed` and the settings table in P2. The tree still takes its subjects and seed from `assets/catalog/demo.json`; in P2 the tree and the world should share `tree.seed`. (Since the P3 renderer half the tree uses the garden's seed; only its subjects are still placeholders.)
 - `assets/sprites/` is no longer drawn. `check:sprites` keeps it valid until P4 decides whether species and animals are sprites or meshes.
-- The goal rain (spec 2.9) is not built yet.
+- The goal rain (spec 2.9) is not built yet. (Built since, with the P3 renderer half; see above.)
 
 ## P0 Scaffold
 
