@@ -14,13 +14,14 @@ Present:
 - The tree now uses the garden's seed, so the tree and the land come from one seed.
 - `scripts/check-tree.ts` (`npm run check:tree`, part of `npm run check`) asserts determinism, the growth curve, structure, continuity over single points, subject independence, layout for 1 to 30 subjects, edge cases, leaf density, newest growth, the mesh, the pinned island, the pinned tree of three seeds, label layout, speed, the tree in parts (joined, they are the whole mesh after every kind of change, and a point in an old garden rebuilds one subject) and the sprout. It runs in about 7 s. It was checked by sabotage: about 500 single-line changes to the tree, the labels and the mesh across four rounds, each caught except a few tuning changes that only the pinned shapes guard and three timing changes within the speed limits' slack.
 - Dev flags: `?subjects=9`, `?leaf=0.1`, `?live=30`. `?points=` now also sets the tree's points, shared among the placeholder subjects.
+- The goal rain (spec 2.9, `src/render/rain.ts`): a light rain of `'` for about 14 s, built up and died away, drops falling straight down at 24 to 36 rows a second in front of the garden and behind the labels. Pure and seeded, so each shower falls the same way every time; drops only come in at the top. Pause motion and reduced motion stop it. `?rain` starts a shower on opening until P2 knows the day's goal. `scripts/check-rain.ts` (`npm run check:rain`, part of `npm run check`) asserts it, and was checked by sabotage: drops appearing mid-air and drops falling too fast each fail it.
 - `src/render/vec.ts` holds the vector helpers the meshes and the tree share. `assets/catalog/demo.json` keeps only the placeholder subjects.
 
-Demo: `npm run dev`, then open `/?points=600&live=30` and watch the first branch grow, fork and glint; `/?points=60000&subjects=9` shows an old tree with nine subjects; `/?leaf=0.08` shows a neglected one.
+Demo: `npm run dev`, then open `/?points=600&live=30` and watch the first branch grow, fork and glint; `/?rain` shows the goal rain; `/?points=60000&subjects=9` shows an old tree with nine subjects; `/?leaf=0.08` shows a neglected one.
 
 Verified in Chromium on Linux (2026-12-19): the full `npm run check` passes. At 1100x720 with `?points=600&live=40` a frame's work averages 9 to 10 ms (worst 12) at 30 fps while the tree is rebuilt twice a second. The shape of 24 subjects at 100 hours each takes about 1 ms and the placeholder tree's mesh about 32 ms. Not yet run on the Windows PC or in the Tauri window.
 
-Still owed by P3, waiting for P2: real points from sessions, leaf density from real days, multipliers, streaks and goals per weekday.
+Still owed by P3, waiting for P2: real points from sessions, leaf density from real days, multipliers, streaks, goals per weekday, and starting the rain when the day's goal is hit.
 
 Known limits:
 - The tree's growth is capped (spec decision 39, a default). Past about 40 hours in one subject it shows a change only every 10 hours or so, and past a few hundred hours none. Spec section 7 question D asks the owner whether to keep the cap.

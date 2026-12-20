@@ -127,7 +127,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - A single theme on a **black background**. The garden is dense, shaded, 3D ASCII like `docs/reference/bouquet-glow.jpg` and `docs/reference/lily-bouquet.jpg`: geometry is sampled into points, projected through a camera, lit, and drawn through a glyph ramp, with every glyph coloured on its own. Not sparse hand-placed line art.
 - **Readable glyphs**, 6x12 CSS px per cell: large enough that each character can be seen, small enough that petals still read as shapes. The owner picked this size on 2026-12-13, up from about 3x6, which looked too smooth to tell what the picture was made of. The P0 Paper theme (off-white, ink text) is retired.
 - The time of day shows only in the sky: sun by day, moon with stars at night, plus a slight warm or cool tint.
-- Motion: leaves sway, animals roam, and a light rain of `'` falls when the daily goal is hit. There is a **Pause motion** button, and the OS reduced-motion setting is respected.
+- Motion: leaves sway, animals roam, and a light rain of `'` falls when the daily goal is hit: about 14 s of pale drops, one cell in 140 at its height, falling straight down at 24 to 36 rows a second in front of the garden and behind the labels. There is a **Pause motion** button, and the OS reduced-motion setting is respected.
 - Moving around: clicking the ground, or anything drawn on it, glides the camera to that spot while a ring of brighter, heavier glyphs ripples out from it. Dragging turns the view; the mouse wheel zooms.
 - `[DEFAULT, added for access]` The arrow keys pan the view. `Home` or the **Back to the tree** button glides back to the tree.
 - With motion paused or reduced motion on, there is no ripple and the view jumps straight to where it was going.
@@ -209,7 +209,8 @@ tilth/
     check-sprites.ts        # width, charset and colour-mask validator (CI gate)
     check-world.ts          # seeded world contract: determinism, append-only, pinned land, culling, growth curve, speed (CI gate)
     check-camera.ts         # camera contract: pan, glide, travel limit (CI gate)
-    check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, speed (CI gate)
+    check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)
+    check-rain.ts           # goal rain contract: seeded, in at the top, straight down, light, over on time (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
@@ -232,6 +233,7 @@ tilth/
       sprite-rules.ts       # sprite, mask and banner rules used by check:sprites
       tree.ts               # the study tree's skeleton from seed + points: trunk, limbs, leaf pads, label anchors (pure)
       labels.ts             # where branch labels go on the grid, and the hours text (pure)
+      rain.ts               # the goal rain's drops from a seed, the grid's size and the shower's age (pure)
       vec.ts                # small vector helpers shared by the meshes and the tree
       animals.ts            # roaming agents, perching, cap, avoidance (P4)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
@@ -314,9 +316,10 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Sky** (`sky.ts`): fills the cells the garden leaves empty. The sun is up from 06:00 to 18:00; at night a shaded moon and seeded stars. The disc climbs the left of the sky, highest at midday or midnight. It follows the real clock, rebuilt every 15 s and when the window comes back.
 - **Growth and sway**: on opening, the garden grows in over 7 s and new growth flashes brighter (**Replay growth** shows it again). While the tree grows, the parts of its mesh that changed are rebuilt from the new points (most of them while the trunk still grows, under about 73 hours in all; after that only the studied subject's), the newest growth glints (2.2) and the camera's framing follows the tree's height. Each vertex sways by its own amount on a shared wind wave, phased by its place so neighbours move together like a gust, more with height and distance from the trunk.
 - **Ripple**: a ring spreading 6 units from the clicked spot over 0.6 s, lighting the glyphs it crosses and making them heavier.
+- **Goal rain** (`rain.ts`, 2.9): a shower builds up over 1.5 s, holds and dies away over its last 4 s. Each drop falls from just above the grid, every fall in a new seeded column, and a fall starts only while the shower is heavy enough, so drops never appear mid-air. Drops are drawn after the garden and before the labels, each replacing its cell with a pale `'`. Each shower has its own seed. Until P2 knows the day's goal, `?rain` starts one on opening.
 - **Labels** (`labels.ts`, `raster.ts`): each branch label is projected from an anchor above its subject's crown and written into the grid as real text on a black plate, one glyph a cell, in any script the system fonts cover. Heavier subjects are placed first; a label that would touch another moves up or down a few rows or is left out, and a placed label holds its cell against small drifts of the camera.
-- **Frame loop**: at most 30 fps. No frames while the window is hidden. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide and the ripple stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
-- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow).
+- **Frame loop**: at most 30 fps. No frames while the window is hidden. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide, the ripple and the rain stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
+- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow), `?rain` (the goal rain).
 - **Sprite files**: `assets/sprites/` is no longer drawn by the garden. `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`), so they stay valid until it is decided whether species and animals (2.3, 2.4) come back as sprites or are built as meshes.
 
 ### 3.5 Tracker edge cases
@@ -331,7 +334,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -350,14 +353,14 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. What P3 still owes waits for P2: real points from sessions, leaf density from real days, multipliers, streaks and goals.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. What P3 still owes waits for P2: real points from sessions, leaf density from real days, multipliers, streaks, goals, and starting the rain when a goal is hit.
 
 ---
 
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`).
+- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -367,9 +370,10 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
+npm run check:rain      # goal rain contract only (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py
 ```
