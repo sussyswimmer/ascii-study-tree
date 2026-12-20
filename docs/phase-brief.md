@@ -1,4 +1,4 @@
-# Tilth phase brief (2026-12-14)
+# Tilth phase brief (2026-12-14, updated 2026-12-20)
 
 Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` section 4, and a read-only audit of the code at commit `31c7cc4`. `CLAUDE.md` is still the source of truth; this file says where the work stands and what is left.
 
@@ -15,6 +15,14 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 - It runs on placeholder subjects and the `?points=`, `?subjects=`, `?leaf=` and `?live=` flags. P3 still owes real points, leaf density from real days, multipliers, streaks and goals, all of which wait for P2.
 - New questions for the owner are in `CLAUDE.md` section 7 (D: the tree's size and pace; E: the island's placeholder flowers hide a young tree).
 - Nothing else below has changed: P1 still waits for the owner to close it, and P2 has not started.
+
+## Update, 2026-12-20: tree in parts, goal rain, P1 acceptance audit
+
+- The tree is kept as separate meshes and a growth tick rebuilds only what changed: about 14 ms against 290 ms in an old garden. The goal rain (spec 2.9) is built, with `npm run check:rain`, and starts from `?rain` until P2 knows the day's goal.
+- **P1 now has evidence for closing.** Every clause of its done-when was checked by measurement, in Chromium and, for the first time, in the real Tauri window (WebKitGTK on Linux under Xvfb). No blocker. Sixteen confirmed minor defects were fixed. Three rounds of re-measurement followed, and the bugs they found in the fixes themselves (a resize never applied while motion ran, frames not restarting after the window was hidden) were fixed before commit. Details and numbers are in `CHANGELOG.md` under "P1 acceptance audit".
+- One visible change to the approved look: on a Retina or 200% display the glyph ramp's three faintest steps were `_.:`, where `_` was a one-row sliver that ruled dim surfaces with lines. They are now `` `'~ ``. At scale 1 to 1.5 the ramp is unchanged. The owner can ask for the old steps back.
+- Known limits, recorded in the CHANGELOG: WebKitGTK's CSS blur of the glow costs frames under software compositing (measure on the Mac in P8); `?live` grows the tree but not the land until P2; one plot build can run 13 to 24 ms when garbage collection lands in it.
+- For the owner: close P1, which opens P2; run `npm run check` and the app on the Windows PC; answer spec 7.D (the tree's pace) and 7.E (island flowers hiding a young tree).
 
 ## P1 audit (code read only, nothing run)
 
