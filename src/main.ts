@@ -3,7 +3,7 @@
 
 import demo from "../assets/catalog/demo.json";
 import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
-import { buildMesh, buildTree, type Mesh, subjectGlow, type Thing } from "./render/garden";
+import { buildMesh, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
 import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
@@ -140,9 +140,12 @@ const isle = buildMesh(GARDEN);
 let shape = treeShape({ seed, subjects });
 /** The shape whose growth was last shown with a glint. Growth is measured against it. */
 let glinted: TreeShape = shape;
-let tree = buildTree(shape, subjects.map((s) => s.color), seed);
+/** The tree in parts (trunk, one mesh a subject, the tuft), so a minute of study rebuilds only the parts it changed. */
+const treeMeshes = new TreeMeshes();
+let tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed);
+const treeSum = (key: "tris" | "verts"): number => tree.reduce((sum, m) => sum + m[key], 0);
 const raster = new Raster();
-const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, tree.top), floor: isle.floor });
+const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, ...tree.map((m) => m.top)), floor: isle.floor });
 const rig = new Rig(bounds());
 rig.heading = flag("yaw", 0) * (Math.PI / 180);
 rig.zoomTo(rig.cam.home / flag("zoom", 1));
@@ -229,7 +232,7 @@ function draw(now: number, size: { w: number; h: number }): void {
 
   const began = performance.now();
   scene.length = 0;
-  scene.push(isle, tree);
+  scene.push(isle, ...tree);
   terrain.pick(rig.cam, viewOf(rig.cam), scene);
   const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
@@ -294,8 +297,9 @@ function placeLabels(grow: number): void {
 }
 
 /**
- * Shows the tree for the subjects' points as they are now. The tree is rebuilt whole (tens of milliseconds for a few subjects, more with many) and it is
- * continuous: one more point only lengthens what is there.
+ * Shows the tree for the subjects' points as they are now. The shape is worked out whole, and only the mesh parts it changed are rebuilt: the trunk always,
+ * and the subjects whose limbs moved (all of them while the trunk still grows, the studied one alone after that). The tree is continuous: one more point
+ * only lengthens what is there.
  * Once it has gained about a cell of wood since the last glint, the limbs that grew glint once (spec 2.2). With motion paused the growth just appears.
  */
 function regrow(): void {
@@ -310,7 +314,7 @@ function regrow(): void {
   }
   shape = next;
   // A rebuild while a glint is still fading keeps its marks: limb ids never change, so the same limbs go on glinting to the end.
-  tree = buildTree(shape, subjects.map((s) => s.color), seed, glintLimbs);
+  tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed, glintLimbs);
   // A taller tree needs the camera a little further back.
   rig.frame(bounds());
   listBranches();
@@ -354,7 +358,7 @@ function resize(width: number, height: number): void {
   raster.resize(width, height, cell.w, cell.h, FONT_FAMILY);
   origin = { x: (width - raster.cols * cell.w) >> 1, y: (height - raster.rows * cell.h) >> 1 };
   fitted = rig.fit(width, height);
-  readout.textContent = `${isle.tris + tree.tris} triangles, ${isle.verts + tree.verts} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
+  readout.textContent = `${isle.tris + treeSum("tris")} triangles, ${isle.verts + treeSum("verts")} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
   refreshSky();
 }
 

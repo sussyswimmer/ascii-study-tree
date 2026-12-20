@@ -1,7 +1,7 @@
 // Builds a mesh from a list of things to draw (island, flowers, specks, and the grown world's plots with their scenery), and the study tree's mesh from its shape. Vertices carry their own growth, tone and light.
 
 import { type Biome, type FlowerSpec, groundAt as landAt, hash32, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, SPECIES, type TreeSpec } from "../world/world.ts";
-import type { LimbNode, Pad, TreeShape } from "./tree.ts";
+import type { Limb, LimbNode, Pad, TreeShape } from "./tree.ts";
 import { add, clamp01, cross, dot, mix3, mul, norm, perp, sub, turn, UP, type V3 } from "./vec.ts";
 
 export type { V3 } from "./vec.ts";
@@ -832,52 +832,143 @@ export const LEAF_BUDGET = 7000;
 
 const skin = (nodes: LimbNode[], freshFrom = Infinity): Node[] => nodes.map((n) => ({ p: n.p, t: n.t, r: n.r, birth: n.birth, sway: windAt(n.p), fresh: n.s >= freshFrom }));
 
+/** The colours one subject's limbs are drawn in: its wood, and its leaves. */
+function lookOf(color: string | undefined): Look {
+  const c = glow(hex(color ?? "#808080"));
+  const wood = mix3(c, hex("#c09a70"), 0.4);
+  return {
+    wood: ramp([mul(wood, 0.4), mul(wood, 0.8), mix3(wood, [1, 1, 1], 0.25)]),
+    leaf: ramp([mul(c, 0.3), mul(c, 0.7), c, mix3(c, [1, 1, 1], 0.45)]),
+  };
+}
+
+/**
+ * The share of its leaves each subject's crown draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so the tree draws at most
+ * LEAF_BUDGET leaves, shared evenly among the subjects that have a bough. A crown that asks for more than its share draws the same part of every one of its pads.
+ * The share depends only on a subject's own pads and on how many subjects there are, so study in one subject never thins another.
+ */
+function leafShares(shape: TreeShape): Map<number, number> {
+  const asked = new Map<number, number>();
+  for (const limb of shape.limbs) asked.set(limb.subject, (asked.get(limb.subject) ?? 0) + Math.round(leavesOf(limb.pad)));
+  const each = LEAF_BUDGET / Math.max(1, asked.size);
+  const shares = new Map<number, number>();
+  for (const [subject, n] of asked) shares.set(subject, Math.min(1, each / Math.max(1, n)));
+  return shares;
+}
+
+/** Starts a mesh of the tree. Every part starts the same, so parts built alone are the same as the whole built at once. */
+function begin(): void {
+  out = fresh();
+  hue = 0;
+  fine = 1;
+  mark = 0;
+}
+
+function trunkOf(shape: TreeShape, seed: number): void {
+  rand = rng(hash32(seed >>> 0, 0x7a11));
+  tube(skin(shape.trunk), hexRamp(BARK), { span: 0.3, ridges: 5, amp: 0.1, roots: 5, steady: true });
+}
+
+/** Limbs, each from its own streams, keyed by its id: the same limb gives the same vertices whatever else is built with it. */
+function limbsOf(limbs: readonly Limb[], look: Look, share: number, grown?: ReadonlySet<number>): void {
+  for (const limb of limbs) {
+    const isNew = grown?.has(limb.id) ?? false;
+    rand = rng(limb.id);
+    tube(skin(limb.nodes, isNew ? limb.len - FRESH_TIP : Infinity), look.wood, { span: 0.12, ridges: 0, amp: 0, steady: true });
+    rand = rng(hash32(limb.id, 0x1eaf));
+    mark = isNew ? 1 : 0;
+    pad(limb.pad, look, share);
+    mark = 0;
+  }
+}
+
+function sproutOf(shape: TreeShape, seed: number): void {
+  if (!shape.sprout) return;
+  rand = rng(hash32(seed >>> 0, 0x5eed));
+  pad(shape.sprout, { wood: hexRamp(BARK), leaf: hexRamp(LEAVES) });
+}
+
+/** A subject's limbs in a shape. treeShape lays each subject's limbs out together, in the subjects' order. */
+function bySubject(shape: TreeShape): Map<number, Limb[]> {
+  const groups = new Map<number, Limb[]>();
+  for (const limb of shape.limbs) {
+    const group = groups.get(limb.subject);
+    if (group) group.push(limb);
+    else groups.set(limb.subject, [limb]);
+  }
+  return groups;
+}
+
 /**
  * The study tree's mesh from its shape (tree.ts): a ridged trunk, one bough per subject in that subject's colour, a pad of leaves on every tip.
  * Each part draws from its own stream, keyed by the limb's id, so the tree can be rebuilt as it grows without one part's look disturbing another's.
  * `colors` holds one hex colour per subject, in the shape's order. Limbs named in `grown` are marked as the newest growth.
  */
 export function buildTree(shape: TreeShape, colors: readonly string[], seed: number, grown?: ReadonlySet<number>): Mesh {
-  out = fresh();
-  hue = 0;
-  fine = 1;
-  mark = 0;
-  const bark = hexRamp(BARK);
-  rand = rng(hash32(seed >>> 0, 0x7a11));
-  tube(skin(shape.trunk), bark, { span: 0.3, ridges: 5, amp: 0.1, roots: 5, steady: true });
-
-  const looks = new Map<number, Look>();
-  const lookOf = (subject: number): Look => {
-    let look = looks.get(subject);
-    if (!look) {
-      const c = glow(hex(colors[subject] ?? "#808080"));
-      const wood = mix3(c, hex("#c09a70"), 0.4);
-      look = {
-        wood: ramp([mul(wood, 0.4), mul(wood, 0.8), mix3(wood, [1, 1, 1], 0.25)]),
-        leaf: ramp([mul(c, 0.3), mul(c, 0.7), c, mix3(c, [1, 1, 1], 0.45)]),
-      };
-      looks.set(subject, look);
-    }
-    return look;
-  };
-  let leaves = 0;
-  for (const limb of shape.limbs) leaves += Math.round(leavesOf(limb.pad));
-  const thin = Math.min(1, LEAF_BUDGET / Math.max(1, leaves));
-  for (const limb of shape.limbs) {
-    const look = lookOf(limb.subject);
-    const isNew = grown?.has(limb.id) ?? false;
-    rand = rng(limb.id);
-    tube(skin(limb.nodes, isNew ? limb.len - FRESH_TIP : Infinity), look.wood, { span: 0.12, ridges: 0, amp: 0, steady: true });
-    rand = rng(hash32(limb.id, 0x1eaf));
-    mark = isNew ? 1 : 0;
-    pad(limb.pad, look, thin);
-    mark = 0;
-  }
-  if (shape.sprout) {
-    rand = rng(hash32(seed >>> 0, 0x5eed));
-    pad(shape.sprout, { wood: bark, leaf: hexRamp(LEAVES) });
-  }
+  begin();
+  trunkOf(shape, seed);
+  const shares = leafShares(shape);
+  for (const [subject, limbs] of bySubject(shape)) limbsOf(limbs, lookOf(colors[subject]), shares.get(subject) ?? 1, grown);
+  sproutOf(shape, seed);
   return finish();
+}
+
+/** Everything a subject's mesh is made from, as numbers, so a rebuild can tell whether anything changed. */
+function signature(limbs: readonly Limb[], share: number, grown?: ReadonlySet<number>): Float64Array {
+  const nums: number[] = [share];
+  for (const l of limbs) {
+    nums.push(l.id, l.depth, l.len, grown?.has(l.id) ? 1 : 0, l.pad.c[0], l.pad.c[1], l.pad.c[2], l.pad.r, l.pad.birth, l.pad.density, l.nodes.length);
+    for (const n of l.nodes) nums.push(n.p[0], n.p[1], n.p[2], n.t[0], n.t[1], n.t[2], n.r, n.s, n.birth);
+  }
+  return Float64Array.from(nums);
+}
+
+const same = (a: Float64Array, b: Float64Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * The study tree as separate meshes, rebuilt part by part as it grows: the trunk, one mesh for each subject's limbs, and the sprout's tuft.
+ * A subject whose limbs, colour, leaf share and glint are as they were keeps its mesh. Once the trunk is full grown (about 73 hours in all) nothing moves the
+ * other subjects' boughs, so a minute of study rebuilds the trunk and the studied subject alone, however many subjects there are.
+ * The parts, laid end to end, are the same vertices as buildTree's one mesh.
+ */
+export class TreeMeshes {
+  private kept = new Map<number, { color: string; sig: Float64Array; mesh: Mesh }>();
+  private seed = NaN;
+  /** Subjects whose mesh was built afresh by the last call, for the frame readout and the gate. */
+  rebuilt = 0;
+
+  build(shape: TreeShape, colors: readonly string[], seed: number, grown?: ReadonlySet<number>): Mesh[] {
+    if (seed !== this.seed) this.kept.clear();
+    this.seed = seed;
+    this.rebuilt = 0;
+    begin();
+    trunkOf(shape, seed);
+    const parts = [finish()];
+    const shares = leafShares(shape);
+    const next = new Map<number, { color: string; sig: Float64Array; mesh: Mesh }>();
+    for (const [subject, limbs] of bySubject(shape)) {
+      const color = colors[subject] ?? "#808080";
+      const share = shares.get(subject) ?? 1;
+      const sig = signature(limbs, share, grown);
+      // Kept by the subject's place in the shape: a subject's place only changes with a reorder, and then its boughs move anyway.
+      let kept = this.kept.get(subject);
+      if (!kept || kept.color !== color || !same(kept.sig, sig)) {
+        begin();
+        limbsOf(limbs, lookOf(color), share, grown);
+        kept = { color, sig, mesh: finish() };
+        this.rebuilt++;
+      }
+      next.set(subject, kept);
+      parts.push(kept.mesh);
+    }
+    this.kept = next;
+    if (shape.sprout) {
+      begin();
+      sproutOf(shape, seed);
+      parts.push(finish());
+    }
+    return parts;
+  }
 }
 
 // ---- base and air ----

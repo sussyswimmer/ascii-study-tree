@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { buildMesh, buildTree, BUSH, FRESH_TIP, LEAF_BUDGET, type Mesh, SOLID } from "../src/render/garden.ts";
+import { buildMesh, buildTree, BUSH, FRESH_TIP, LEAF_BUDGET, type Mesh, SOLID, TreeMeshes } from "../src/render/garden.ts";
 import { hoursText, labelAt, layout, type Held, type Placed } from "../src/render/labels.ts";
 import {
   ANCHOR_BAND,
@@ -617,15 +617,18 @@ const leafVerts = (m: Mesh): number => {
   return n;
 };
 /**
- * How many leaf vertices buildTree draws for a shape, worked out the long way. A pad of radius r and density d asks for 64 r * r * d^1.5 leaves; past LEAF_BUDGET in all,
- * every pad draws the same share of its leaves. A leaf is 15 vertices, and a pad whose core (half its radius, times d^1.5) passes 0.12 has a core of 48 behind its leaves.
+ * How many leaf vertices buildTree draws for a shape, worked out the long way. A pad of radius r and density d asks for 64 r * r * d^1.5 leaves. LEAF_BUDGET is shared
+ * evenly among the subjects that have a bough, and a subject whose pads ask for more than its part draws the same share of every one of its pads. A leaf is 15 vertices, and a pad whose core (half its radius, times d^1.5) passes 0.12 has a core of 48 behind its leaves.
  * A sprout's tuft is left out. The count is exact, so a pad that loses a leaf to rounding, or a budget counted on anything but the leaves drawn, shows.
  */
 const leafModel = (shape: TreeShape): { asked: number; verts: number } => {
   const ask = (l: Limb, share: number): number => Math.round(64 * l.pad.r * l.pad.r * l.pad.density ** 1.5 * share);
   const asked = shape.limbs.reduce((sum, l) => sum + ask(l, 1), 0);
-  const share = Math.min(1, LEAF_BUDGET / Math.max(1, asked));
-  return { asked, verts: shape.limbs.reduce((sum, l) => sum + 15 * ask(l, share) + (0.5 * l.pad.r * l.pad.density ** 1.5 > 0.12 ? 48 : 0), 0) };
+  const bySubject = new Map<number, number>();
+  for (const l of shape.limbs) bySubject.set(l.subject, (bySubject.get(l.subject) ?? 0) + ask(l, 1));
+  const each = LEAF_BUDGET / Math.max(1, bySubject.size);
+  const share = (l: Limb): number => Math.min(1, each / Math.max(1, bySubject.get(l.subject) ?? 1));
+  return { asked, verts: shape.limbs.reduce((sum, l) => sum + 15 * ask(l, share(l)) + (0.5 * l.pad.r * l.pad.density ** 1.5 > 0.12 ? 48 : 0), 0) };
 };
 /** The triangles that are another colour in one mesh than in the other. Both are of one shape. */
 const repainted = (a: Mesh, b: Mesh): Set<number> => {
@@ -836,7 +839,7 @@ const glintOf = (m: Mesh, limbs: Limb[]): { count: number; leaves: number; past:
   const huge = buildTree(hugeShape, COLORS, 12);
   const hugeModel = leafModel(hugeShape);
   assert.ok(hugeModel.asked > 1.3 * LEAF_BUDGET, `24 subjects at 1000 hours each ask for ${hugeModel.asked} leaves, well over the budget`);
-  assert.equal(leafVerts(huge), hugeModel.verts, `a tree past the leaf budget of ${LEAF_BUDGET} thins every pad by the same share (${leafVerts(huge)} leaf vertices)`);
+  assert.equal(leafVerts(huge), hugeModel.verts, `a tree past the leaf budget of ${LEAF_BUDGET} thins each crown to its share (${leafVerts(huge)} leaf vertices)`);
   assert.ok(near(huge.verts, 172_747), `24 subjects at 1000 hours each are ${huge.verts} vertices`);
   for (const v of huge.pos) assert.ok(Number.isFinite(v));
   // The budget counts the leaves a pad draws at its density, not the leaves it would carry in full leaf. The same tree at 0.4 leaf asks for 2,712 leaves, under the budget,
@@ -1012,8 +1015,8 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
   ok(`labels: placed on the grid by weight, off each other (${sameRow} same-row pairs) and the edges, aside up to 3 rows, gone over 4 cells out or too wide, steady under a drift up to 0.75 of a cell, forgotten when gone; the pointer picks a stacked label by its own row; hours read 59m, 9.9h, 100h, cut and never rounded up`);
 }
 
-// 14. Speed. A growth tick rebuilds the tree whole, shape and mesh (regrow in main.ts), once a minute in a session. Three costs are measured, each as a median so one slow run cannot fail the gate:
-// the shape of a big tree (24 subjects at 100 hours each), the mesh of the placeholder tree (4 subjects, its shape included), and the mesh of that big tree, which is what an old garden pays at every tick.
+// 14. Speed. A growth tick works out the whole shape (regrow in main.ts), once a minute in a session, and rebuilds the mesh parts it changed (14b). Three costs are measured, each as a median so one slow run cannot fail the gate:
+// the shape of a big tree (24 subjects at 100 hours each), the mesh of the placeholder tree (4 subjects, its shape included), and the whole mesh of that big tree, which an old garden pays on opening.
 // The first two are cheap. The big mesh is not: 250 to 315 ms where its limit was set, several frames' worth, so its limit is a guard against it getting slower still and not a frame budget.
 // The first two limits are three times the most the cost was seen to be on the machine where they were set (1.5 ms and 34 ms), and the big mesh's twice (300 ms): it is the dearest
 // and the one an old garden feels, so a build half as slow again is caught. Medians of 3 there were 309 to 314 ms over five runs. So that a slower machine still passes, the limits stretch by how much longer
@@ -1061,6 +1064,150 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
   ok(
     `speed: shape of 24 subjects at 100 hours each in ${median(times).toFixed(2)} ms, mesh of the placeholder tree in ${median(meshTimes).toFixed(1)} ms (medians of 9), ` +
       `mesh of the 24 subjects (${bigVerts} vertices) in ${median(bigTimes).toFixed(0)} ms (median of 3); limits 4.5, 100 and 600 ms times ${slow.toFixed(2)} (yardstick ${median(yards).toFixed(1)} ms)`,
+  );
+}
+
+// 14b. The tree in parts. The app keeps the tree as a trunk, one mesh a subject and the tuft (TreeMeshes), and rebuilds only the parts a tick changed.
+// Laid end to end the parts must be buildTree's one mesh, vertex for vertex, after every kind of change a session makes: a point, a glint, a new subject,
+// a reordering, a recolouring, a thinned crown, a new seed. A part kept from the last build when building it afresh would differ is caught here.
+// Once the trunk is full grown, a point in one subject must rebuild that subject alone, and do it in a small part of the time a whole build takes.
+{
+  const ARRAYS = ["pos", "from", "via", "nrm", "birth", "span", "ao", "sway", "gust", "tone", "kind", "ramp", "dotRamp"] as const;
+  const bytes = (a: ArrayBufferView): Buffer => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+  /** Fails unless the parts, joined, are the whole mesh. */
+  const sameAsWhole = (parts: Mesh[], whole: Mesh, what: string): void => {
+    assert.equal(parts.reduce((n, m) => n + m.verts, 0), whole.verts, `${what}: the parts hold as many vertices as the whole`);
+    assert.equal(parts.reduce((n, m) => n + m.tris, 0), whole.tris, `${what}: the parts hold as many triangles as the whole`);
+    for (const m of parts) assert.ok(m.verts > 0 && m.ball.every(Number.isFinite), `${what}: every part has vertices and a ball to cull by`);
+    for (const key of ARRAYS) {
+      const joined = Buffer.concat(parts.map((m) => bytes(m[key])));
+      assert.ok(joined.equals(bytes(whole[key])), `${what}: the parts' ${key} is the whole's`);
+    }
+    let base = 0;
+    const index: number[] = [];
+    const dots: number[] = [];
+    const fresh: number[] = [];
+    for (const m of parts) {
+      for (const i of m.index) index.push(i + base);
+      for (const i of m.dots) dots.push(i + base);
+      for (let i = 0; i < m.verts; i++) fresh.push(m.fresh?.[i] ?? 0);
+      base += m.verts;
+    }
+    assert.ok(bytes(Uint32Array.from(index)).equals(bytes(whole.index)), `${what}: the parts' triangles are the whole's`);
+    assert.ok(bytes(Uint32Array.from(dots)).equals(bytes(whole.dots)), `${what}: the parts' dots are the whole's`);
+    assert.deepEqual(fresh, Array.from(whole.fresh ?? new Uint8Array(whole.verts)), `${what}: the parts glint where the whole does`);
+    assert.equal(Math.max(...parts.map((m) => m.top)), whole.top, `${what}: the parts reach as high as the whole`);
+  };
+  const colorsOf = (n: number, shift = 0): string[] => Array.from({ length: n }, (_, i) => COLORS[(i + shift) % COLORS.length]);
+
+  // A session on the placeholder tree, its trunk still growing: every step is checked against a whole build.
+  let steps = 0;
+  {
+    const cache = new TreeMeshes();
+    let seed = 7;
+    let points = [...DEMO];
+    let leaf = [1, 1, 1, 1];
+    let colors = colorsOf(4);
+    let before = treeShape({ seed, subjects: subjectsOf(points) });
+    const check = (what: string, grown?: ReadonlySet<number>): void => {
+      const subjects = points.map((p, i) => ({ key: `s${i}`, points: p, leaf: leaf[i] ?? 1 }));
+      const shape = treeShape({ seed, subjects });
+      const glint = grown ?? newestGrowth(before, shape);
+      sameAsWhole(cache.build(shape, colors, seed, glint), buildTree(shape, colors, seed, glint), what);
+      before = shape;
+      steps++;
+    };
+    check("the first build");
+    for (let i = 1; i <= 6; i++) {
+      points[0] += 1;
+      check(`a point in the first subject (${i})`);
+    }
+    check("the same shape again, its glint over", new Set());
+    points[2] += 40;
+    check("forty points in the third subject");
+    leaf = [1, 0.4, 1, 1];
+    check("the second crown thinned");
+    colors = colorsOf(4, 1);
+    check("every subject recoloured");
+    points = [points[1], points[0], ...points.slice(2)];
+    leaf = [0.4, 1, 1, 1];
+    check("the first two subjects swapped");
+    points = [...points, 30];
+    leaf = [...leaf, 1];
+    colors = colorsOf(5);
+    check("a fifth subject begun");
+    seed = 8;
+    check("another garden's seed");
+    // A new garden, where the tuft is a part of its own.
+    points = [0];
+    leaf = [1];
+    check("a new garden");
+    for (const p of [1, 12, 30]) {
+      points = [p];
+      check(`a new garden at ${p} points`);
+    }
+  }
+
+  // An old garden, past the leaf budget and with its trunk full grown, where a point in one subject leaves every other subject's mesh as it was.
+  const OLD = 6000;
+  const oldPoints = Array.from({ length: 24 }, () => OLD);
+  const colors = colorsOf(24);
+  const cache = new TreeMeshes();
+  const oldShape = treeShape({ seed: 3, subjects: subjectsOf(oldPoints) });
+  assert.equal(oldShape.height, 10, "the old garden's trunk is full grown");
+  const first = cache.build(oldShape, colors, 3);
+  assert.equal(cache.rebuilt, 24, "the first build makes every subject's mesh");
+  sameAsWhole(first, buildTree(oldShape, colors, 3), "the old garden");
+  const studied = 5;
+  const later = treeShape({ seed: 3, subjects: subjectsOf(oldPoints.map((p, i) => (i === studied ? p + 1 : p))) });
+  const grown = newestGrowth(oldShape, later);
+  const next = cache.build(later, colors, 3, grown);
+  assert.equal(cache.rebuilt, 1, `a point in one subject of an old garden rebuilds that subject alone (rebuilt ${cache.rebuilt})`);
+  assert.equal(next.length, first.length, "the old garden keeps its parts");
+  for (let i = 1; i < next.length; i++) {
+    if (i === studied + 1) assert.notEqual(next[i], first[i], "the studied subject's mesh is new");
+    else assert.equal(next[i], first[i], `subject ${i - 1}'s mesh is the one it had`);
+  }
+  sameAsWhole(next, buildTree(later, colors, 3, grown), "the old garden a point on");
+  cache.build(later, colors, 3, grown);
+  assert.equal(cache.rebuilt, 0, "building the same shape again rebuilds nothing");
+  // A new subject's first minute: its bough takes a share of the leaf budget, so every crown thins a little and every subject is rebuilt, though no other limb moved.
+  const withNew = (p: number): SubjectIn[] => [...subjectsOf(oldPoints.map((q, i) => (i === studied ? q + 1 : q))), { key: "new", points: p, leaf: 1 }];
+  const colors25 = colorsOf(25);
+  // Adding the subject takes a place on the trunk and moves the boughs, so that build is a whole one. Its first point moves no limb but its own.
+  cache.build(treeShape({ seed: 3, subjects: withNew(0) }), colors25, 3);
+  const sharing = treeShape({ seed: 3, subjects: withNew(1) });
+  const shared = cache.build(sharing, colors25, 3);
+  assert.equal(cache.rebuilt, 25, `a new subject's first point thins every crown, so every subject is rebuilt (rebuilt ${cache.rebuilt})`);
+  sameAsWhole(shared, buildTree(sharing, colors25, 3), "the old garden with a new subject begun");
+  cache.build(later, colors, 4, grown);
+  assert.equal(cache.rebuilt, 24, "another seed rebuilds everything");
+
+  // The cost of a tick in the old garden, against a whole build measured in the same run, so the comparison holds on any machine.
+  const ticks: number[] = [];
+  const wholes: number[] = [];
+  const warm = new TreeMeshes();
+  let shapeNow = oldShape;
+  warm.build(shapeNow, colors, 3);
+  for (let run = 0; run < 5; run++) {
+    const shapeNext = treeShape({ seed: 3, subjects: subjectsOf(oldPoints.map((p, i) => (i === studied ? p + run + 1 : p))) });
+    const t0 = performance.now();
+    warm.build(shapeNext, colors, 3, newestGrowth(shapeNow, shapeNext));
+    ticks.push(performance.now() - t0);
+    shapeNow = shapeNext;
+    if (run < 2) {
+      const t1 = performance.now();
+      buildTree(shapeNext, colors, 3);
+      wholes.push(performance.now() - t1);
+    }
+  }
+  const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[xs.length >> 1];
+  const tick = median(ticks);
+  const whole = Math.min(...wholes);
+  assert.ok(tick < whole / 4, `a tick in the old garden takes ${tick.toFixed(1)} ms, over a quarter of a whole build (${whole.toFixed(0)} ms)`);
+  ok(
+    `the tree in parts: joined, the same vertices as one whole mesh over ${steps} steps of a session (points, glints, a thinned crown, recolouring, reordering, ` +
+      `a new subject, a new seed, a new garden) and in an old garden, where a new subject thins every crown; there a point rebuilds the studied subject alone, in ${tick.toFixed(1)} ms against ${whole.toFixed(0)} ms for the whole`,
   );
 }
 
