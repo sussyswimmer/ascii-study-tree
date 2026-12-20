@@ -256,7 +256,7 @@ tilth/
 
 ### 3.1 Data flow
 Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory -> if DISTRACT and lock-in mode is on, `lockin.rs` shows the overlay and logs a `blocked` event.
-Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place and redraws only the cells that changed.
+Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place, rebuilding only the parts of its mesh the tick changed (3.4), and draws the next frame.
 When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
 
 ### 3.2 IPC commands (initial)
@@ -429,6 +429,6 @@ py -3 scripts/gen-banners.py
 ## 8. Working notes (added at setup, 2026-12-12)
 
 - Repo: `C:\Users\maxwe\tilth`. Python is `py -3` on this machine (`python` is the Windows Store stub).
-- Model routing for this project: design work (renderer look, ASCII art, sprites, tree shape, Paper theme, panels, chart look) runs on Fable. Spec and tradeoff decisions run on Opus. Bug review, test runs and mechanical edits run on Sonnet or Haiku. Pass `model` and `effort` on every delegated call.
+- Model routing for this project: design work (renderer look, ASCII art, sprites, tree shape, panels, chart look) runs on Fable. Spec and tradeoff decisions run on Opus. Bug review, test runs and mechanical edits run on Sonnet or Haiku. Pass `model` and `effort` on every delegated call.
 - The scaffold's default package.json / Cargo identifiers use `tilth` and `com.tilth.app`.
 - The Vite dev server (`npm run dev`, port 1420) answers on localhost only; it binds wider only when `TAURI_DEV_HOST` is set.
