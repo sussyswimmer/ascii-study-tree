@@ -76,6 +76,12 @@ export function sees(cam: Camera, v: View, x: number, y: number, z: number, radi
  * Nothing comes back for a line of sight that never comes down.
  */
 export function groundUnder(cam: Camera, v: View, right: number, up: number, depth = 0): [number, number] | undefined {
+  const p = pointUnder(cam, v, right, up, depth);
+  return p && [p[0], p[2]];
+}
+
+/** The same place as groundUnder, with its height: the surface's own for a depth, GROUND without one. A ripple starts there. */
+export function pointUnder(cam: Camera, v: View, right: number, up: number, depth = 0): [number, number, number] | undefined {
   let zc = depth;
   if (!(zc > 0)) {
     const fall = (v.uy * up) / cam.focal - v.by;
@@ -84,7 +90,11 @@ export function groundUnder(cam: Camera, v: View, right: number, up: number, dep
   }
   const back = cam.dist - zc;
   const k = zc / cam.focal;
-  return [cam.target[0] + v.bx * back + (v.rx * right + v.ux * up) * k, cam.target[2] + v.bz * back + (v.rz * right + v.uz * up) * k];
+  return [
+    cam.target[0] + v.bx * back + (v.rx * right + v.ux * up) * k,
+    cam.target[1] + v.by * back + v.uy * up * k,
+    cam.target[2] + v.bz * back + (v.rz * right + v.uz * up) * k,
+  ];
 }
 
 /** What the camera frames: the highest and lowest points of the scene. */
