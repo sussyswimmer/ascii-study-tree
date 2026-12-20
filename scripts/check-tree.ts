@@ -617,8 +617,9 @@ const leafVerts = (m: Mesh): number => {
   return n;
 };
 /**
- * How many leaf vertices buildTree draws for a shape, worked out the long way. A pad of radius r and density d asks for 64 r * r * d^1.5 leaves. LEAF_BUDGET is shared
- * evenly among the subjects that have a bough, and a subject whose pads ask for more than its part draws the same share of every one of its pads. A leaf is 15 vertices, and a pad whose core (half its radius, times d^1.5) passes 0.12 has a core of 48 behind its leaves.
+ * How many leaf vertices buildTree draws for a shape, worked out the long way. A pad of radius r and density d asks for 64 r * r * d^1.5 leaves. While the pads ask for
+ * no more than LEAF_BUDGET in all, every leaf is drawn. Past it the budget is shared evenly among the subjects that have a bough, and a subject whose pads ask for more
+ * than its part draws the same share of every one of its pads. A leaf is 15 vertices, and a pad whose core (half its radius, times d^1.5) passes 0.12 has a core of 48 behind its leaves.
  * A sprout's tuft is left out. The count is exact, so a pad that loses a leaf to rounding, or a budget counted on anything but the leaves drawn, shows.
  */
 const leafModel = (shape: TreeShape): { asked: number; verts: number } => {
@@ -627,7 +628,7 @@ const leafModel = (shape: TreeShape): { asked: number; verts: number } => {
   const bySubject = new Map<number, number>();
   for (const l of shape.limbs) bySubject.set(l.subject, (bySubject.get(l.subject) ?? 0) + ask(l, 1));
   const each = LEAF_BUDGET / Math.max(1, bySubject.size);
-  const share = (l: Limb): number => Math.min(1, each / Math.max(1, bySubject.get(l.subject) ?? 1));
+  const share = (l: Limb): number => (asked <= LEAF_BUDGET ? 1 : Math.min(1, each / Math.max(1, bySubject.get(l.subject) ?? 1)));
   return { asked, verts: shape.limbs.reduce((sum, l) => sum + 15 * ask(l, share(l)) + (0.5 * l.pad.r * l.pad.density ** 1.5 > 0.12 ? 48 : 0), 0) };
 };
 /** The triangles that are another colour in one mesh than in the other. Both are of one shape. */
@@ -833,13 +834,27 @@ const glintOf = (m: Mesh, limbs: Limb[]): { count: number; leaves: number; past:
   assert.ok(wanted.asked < LEAF_BUDGET, `the placeholder tree's ${wanted.asked} leaves are under the budget of ${LEAF_BUDGET}`);
   assert.equal(drawn, wanted.verts, `the placeholder tree has every leaf its pads ask for, and a core for each pad big enough (${drawn} leaf vertices for ${wanted.asked} leaves)`);
   assert.equal(drawn, DEMO.reduce((sum, _, s) => sum + leafVerts(meshOf(full, (l) => l.subject === s)), 0), "under the budget, a crown has the leaves it has standing alone");
-  // Past the budget every pad is thinned by the same share, so the whole tree draws the budget, give or take the rounding of each pad. 24 subjects at 1000 hours each
+  // Under the budget nothing is thinned however unevenly the study is spread: 12 subjects at 100 hours and 8 at half an hour ask for less than the budget,
+  // though each heavy crown asks for more than an even 20th of it, and every crown has what it has standing alone.
+  {
+    const unevenPoints = [...Array.from({ length: 12 }, () => 6000), ...Array.from({ length: 8 }, () => 30)];
+    const uneven = treeShape({ seed: 3, subjects: subjectsOf(unevenPoints) });
+    const model = leafModel(uneven);
+    const heavy = uneven.limbs.filter((l) => l.subject === 0).reduce((sum, l) => sum + Math.round(64 * l.pad.r * l.pad.r * l.pad.density ** 1.5), 0);
+    assert.ok(model.asked < LEAF_BUDGET && heavy > LEAF_BUDGET / 20, `the uneven tree asks for ${model.asked} leaves in all, its heavy crowns ${heavy} each, over an even share`);
+    const colors20 = Array.from({ length: 20 }, (_, i) => COLORS[i % COLORS.length]);
+    const whole = leafVerts(buildTree(uneven, colors20, 3));
+    assert.equal(whole, model.verts, "the uneven tree draws every leaf its pads ask for");
+    assert.equal(whole, unevenPoints.reduce((sum, _, s) => sum + leafVerts(meshOf(uneven, (l) => l.subject === s, colors20)), 0), "under the budget, an uneven tree's crowns have the leaves they have standing alone");
+  }
+  // Past the budget each crown keeps at most an even share, so the whole tree draws the budget at most. 24 subjects at 1000 hours each
   // ask for half as many leaves again as the budget (10,719); where this was set the tree drew 119,841 leaf vertices in 172,747.
   const hugeShape = treeShape({ seed: 12, subjects: subjectsOf(Array.from({ length: 24 }, () => 60_000)) });
   const huge = buildTree(hugeShape, COLORS, 12);
   const hugeModel = leafModel(hugeShape);
   assert.ok(hugeModel.asked > 1.3 * LEAF_BUDGET, `24 subjects at 1000 hours each ask for ${hugeModel.asked} leaves, well over the budget`);
   assert.equal(leafVerts(huge), hugeModel.verts, `a tree past the leaf budget of ${LEAF_BUDGET} thins each crown to its share (${leafVerts(huge)} leaf vertices)`);
+  assert.ok(leafVerts(huge) <= 15 * (LEAF_BUDGET + hugeShape.limbs.length) + 48 * hugeShape.limbs.length, `a tree past the budget draws the budget at most, give or take a leaf a pad (${leafVerts(huge)} leaf vertices)`);
   assert.ok(near(huge.verts, 172_747), `24 subjects at 1000 hours each are ${huge.verts} vertices`);
   for (const v of huge.pos) assert.ok(Number.isFinite(v));
   // The budget counts the leaves a pad draws at its density, not the leaves it would carry in full leaf. The same tree at 0.4 leaf asks for 2,712 leaves, under the budget,
@@ -1105,13 +1120,12 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
   {
     const cache = new TreeMeshes();
     let seed = 7;
-    let points = [...DEMO];
-    let leaf = [1, 1, 1, 1];
-    let colors = colorsOf(4);
-    let before = treeShape({ seed, subjects: subjectsOf(points) });
+    // Each subject is a key with its points, leaf and colour; a reorder or a deletion moves keys to new places, as the Subjects panel will.
+    let subs = DEMO.map((p, i) => ({ key: `s${i}`, points: p, leaf: 1, color: COLORS[i % COLORS.length] }));
+    let before = treeShape({ seed, subjects: subs });
     const check = (what: string, grown?: ReadonlySet<number>): void => {
-      const subjects = points.map((p, i) => ({ key: `s${i}`, points: p, leaf: leaf[i] ?? 1 }));
-      const shape = treeShape({ seed, subjects });
+      const shape = treeShape({ seed, subjects: subs.map(({ key, points, leaf }) => ({ key, points, leaf })) });
+      const colors = subs.map((s) => s.color);
       const glint = grown ?? newestGrowth(before, shape);
       sameAsWhole(cache.build(shape, colors, seed, glint), buildTree(shape, colors, seed, glint), what);
       before = shape;
@@ -1119,31 +1133,27 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
     };
     check("the first build");
     for (let i = 1; i <= 6; i++) {
-      points[0] += 1;
+      subs[0].points += 1;
       check(`a point in the first subject (${i})`);
     }
     check("the same shape again, its glint over", new Set());
-    points[2] += 40;
+    subs[2].points += 40;
     check("forty points in the third subject");
-    leaf = [1, 0.4, 1, 1];
+    subs[1].leaf = 0.4;
     check("the second crown thinned");
-    colors = colorsOf(4, 1);
+    subs = subs.map((s, i) => ({ ...s, color: COLORS[(i + 1) % COLORS.length] }));
     check("every subject recoloured");
-    points = [points[1], points[0], ...points.slice(2)];
-    leaf = [0.4, 1, 1, 1];
-    check("the first two subjects swapped");
-    points = [...points, 30];
-    leaf = [...leaf, 1];
-    colors = colorsOf(5);
-    check("a fifth subject begun");
+    subs = [subs[1], subs[0], ...subs.slice(2)];
+    check("the first two subjects reordered");
+    subs = [subs[0], ...subs.slice(2)];
+    check("a subject deleted, the ones after it moving up");
+    subs = [...subs, { key: "s9", points: 30, leaf: 1, color: COLORS[1] }];
+    check("a new subject begun");
     seed = 8;
     check("another garden's seed");
     // A new garden, where the tuft is a part of its own.
-    points = [0];
-    leaf = [1];
-    check("a new garden");
-    for (const p of [1, 12, 30]) {
-      points = [p];
+    for (const p of [0, 1, 12, 30]) {
+      subs = [{ key: "s0", points: p, leaf: 1, color: COLORS[0] }];
       check(`a new garden at ${p} points`);
     }
   }
@@ -1180,7 +1190,9 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
   const shared = cache.build(sharing, colors25, 3);
   assert.equal(cache.rebuilt, 25, `a new subject's first point thins every crown, so every subject is rebuilt (rebuilt ${cache.rebuilt})`);
   sameAsWhole(shared, buildTree(sharing, colors25, 3), "the old garden with a new subject begun");
-  cache.build(later, colors, 4, grown);
+  // Another seed names every limb afresh, so nothing kept can be mistaken for it.
+  const reseeded = treeShape({ seed: 4, subjects: subjectsOf(oldPoints) });
+  sameAsWhole(cache.build(reseeded, colors, 4), buildTree(reseeded, colors, 4), "the old garden under another seed");
   assert.equal(cache.rebuilt, 24, "another seed rebuilds everything");
 
   // The cost of a tick in the old garden, against a whole build measured in the same run, so the comparison holds on any machine.
@@ -1206,7 +1218,7 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
   const whole = Math.min(...wholes);
   assert.ok(tick < whole / 4, `a tick in the old garden takes ${tick.toFixed(1)} ms, over a quarter of a whole build (${whole.toFixed(0)} ms)`);
   ok(
-    `the tree in parts: joined, the same vertices as one whole mesh over ${steps} steps of a session (points, glints, a thinned crown, recolouring, reordering, ` +
+    `the tree in parts: joined, the same vertices as one whole mesh over ${steps} steps of a session (points, glints, a thinned crown, recolouring, reordering, a deletion, ` +
       `a new subject, a new seed, a new garden) and in an old garden, where a new subject thins every crown; there a point rebuilds the studied subject alone, in ${tick.toFixed(1)} ms against ${whole.toFixed(0)} ms for the whole`,
   );
 }

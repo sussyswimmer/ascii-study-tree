@@ -826,7 +826,7 @@ const BARK = ["#2e1c10", "#6e4a2c", "#b08052", "#f0d8ac"];
 export const FRESH_TIP = 0.6;
 /**
  * The most leaves the whole tree draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so past this
- * (about a dozen subjects of 100 hours each) every pad is thinned by the same share. The crowns stay full to the eye: their cores still fill them.
+ * (about 16 subjects of 100 hours each) each crown keeps at most an even share of it (leafShares). The crowns stay full to the eye: their cores still fill them.
  */
 export const LEAF_BUDGET = 7000;
 
@@ -844,15 +844,19 @@ function lookOf(color: string | undefined): Look {
 
 /**
  * The share of its leaves each subject's crown draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so the tree draws at most
- * LEAF_BUDGET leaves, shared evenly among the subjects that have a bough. A crown that asks for more than its share draws the same part of every one of its pads.
- * The share depends only on a subject's own pads and on how many subjects there are, so study in one subject never thins another.
+ * LEAF_BUDGET leaves. While the crowns ask for no more than that in all, every crown is full. Past it, each subject with a bough may have an even part of the
+ * budget, and a crown that asks for more draws the same part of every one of its pads. Then a share depends only on the subject's own pads and on how many
+ * subjects have a bough, so a minute of study thins no other crown and leaves the other subjects' meshes as they were. A new subject's first bough does take
+ * its part from the others, and crossing the budget changes every share once.
  */
 function leafShares(shape: TreeShape): Map<number, number> {
   const asked = new Map<number, number>();
   for (const limb of shape.limbs) asked.set(limb.subject, (asked.get(limb.subject) ?? 0) + Math.round(leavesOf(limb.pad)));
+  let total = 0;
+  for (const n of asked.values()) total += n;
   const each = LEAF_BUDGET / Math.max(1, asked.size);
   const shares = new Map<number, number>();
-  for (const [subject, n] of asked) shares.set(subject, Math.min(1, each / Math.max(1, n)));
+  for (const [subject, n] of asked) shares.set(subject, total <= LEAF_BUDGET ? 1 : Math.min(1, each / Math.max(1, n)));
   return shares;
 }
 
@@ -933,13 +937,11 @@ const same = (a: Float64Array, b: Float64Array): boolean => a.length === b.lengt
  */
 export class TreeMeshes {
   private kept = new Map<number, { color: string; sig: Float64Array; mesh: Mesh }>();
-  private seed = NaN;
   /** Subjects whose mesh was built afresh by the last call, for the frame readout and the gate. */
   rebuilt = 0;
 
   build(shape: TreeShape, colors: readonly string[], seed: number, grown?: ReadonlySet<number>): Mesh[] {
-    if (seed !== this.seed) this.kept.clear();
-    this.seed = seed;
+    // Another seed needs no clearing: it names every limb afresh, so no kept signature can match.
     this.rebuilt = 0;
     begin();
     trunkOf(shape, seed);
