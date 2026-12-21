@@ -113,7 +113,9 @@ function Picker({ subjects }: { subjects: Subject[] }) {
               aria-selected={i === activeAt}
               class={i === activeAt ? "opt active" : "opt"}
               onPointerDown={(e) => e.preventDefault()}
-              onPointerMove={() => setActive(i)}
+              onPointerMove={(e) => {
+                if (pointerMoved(e)) setActive(i);
+              }}
               onClick={() => void choose(o)}
             >
               {o.kind === "subject" ? (
@@ -189,6 +191,23 @@ function Picker({ subjects }: { subjects: Subject[] }) {
       )}
     </form>
   );
+}
+
+// WebKit sends a pointermove when the list appears or scrolls under a pointer that has not moved. That must not
+// take the keyboard's choice (Enter would then pick whatever row the still pointer sits on), so a row follows the
+// pointer only when the pointer really moved since the last pointermove anywhere in the window.
+let lastPointer = "";
+let pointerBefore = "";
+window.addEventListener(
+  "pointermove",
+  (e) => {
+    pointerBefore = lastPointer;
+    lastPointer = `${e.screenX},${e.screenY}`;
+  },
+  { capture: true, passive: true },
+);
+function pointerMoved(e: PointerEvent): boolean {
+  return `${e.screenX},${e.screenY}` !== pointerBefore;
 }
 
 /** The focused/idle/distracted bar: one glyph a cell. P2 knows only focused time, so every cell is focused; idle and distracted stay at zero. */
