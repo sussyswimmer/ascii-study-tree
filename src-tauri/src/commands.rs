@@ -22,13 +22,22 @@ use std::collections::BTreeMap;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::db::{
-    self, Db, Garden, Kind, Section, Session, StopResult, Subject, SubjectPatch, Tick, Trash,
+    self, Db, Garden, GoalReached, Kind, Section, Session, StopResult, Subject, SubjectPatch, Tick,
+    Trash,
 };
 use crate::growth;
 
 /// Emitted every tick of the open session, when it stops, and once when the ticker finds it
 /// closed underneath (crediting nothing). Payload: `db::Tick`.
 pub const TICK_EVENT: &str = "tilth://tick";
+
+/// Emitted once a local date, after the tick (or Stop) that makes that date a streak day: its
+/// counted seconds reach its goal. The window starts the goal rain. Payload: `db::GoalReached`
+/// (`{ date, focusedS, goalS }`). A goal lowered in Settings below today's time sends nothing.
+pub const GOAL_EVENT: &str = "tilth://goal";
+
+/// What one tick (or Stop) tells the window.
+pub type Ticked = (Tick, Option<GoalReached>);
 
 /// Unix milliseconds, UTC.
 pub fn now_ms() -> i64 {
@@ -99,22 +108,22 @@ impl AppState {
     /// underneath the clock, the clock stops too, so later ticks are quiet and Start works, and
     /// this tick reports the closed session as it stands, crediting nothing. Like Stop's last
     /// tick, it tells the window to read the garden again, which drops its running view.
-    pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Tick>> {
+    pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Ticked>> {
         let mut inner = self.lock();
         let Inner { db, clock } = &mut *inner;
         let running = clock.as_mut()?;
         let (secs, leftover) = running.gap(now, mono);
-        match db.add_focus(secs, now) {
-            Ok(tick) => {
+        match db.tick(secs, now) {
+            Ok(ticked) => {
                 running.advance(now, mono, leftover);
-                Some(Ok(tick))
+                Some(Ok(ticked))
             }
             Err(e) => {
                 if e.0 == db::NO_SESSION {
                     let id = running.session_id.clone();
                     *clock = None;
                     if let Ok(Some(last)) = db.session_tick(&id) {
-                        return Some(Ok(last));
+                        return Some(Ok((last, None)));
                     }
                 }
                 Some(Err(e.0))
@@ -133,7 +142,7 @@ impl AppState {
     /// Stops the running session, counting the time since the last tick first. The clock stops
     /// whenever the database has no open session, so a session closed underneath it fails once
     /// with "No session is running." and leaves nothing behind.
-    pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick)> {
+    pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick, Option<GoalReached>)> {
         let mut inner = self.lock();
         let secs = inner.clock.as_ref().map_or(0, |c| c.gap(now, mono).0);
         match inner.db.stop_session(secs, now) {
@@ -178,17 +187,25 @@ pub fn spawn_ticker(app: AppHandle) -> Ticker {
         {
             let state = app.state::<AppState>();
             match state.tick(now_ms(), Instant::now()) {
-                Some(Ok(tick)) => {
-                    if let Err(e) = app.emit(TICK_EVENT, tick) {
-                        eprintln!("tilth: tick not sent: {e}");
-                    }
-                }
+                Some(Ok((tick, goal))) => emit_tick(&app, tick, goal),
                 Some(Err(e)) => eprintln!("tilth: tick failed: {e}"),
                 None => {}
             }
         }
     });
     Ticker(Mutex::new(Some((stop, handle))))
+}
+
+/// Sends a tick, then the goal it reached, if any.
+fn emit_tick(app: &AppHandle, tick: Tick, goal: Option<GoalReached>) {
+    if let Err(e) = app.emit(TICK_EVENT, tick) {
+        eprintln!("tilth: tick not sent: {e}");
+    }
+    if let Some(goal) = goal
+        && let Err(e) = app.emit(GOAL_EVENT, goal)
+    {
+        eprintln!("tilth: goal not sent: {e}");
+    }
 }
 
 /// On exit: stop the ticker, then count the time since the last tick so a quit loses nothing.
@@ -320,13 +337,11 @@ pub fn start_session(state: State<'_, AppState>, subject_id: String) -> Res<Sess
 }
 
 /// Stops the running session, counting the time since the last tick first. Also emits a last
-/// `tilth://tick` with what that credited.
+/// `tilth://tick` with what that credited, and `tilth://goal` if that reached today's goal.
 #[tauri::command]
 pub fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Res<StopResult> {
-    let (result, tick) = state.stop(now_ms(), Instant::now())?;
-    if let Err(e) = app.emit(TICK_EVENT, tick) {
-        eprintln!("tilth: tick not sent: {e}");
-    }
+    let (result, tick, goal) = state.stop(now_ms(), Instant::now())?;
+    emit_tick(&app, tick, goal);
     Ok(result)
 }
 
@@ -379,22 +394,27 @@ mod tests {
         assert!(state.tick(T0, m0).is_none(), "nothing runs, nothing ticks");
         state.start(&s.id, T0, m0).unwrap();
         // Ticks a little late and uneven: 61.5 s, then 59 s. The half second carries over.
-        let t = state.tick(T0 + 61_500, m0 + ms(61_500)).unwrap().unwrap();
+        let t = state.tick(T0 + 61_500, m0 + ms(61_500)).unwrap().unwrap().0;
         assert_eq!(t.focused_s, 61);
-        let t = state.tick(T0 + 120_500, m0 + ms(120_500)).unwrap().unwrap();
+        let t = state
+            .tick(T0 + 120_500, m0 + ms(120_500))
+            .unwrap()
+            .unwrap()
+            .0;
         assert_eq!(t.focused_s, 120);
         // The machine slept for an hour: at most the cap counts.
         let t = state
             .tick(T0 + 3_720_500, m0 + ms(3_720_500))
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .0;
         assert_eq!(t.focused_s, 120 + growth::MAX_GAP_S);
         // Nine more steady minutes cross the 10 minute line.
         let mut now = 3_720_500;
         let mut last = t;
         for _ in 0..9 {
             now += 60_000;
-            last = state.tick(T0 + now, m0 + ms(now)).unwrap().unwrap();
+            last = state.tick(T0 + now, m0 + ms(now)).unwrap().unwrap().0;
         }
         assert_eq!(last.focused_s, 120 + growth::MAX_GAP_S + 540);
         assert_eq!(last.total_points, 13);
@@ -408,15 +428,23 @@ mod tests {
         let m0 = Instant::now();
         state.start(&s.id, T0, m0).unwrap();
         // The wall clock jumps 95 s ahead during a 5 s gap: 5 s count.
-        let t = state.tick(T0 + 100_000, m0 + ms(5_000)).unwrap().unwrap();
+        let t = state.tick(T0 + 100_000, m0 + ms(5_000)).unwrap().unwrap().0;
         assert_eq!(t.focused_s, 5);
         // The jump is not counted later either: the next 60 s count as 60.
-        let t = state.tick(T0 + 160_000, m0 + ms(65_000)).unwrap().unwrap();
+        let t = state
+            .tick(T0 + 160_000, m0 + ms(65_000))
+            .unwrap()
+            .unwrap()
+            .0;
         assert_eq!(t.focused_s, 65);
         // The monotonic clock runs 95 s ahead of a 5 s wall gap: 5 s count.
-        let t = state.tick(T0 + 165_000, m0 + ms(165_000)).unwrap().unwrap();
+        let t = state
+            .tick(T0 + 165_000, m0 + ms(165_000))
+            .unwrap()
+            .unwrap()
+            .0;
         assert_eq!(t.focused_s, 70);
-        let (stop, _) = state.stop(T0 + 225_000, m0 + ms(225_000)).unwrap();
+        let (stop, _, _) = state.stop(T0 + 225_000, m0 + ms(225_000)).unwrap();
         assert_eq!(stop.session.focused_s, 130);
     }
 
@@ -432,12 +460,9 @@ mod tests {
         assert_eq!(state.lock().db.close_open_sessions(T0 + 90_000).unwrap(), 1);
         // The next tick reports the closed session as it stands, crediting nothing, so the
         // window reads the garden again. Then the clock is stopped and ticks are quiet.
-        let last = state
-            .tick(T0 + 120_000, m0 + ms(120_000))
-            .unwrap()
-            .unwrap();
+        let last = state.tick(T0 + 120_000, m0 + ms(120_000)).unwrap().unwrap();
         assert_eq!(
-            last,
+            last.0,
             Tick {
                 subject_id: s.id.clone(),
                 points_delta: 0,
@@ -453,9 +478,13 @@ mod tests {
             db::NO_SESSION
         );
         let again = state.start(&s.id, T0 + 200_000, m0 + ms(200_000)).unwrap();
-        let t = state.tick(T0 + 260_000, m0 + ms(260_000)).unwrap().unwrap();
+        let t = state
+            .tick(T0 + 260_000, m0 + ms(260_000))
+            .unwrap()
+            .unwrap()
+            .0;
         assert_eq!(t.focused_s, 60);
-        let (stop, _) = state.stop(T0 + 270_000, m0 + ms(270_000)).unwrap();
+        let (stop, _, _) = state.stop(T0 + 270_000, m0 + ms(270_000)).unwrap();
         assert_eq!((stop.session.id, stop.session.focused_s), (again.id, 70));
 
         // Closed underneath with no tick in between: Stop fails once and clears the clock.

@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod growth;
+pub mod streak;
 
 use tauri::{Manager, RunEvent};
 
@@ -82,7 +83,9 @@ fn claim_garden(dir: &std::path::Path) {
         }
         // A folder that cannot be locked (some network drives) must not keep the garden shut.
         Err(e) => {
-            eprintln!("tilth: the garden could not be locked, so a second copy is not kept out: {e}");
+            eprintln!(
+                "tilth: the garden could not be locked, so a second copy is not kept out: {e}"
+            );
         }
     }
 }
@@ -154,10 +157,18 @@ mod tests {
     fn one_copy_holds_the_garden_until_it_lets_go() {
         let dir = std::env::temp_dir().join(format!("tilth-lock-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
-        let first = lock_garden(&dir).unwrap().expect("the first copy gets the lock");
-        assert!(lock_garden(&dir).unwrap().is_none(), "a second copy is kept out");
+        let first = lock_garden(&dir)
+            .unwrap()
+            .expect("the first copy gets the lock");
+        assert!(
+            lock_garden(&dir).unwrap().is_none(),
+            "a second copy is kept out"
+        );
         drop(first);
-        assert!(lock_garden(&dir).unwrap().is_some(), "free again once the first is gone");
+        assert!(
+            lock_garden(&dir).unwrap().is_some(),
+            "free again once the first is gone"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

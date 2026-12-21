@@ -25,21 +25,57 @@
 //! - A subject made without a colour gets the pigment fewest live subjects use (`pick_color`).
 //! - Settings: at most `SETTINGS_MAX` keys; `device_id` (any letter case) cannot be set.
 //! - The database itself refuses a second open session (migration 002).
+//!
+//! P3 rules `[DEFAULT, 2026-12-21]` kept here (the pure rules are in `growth.rs` and
+//! `streak.rs`):
+//! - Days are local calendar dates, from `Db::set_date_of` (the system's zone by default), so
+//!   tests can fake zones and midnights.
+//! - Each tick weighs the newly credited minutes (`growth::weigh`) and credits the whole part of
+//!   the session's sum of thousandths. The sum, and what the session has put on each day, live
+//!   in memory beside the open session; a session left open by a quit is closed at the next
+//!   launch with the points it already had, so nothing is lost by not storing them. Should the
+//!   memory be missing for an open session (another `Db` opened the session), the sum restarts
+//!   at its points x 1000 and each day's other seconds are read from its row as it stands.
+//! - The `daily` row of the tick's day gets the seconds the tick counts (`Weighed::day_add_s`),
+//!   in the same transaction as the session, its subject and the tree. A new row takes the
+//!   current goal of its weekday. `streak_day` = goal above 0 and seconds >= goal.
+//! - The tick that turns its day into a streak day reports `GoalReached` (`tilth://goal`), at
+//!   most once a date: each is recorded in `events` (type 'goal', payload `{"date":"..."}`).
+//!   A lowered goal that makes today a streak day reports nothing.
+//! - Changing `goal.N` changes today's row, if any, when today is weekday N: its `goal_s` and
+//!   `streak_day`. Past rows keep their goal.
+//! - Every past day from the first counted day on gets a row as soon as the streak is worked out
+//!   (0 seconds and the goal its weekday has then, `streak::unrowed`), and before a goal is
+//!   changed, so a later change of goal never rewrites a day that has passed.
+//! - Freezes are written as the streak is worked out: by `get_garden`, and by the first tick on
+//!   each new local date (`streak::walk`).
+//! - Closing a session writes its one unbroken run to `runs` (ended_by 'stop' or 'restart') and
+//!   sets `longest_run_s` to its focused seconds. A discarded session's run is written too; run
+//!   stats (P6) join `sessions` and leave out status 'discarded' (spec 3.3).
+//! - A subject's `week` is its counted minutes on each of the last 7 local days (index 0 is
+//!   today), from planted sessions and the open one from 10 minutes. Each tick's counted seconds
+//!   go to `session_days` on the tick's day, as they go to `daily`, so the week agrees with the
+//!   days even after a capped gap. A session with no `session_days` rows (from before migration
+//!   003) is laid out on `[started_at, started_at + focused_s)`, split at local midnights. A
+//!   day's minutes are the floor of its milliseconds / 60000. `minutes7d` is the sum of `week`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
+use chrono::NaiveDate;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-use crate::growth;
+use crate::growth::{self, DayShare};
+use crate::streak::{self, Day, Streak};
 
 /// Migrations in order. Migration n sets `PRAGMA user_version` to n.
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_init.sql"),
     include_str!("../migrations/002_one_open_session.sql"),
+    include_str!("../migrations/003_session_days.sql"),
 ];
 
 /// Longest name, in characters.
@@ -112,11 +148,14 @@ pub struct Subject {
     pub sort: i64,
     pub archived: bool,
     pub points: i64,
-    /// Focused minutes in the last 7 days, from planted sessions and from the open session once
-    /// it has 10 focused minutes (it is then certain to be planted). Discarded sessions, and an
-    /// open one under 10 minutes, add nothing. Feeds leaf density in P3.
+    /// Focused minutes on the last 7 local days: the sum of `week`.
     #[serde(rename = "minutes7d")]
     pub minutes_7d: i64,
+    /// Counted focused minutes on each of the last 7 local days, index 0 today, from planted
+    /// sessions and from the open session once it has 10 focused minutes (it is then certain to
+    /// be planted). Discarded sessions, and an open one under 10 minutes, add nothing. Feeds
+    /// leaf density (spec 2.2).
+    pub week: [i64; 7],
     /// When this subject's latest planted session ended, or how far the open session has
     /// reached once it has 10 focused minutes. The same sessions as `minutes_7d`.
     pub last_studied_at: Option<i64>,
@@ -144,6 +183,32 @@ pub struct Garden {
     pub subjects: Vec<Subject>,
     pub open_session: Option<Session>,
     pub settings: BTreeMap<String, String>,
+    pub today: Today,
+    pub streak: Streak,
+    /// The goals in minutes, Monday first, as currently set.
+    pub goals: [i64; 7],
+}
+
+/// Today's line in `get_garden`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Today {
+    /// The local date, `YYYY-MM-DD`.
+    pub date: String,
+    /// Counted seconds today (an open session under 10 minutes adds nothing yet).
+    pub focused_s: i64,
+    /// Today's goal in seconds: its row's, or the current goal of its weekday.
+    pub goal_s: i64,
+    pub streak_day: bool,
+}
+
+/// The payload of `tilth://goal`: a tick made this date a streak day.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalReached {
+    pub date: String,
+    pub focused_s: i64,
+    pub goal_s: i64,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -322,25 +387,67 @@ fn pick_color(tx: &Connection) -> Result<String> {
     Ok(best.to_string())
 }
 
+/// The local date of a moment (Unix ms), injectable so tests can fake zones and midnights.
+pub type DateFn = Box<dyn Fn(i64) -> NaiveDate + Send>;
+
+/// The local date of `ms` in the system's time zone.
+pub fn local_date(ms: i64) -> NaiveDate {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|t| t.with_timezone(&chrono::Local).date_naive())
+        .unwrap_or_default()
+}
+
+/// The open session's running sum of thousandths of a point, and what it has put on each day.
+/// In memory only (see the module notes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Credit {
+    session_id: String,
+    milli: i64,
+    days: BTreeMap<NaiveDate, DayShare>,
+}
+
+impl Credit {
+    /// The state of a session with no memory of it: its points so far, no days.
+    fn fresh(session: &Session) -> Credit {
+        Credit {
+            session_id: session.id.clone(),
+            milli: session.points * 1000,
+            days: BTreeMap::new(),
+        }
+    }
+}
+
+/// What one tick did.
+struct Credited {
+    session: Session,
+    tick: Tick,
+    goal: Option<GoalReached>,
+    credit: Credit,
+    day: NaiveDate,
+}
+
 pub struct Db {
     conn: Connection,
     device_id: String,
+    date_of: DateFn,
+    credit: Option<Credit>,
+    /// The local date of the last tick, so the first tick of a new date works out freezes.
+    last_tick_day: Option<NaiveDate>,
 }
 
-// The sessions that feed `minutes_7d` and `last_studied_at`: planted ones, and the open one once
-// it has the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`).
+// The sessions that feed `week` and `last_studied_at`: planted ones, and the open one once it has
+// the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`).
 const _: () = assert!(growth::MIN_SESSION_S == 600);
+const COUNTED_SESSION: &str =
+    "x.deleted_at IS NULL AND (x.status = 'planted' OR (x.status = 'open' AND x.focused_s >= 600))";
 const SUBJECT_COLUMNS: &str =
     "s.id, s.section_id, s.name, s.color, s.sort, s.archived, s.points, s.deleted_at,
-  COALESCE((SELECT SUM(MIN(x.focused_s, MAX(0, (x.started_at + x.focused_s * 1000 - ?1) / 1000)))
-    FROM sessions x WHERE x.subject_id = s.id AND x.deleted_at IS NULL
-      AND (x.status = 'planted' OR (x.status = 'open' AND x.focused_s >= 600))), 0),
   (SELECT MAX(COALESCE(x.ended_at, x.started_at + x.focused_s * 1000))
     FROM sessions x WHERE x.subject_id = s.id AND x.deleted_at IS NULL
       AND (x.status = 'planted' OR (x.status = 'open' AND x.focused_s >= 600)))";
 
+/// A subject row; `week` and `minutes_7d` are filled in by `Db::fill_weeks`.
 fn subject_row(r: &Row<'_>) -> rusqlite::Result<Subject> {
-    let seconds_7d: i64 = r.get(8)?;
     Ok(Subject {
         id: r.get(0)?,
         section_id: r.get(1)?,
@@ -350,9 +457,142 @@ fn subject_row(r: &Row<'_>) -> rusqlite::Result<Subject> {
         archived: r.get::<_, i64>(5)? != 0,
         points: r.get(6)?,
         deleted_at: r.get(7)?,
-        minutes_7d: growth::minutes(seconds_7d),
-        last_studied_at: r.get(9)?,
+        minutes_7d: 0,
+        week: [0; 7],
+        last_studied_at: r.get(8)?,
     })
+}
+
+/// A day's `daily` row, if it has one.
+fn day_row(c: &Connection, date: NaiveDate) -> Result<Option<Day>> {
+    Ok(c.query_row(
+        "SELECT focused_s, goal_s, streak_day, freeze_used FROM daily WHERE date = ?1",
+        [streak::date_key(date)],
+        |r| {
+            Ok(Day {
+                focused_s: r.get(0)?,
+                goal_s: r.get(1)?,
+                streak_day: r.get::<_, i64>(2)? != 0,
+                freeze_used: r.get::<_, i64>(3)? != 0,
+            })
+        },
+    )
+    .optional()?)
+}
+
+/// Every `daily` row by date. A row whose date does not read as `YYYY-MM-DD` is left out.
+fn all_days(c: &Connection) -> Result<BTreeMap<NaiveDate, Day>> {
+    let mut st = c.prepare("SELECT date, focused_s, goal_s, streak_day, freeze_used FROM daily")?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Day {
+                    focused_s: r.get(1)?,
+                    goal_s: r.get(2)?,
+                    streak_day: r.get::<_, i64>(3)? != 0,
+                    freeze_used: r.get::<_, i64>(4)? != 0,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(date, day)| streak::parse_date(&date).map(|d| (d, day)))
+        .collect())
+}
+
+/// The goals in minutes, Monday first, as set (or the defaults).
+fn goals_of(c: &Connection) -> Result<[i64; 7]> {
+    let mut st = c.prepare("SELECT key, value FROM settings WHERE key LIKE 'goal._'")?;
+    let set: Vec<(String, String)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(streak::goals_from(|key| {
+        set.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }))
+}
+
+/// Works out the streak as of `today`, writing any freezes it uses first (`streak::walk`).
+fn apply_freezes(tx: &Connection, today: NaiveDate, now: i64) -> Result<Streak> {
+    let mut days = all_days(tx)?;
+    let goals = goals_of(tx)?;
+    // Past days with no row get one now, with the goal they have now, so they keep it.
+    for date in streak::unrowed(&days, today) {
+        let goal_s = goals[streak::weekday(date)] * 60;
+        tx.execute(
+            "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
+             VALUES (?1, 0, ?2, 0, 0, ?3) ON CONFLICT(date) DO NOTHING",
+            params![streak::date_key(date), goal_s, now],
+        )?;
+        days.insert(
+            date,
+            Day {
+                focused_s: 0,
+                goal_s,
+                streak_day: false,
+                freeze_used: false,
+            },
+        );
+    }
+    let walk = streak::walk(&days, &goals, today);
+    for date in &walk.freezes {
+        tx.execute(
+            "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
+             VALUES (?1, 0, ?2, 0, 1, ?3)
+             ON CONFLICT(date) DO UPDATE SET freeze_used = 1, updated_at = excluded.updated_at",
+            params![
+                streak::date_key(*date),
+                goals[streak::weekday(*date)] * 60,
+                now
+            ],
+        )?;
+    }
+    Ok(walk.streak)
+}
+
+/// Adds a tick's counted seconds to its day's row (made with `goal_s` if new). Reports the goal
+/// when this turns the day into a streak day and no goal was reported for the date before.
+fn add_to_day(
+    tx: &Connection,
+    day: NaiveDate,
+    row: Option<Day>,
+    goal_s: i64,
+    add_s: i64,
+    now: i64,
+) -> Result<Option<GoalReached>> {
+    let date = streak::date_key(day);
+    let was = row.is_some_and(|r| r.streak_day);
+    let focused_s = row.map_or(0, |r| r.focused_s) + add_s;
+    let is = streak::is_streak_day(focused_s, goal_s);
+    tx.execute(
+        "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5)
+         ON CONFLICT(date) DO UPDATE SET focused_s = excluded.focused_s,
+           streak_day = excluded.streak_day, updated_at = excluded.updated_at",
+        params![date, focused_s, goal_s, is as i64, now],
+    )?;
+    if !is || was {
+        return Ok(None);
+    }
+    let payload = format!("{{\"date\":\"{date}\"}}");
+    let sent: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM events WHERE type = 'goal' AND payload = ?1",
+        [&payload],
+        |r| r.get(0),
+    )?;
+    if sent > 0 {
+        return Ok(None);
+    }
+    tx.execute(
+        "INSERT INTO events (id, at, type, payload) VALUES (?1, ?2, 'goal', ?3)",
+        params![new_id(), now, payload],
+    )?;
+    Ok(Some(GoalReached {
+        date,
+        focused_s,
+        goal_s,
+    }))
 }
 
 fn section_row(r: &Row<'_>) -> rusqlite::Result<Section> {
@@ -489,7 +729,24 @@ impl Db {
                 id
             }
         };
-        Ok(Db { conn, device_id })
+        Ok(Db {
+            conn,
+            device_id,
+            date_of: Box::new(local_date),
+            credit: None,
+            last_tick_day: None,
+        })
+    }
+
+    /// Sets how a moment (Unix ms) maps to its local date. The system's zone by default.
+    pub fn set_date_of(&mut self, date_of: impl Fn(i64) -> NaiveDate + Send + 'static) {
+        self.date_of = Box::new(date_of);
+        self.last_tick_day = None;
+    }
+
+    /// The local date of `ms`.
+    pub fn date_of(&self, ms: i64) -> NaiveDate {
+        (self.date_of)(ms)
     }
 
     pub fn conn(&self) -> &Connection {
@@ -526,8 +783,10 @@ impl Db {
     }
 
     pub fn get_garden(&mut self, legacy_seed: Option<f64>, now: i64) -> Result<Garden> {
+        let today = (self.date_of)(now);
         let tx = self.conn.transaction()?;
         let (seed, total_points) = Self::ensure_tree(&tx, &self.device_id, legacy_seed, now)?;
+        let streak = apply_freezes(&tx, today, now)?;
         tx.commit()?;
         Ok(Garden {
             seed,
@@ -536,7 +795,82 @@ impl Db {
             subjects: self.subjects(now)?,
             open_session: self.open_session()?,
             settings: self.settings()?,
+            today: self.today(now)?,
+            streak,
+            goals: goals_of(&self.conn)?,
         })
+    }
+
+    /// Today's counted seconds, goal and whether it is a streak day.
+    pub fn today(&self, now: i64) -> Result<Today> {
+        let today = (self.date_of)(now);
+        let row = day_row(&self.conn, today)?;
+        let goal_s = match row {
+            Some(r) => r.goal_s,
+            None => goals_of(&self.conn)?[streak::weekday(today)] * 60,
+        };
+        Ok(Today {
+            date: streak::date_key(today),
+            focused_s: row.map_or(0, |r| r.focused_s),
+            goal_s,
+            streak_day: row.is_some_and(|r| r.streak_day),
+        })
+    }
+
+    /// Fills in each subject's `week` and `minutes_7d` as of `now` (see the module notes).
+    fn fill_weeks(&self, subjects: &mut [Subject], now: i64) -> Result<()> {
+        let today = (self.date_of)(now);
+        let first = today - chrono::TimeDelta::days(6);
+        let mut ms: BTreeMap<String, [i64; 7]> = BTreeMap::new();
+        let mut add = |subject: &str, day: NaiveDate, len: i64| {
+            let back = (today - day).num_days();
+            if (0..7).contains(&back) {
+                ms.entry(subject.to_string()).or_default()[back as usize] += len;
+            }
+        };
+        // Each tick's counted seconds, on the tick's day.
+        let sql = format!(
+            "SELECT x.subject_id, d.date, d.focused_s FROM session_days d
+             JOIN sessions x ON x.id = d.session_id
+             WHERE {COUNTED_SESSION} AND x.subject_id IS NOT NULL AND d.date >= ?1 AND d.date <= ?2"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows: Vec<(String, String, i64)> = st
+            .query_map([streak::date_key(first), streak::date_key(today)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        for (subject, date, secs) in rows {
+            if let Some(day) = streak::parse_date(&date) {
+                add(&subject, day, secs * 1000);
+            }
+        }
+        // Sessions from before migration 003, with no days of their own: laid out on their span.
+        // A generous bound: seven local days never reach back past nine days of UTC.
+        let since = now - 9 * DAY_MS;
+        let sql = format!(
+            "SELECT x.subject_id, x.started_at, x.focused_s FROM sessions x
+             WHERE {COUNTED_SESSION} AND x.subject_id IS NOT NULL
+               AND x.started_at + x.focused_s * 1000 > ?1
+               AND NOT EXISTS (SELECT 1 FROM session_days d WHERE d.session_id = x.id)"
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let spans: Vec<(String, i64, i64)> = st
+            .query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (subject, started_at, focused_s) in spans {
+            let end = started_at + focused_s * 1000;
+            for (day, len) in streak::split_by_day(started_at, end, &*self.date_of) {
+                add(&subject, day, len);
+            }
+        }
+        for s in subjects {
+            if let Some(days) = ms.get(&s.id) {
+                s.week = days.map(|m| m / 60_000);
+            }
+            s.minutes_7d = s.week.iter().sum();
+        }
+        Ok(())
     }
 
     pub fn sections(&self) -> Result<Vec<Section>> {
@@ -558,18 +892,22 @@ impl Db {
              ORDER BY c.id IS NULL, c.sort, s.sort, s.id"
         );
         let mut st = self.conn.prepare(&sql)?;
-        let rows = st
-            .query_map([now - 7 * DAY_MS], subject_row)?
+        let mut rows = st
+            .query_map([], subject_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.fill_weeks(&mut rows, now)?;
         Ok(rows)
     }
 
     fn subject(&self, id: &str, now: i64) -> Result<Subject> {
-        let sql = format!("SELECT {SUBJECT_COLUMNS} FROM subjects s WHERE s.id = ?2");
-        self.conn
-            .query_row(&sql, params![now - 7 * DAY_MS, id], subject_row)
+        let sql = format!("SELECT {SUBJECT_COLUMNS} FROM subjects s WHERE s.id = ?1");
+        let mut subject = self
+            .conn
+            .query_row(&sql, params![id], subject_row)
             .optional()?
-            .ok_or_else(|| DbError(GONE_SUBJECT.to_string()))
+            .ok_or_else(|| DbError(GONE_SUBJECT.to_string()))?;
+        self.fill_weeks(std::slice::from_mut(&mut subject), now)?;
+        Ok(subject)
     }
 
     fn section(&self, id: &str) -> Result<Section> {
@@ -894,28 +1232,58 @@ impl Db {
         }
         inserted?;
         tx.commit()?;
-        Ok(Session {
+        let session = Session {
             id,
             subject_id: subject_id.to_string(),
             started_at: now,
             focused_s: 0,
             points: 0,
-        })
+        };
+        self.credit = Some(Credit::fresh(&session));
+        Ok(session)
     }
 
-    /// Adds focused seconds to the open session and credits any points now earned, to the
-    /// session, its subject and the tree, in one transaction.
+    /// Adds focused seconds to the open session, weighs the minutes now credited and credits the
+    /// points now earned, to the session, its subject and the tree, and the counted seconds to
+    /// the tick's day, in one transaction. `credit` is the open session's state in memory and
+    /// `last_day` the date of the last tick.
     fn add_focus_tx(
         tx: &Transaction<'_>,
         device: &str,
+        date_of: &dyn Fn(i64) -> NaiveDate,
+        credit: Option<&Credit>,
+        last_day: Option<NaiveDate>,
         secs: i64,
         now: i64,
-    ) -> Result<(Session, Tick)> {
+    ) -> Result<Credited> {
         let Some(mut session) = open_session_tx(tx)? else {
             return fail(NO_SESSION);
         };
+        let mut credit = match credit {
+            Some(c) if c.session_id == session.id => c.clone(),
+            _ => Credit::fresh(&session),
+        };
+        let day = date_of(now);
+        if last_day != Some(day) {
+            apply_freezes(tx, day, now)?;
+        }
+        let prev = session.focused_s;
         session.focused_s += secs.max(0);
-        let delta = growth::credit_delta(session.focused_s, session.points);
+        let row = day_row(tx, day)?;
+        let goal_s = match row {
+            Some(r) => r.goal_s,
+            None => goals_of(tx)?[streak::weekday(day)] * 60,
+        };
+        let share = credit.days.get(&day).copied().unwrap_or(DayShare {
+            other_s: row.map_or(0, |r| r.focused_s),
+            minutes: 0,
+        });
+        let weighed = growth::weigh(prev, session.focused_s, credit.milli, share, goal_s);
+        credit.milli = weighed.milli;
+        if growth::counted(session.focused_s) {
+            credit.days.insert(day, weighed.share);
+        }
+        let delta = growth::credit_delta(credit.milli, session.points);
         session.points += delta;
         tx.execute(
             "UPDATE sessions SET focused_s = ?2, points = ?3, updated_at = ?4, device_id = ?5 WHERE id = ?1",
@@ -933,13 +1301,39 @@ impl Db {
             )?;
             total += delta;
         }
+        let goal = if weighed.day_add_s > 0 {
+            tx.execute(
+                "INSERT INTO session_days (id, session_id, date, focused_s, updated_at, device_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(session_id, date) DO UPDATE SET
+                   focused_s = focused_s + excluded.focused_s,
+                   updated_at = excluded.updated_at, device_id = excluded.device_id",
+                params![
+                    new_id(),
+                    session.id,
+                    streak::date_key(day),
+                    weighed.day_add_s,
+                    now,
+                    device
+                ],
+            )?;
+            add_to_day(tx, day, row, goal_s, weighed.day_add_s, now)?
+        } else {
+            None
+        };
         let tick = Tick {
             subject_id: session.subject_id.clone(),
             points_delta: delta,
             total_points: total,
             focused_s: session.focused_s,
         };
-        Ok((session, tick))
+        Ok(Credited {
+            session,
+            tick,
+            goal,
+            credit,
+            day,
+        })
     }
 
     /// A session as it stands, as a tick that credits nothing. How a session closed underneath
@@ -970,35 +1364,87 @@ impl Db {
 
     /// One tick of the open session: `secs` more focused seconds.
     pub fn add_focus(&mut self, secs: i64, now: i64) -> Result<Tick> {
-        let tx = self.conn.transaction()?;
-        let (_, tick) = Self::add_focus_tx(&tx, &self.device_id, secs, now)?;
-        tx.commit()?;
-        Ok(tick)
+        Ok(self.tick(secs, now)?.0)
     }
 
-    fn close_tx(tx: &Transaction<'_>, device: &str, session: &Session, now: i64) -> Result<bool> {
+    /// One tick of the open session, and the goal it reached, if any (`tilth://goal`).
+    pub fn tick(&mut self, secs: i64, now: i64) -> Result<(Tick, Option<GoalReached>)> {
+        let tx = self.conn.transaction()?;
+        let done = Self::add_focus_tx(
+            &tx,
+            &self.device_id,
+            &*self.date_of,
+            self.credit.as_ref(),
+            self.last_tick_day,
+            secs,
+            now,
+        )?;
+        tx.commit()?;
+        self.credit = Some(done.credit);
+        self.last_tick_day = Some(done.day);
+        Ok((done.tick, done.goal))
+    }
+
+    /// Closes a session at `started_at + focused_s`, 'planted' from 10 minutes, else
+    /// 'discarded', and writes its one unbroken run (P3: a manual session is one run).
+    fn close_tx(
+        tx: &Transaction<'_>,
+        device: &str,
+        session: &Session,
+        ended_by: &str,
+        now: i64,
+    ) -> Result<bool> {
         let counted = growth::counted(session.focused_s);
+        let ended_at = session.started_at + session.focused_s * 1000;
         tx.execute(
-            "UPDATE sessions SET ended_at = ?2, status = ?3, updated_at = ?4, device_id = ?5 WHERE id = ?1",
+            "UPDATE sessions SET ended_at = ?2, status = ?3, longest_run_s = ?4, updated_at = ?5, device_id = ?6
+             WHERE id = ?1",
             params![
                 session.id,
-                session.started_at + session.focused_s * 1000,
+                ended_at,
                 if counted { "planted" } else { "discarded" },
+                session.focused_s,
                 now,
                 device
             ],
+        )?;
+        tx.execute(
+            "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![new_id(), session.id, session.started_at, ended_at, ended_by],
         )?;
         Ok(counted)
     }
 
     /// Stops the running session: adds `secs` (the time since the last tick), credits it, and
-    /// closes the session at `started_at + focused_s`.
-    pub fn stop_session(&mut self, secs: i64, now: i64) -> Result<(StopResult, Tick)> {
+    /// closes the session at `started_at + focused_s`. Also returns the goal that last tick
+    /// reached, if any.
+    pub fn stop_session(
+        &mut self,
+        secs: i64,
+        now: i64,
+    ) -> Result<(StopResult, Tick, Option<GoalReached>)> {
         let tx = self.conn.transaction()?;
-        let (session, tick) = Self::add_focus_tx(&tx, &self.device_id, secs, now)?;
-        let counted = Self::close_tx(&tx, &self.device_id, &session, now)?;
+        let done = Self::add_focus_tx(
+            &tx,
+            &self.device_id,
+            &*self.date_of,
+            self.credit.as_ref(),
+            self.last_tick_day,
+            secs,
+            now,
+        )?;
+        let counted = Self::close_tx(&tx, &self.device_id, &done.session, "stop", now)?;
         tx.commit()?;
-        Ok((StopResult { session, counted }, tick))
+        self.credit = None;
+        self.last_tick_day = Some(done.day);
+        Ok((
+            StopResult {
+                session: done.session,
+                counted,
+            },
+            done.tick,
+            done.goal,
+        ))
     }
 
     /// Closes every session left open by a quit or a crash, with the points it already had.
@@ -1007,10 +1453,11 @@ impl Db {
         let tx = self.conn.transaction()?;
         let mut closed = 0;
         while let Some(session) = open_session_tx(&tx)? {
-            Self::close_tx(&tx, &self.device_id, &session, now)?;
+            Self::close_tx(&tx, &self.device_id, &session, "restart", now)?;
             closed += 1;
         }
         tx.commit()?;
+        self.credit = None;
         Ok(closed)
     }
 
@@ -1032,6 +1479,16 @@ impl Db {
         if key.to_lowercase() == DEVICE_KEY {
             return fail("That setting cannot be changed.");
         }
+        let goal_day = streak::goal_weekday(key);
+        let value = match goal_day {
+            // Kept as plain digits ("060" is kept as "60").
+            Some(_) => match streak::parse_goal(value) {
+                Some(minutes) => minutes.to_string(),
+                None => return fail(streak::BAD_GOAL),
+            },
+            None => value.to_string(),
+        };
+        let today = (self.date_of)(now);
         let tx = self.conn.transaction()?;
         let (known, count): (i64, i64) = tx.query_row(
             "SELECT COUNT(*) FILTER (WHERE key = ?1), COUNT(*) FROM settings",
@@ -1041,11 +1498,31 @@ impl Db {
         if known == 0 && count >= SETTINGS_MAX {
             return fail("Too many settings.");
         }
+        // The days already past take a row with the goal they had, before it changes.
+        if goal_day.is_some() {
+            apply_freezes(&tx, today, now)?;
+        }
         tx.execute(
             "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             params![key, value, now],
         )?;
+        // Today's goal changed: today's row, if any, takes it. Past rows keep theirs.
+        if let Some(weekday) = goal_day
+            && weekday == streak::weekday(today)
+            && let Some(row) = day_row(&tx, today)?
+        {
+            let goal_s = streak::parse_goal(&value).unwrap_or(0) * 60;
+            tx.execute(
+                "UPDATE daily SET goal_s = ?2, streak_day = ?3, updated_at = ?4 WHERE date = ?1",
+                params![
+                    streak::date_key(today),
+                    goal_s,
+                    streak::is_streak_day(row.focused_s, goal_s) as i64,
+                    now
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1065,9 +1542,11 @@ impl Db {
                 "SELECT {SUBJECT_COLUMNS} FROM subjects s WHERE s.deleted_at IS NOT NULL ORDER BY s.deleted_at DESC, s.id"
             );
             let mut st = self.conn.prepare(&sql)?;
-            st.query_map([now - 7 * DAY_MS], subject_row)?
+            st.query_map([], subject_row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let mut subjects = subjects;
+        self.fill_weeks(&mut subjects, now)?;
         Ok(Trash { sections, subjects })
     }
 
@@ -1126,8 +1605,11 @@ mod tests {
     const T0: i64 = 1_800_000_000_000;
     const MIN: i64 = 60;
 
+    /// A garden in UTC, so days fall the same on every machine. T0 is Friday 2027-01-15, 08:00.
     fn db() -> Db {
-        Db::open_in_memory(T0).unwrap()
+        let mut db = Db::open_in_memory(T0).unwrap();
+        db.set_date_of(|ms| streak::fixed_zone(ms, 0));
+        db
     }
 
     fn total(db: &Db) -> i64 {
@@ -1174,8 +1656,19 @@ mod tests {
             .collect::<rusqlite::Result<_>>()
             .unwrap();
         for t in [
-            "blocks", "daily", "events", "plants", "rules", "runs", "sections", "sessions",
-            "settings", "subjects", "tree", "unlocks",
+            "blocks",
+            "daily",
+            "events",
+            "plants",
+            "rules",
+            "runs",
+            "sections",
+            "sessions",
+            "session_days",
+            "settings",
+            "subjects",
+            "tree",
+            "unlocks",
         ] {
             assert!(tables.iter().any(|x| x == t), "missing table {t}");
         }
@@ -1278,7 +1771,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, MIGRATIONS.len() as i64);
         let rows: Vec<(String, String, Option<i64>, String)> = db
             .conn()
             .prepare("SELECT id, status, ended_at, device_id FROM sessions ORDER BY id")
@@ -1911,7 +2404,7 @@ mod tests {
         let tick = db.add_focus(30, T0 + 720_000).unwrap();
         assert_eq!(tick.points_delta, 1);
         assert_eq!(subject(&db, &econ.id).points, 12);
-        let (stop, _) = db.stop_session(0, T0 + 720_000).unwrap();
+        let (stop, _, _) = db.stop_session(0, T0 + 720_000).unwrap();
         assert!(stop.counted);
         assert_eq!(stop.session.points, 12);
     }
@@ -1944,7 +2437,7 @@ mod tests {
         let econ = db.create_subject("Econ", None, None, T0).unwrap();
         db.start_session(&econ.id, T0).unwrap();
         db.add_focus(9 * MIN, T0 + 540_000).unwrap();
-        let (stop, tick) = db.stop_session(75, T0 + 615_000).unwrap();
+        let (stop, tick, _) = db.stop_session(75, T0 + 615_000).unwrap();
         assert_eq!(stop.session.focused_s, 615);
         assert!(stop.counted);
         assert_eq!((tick.points_delta, tick.total_points), (10, 10));
@@ -1997,22 +2490,23 @@ mod tests {
         let mut db = db();
         let a = db.create_subject("A", None, None, T0).unwrap();
         let b = db.create_subject("B", None, None, T0).unwrap();
+        // 30 minutes: 25 plain and 5 with the run bonus, 31.25 points, so 31.
         study(&mut db, &a.id, 30, T0);
         study(&mut db, &b.id, 20, T0 + DAY_MS);
-        assert_eq!(total(&db), 50);
+        assert_eq!(total(&db), 51);
         db.archive_subject(&a.id, true, T0).unwrap();
-        assert_eq!(total(&db), 50);
+        assert_eq!(total(&db), 51);
         db.delete_subject(&a.id, T0).unwrap();
-        assert_eq!(total(&db), 50);
+        assert_eq!(total(&db), 51);
         assert_eq!(
             db.list_trash(T0).unwrap().subjects[0].points,
-            30,
+            31,
             "the deleted row keeps its points"
         );
         db.delete_subject(&b.id, T0).unwrap();
-        assert_eq!(db.get_garden(None, T0).unwrap().total_points, 50);
+        assert_eq!(db.get_garden(None, T0).unwrap().total_points, 51);
         db.restore(Kind::Subject, &a.id, T0).unwrap();
-        assert_eq!(total(&db), 50);
+        assert_eq!(total(&db), 51);
     }
 
     #[test]
@@ -2166,22 +2660,33 @@ mod tests {
         db.add_focus(15 * MIN, now).unwrap();
         let g = db.get_garden(None, now).unwrap();
         let e = g.subjects.iter().find(|s| s.id == econ.id).unwrap();
-        assert_eq!((e.minutes_7d, e.points), (25, 65));
+        // 40 minutes earn 43 points (25 + 15 x 1.25 = 43.75), 25 minutes earn 25.
+        assert_eq!((e.minutes_7d, e.points), (25, 68));
+        assert_eq!(e.week, [0, 25, 0, 0, 0, 0, 0]);
         assert_eq!(e.last_studied_at, Some(now - DAY_MS + 25 * 60_000));
         let m = g.subjects.iter().find(|s| s.id == math.id).unwrap();
         assert_eq!((m.minutes_7d, m.last_studied_at), (15, Some(now)));
+        assert_eq!(m.week, [15, 0, 0, 0, 0, 0, 0]);
         let open = g.open_session.unwrap();
         assert_eq!(
             (open.subject_id.as_str(), open.focused_s, open.points),
             (math.id.as_str(), 900, 15)
         );
-        assert_eq!(g.total_points, 80);
-        // A session that straddles the week's edge counts only its part inside.
+        assert_eq!(g.total_points, 83);
+        // A session that straddles the week's first midnight counts only its part inside: the
+        // week of Friday 2027-01-22 starts at Saturday 2027-01-16, 00:00 UTC.
         let mut db2 = Db::open_in_memory(T0).unwrap();
+        db2.set_date_of(|ms| streak::fixed_zone(ms, 0));
         let s = db2.create_subject("S", None, None, T0).unwrap();
-        study(&mut db2, &s.id, 60, T0);
-        let edge = T0 + 7 * DAY_MS + 20 * 60_000;
-        assert_eq!(db2.subjects(edge).unwrap()[0].minutes_7d, 40);
+        let saturday = T0 + 16 * 3_600_000;
+        study(&mut db2, &s.id, 60, saturday - 20 * 60_000);
+        let friday = T0 + 7 * DAY_MS;
+        let s = db2.subjects(friday).unwrap().remove(0);
+        // Minute 10 (23:50) puts 600 s on Friday, minutes 11 to 19 Friday too; minute 20 ticks at
+        // midnight, so 41 minutes lie on Saturday.
+        assert_eq!((s.minutes_7d, s.week), (41, [0, 0, 0, 0, 0, 0, 41]));
+        // A day later it has left the week.
+        assert_eq!(db2.subjects(friday + DAY_MS).unwrap()[0].minutes_7d, 0);
     }
 
     #[test]
@@ -2201,6 +2706,644 @@ mod tests {
         db.add_focus(300, T0 + DAY_MS + 300_000).unwrap();
         let s = db.subjects(T0 + DAY_MS + 300_000).unwrap().remove(0);
         assert_eq!((s.minutes_7d, s.last_studied_at), (11, Some(T0 + 660_000)));
+    }
+
+    fn day(db: &Db, date: &str) -> Option<Day> {
+        day_row(db.conn(), streak::parse_date(date).unwrap()).unwrap()
+    }
+
+    /// Ticks the open session once a minute from minute `from` to `to` (1-based) of a session
+    /// started at `start`, and returns each tick's goal, by minute.
+    fn tick_minutes(
+        db: &mut Db,
+        start: i64,
+        from: i64,
+        to: i64,
+    ) -> Vec<(i64, Option<GoalReached>)> {
+        (from..=to)
+            .map(|m| (m, db.tick(MIN, start + m * 60_000).unwrap().1))
+            .collect()
+    }
+
+    fn goals_at(ticks: &[(i64, Option<GoalReached>)]) -> Vec<i64> {
+        ticks
+            .iter()
+            .filter(|(_, g)| g.is_some())
+            .map(|(m, _)| *m)
+            .collect()
+    }
+
+    #[test]
+    fn a_day_counts_only_counted_sessions() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        // A stop under 10 minutes adds nothing to the day.
+        study(&mut db, &econ.id, 9, T0);
+        assert_eq!(day(&db, "2027-01-15"), None);
+        let today = db.today(T0 + 600_000).unwrap();
+        assert_eq!(
+            today,
+            Today {
+                date: "2027-01-15".into(),
+                focused_s: 0,
+                goal_s: 7200,
+                streak_day: false
+            }
+        );
+        // An open session adds nothing before its 10th minute, then all 600 s at once, then
+        // each tick's seconds.
+        let start = T0 + 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        db.add_focus(300, start + 300_000).unwrap();
+        assert_eq!(day(&db, "2027-01-15"), None);
+        db.add_focus(330, start + 630_000).unwrap();
+        assert_eq!(day(&db, "2027-01-15").unwrap().focused_s, 630);
+        db.add_focus(30, start + 660_000).unwrap();
+        let (stop, _, _) = db.stop_session(45, start + 705_000).unwrap();
+        assert_eq!((stop.session.focused_s, stop.session.points), (705, 11));
+        assert_eq!(
+            day(&db, "2027-01-15").unwrap(),
+            Day {
+                focused_s: 705,
+                goal_s: 7200,
+                streak_day: false,
+                freeze_used: false
+            }
+        );
+        assert_eq!(db.today(start + 705_000).unwrap().focused_s, 705);
+    }
+
+    #[test]
+    fn the_run_bonus_and_the_goal_bonus_in_a_session() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        // Friday's goal is 30 minutes.
+        db.set_setting("goal.5", "30", T0).unwrap();
+        db.start_session(&econ.id, T0).unwrap();
+        let ticks = tick_minutes(&mut db, T0, 1, 40);
+        // The goal is reached on minute 30's tick, and only then.
+        assert_eq!(goals_at(&ticks), vec![30]);
+        assert_eq!(
+            ticks[29].1,
+            Some(GoalReached {
+                date: "2027-01-15".into(),
+                focused_s: 1800,
+                goal_s: 1800
+            })
+        );
+        // 25 plain, 26..30 run (1250), 31..40 both (1375): 45 points.
+        let (stop, tick, goal) = db.stop_session(0, T0 + 40 * 60_000).unwrap();
+        assert_eq!(
+            (stop.session.points, tick.total_points, goal),
+            (45, 45, None)
+        );
+        assert_eq!(subject(&db, &econ.id).points, 45);
+        let row = day(&db, "2027-01-15").unwrap();
+        assert_eq!(
+            (row.focused_s, row.goal_s, row.streak_day),
+            (2400, 1800, true)
+        );
+    }
+
+    #[test]
+    fn the_ten_minute_backlog_is_weighed_one_by_one() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        db.set_setting("goal.5", "20", T0).unwrap();
+        study(&mut db, &econ.id, 15, T0);
+        assert!(!day(&db, "2027-01-15").unwrap().streak_day);
+        // The next session's backlog: minutes 1..5 before the goal (15 + 5 = 20 minutes),
+        // 6..10 after it: 10.5 points, so 10, and the goal is met on minute 10's tick.
+        let start = T0 + 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        let ticks = tick_minutes(&mut db, start, 1, 10);
+        assert_eq!(goals_at(&ticks), vec![10]);
+        assert_eq!(db.open_session().unwrap().unwrap().points, 10);
+        // Then 1100 a minute: 11.6, 12.7, 13.8, 14.9, 16.0.
+        let mut points = Vec::new();
+        for m in 11..=15 {
+            db.add_focus(MIN, start + m * 60_000).unwrap();
+            points.push(db.open_session().unwrap().unwrap().points);
+        }
+        assert_eq!(points, vec![11, 12, 13, 14, 16]);
+        assert_eq!(total(&db), 15 + 16);
+    }
+
+    #[test]
+    fn a_session_across_local_midnight() {
+        let mut db = db();
+        // India: UTC+5:30. Friday 2027-01-15 ends at 18:30 UTC.
+        db.set_date_of(|ms| streak::fixed_zone(ms, 330));
+        let midnight = T0 + 37_800_000;
+        assert_eq!(streak::date_key(db.date_of(midnight - 1)), "2027-01-15");
+        assert_eq!(streak::date_key(db.date_of(midnight)), "2027-01-16");
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        let math = db.create_subject("Math", None, None, T0).unwrap();
+        db.set_setting("goal.5", "20", T0).unwrap();
+        db.set_setting("goal.6", "10", T0).unwrap();
+        // 15 minutes of Math on Friday evening.
+        study(&mut db, &math.id, 15, midnight - 3_600_000);
+        // Econ from 23:45 to 00:15. Minute 10 (23:55): the backlog, 5 plain and 5 with Friday's
+        // goal bonus; minutes 11..14 Friday, bonus; minute 15 lands at 00:00, Saturday.
+        let start = midnight - 15 * 60_000;
+        db.start_session(&econ.id, start).unwrap();
+        let ticks = tick_minutes(&mut db, start, 1, 30);
+        // Friday's goal on minute 10, Saturday's (10 minutes of Saturday) on minute 24.
+        assert_eq!(goals_at(&ticks), vec![10, 24]);
+        assert_eq!(ticks[9].1.as_ref().unwrap().date, "2027-01-15");
+        assert_eq!(ticks[23].1.as_ref().unwrap().date, "2027-01-16");
+        let fri = day(&db, "2027-01-15").unwrap();
+        let sat = day(&db, "2027-01-16").unwrap();
+        assert_eq!(
+            (fri.focused_s, fri.goal_s, fri.streak_day),
+            (900 + 840, 1200, true)
+        );
+        assert_eq!(
+            (sat.focused_s, sat.goal_s, sat.streak_day),
+            (960, 600, true)
+        );
+        // Friday: 5 x 1000 + 9 x 1100; Saturday: 15..24 plain but 25 (10 minutes already that
+        // day), 26..30 both: 5000 + 9900 + 10 x 1000 + 1100 + 5 x 1375 = 32875.
+        let (stop, _, _) = db.stop_session(0, start + 30 * 60_000).unwrap();
+        assert_eq!(stop.session.points, 32);
+        // The week puts each minute on the day of the tick that counted it, as the days do:
+        // Friday 840 s (14 minutes), Saturday 960 s (16 minutes).
+        let g = db.get_garden(None, start + 30 * 60_000).unwrap();
+        let e = g.subjects.iter().find(|s| s.id == econ.id).unwrap();
+        assert_eq!(e.week, [16, 14, 0, 0, 0, 0, 0]);
+        assert_eq!(e.minutes_7d, 30);
+        let m = g.subjects.iter().find(|s| s.id == math.id).unwrap();
+        assert_eq!(m.week, [0, 15, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            g.today,
+            Today {
+                date: "2027-01-16".into(),
+                focused_s: 960,
+                goal_s: 600,
+                streak_day: true
+            }
+        );
+        // Friday and Saturday are both streak days.
+        assert_eq!((g.streak.current, g.streak.best), (2, 2));
+    }
+
+    #[test]
+    fn goals_are_checked_and_change_today_not_the_past() {
+        let mut db = db();
+        let bad = "A goal is 0 to 1440 minutes.";
+        for value in [
+            "1441",
+            "-1",
+            "+5",
+            "abc",
+            "",
+            " 60",
+            "60 ",
+            "1.5",
+            "99999999999999999999",
+        ] {
+            assert_eq!(
+                db.set_setting("goal.1", value, T0).unwrap_err().0,
+                bad,
+                "{value:?}"
+            );
+        }
+        assert!(!db.settings().unwrap().contains_key("goal.1"));
+        db.set_setting(" goal.1 ", "060", T0).unwrap();
+        assert_eq!(
+            db.settings().unwrap().get("goal.1").map(String::as_str),
+            Some("60")
+        );
+        db.set_setting("goal.7", "1440", T0).unwrap();
+        db.set_setting("goal.6", "0", T0).unwrap();
+        // Other keys are not goals.
+        db.set_setting("goal.8", "lots", T0).unwrap();
+        db.set_setting("goal.10", "lots", T0).unwrap();
+        assert_eq!(
+            db.get_garden(None, T0).unwrap().goals,
+            [60, 120, 120, 120, 120, 0, 1440]
+        );
+
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        study(&mut db, &econ.id, 30, T0 - DAY_MS); // Thursday
+        study(&mut db, &econ.id, 30, T0); // Friday, today
+        // Lowering today's goal below today's time makes a streak day, with no goal event.
+        db.set_setting("goal.5", "30", T0 + 3_600_000).unwrap();
+        let fri = day(&db, "2027-01-15").unwrap();
+        assert_eq!((fri.goal_s, fri.streak_day), (1800, true));
+        // Thursday's row keeps its goal, whatever Thursday's goal becomes.
+        db.set_setting("goal.4", "10", T0 + 3_600_000).unwrap();
+        let thu = day(&db, "2027-01-14").unwrap();
+        assert_eq!((thu.goal_s, thu.streak_day), (7200, false));
+        // A rest day: goal 0 is never a streak day, and gives no bonus.
+        db.set_setting("goal.5", "0", T0 + 3_600_000).unwrap();
+        let fri = day(&db, "2027-01-15").unwrap();
+        assert_eq!((fri.goal_s, fri.streak_day), (0, false));
+        let stop = study(&mut db, &econ.id, 20, T0 + 2 * 3_600_000);
+        assert_eq!(stop.session.points, 20);
+        assert!(!day(&db, "2027-01-15").unwrap().streak_day);
+        let g = db.get_garden(None, T0 + 3 * 3_600_000).unwrap();
+        assert_eq!((g.today.goal_s, g.today.streak_day), (0, false));
+        // A new day takes the goal as it is set then.
+        db.set_setting("goal.6", "15", T0).unwrap();
+        study(&mut db, &econ.id, 15, T0 + DAY_MS);
+        let sat = day(&db, "2027-01-16").unwrap();
+        assert_eq!((sat.goal_s, sat.streak_day), (900, true));
+    }
+
+    #[test]
+    fn the_goal_event_fires_once_a_date_from_ticks_or_stop() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        db.set_setting("goal.5", "10", T0).unwrap();
+        db.set_setting("goal.6", "10", T0).unwrap();
+        // Stop's own last tick reaches the goal.
+        db.start_session(&econ.id, T0).unwrap();
+        assert!(goals_at(&tick_minutes(&mut db, T0, 1, 9)).is_empty());
+        let (_, _, goal) = db.stop_session(MIN, T0 + 600_000).unwrap();
+        assert_eq!(
+            goal,
+            Some(GoalReached {
+                date: "2027-01-15".into(),
+                focused_s: 600,
+                goal_s: 600
+            })
+        );
+        // Already a streak day: nothing more today.
+        let start = T0 + 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        assert!(goals_at(&tick_minutes(&mut db, start, 1, 12)).is_empty());
+        db.stop_session(0, start + 12 * 60_000).unwrap();
+        // Raising the goal undoes the streak day; reaching it again sends nothing a second time.
+        db.set_setting("goal.5", "60", start).unwrap();
+        assert!(!day(&db, "2027-01-15").unwrap().streak_day);
+        let start = T0 + 2 * 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        let ticks = tick_minutes(&mut db, start, 1, 40);
+        assert!(goals_at(&ticks).is_empty());
+        db.stop_session(0, start + 40 * 60_000).unwrap();
+        assert!(day(&db, "2027-01-15").unwrap().streak_day);
+        // The next date has its own.
+        let start = T0 + DAY_MS;
+        db.start_session(&econ.id, start).unwrap();
+        assert_eq!(goals_at(&tick_minutes(&mut db, start, 1, 12)), vec![10]);
+        let sent: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM events WHERE type = 'goal'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(sent, 2);
+    }
+
+    #[test]
+    fn a_lowered_goal_sends_nothing_and_a_later_reach_sends_once() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        study(&mut db, &econ.id, 20, T0);
+        // Lowered below today's 20 minutes: a streak day, no event.
+        db.set_setting("goal.5", "15", T0 + 3_600_000).unwrap();
+        assert!(day(&db, "2027-01-15").unwrap().streak_day);
+        // Raised again: no longer one. Reaching it now is the date's first event.
+        db.set_setting("goal.5", "25", T0 + 3_600_000).unwrap();
+        let start = T0 + 2 * 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        let ticks = tick_minutes(&mut db, start, 1, 10);
+        assert_eq!(goals_at(&ticks), vec![10]);
+    }
+
+    /// Monday 2027-01-04, 00:00 UTC.
+    const MON4: i64 = T0 - 11 * DAY_MS - 8 * 3_600_000;
+
+    #[test]
+    fn the_week_follows_the_ticks_after_a_capped_gap() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, MON4).unwrap();
+        db.set_setting("goal.2", "30", MON4).unwrap();
+        // Monday 22:00 to 22:20, then the machine sleeps; the first tick on Tuesday at 08:00
+        // counts the capped 120 s, then 20 more minutes.
+        let start = MON4 + 22 * 3_600_000;
+        db.start_session(&econ.id, start).unwrap();
+        tick_minutes(&mut db, start, 1, 20);
+        let tue = MON4 + DAY_MS + 8 * 3_600_000;
+        db.tick(120, tue).unwrap();
+        for m in 1..=20 {
+            db.tick(MIN, tue + m * 60_000).unwrap();
+        }
+        let end = tue + 20 * 60_000;
+        let (stop, _, _) = db.stop_session(0, end).unwrap();
+        assert_eq!(stop.session.focused_s, 2520);
+        assert_eq!(day(&db, "2027-01-04").unwrap().focused_s, 1200);
+        assert_eq!(day(&db, "2027-01-05").unwrap().focused_s, 1320);
+        let g = db.get_garden(None, end).unwrap();
+        assert_eq!(g.today.focused_s, 1320);
+        let e = &g.subjects[0];
+        // The week agrees with the days: 22 minutes today, 20 yesterday.
+        assert_eq!((e.week, e.minutes_7d), ([22, 20, 0, 0, 0, 0, 0], 42));
+        // A week later the Monday has left the week; Tuesday is index 6.
+        let later = db.subjects(end + 6 * DAY_MS).unwrap().remove(0);
+        assert_eq!(later.week, [0, 0, 0, 0, 0, 0, 22]);
+        // Merged into another subject, the days go with the sessions.
+        let math = db.create_subject("Math", None, None, end).unwrap();
+        db.merge_subjects(&econ.id, &math.id, end).unwrap();
+        let m = db.subjects(end).unwrap().remove(0);
+        assert_eq!(
+            (m.id.as_str(), m.week[0], m.week[1]),
+            (math.id.as_str(), 22, 20)
+        );
+    }
+
+    #[test]
+    fn a_session_from_before_session_days_is_laid_on_its_span() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        // A planted P2 session with no session_days rows: 30 minutes from Thursday 23:45.
+        let start = T0 - 8 * 3_600_000 - 15 * 60_000;
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, points, status, updated_at, device_id)
+                 VALUES ('p2', ?1, 'manual', ?2, ?3, 1800, 30, 'planted', ?2, 'old')",
+                params![econ.id, start, start + 1_800_000],
+            )
+            .unwrap();
+        let s = db.subjects(T0).unwrap().remove(0);
+        assert_eq!(s.week, [15, 15, 0, 0, 0, 0, 0]);
+        // A session with days of its own reads them, and the two add up.
+        study(&mut db, &econ.id, 12, T0);
+        let s = db.subjects(T0 + 12 * 60_000).unwrap().remove(0);
+        assert_eq!((s.week[0], s.week[1], s.minutes_7d), (27, 15, 42));
+    }
+
+    /// Ten minutes of `subject` on each day, `days` after Monday 2027-01-04, at 10:00.
+    fn study_days(db: &mut Db, subject: &str, days: &[i64]) {
+        for &d in days {
+            study(db, subject, 10, MON4 + d * DAY_MS + 10 * 3_600_000);
+        }
+    }
+
+    #[test]
+    fn a_goal_change_never_rewrites_a_past_day() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, MON4).unwrap();
+        for d in 1..=6 {
+            db.set_setting(&format!("goal.{d}"), "10", MON4).unwrap();
+        }
+        db.set_setting("goal.7", "0", MON4).unwrap();
+        // Mon to Sat of week 1 and Mon to Fri of week 2; Sunday is a rest day, Sat 16 missed.
+        study_days(&mut db, &econ.id, &[0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11]);
+        let mon18 = MON4 + 14 * DAY_MS + 9 * 3_600_000;
+        let g = db.get_garden(None, mon18).unwrap();
+        assert_eq!((g.streak.current, g.streak.best), (11, 11));
+        let freezes: Vec<String> = db
+            .conn()
+            .prepare("SELECT date FROM daily WHERE freeze_used = 1 ORDER BY date")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(freezes, vec!["2027-01-16".to_string()]);
+        // Every past day from the first counted one has a row, with the goal it had.
+        for date in ["2027-01-10", "2027-01-17"] {
+            let d = day(&db, date).unwrap();
+            assert_eq!(
+                (d.focused_s, d.goal_s, d.freeze_used),
+                (0, 0, false),
+                "{date}"
+            );
+        }
+        // Sundays now have a goal: the past Sundays keep theirs, so nothing changes.
+        db.set_setting("goal.7", "60", mon18).unwrap();
+        let again = db.get_garden(None, mon18).unwrap();
+        assert_eq!(again.streak, g.streak);
+        assert_eq!(day(&db, "2027-01-10").unwrap().goal_s, 0);
+        assert!(!day(&db, "2027-01-10").unwrap().freeze_used);
+        assert_eq!(again.goals[6], 60);
+    }
+
+    #[test]
+    fn a_goal_change_pins_the_days_passed_first() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, MON4).unwrap();
+        for d in 1..=6 {
+            db.set_setting(&format!("goal.{d}"), "10", MON4).unwrap();
+        }
+        db.set_setting("goal.7", "0", MON4).unwrap();
+        // The week's freeze is used on Wednesday 6; Saturday 9 is met.
+        study_days(&mut db, &econ.id, &[0, 1, 3, 4, 5]);
+        assert!(day(&db, "2027-01-06").unwrap().freeze_used);
+        // Monday 11 at 09:00: nothing has run since Saturday, so Sunday 10 has no row yet.
+        let mon11 = MON4 + 7 * DAY_MS + 9 * 3_600_000;
+        assert!(day(&db, "2027-01-10").is_none());
+        // Giving Sundays a goal first pins Sunday 10 as the rest day it was: no break.
+        db.set_setting("goal.7", "30", mon11).unwrap();
+        let d = day(&db, "2027-01-10").unwrap();
+        assert_eq!((d.goal_s, d.freeze_used), (0, false));
+        let g = db.get_garden(None, mon11).unwrap();
+        assert_eq!((g.streak.current, g.streak.best), (5, 5));
+        // Any other setting writes no rows.
+        let rows = |db: &Db| -> i64 {
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM daily", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = rows(&db);
+        db.set_setting("motion", "paused", mon11 + 2 * DAY_MS)
+            .unwrap();
+        assert_eq!(rows(&db), before);
+    }
+
+    #[test]
+    fn the_streak_with_freezes() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        for d in 1..=7 {
+            db.set_setting(&format!("goal.{d}"), "10", T0).unwrap();
+        }
+        // Mon 11, Tue 12 met, Wed 13 missed, Thu 14 met; today is Friday 15.
+        for back in [4, 3, 1] {
+            study(&mut db, &econ.id, 10, T0 - back * DAY_MS);
+        }
+        let g = db.get_garden(None, T0).unwrap();
+        assert_eq!(
+            g.streak,
+            Streak {
+                current: 3,
+                best: 3,
+                freeze_left: 0
+            }
+        );
+        assert_eq!(
+            day(&db, "2027-01-13").unwrap(),
+            Day {
+                focused_s: 0,
+                goal_s: 600,
+                streak_day: false,
+                freeze_used: true
+            }
+        );
+        // Asking again changes nothing.
+        assert_eq!(db.get_garden(None, T0).unwrap().streak, g.streak);
+        study(&mut db, &econ.id, 10, T0);
+        assert_eq!(db.get_garden(None, T0).unwrap().streak.current, 4);
+        // Sat 16 and Sun 17 missed: the week's freeze is used, so the streak breaks.
+        study(&mut db, &econ.id, 10, T0 + 3 * DAY_MS); // Mon 18
+        let g = db.get_garden(None, T0 + 3 * DAY_MS).unwrap();
+        assert_eq!(
+            g.streak,
+            Streak {
+                current: 1,
+                best: 4,
+                freeze_left: 1
+            }
+        );
+        // Tue 19 missed. The first tick on Wed 20 works out the freeze before any get_garden.
+        let wed = T0 + 5 * DAY_MS;
+        db.start_session(&econ.id, wed).unwrap();
+        db.add_focus(MIN, wed + 60_000).unwrap();
+        assert!(day(&db, "2027-01-19").unwrap().freeze_used);
+        // Sat 16 has a row from the walk (its goal kept), but no freeze: the week's was used.
+        assert_eq!(
+            day(&db, "2027-01-16").unwrap(),
+            Day {
+                focused_s: 0,
+                goal_s: 600,
+                streak_day: false,
+                freeze_used: false
+            },
+            "no freeze with the week's used"
+        );
+        db.stop_session(0, wed + 60_000).unwrap();
+        let g = db.get_garden(None, wed + 60_000).unwrap();
+        assert_eq!(
+            g.streak,
+            Streak {
+                current: 1,
+                best: 4,
+                freeze_left: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_garden_has_no_streak() {
+        let mut db = db();
+        let g = db.get_garden(None, T0).unwrap();
+        assert_eq!(
+            g.streak,
+            Streak {
+                current: 0,
+                best: 0,
+                freeze_left: 1
+            }
+        );
+        assert_eq!(g.goals, streak::DEFAULT_GOALS);
+        assert_eq!(g.today.date, "2027-01-15");
+        let rows: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM daily", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn closing_a_session_writes_its_run() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        let planted = study(&mut db, &econ.id, 12, T0);
+        let discarded = study(&mut db, &econ.id, 5, T0 + 3_600_000);
+        let left = db.start_session(&econ.id, T0 + 7_200_000).unwrap();
+        db.add_focus(3 * MIN, T0 + 7_380_000).unwrap();
+        db.close_open_sessions(T0 + 9_000_000).unwrap();
+        let runs: Vec<(String, i64, i64, String)> = db
+            .conn()
+            .prepare(
+                "SELECT session_id, started_at, ended_at, ended_by FROM runs ORDER BY started_at",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            runs,
+            vec![
+                (planted.session.id.clone(), T0, T0 + 720_000, "stop".into()),
+                (
+                    discarded.session.id.clone(),
+                    T0 + 3_600_000,
+                    T0 + 3_900_000,
+                    "stop".into()
+                ),
+                (
+                    left.id.clone(),
+                    T0 + 7_200_000,
+                    T0 + 7_380_000,
+                    "restart".into()
+                ),
+            ]
+        );
+        let longest: Vec<i64> = db
+            .conn()
+            .prepare("SELECT longest_run_s FROM sessions ORDER BY started_at")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(longest, vec![720, 300, 180]);
+        let id: String = db
+            .conn()
+            .query_row("SELECT id FROM runs LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(Uuid::parse_str(&id).unwrap().get_version_num(), 7);
+    }
+
+    #[test]
+    fn without_its_memory_a_session_carries_on_from_its_points() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        db.start_session(&econ.id, T0).unwrap();
+        tick_minutes(&mut db, T0, 1, 26);
+        assert_eq!(db.open_session().unwrap().unwrap().points, 26);
+        assert_eq!(db.credit.as_ref().unwrap().milli, 26_250);
+        // The quarter point is lost with the memory; the rest carries on.
+        db.credit = None;
+        tick_minutes(&mut db, T0, 27, 29);
+        assert_eq!(db.credit.as_ref().unwrap().milli, 29_750);
+        assert_eq!(db.open_session().unwrap().unwrap().points, 29);
+    }
+
+    #[test]
+    fn serialises_the_p3_fields() {
+        let mut db = db();
+        let econ = db.create_subject("Econ", None, None, T0).unwrap();
+        db.set_setting("goal.5", "10", T0).unwrap();
+        db.start_session(&econ.id, T0).unwrap();
+        let ticks = tick_minutes(&mut db, T0, 1, 10);
+        let goal = serde_json::to_value(ticks[9].1.clone().unwrap()).unwrap();
+        assert_eq!(
+            goal,
+            serde_json::json!({ "date": "2027-01-15", "focusedS": 600, "goalS": 600 })
+        );
+        let json = serde_json::to_value(db.get_garden(None, T0 + 600_000).unwrap()).unwrap();
+        assert_eq!(
+            json["today"],
+            serde_json::json!({ "date": "2027-01-15", "focusedS": 600, "goalS": 600, "streakDay": true })
+        );
+        assert_eq!(
+            json["streak"],
+            serde_json::json!({ "current": 1, "best": 1, "freezeLeft": 1 })
+        );
+        assert_eq!(
+            json["goals"],
+            serde_json::json!([120, 120, 120, 120, 10, 60, 60])
+        );
+        assert_eq!(
+            json["subjects"][0]["week"],
+            serde_json::json!([10, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(json["subjects"][0]["minutes7d"], 10);
     }
 
     #[test]
@@ -2246,7 +3389,7 @@ mod tests {
         let sub = db.create_subject("Econ", Some(&sec.id), None, T0).unwrap();
         study(&mut db, &sub.id, 10, T0);
         db.get_garden(None, T0).unwrap();
-        for table in ["sections", "subjects", "sessions", "tree"] {
+        for table in ["sections", "subjects", "sessions", "tree", "session_days"] {
             let (id, device): (String, String) = db
                 .conn()
                 .query_row(
