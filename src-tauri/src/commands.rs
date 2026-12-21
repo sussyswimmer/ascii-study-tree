@@ -26,7 +26,8 @@ use crate::db::{
 };
 use crate::growth;
 
-/// Emitted every tick of the open session, and when it stops. Payload: `db::Tick`.
+/// Emitted every tick of the open session, when it stops, and once when the ticker finds it
+/// closed underneath (crediting nothing). Payload: `db::Tick`.
 pub const TICK_EVENT: &str = "tilth://tick";
 
 /// Unix milliseconds, UTC.
@@ -95,7 +96,9 @@ impl AppState {
 
     /// Counts the time since the clock's mark into the open session. None when nothing runs.
     /// The lock is held only for the write, never while waiting. If the session was closed
-    /// underneath the clock, the clock stops too, so later ticks are quiet and Start works.
+    /// underneath the clock, the clock stops too, so later ticks are quiet and Start works, and
+    /// this tick reports the closed session as it stands, crediting nothing. Like Stop's last
+    /// tick, it tells the window to read the garden again, which drops its running view.
     pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Tick>> {
         let mut inner = self.lock();
         let Inner { db, clock } = &mut *inner;
@@ -108,7 +111,11 @@ impl AppState {
             }
             Err(e) => {
                 if e.0 == db::NO_SESSION {
+                    let id = running.session_id.clone();
                     *clock = None;
+                    if let Ok(Some(last)) = db.session_tick(&id) {
+                        return Some(Ok(last));
+                    }
                 }
                 Some(Err(e.0))
             }
@@ -185,7 +192,9 @@ pub fn spawn_ticker(app: AppHandle) -> Ticker {
 }
 
 /// On exit: stop the ticker, then count the time since the last tick so a quit loses nothing.
-/// The session itself stays open; the next launch closes it (`Db::close_open_sessions`).
+/// A quit includes SIGTERM and SIGINT on unix (lib.rs `quit_on_signals`); only a crash or a
+/// SIGKILL loses the time since the last tick. The session itself stays open; the next launch
+/// closes it (`Db::close_open_sessions`).
 pub fn shutdown(app: &AppHandle) {
     if let Some(ticker) = app.try_state::<Ticker>()
         && let Some((stop, handle)) = ticker.0.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -421,12 +430,21 @@ mod tests {
         state.tick(T0 + 60_000, m0 + ms(60_000)).unwrap().unwrap();
         // Something else (a second copy of the app at launch) closes the open session.
         assert_eq!(state.lock().db.close_open_sessions(T0 + 90_000).unwrap(), 1);
-        // The next tick fails once, then the clock is stopped and ticks are quiet.
-        let e = state
+        // The next tick reports the closed session as it stands, crediting nothing, so the
+        // window reads the garden again. Then the clock is stopped and ticks are quiet.
+        let last = state
             .tick(T0 + 120_000, m0 + ms(120_000))
             .unwrap()
-            .unwrap_err();
-        assert_eq!(e, db::NO_SESSION);
+            .unwrap();
+        assert_eq!(
+            last,
+            Tick {
+                subject_id: s.id.clone(),
+                points_delta: 0,
+                total_points: 0,
+                focused_s: 60
+            }
+        );
         assert!(state.tick(T0 + 180_000, m0 + ms(180_000)).is_none());
         assert!(state.lock().clock.is_none());
         // Stop says so plainly, and Start works again.

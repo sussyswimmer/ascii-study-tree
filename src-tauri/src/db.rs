@@ -942,6 +942,32 @@ impl Db {
         Ok((session, tick))
     }
 
+    /// A session as it stands, as a tick that credits nothing. How a session closed underneath
+    /// the running clock is reported, so the window reads the garden again. None if no such row.
+    pub fn session_tick(&self, id: &str) -> Result<Option<Tick>> {
+        let total: i64 = self.conn.query_row(
+            "SELECT COALESCE((SELECT total_points FROM tree ORDER BY id LIMIT 1), 0)",
+            [],
+            |r| r.get(0),
+        )?;
+        let tick = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(subject_id, ''), focused_s FROM sessions WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok(Tick {
+                        subject_id: r.get(0)?,
+                        points_delta: 0,
+                        total_points: total,
+                        focused_s: r.get(1)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(tick)
+    }
+
     /// One tick of the open session: `secs` more focused seconds.
     pub fn add_focus(&mut self, secs: i64, now: i64) -> Result<Tick> {
         let tx = self.conn.transaction()?;

@@ -24,6 +24,7 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            claim_garden(&dir);
             let now = commands::now_ms();
             // Fails with "Could not open the garden: <reason>" and leaves the file as it is; Tauri
             // reports a setup error as "Failed to setup app: ...". Recovery is P7.
@@ -32,6 +33,10 @@ pub fn run() {
             db.close_open_sessions(now)?;
             app.manage(AppState::new(db));
             app.manage(commands::spawn_ticker(app.handle().clone()));
+            #[cfg(unix)]
+            if let Err(e) = quit_on_signals(app.handle().clone()) {
+                eprintln!("tilth: a kill or a logout will skip the last tick: {e}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -59,4 +64,100 @@ pub fn run() {
                 commands::shutdown(app);
             }
         });
+}
+
+/// The second guard against two copies on one garden. The single-instance plugin is the first,
+/// but on Linux it needs a D-Bus session bus and, without one, lets a second copy launch, whose
+/// setup would close the first copy's open session. A second copy finds this lock held and
+/// exits before it touches the database.
+fn claim_garden(dir: &std::path::Path) {
+    match lock_garden(dir) {
+        Ok(Some(file)) => {
+            // Kept open, and so held, until the process ends.
+            std::mem::forget(file);
+        }
+        Ok(None) => {
+            eprintln!("tilth: Tilth is already running.");
+            std::process::exit(0);
+        }
+        // A folder that cannot be locked (some network drives) must not keep the garden shut.
+        Err(e) => {
+            eprintln!("tilth: the garden could not be locked, so a second copy is not kept out: {e}");
+        }
+    }
+}
+
+/// Locks `tilth.lock` in `dir`: the open file that holds the lock, or None when another holds
+/// it. The lock is the operating system's (flock on unix, LockFileEx on Windows), so a crash or
+/// a kill lets it go.
+fn lock_garden(dir: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("tilth.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// On unix a kill, a logout or a shutdown ends the app with SIGTERM (and Ctrl+C in a terminal with
+/// SIGINT), which Tauri does not turn into `RunEvent::Exit`, so the last tick
+/// (`commands::shutdown`) would be skipped. Each now asks the app to exit as a quit does. A
+/// second signal while that runs ends the process at once. SIGHUP is left alone, so `nohup`
+/// still keeps the app running when its terminal closes.
+#[cfg(unix)]
+fn quit_on_signals(app: tauri::AppHandle) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::OnceLock;
+
+    // The numbers kill(1) gives them, the same on Linux and macOS: INT, TERM.
+    const SIGNALS: [i32; 2] = [2, 15];
+    static WAKE: OnceLock<UnixStream> = OnceLock::new();
+
+    let (mut wait, wake) = UnixStream::pair()?;
+    wake.set_nonblocking(true)?;
+    if WAKE.set(wake).is_err() {
+        return Ok(());
+    }
+    for signal in SIGNALS {
+        // SAFETY: the action is async-signal-safe: an atomic load and one write(2) of one byte to
+        // a non-blocking socket. It neither allocates nor takes a lock.
+        unsafe {
+            signal_hook_registry::register(signal, || {
+                if let Some(mut wake) = WAKE.get() {
+                    let _ = wake.write(&[1]);
+                }
+            })?;
+        }
+    }
+    std::thread::spawn(move || {
+        let mut byte = [0u8];
+        if wait.read(&mut byte).is_ok_and(|n| n == 1) {
+            app.exit(0);
+        }
+        if wait.read(&mut byte).is_ok_and(|n| n == 1) {
+            std::process::exit(1);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lock_garden;
+
+    #[test]
+    fn one_copy_holds_the_garden_until_it_lets_go() {
+        let dir = std::env::temp_dir().join(format!("tilth-lock-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = lock_garden(&dir).unwrap().expect("the first copy gets the lock");
+        assert!(lock_garden(&dir).unwrap().is_none(), "a second copy is kept out");
+        drop(first);
+        assert!(lock_garden(&dir).unwrap().is_some(), "free again once the first is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

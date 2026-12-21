@@ -28,6 +28,11 @@ uuid = { version = "1.29", features = ["v7", "v4"] }
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5"
 
+# Unix only: turns SIGTERM and SIGINT into a normal quit, so the last tick is counted
+# (lib.rs quit_on_signals). On Linux it is already built for the single-instance plugin.
+[target.'cfg(unix)'.dependencies]
+signal-hook-registry = "1.4"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
