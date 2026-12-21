@@ -1,20 +1,40 @@
-// The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it) and Settings (the daily goal per weekday, motion, replay,
-// recently removed).
+// The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it), Settings (the daily goal per weekday, the animal limit,
+// motion, replay, recently removed) and the Collection (P4, spec 2.3: the herbarium of species found and not yet found).
 // Each is a translucent-black card at the top right; the garden stays the picture. Last sessions and keyword rules come with their phases.
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import speciesFile from "../../assets/catalog/species.json" with { type: "json" };
 import { hoursText } from "../render/labels";
 import type { Garden, Trash } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
 import { attempt, Dot, Icon, InlineInput } from "./bits";
 import type { GardenHost } from "./host";
-import { goalKey, weekdayOf } from "../state/garden-rules";
-import { agoText, canStep, freezeText, goalText, parseGoal, stepPress, uiColor, WEEKDAYS } from "./shell-rules";
+import { goalKey, localDateOf, weekdayOf } from "../state/garden-rules";
+import { ANIMALS_MAX_KEY } from "../state/plant-rules";
+import {
+  agoText,
+  ANIMALS_LIMIT,
+  canStep,
+  canStepAnimals,
+  collection,
+  type CollectionRow,
+  dayText,
+  freezeText,
+  goalText,
+  parseGoal,
+  plantedText,
+  stepAnimals,
+  stepPress,
+  uiColor,
+  UNFOUND_LABEL,
+  UNFOUND_TEXT,
+  WEEKDAYS,
+} from "./shell-rules";
 
 /** The card itself: a heading, a close button, and focus moved in when it opens. */
-function Card(p: { label: string; title: ComponentChildren; onClose(): void; children: ComponentChildren; class?: string; rail: string }) {
+function Card(p: { label: string; title: ComponentChildren; onClose(): void; children: ComponentChildren; class?: string; rail: string; ownKeys?: boolean }) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -32,7 +52,7 @@ function Card(p: { label: string; title: ComponentChildren; onClose(): void; chi
     };
   }, []);
   return (
-    <section ref={ref} class={p.class ? `panel ${p.class}` : "panel"} role="dialog" aria-label={p.label} tabIndex={-1}>
+    <section ref={ref} class={p.class ? `panel ${p.class}` : "panel"} role="dialog" aria-label={p.label} tabIndex={-1} data-own-keys={p.ownKeys ? "" : undefined}>
       <header class="panel-head">
         {p.title}
         <button type="button" class="icon-btn" aria-label={`Close ${p.label}`} onClick={p.onClose}>
@@ -213,6 +233,7 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
   return (
     <Card label="Settings" class="settings-panel" rail="settings" onClose={onClose} title={<h2 class="panel-title">Settings</h2>}>
       <Goals garden={garden} />
+      <AnimalsLimit max={garden.animalsMax} />
 
       <section class="panel-block" aria-labelledby="set-motion">
         <h3 id="set-motion">Motion</h3>
@@ -376,6 +397,151 @@ function GoalRow(p: { weekday: number; short: string; long: string; minutes: num
         <p class="goal-error" id={`${id}-err`} role="alert">
           {error}
         </p>
+      )}
+    </li>
+  );
+}
+
+/** Animals on screen (spec 2.4): 0 to 5, with - and + steppers. A stepper at either end stays focusable (aria-disabled) and does nothing. */
+function AnimalsLimit({ max }: { max: number }) {
+  // As the goal rows: what was last sent shows while it is on its way, so presses in a row build on each other.
+  const [shown, setShown] = useState(max);
+  const [error, setError] = useState("");
+  const sent = useRef(0);
+  const pending = useRef(0);
+  useEffect(() => {
+    if (pending.current === 0) setShown(max);
+  }, [max]);
+  const step = async (delta: -1 | 1): Promise<void> => {
+    const next = stepAnimals(shown, delta);
+    if (next === undefined) return;
+    setError("");
+    setShown(next);
+    const n = ++sent.current;
+    pending.current++;
+    const ok = await attempt(() => store.setSetting(ANIMALS_MAX_KEY, String(next)), (m) => n === sent.current && setError(m));
+    pending.current--;
+    if (!ok && n === sent.current) setShown(max);
+  };
+  return (
+    <section class="panel-block" aria-labelledby="set-animals">
+      <h3 id="set-animals">Animals on screen</h3>
+      <div class="animals-row">
+        <button type="button" class="step" aria-label="One animal fewer" aria-disabled={!canStepAnimals(shown, -1)} onClick={() => void step(-1)}>
+          <span aria-hidden="true">-</span>
+        </button>
+        <output class="animals-n" aria-live="polite" aria-label={`Animals on screen: ${shown}`}>
+          {shown}
+        </output>
+        <button type="button" class="step" aria-label="One animal more" aria-disabled={!canStepAnimals(shown, 1)} onClick={() => void step(1)}>
+          <span aria-hidden="true">+</span>
+        </button>
+        <span class="animals-of" aria-hidden="true">
+          of {ANIMALS_LIMIT}
+        </span>
+      </div>
+      <p class="panel-note">At most this many roam at once. 0 shows none.</p>
+      {error && (
+        <p class="panel-error" role="alert">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Each species' colour, for its mark in the Collection: the middle of its petals in the catalogue (art stays in assets). */
+const SPECIES_COLOR: ReadonlyMap<string, string> = new Map(
+  (speciesFile as { species: { id: string; look?: { petals?: string[] } }[] }).species.flatMap((s) => {
+    const petals = s.look?.petals ?? [];
+    const c = petals[Math.min(petals.length - 1, Math.floor(petals.length / 2))];
+    return c ? [[s.id, c] as const] : [];
+  }),
+);
+
+/** The Collection (spec 2.3): an ASCII herbarium. Every species by rarity; one not yet found shows only ???, and a legendary how to earn it. */
+export function CollectionPanel({ garden, onClose }: { garden: Garden; onClose(): void }) {
+  const c = collection(garden.plants, garden.unlocks);
+  return (
+    <Card
+      label="Collection"
+      class="collection-panel"
+      rail="collection"
+      ownKeys
+      onClose={onClose}
+      title={
+        <h2 class="panel-title">
+          <span>Collection</span>
+          <span class="herb-count">
+            {c.found} of {c.total}
+            <span class="unseen"> found</span>
+          </span>
+        </h2>
+      }
+    >
+      {c.groups.map((g) => (
+        <section key={g.rarity} class={`herb herb-${g.rarity}`} aria-labelledby={`herb-${g.rarity}`}>
+          <h3 class="herb-head" id={`herb-${g.rarity}`}>
+            <span class="herb-rarity">{g.title}</span>
+            <span class="herb-rule" aria-hidden="true" />
+            <span class="herb-found">
+              {g.found} of {g.total}
+              <span class="unseen"> found</span>
+            </span>
+          </h3>
+          <ul class="herb-list" aria-labelledby={`herb-${g.rarity}`}>
+            {g.rows.map((row) => (
+              <HerbRow key={row.id} row={row} />
+            ))}
+          </ul>
+        </section>
+      ))}
+      <p class="panel-note">A species is found the first time it is planted.</p>
+    </Card>
+  );
+}
+
+function HerbRow({ row }: { row: CollectionRow }) {
+  const mark = useRef<HTMLSpanElement>(null);
+  const color = row.found ? SPECIES_COLOR.get(row.id) : undefined;
+  useLayoutEffect(() => {
+    if (color) mark.current?.style.setProperty("--c", color);
+    else mark.current?.style.removeProperty("--c");
+  }, [color]);
+  if (!row.found) {
+    return (
+      <li class="herb-row unfound">
+        <span class="herb-mark" aria-hidden="true">
+          {"\u25cb"}
+        </span>
+        <span class="herb-name">
+          <span aria-hidden="true">{UNFOUND_TEXT}</span>
+          <span class="unseen">{UNFOUND_LABEL}</span>
+        </span>
+        {row.hint && (
+          <span class="herb-meta herb-hint">
+            <span class="unseen">. How to earn: </span>
+            {row.hint}
+          </span>
+        )}
+      </li>
+    );
+  }
+  return (
+    <li class="herb-row found">
+      <span class="herb-mark" ref={mark} aria-hidden="true">
+        {"\u25cf"}
+      </span>
+      <span class="herb-name">{row.name}</span>
+      <span class="herb-n">
+        <span class="unseen">, </span>
+        {plantedText(row.planted)}
+      </span>
+      {row.foundAt !== null && (
+        <span class="herb-meta">
+          <span class="unseen">, </span>
+          found {dayText(localDateOf(row.foundAt))}
+        </span>
       )}
     </li>
   );

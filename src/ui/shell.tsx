@@ -3,23 +3,23 @@
 
 import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { type Garden, store } from "../state/store";
+import { type Garden, type Planted, type Stopped, store, type Unlock } from "../state/store";
 import { useEscape } from "./bits";
 import { Composer } from "./composer";
 import type { GardenHost, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
-import { SettingsPanel, SubjectPanel } from "./panels";
-import { GOAL_MET_TEXT, topLine } from "./shell-rules";
+import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
+import { GOAL_MET_TEXT, newAnimals, type Note, plantNote, queueAnimals, queueNote, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
 
 /** The panel showing beside the garden, if any: one at a time. */
-export type Panel = { kind: "subject"; id: string } | { kind: "settings" };
+export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" };
 
-/** How long a stopped session's result, or the goal's note, shows before it fades away. */
+/** How long a stopped session's result, or a note (the goal met, a plant, an animal), shows before it fades away. */
 const RESULT_MS = 4500;
 
-/** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the goal's note under it. */
-function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; note: number }) {
+/** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. */
+function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; note: Note | undefined }) {
   const line = topLine(garden.today, garden.streak);
   return (
     <div class={beside ? "topline beside" : "topline"}>
@@ -31,9 +31,9 @@ function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; no
         <span class="unseen">, today </span>
         <span class={garden.today.streakDay ? "top-day met" : "top-day"}>{line.day}</span>
       </p>
-      {note > 0 && (
-        <p class="goal-note" key={note} aria-hidden="true">
-          {GOAL_MET_TEXT}
+      {note && (
+        <p class="goal-note" key={note.n} aria-hidden="true">
+          {note.text}
         </p>
       )}
     </div>
@@ -103,8 +103,23 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
   const [panel, setPanel] = useState<Panel | null>(null);
   const [result, setResult] = useState<{ text: string; n: number } | null>(null);
   const [said, setSaid] = useState("");
-  /** Counts the goals reached while open: a new one shows the note again. 0: none to show. */
-  const [goalNote, setGoalNote] = useState(0);
+  /** Short notes under the top line (the goal met, a plant planted, animals come), one at a time: the first shows, the rest wait their turn, a plant's
+   * ahead of the others, and the queue stays short (queueNote). */
+  const [notes, setNotes] = useState<Note[]>([]);
+  const noteCount = useRef(0);
+  const pushNote = useCallback((text: string, first = false) => setNotes((q) => queueNote(q, text, ++noteCount.current, { first })), []);
+  /** Plants already announced: Stop in this window reports its plant, and "tilth://planted" sends it too. */
+  const announced = useRef(new Set<string>());
+  const announcePlant = useCallback(
+    (p: Planted) => {
+      if (announced.current.has(p.id)) return;
+      announced.current.add(p.id);
+      pushNote(plantNote(p), true);
+    },
+    [pushNote],
+  );
+  /** The unlocks of the last read: an animal that was not there before is news; on the first read nothing is. */
+  const seenUnlocks = useRef<Unlock[] | undefined>(undefined);
   /** Whether onboarding shows: decided once, at the first read of the garden, and kept until it is done or skipped, so the rows Done creates one by one
    * never take it away midway (an error then still shows on it). */
   const [onboarding, setOnboarding] = useState<boolean | undefined>(undefined);
@@ -144,8 +159,7 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
     let gone = false;
     store
       .onGoal(() => {
-        setGoalNote((n) => (n > 0 ? n + 1 : 1));
-        setSaid(GOAL_MET_TEXT);
+        pushNote(GOAL_MET_TEXT);
         reload();
       })
       .then(
@@ -156,12 +170,41 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
       gone = true;
       off?.();
     };
-  }, [reload]);
+  }, [reload, pushNote]);
+  // A plant planted (spec 2.3): by Stop anywhere, "tilth://planted"; Stop in this window reports it as well (onStopped), and it is said once.
   useEffect(() => {
-    if (goalNote === 0) return;
-    const id = setTimeout(() => setGoalNote(0), RESULT_MS);
+    let off: (() => void) | undefined;
+    let gone = false;
+    store.onPlanted(announcePlant).then(
+      (stop) => (gone ? stop() : (off = stop)),
+      (e: unknown) => console.error("Tilth: the shell cannot hear plants.", e),
+    );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [announcePlant]);
+  // Animals unlocked since the last read (spec 2.4): one note for them all, joining one already waiting. Not on the first read, when what is there is not news.
+  useEffect(() => {
+    if (!garden) return;
+    const ids = newAnimals(seenUnlocks.current, garden.unlocks);
+    seenUnlocks.current = garden.unlocks;
+    if (ids.length > 0) setNotes((q) => queueAnimals(q, ids, ++noteCount.current));
+  }, [garden]);
+  // The first note shows for its while, then the next one; a note queued behind it never cuts it short.
+  const head = notes[0];
+  useEffect(() => {
+    if (!head) return;
+    const id = setTimeout(() => setNotes((q) => (q[0]?.n === head.n ? q.slice(1) : q)), RESULT_MS);
     return () => clearTimeout(id);
-  }, [goalNote]);
+  }, [head?.n]);
+  const onStopped = useCallback(
+    (text: string, stopped: Stopped) => {
+      showResult(text);
+      if (stopped.planted) announcePlant(stopped.planted);
+    },
+    [showResult, announcePlant],
+  );
 
   const closePanel = useCallback(() => setPanel(null), []);
   useEscape(panel !== null, closePanel);
@@ -198,11 +241,12 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
         panel={panel}
         openSubject={openSubject}
         openSettings={() => setPanel((p) => (p?.kind === "settings" ? null : { kind: "settings" }))}
+        openCollection={() => setPanel((p) => (p?.kind === "collection" ? null : { kind: "collection" }))}
         home={() => host.home()}
         say={setSaid}
       />
-      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel !== null} note={goalNote} />}
-      <Composer garden={garden} onStopped={showResult} />
+      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel !== null} note={head} />}
+      <Composer garden={garden} onStopped={onStopped} />
       {result && (
         <p class="result" key={result.n}>
           {result.text}
@@ -210,8 +254,13 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
       )}
       {panel?.kind === "subject" && <SubjectPanel key={panel.id} garden={garden} id={panel.id} onClose={closePanel} />}
       {panel?.kind === "settings" && <SettingsPanel motion={motion} host={host} garden={garden} onClose={closePanel} />}
+      {panel?.kind === "collection" && <CollectionPanel garden={garden} onClose={closePanel} />}
       <p class="unseen" aria-live="polite">
         {said}
+      </p>
+      {/* The notes are read out as each one shows, apart from the stop's result, so neither cuts the other off. */}
+      <p class="unseen" aria-live="polite">
+        {head && <span key={head.n}>{head.text}</span>}
       </p>
     </>
   );

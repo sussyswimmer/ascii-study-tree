@@ -1,10 +1,12 @@
 // The app shell's pure rules (decision 40, spec 2.11): finding a subject as you type, where a dragged row lands and the ids sent to store.reorder, the
-// sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, and the daily goal's text, typed values and steppers (P3). No DOM, no clock of its own, no randomness: checked in Node by
+// sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, the daily goal's text, typed values and steppers (P3), and the
+// Collection, the notes for plants and animals and the animal limit's steppers (P4). No DOM, no clock of its own, no randomness: checked in Node by
 // `npm run check:shell` (scripts/check-shell.ts).
 
 import { subjectGlow } from "../render/garden.ts";
 import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder } from "../state/garden-rules.ts";
-import type { Section, Streak, Subject, Today } from "../state/types.ts";
+import { ANIMAL_CATALOG, type AnimalCatalog, RARITIES, SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
+import type { Plant, Rarity, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
 
 // ---- finding a subject ----
 
@@ -525,4 +527,221 @@ export function dayWatch(dayNow: () => string, turned: () => void): () => boolea
     turned();
     return true;
   };
+}
+
+// ---- the Collection (P4, spec 2.3) ----
+
+/** A rarity as a title: "Common", "Legendary". */
+export const rarityTitle = (rarity: Rarity): string => rarity.charAt(0).toUpperCase() + rarity.slice(1);
+
+/** What an unfound species shows in place of its name. */
+export const UNFOUND_TEXT = "???";
+/** The accessible name of "???". */
+export const UNFOUND_LABEL = "Not found yet";
+
+export interface CollectionRow {
+  id: string;
+  /** The catalogue's name. Never shown while the species is not found. */
+  name: string;
+  rarity: Rarity;
+  found: boolean;
+  /** Live plants of this species around the tree. */
+  planted: number;
+  /** When it was found: its species unlock's `at`, else its first plant's; null while not found. */
+  foundAt: number | null;
+  /** For a legendary not yet found: how to earn it, in plain words ("A 30-day streak", "100 hours"). */
+  hint?: string;
+}
+
+export interface CollectionGroup {
+  rarity: Rarity;
+  title: string;
+  found: number;
+  total: number;
+  rows: CollectionRow[];
+}
+
+export interface Collection {
+  found: number;
+  total: number;
+  /** One group a rarity, common first, legendary last; each in catalogue order. */
+  groups: CollectionGroup[];
+}
+
+/** How a legendary's milestone is earned, in plain words. */
+export function milestoneText(m: { kind: "streak" | "hours"; at: number }): string {
+  return m.kind === "streak" ? `A ${m.at}-day streak` : `${m.at} hours`;
+}
+
+/**
+ * The herbarium: every catalogue species by rarity, found or not. A species is found once it has a species unlock (or, should that row be missing, a
+ * plant); it is never un-found. A rarity with no species in the catalogue is left out.
+ */
+export function collection(
+  plants: readonly Pick<Plant, "species" | "plantedAt">[],
+  unlocks: readonly Unlock[],
+  catalog: Pick<SpeciesCatalog, "species" | "milestones"> = SPECIES_CATALOG,
+): Collection {
+  const planted = new Map<string, { n: number; first: number }>();
+  for (const p of plants) {
+    const had = planted.get(p.species);
+    planted.set(p.species, { n: (had?.n ?? 0) + 1, first: Math.min(had?.first ?? Infinity, p.plantedAt) });
+  }
+  const foundAt = new Map<string, number>();
+  for (const u of unlocks) {
+    if (u.kind !== "species") continue;
+    foundAt.set(u.ref, Math.min(foundAt.get(u.ref) ?? Infinity, u.at));
+  }
+  const groups: CollectionGroup[] = [];
+  for (const rarity of RARITIES) {
+    const rows: CollectionRow[] = catalog.species
+      .filter((s) => s.rarity === rarity)
+      .map((s) => {
+        const p = planted.get(s.id);
+        const at = foundAt.get(s.id) ?? p?.first;
+        const found = at !== undefined;
+        const row: CollectionRow = { id: s.id, name: s.name, rarity, found, planted: p?.n ?? 0, foundAt: found ? at : null };
+        const milestone = catalog.milestones.find((m) => m.species === s.id);
+        if (!found && milestone) row.hint = milestoneText(milestone);
+        return row;
+      });
+    if (rows.length === 0) continue;
+    groups.push({ rarity, title: rarityTitle(rarity), found: rows.filter((r) => r.found).length, total: rows.length, rows });
+  }
+  const total = groups.reduce((n, g) => n + g.total, 0);
+  return { found: groups.reduce((n, g) => n + g.found, 0), total, groups };
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A local date ("YYYY-MM-DD") as the Collection shows it: "21 Dec 2026". The text as it is if it is not a date. */
+export function dayText(day: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const month = m ? MONTHS[Number(m[2]) - 1] : undefined;
+  return m && month ? `${Number(m[3])} ${month} ${m[1]}` : day;
+}
+
+/** A found species' count: "1 planted", "3 planted". */
+export const plantedText = (n: number): string => `${Math.max(0, Math.floor(n))} planted`;
+
+// ---- notes for plants and animals (P4) ----
+
+/** "a" or "an" before a word, by its first letter. */
+export const article = (word: string): string => (/^[aeiou]/i.test(word.trim()) ? "an" : "a");
+
+/** A species' catalogue name, or its id made readable when the catalogue does not have it. */
+export function speciesName(id: string, catalog: Pick<SpeciesCatalog, "species"> = SPECIES_CATALOG): string {
+  const name = catalog.species.find((s) => s.id === id)?.name ?? id.replace(/[-_]+/g, " ");
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/** The note when a plant is planted: "Planted a clover.", or for the first of its species "New species: Moonflower. Rare.". */
+export function plantNote(p: { species: string; rarity: Rarity; isNew: boolean }, catalog: Pick<SpeciesCatalog, "species"> = SPECIES_CATALOG): string {
+  const name = speciesName(p.species, catalog);
+  if (p.isNew) return `New species: ${name}. ${rarityTitle(p.rarity)}.`;
+  const lower = name.toLowerCase();
+  return `Planted ${article(lower)} ${lower}.`;
+}
+
+/** The note when an animal is unlocked: "A snail has come to the garden.", "An owl has come to the garden.". */
+export function animalNote(id: string, catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): string {
+  const name = (catalog.animals.find((a) => a.id === id)?.name ?? id.replace(/[-_]+/g, " ")).toLowerCase();
+  const a = article(name);
+  return `${a.charAt(0).toUpperCase()}${a.slice(1)} ${name} has come to the garden.`;
+}
+
+/**
+ * The animals unlocked since the last read of the garden: animal unlocks in `next` that `before` did not have, in `next`'s order. `before` undefined is
+ * the first read: what was already there is not news, so none.
+ */
+export function newAnimals(before: readonly Unlock[] | undefined, next: readonly Unlock[]): string[] {
+  if (!before) return [];
+  const had = new Set(before.filter((u) => u.kind === "animal").map((u) => u.ref));
+  const out: string[] = [];
+  for (const u of next) {
+    if (u.kind !== "animal" || had.has(u.ref)) continue;
+    had.add(u.ref);
+    out.push(u.ref);
+  }
+  return out;
+}
+
+/** The note when animals are unlocked together: one as animalNote says, two by name when that is short, more by count ("3 animals have come to the garden."). */
+export function animalsNote(ids: readonly string[], catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): string {
+  if (ids.length === 1) return animalNote(ids[0] ?? "", catalog);
+  if (ids.length === 2) {
+    const [a, b] = ids.map((id) => (catalog.animals.find((x) => x.id === id)?.name ?? id.replace(/[-_]+/g, " ")).toLowerCase());
+    const both = `${article(a ?? "").replace(/^a/, "A")} ${a} and ${article(b ?? "")} ${b} have come to the garden.`;
+    if (both.length <= NOTE_MAX) return both;
+  }
+  return `${ids.length} animals have come to the garden.`;
+}
+
+/** The longest a note's text may be, so it stays on one short line under the top line. */
+export const NOTE_MAX = 48;
+
+export interface Note {
+  text: string;
+  /** Counts every note ever queued: a key that tells two notes with the same text apart. */
+  n: number;
+  /** A plant's note: it waits ahead of the animal and goal notes. */
+  first?: true;
+  /** An animals note: the animals it names, so animals unlocked while it waits join it. */
+  animals?: string[];
+}
+
+/** The most notes that wait behind the one showing, so a burst of news never keeps a note waiting long. */
+export const NOTES_WAITING = 3;
+
+/**
+ * Notes show one at a time, each for its while; the first in the queue is the one showing and is never moved or cut short. A new note waits behind
+ * those queued, except that a plant's note (`first`) goes ahead of every waiting note that is not a plant's. A text already in the queue is not queued
+ * again. Past NOTES_WAITING waiting, the oldest goal note goes first, then the oldest animals note, then the oldest plant note.
+ */
+export function queueNote(queue: readonly Note[], text: string, n: number, opts: { first?: boolean; animals?: readonly string[] } = {}): Note[] {
+  if (queue.some((x) => x.text === text)) return [...queue];
+  const note: Note = { text, n };
+  if (opts.first) note.first = true;
+  if (opts.animals) note.animals = [...opts.animals];
+  const [head, ...waiting] = queue;
+  if (!head) return [note];
+  if (note.first) {
+    const at = waiting.findIndex((x) => !x.first);
+    waiting.splice(at < 0 ? waiting.length : at, 0, note);
+  } else waiting.push(note);
+  const rank = (x: Note): number => (x.first ? 2 : x.animals ? 1 : 0);
+  while (waiting.length > NOTES_WAITING) {
+    const low = Math.min(...waiting.map(rank));
+    waiting.splice(waiting.findIndex((x) => rank(x) === low), 1);
+  }
+  return [head, ...waiting];
+}
+
+/**
+ * Animals unlocked since the last read join the queue as one note. If an animals note is already waiting (not showing), they join it, in its place,
+ * so a run of unlocks makes one note however many reads it took.
+ */
+export function queueAnimals(queue: readonly Note[], ids: readonly string[], n: number, catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): Note[] {
+  if (ids.length === 0) return [...queue];
+  const at = queue.findIndex((x, i) => i > 0 && x.animals);
+  const was = at < 0 ? undefined : queue[at];
+  if (!was?.animals) return queueNote(queue, animalsNote(ids, catalog), n, { animals: ids });
+  const animals = [...was.animals, ...ids.filter((id) => !was.animals?.includes(id))];
+  const out = [...queue];
+  out[at] = { text: animalsNote(animals, catalog), n: was.n, animals };
+  return out;
+}
+
+// ---- the animal limit (P4, spec 2.4) ----
+
+/** The most animals the limit allows: 5. */
+export const ANIMALS_LIMIT = ANIMAL_CATALOG.maxLimit;
+
+/** Whether a stepper can move the animal limit that way: not below 0, not past 5. */
+export const canStepAnimals = (n: number, delta: -1 | 1, limit: number = ANIMALS_LIMIT): boolean => (delta < 0 ? n > 0 : n < limit);
+
+/** One press of the animal limit's stepper: the value it sends, or undefined at either end, where the press does nothing. */
+export function stepAnimals(n: number, delta: -1 | 1, limit: number = ANIMALS_LIMIT): number | undefined {
+  const m = Math.min(limit, Math.max(0, Math.floor(n)));
+  return canStepAnimals(m, delta, limit) ? m + delta : undefined;
 }

@@ -1,7 +1,8 @@
 // check:shell: the app shell's pure rules (src/ui/shell-rules.ts, decision 40). Pure, so it runs in Node with no browser. Finding a subject as you type,
 // "Add <name>", what Start starts, the sidebar's lists, where a dragged row lands and the ids sent to store.reorder, Alt+Arrow moves, the hover intent
 // (a crossing pointer leaves it shut, a resting one opens it, the grace before it closes, held open by a menu, input or drag), the timer and minutes as
-// text, onboarding's draft rows, the starter templates in assets/templates.json, and the daily goal's text, typed values, steppers and top line (P3).
+// text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
+// Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -59,8 +60,31 @@ import {
   uiColor,
   stepPress,
 } from "../src/ui/shell-rules.ts";
+import {
+  ANIMALS_LIMIT,
+  animalNote,
+  animalsNote,
+  article,
+  canStepAnimals,
+  collection,
+  dayText,
+  milestoneText,
+  newAnimals,
+  plantedText,
+  plantNote,
+  NOTE_MAX,
+  NOTES_WAITING,
+  queueAnimals,
+  queueNote,
+  rarityTitle,
+  speciesName,
+  stepAnimals,
+  UNFOUND_LABEL,
+  UNFOUND_TEXT,
+} from "../src/ui/shell-rules.ts";
 import { checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
-import type { Section, Subject } from "../src/state/types.ts";
+import { ANIMAL_CATALOG, checkAnimalsMax, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
+import type { Section, Subject, Unlock } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -527,6 +551,193 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.ok(!text.includes("\u2014") && !/\p{Extended_Pictographic}/u.test(text), "plain copy");
   }
   ok("topLine, freezeText and the goal's note");
+}
+
+// ---- 9. The Collection (P4) ----
+{
+  const empty = collection([], []);
+  assert.equal(empty.total, 24, "the catalogue's 24 species");
+  assert.equal(empty.found, 0);
+  assert.deepEqual(
+    empty.groups.map((g) => [g.rarity, g.title, g.total, g.found]),
+    [
+      ["common", "Common", 6, 0],
+      ["uncommon", "Uncommon", 6, 0],
+      ["rare", "Rare", 5, 0],
+      ["epic", "Epic", 4, 0],
+      ["legendary", "Legendary", 3, 0],
+    ],
+    "by rarity, common first, each with its own count",
+  );
+  assert.deepEqual(
+    empty.groups.flatMap((g) => g.rows.map((r) => r.id)),
+    SPECIES_CATALOG.species.filter((s) => s.rarity !== "legendary").map((s) => s.id).concat(SPECIES_CATALOG.species.filter((s) => s.rarity === "legendary").map((s) => s.id)),
+    "each group in catalogue order",
+  );
+  for (const row of empty.groups.flatMap((g) => g.rows)) {
+    assert.equal(row.found, false);
+    assert.equal(row.foundAt, null);
+    assert.equal(row.planted, 0);
+  }
+  const hints = Object.fromEntries(empty.groups[4].rows.map((r) => [r.id, r.hint]));
+  assert.deepEqual(hints, { "phoenix-lily": "A 30-day streak", "glasswing-sapling": "100 hours", "comet-vine": "250 hours" }, "unfound legendaries say how to earn them");
+  assert.ok(empty.groups.slice(0, 4).every((g) => g.rows.every((r) => r.hint === undefined)), "no hint for a rolled rarity");
+  assert.equal(milestoneText({ kind: "streak", at: 30 }), "A 30-day streak");
+  assert.equal(milestoneText({ kind: "hours", at: 100 }), "100 hours");
+
+  const day = 86_400_000;
+  const t0 = Date.UTC(2026, 11, 14, 12);
+  const plants = [
+    { species: "clover", plantedAt: t0 },
+    { species: "daisy", plantedAt: t0 + day },
+    { species: "clover", plantedAt: t0 + 2 * day },
+    { species: "moonflower", plantedAt: t0 + 3 * day },
+    { species: "phoenix-lily", plantedAt: t0 + 4 * day },
+    // A plant with no unlock row (a missing row): still found, at its first plant.
+    { species: "fern", plantedAt: t0 + 5 * day },
+  ];
+  const unlocks: Unlock[] = [
+    { kind: "species", ref: "clover", at: t0 },
+    { kind: "species", ref: "daisy", at: t0 + day },
+    { kind: "animal", ref: "snail", at: t0 + day },
+    { kind: "species", ref: "moonflower", at: t0 + 3 * day },
+    { kind: "species", ref: "phoenix-lily", at: t0 + 4 * day },
+  ];
+  const c = collection(plants, unlocks);
+  assert.equal(c.found, 5);
+  assert.equal(c.total, 24);
+  assert.deepEqual(c.groups.map((g) => g.found), [2, 1, 1, 0, 1]);
+  const row = (id: string) => c.groups.flatMap((g) => g.rows).find((r) => r.id === id);
+  assert.deepEqual(row("clover"), { id: "clover", name: "Clover", rarity: "common", found: true, planted: 2, foundAt: t0 });
+  assert.equal(row("daisy")?.planted, 1);
+  assert.equal(row("fern")?.foundAt, t0 + 5 * day, "found at its first plant when the unlock row is missing");
+  assert.equal(row("phoenix-lily")?.hint, undefined, "a found legendary needs no hint");
+  assert.equal(row("glasswing-sapling")?.hint, "100 hours");
+  assert.equal(row("tulip")?.found, false);
+  assert.equal(c.groups.reduce((n, g) => n + g.total, 0), c.total);
+  // A species found whose unlock came before its oldest live plant keeps the unlock's time.
+  assert.equal(collection([{ species: "daisy", plantedAt: t0 + day }], [{ kind: "species", ref: "daisy", at: t0 }]).groups[0].rows[0].foundAt, t0);
+  // An animal unlock never finds a species of the same id.
+  assert.equal(collection([], [{ kind: "animal", ref: "daisy", at: t0 }]).found, 0);
+  // A small catalogue: rarities with no species are left out.
+  const tiny = collection([], [], { species: [{ id: "a", name: "A", rarity: "rare", weight: 1 }], milestones: [] });
+  assert.deepEqual(tiny.groups.map((g) => g.rarity), ["rare"]);
+
+  assert.equal(dayText("2026-12-21"), "21 Dec 2026");
+  assert.equal(dayText("2027-01-05"), "5 Jan 2027");
+  assert.equal(dayText("nope"), "nope");
+  assert.equal(dayText("2026-13-01"), "2026-13-01", "no thirteenth month");
+  assert.equal(plantedText(1), "1 planted");
+  assert.equal(plantedText(3), "3 planted");
+  assert.equal(rarityTitle("uncommon"), "Uncommon");
+  assert.equal(UNFOUND_TEXT, "???");
+  assert.equal(UNFOUND_LABEL, "Not found yet");
+  ok("collection: by rarity in catalogue order, found and planted counts, first found, legendary hints");
+}
+
+// ---- 10. Notes for plants and animals (P4) ----
+{
+  assert.equal(article("clover"), "a");
+  assert.equal(article("ember rose"), "an");
+  assert.equal(article("Owl"), "an");
+  assert.equal(speciesName("fire-lily"), "Fire lily");
+  assert.equal(speciesName("not-in-catalogue"), "Not in catalogue");
+  assert.equal(plantNote({ species: "clover", rarity: "common", isNew: false }), "Planted a clover.");
+  assert.equal(plantNote({ species: "aurora-orchid", rarity: "epic", isNew: false }), "Planted an aurora orchid.");
+  assert.equal(plantNote({ species: "grass-tuft", rarity: "common", isNew: false }), "Planted a grass tuft.");
+  assert.equal(plantNote({ species: "moonflower", rarity: "rare", isNew: true }), "New species: Moonflower. Rare.");
+  assert.equal(plantNote({ species: "phoenix-lily", rarity: "legendary", isNew: true }), "New species: Phoenix lily. Legendary.");
+  assert.equal(animalNote("snail"), "A snail has come to the garden.");
+  assert.equal(animalNote("owl"), "An owl has come to the garden.");
+  for (const a of ANIMAL_CATALOG.animals) assert.match(animalNote(a.id), /^An? [a-z ]+ has come to the garden\.$/);
+  const notes = [
+    ...SPECIES_CATALOG.species.flatMap((s) => [plantNote({ species: s.id, rarity: s.rarity, isNew: false }), plantNote({ species: s.id, rarity: s.rarity, isNew: true })]),
+    ...ANIMAL_CATALOG.animals.map((a) => animalNote(a.id)),
+    ...ANIMAL_CATALOG.animals.flatMap((a) => ANIMAL_CATALOG.animals.filter((b) => b.id !== a.id).map((b) => animalsNote([a.id, b.id]))),
+    animalsNote(ANIMAL_CATALOG.animals.map((a) => a.id)),
+  ];
+  for (const text of notes) {
+    assert.ok(!text.includes("\u2014") && !text.includes("\u2013") && !/\p{Extended_Pictographic}/u.test(text), `plain copy: ${text}`);
+    assert.ok(text.length <= NOTE_MAX, `short: ${text}`);
+  }
+
+  const snail: Unlock = { kind: "animal", ref: "snail", at: 1 };
+  const daisy: Unlock = { kind: "species", ref: "daisy", at: 1 };
+  const butterfly: Unlock = { kind: "animal", ref: "butterfly", at: 2 };
+  const rabbit: Unlock = { kind: "animal", ref: "rabbit", at: 3 };
+  assert.deepEqual(newAnimals(undefined, [snail, butterfly]), [], "the first read is not news");
+  assert.deepEqual(newAnimals([], [snail]), ["snail"]);
+  assert.deepEqual(newAnimals([snail, daisy], [snail, daisy, butterfly, rabbit]), ["butterfly", "rabbit"], "in the order the garden lists them");
+  assert.deepEqual(newAnimals([snail], [snail, { kind: "species", ref: "clover", at: 4 }]), [], "a species found is not an animal");
+  assert.deepEqual(newAnimals([snail, butterfly], [butterfly, snail]), [], "the same unlocks in another order");
+  assert.deepEqual(newAnimals([snail], [snail, butterfly, butterfly]), ["butterfly"], "never twice");
+  assert.deepEqual(newAnimals([{ kind: "species", ref: "snail", at: 0 }], [snail]), ["snail"], "a species of the same id is not that animal");
+
+  let q = queueNote([], "Planted a clover.", 1);
+  q = queueNote(q, "A snail has come to the garden.", 2);
+  assert.deepEqual(q.map((x) => [x.text, x.n]), [["Planted a clover.", 1], ["A snail has come to the garden.", 2]], "in turn, the first stays first");
+
+  assert.equal(animalsNote(["snail"]), animalNote("snail"));
+  assert.equal(animalsNote(["snail", "owl"]), "A snail and an owl have come to the garden.");
+  assert.equal(animalsNote(["snail", "butterfly", "rabbit"]), "3 animals have come to the garden.");
+  assert.equal(animalsNote(["butterfly", "rabbit"]), "2 animals have come to the garden.", "two by count when the names make it too long");
+
+  const texts = (x: readonly { text: string }[]): string[] => x.map((y) => y.text);
+  // The defect: a burst of unlocks and goal notes queued during a long session kept Stop's plant note waiting about 54 s.
+  let burst = queueNote([], GOAL_MET_TEXT, 1);
+  let n = 1;
+  for (const a of ANIMAL_CATALOG.animals) {
+    burst = queueAnimals(burst, [a.id], ++n);
+    burst = queueNote(burst, GOAL_MET_TEXT, ++n);
+  }
+  assert.deepEqual(texts(burst), [GOAL_MET_TEXT, `${ANIMAL_CATALOG.animals.length} animals have come to the garden.`], "the goal once, the animals as one");
+  burst = queueAnimals(burst, ["late-1"], ++n);
+  burst = queueNote(burst.slice(1), GOAL_MET_TEXT, ++n);
+  burst = queueNote(burst, "Planted a clover.", ++n, { first: true });
+  assert.deepEqual(
+    texts(burst),
+    [`${ANIMAL_CATALOG.animals.length + 1} animals have come to the garden.`, "Planted a clover.", GOAL_MET_TEXT],
+    "Stop's plant next, behind only the note showing",
+  );
+  assert.ok(burst.length - 1 <= NOTES_WAITING);
+
+  const head = queueNote([], "Planted a clover.", 1);
+  assert.deepEqual(texts(queueNote(head, "Planted a daisy.", 2, { first: true })), ["Planted a clover.", "Planted a daisy."], "the note showing is never moved");
+  let order = queueNote(head, "goal", 2);
+  order = queueAnimals(order, ["snail"], 3);
+  order = queueNote(order, "Planted a daisy.", 4, { first: true });
+  order = queueNote(order, "Planted a tulip.", 5, { first: true });
+  assert.deepEqual(texts(order), ["Planted a clover.", "Planted a daisy.", "Planted a tulip.", animalNote("snail")], "plants ahead in their order; past the limit a goal note goes before an animals note");
+  let full = queueNote(head, "g1", 2);
+  for (let i = 3; i < 9; i++) full = queueNote(full, `g${i - 1}`, i);
+  assert.deepEqual(texts(full), ["Planted a clover.", "g5", "g6", "g7"], "past the limit the oldest goes");
+  assert.deepEqual(texts(queueNote(head, "Planted a clover.", 2)), ["Planted a clover."], "the same words are not queued twice");
+  const showing = queueAnimals([], ["snail"], 1);
+  assert.deepEqual(texts(queueAnimals(showing, ["owl"], 2)), [animalNote("snail"), animalNote("owl")], "a showing animals note is not changed under the reader");
+  const joined = queueAnimals(queueAnimals(showing, ["owl"], 2), ["bird"], 3);
+  assert.deepEqual(joined.map((x) => x.n), [1, 2], "joining keeps the waiting note's place");
+  assert.equal(joined[1]?.text, "An owl and a bird have come to the garden.");
+  ok("plantNote, animalNote, newAnimals and the note queue");
+}
+
+// ---- 11. The animal limit (P4) ----
+{
+  assert.equal(ANIMALS_LIMIT, 5);
+  assert.equal(canStepAnimals(0, -1), false);
+  assert.equal(canStepAnimals(0, 1), true);
+  assert.equal(canStepAnimals(5, 1), false);
+  assert.equal(canStepAnimals(5, -1), true);
+  assert.equal(stepAnimals(0, -1), undefined, "a press at 0 does nothing");
+  assert.equal(stepAnimals(5, 1), undefined, "a press at 5 does nothing");
+  assert.equal(stepAnimals(3, 1), 4);
+  assert.equal(stepAnimals(3, -1), 2);
+  for (let n = 0; n <= 5; n++) {
+    for (const d of [-1, 1] as const) {
+      const next = stepAnimals(n, d);
+      if (next !== undefined) assert.equal(checkAnimalsMax(String(next)), next, "every value a stepper sends is one the store takes");
+    }
+  }
+  ok("the animal limit's steppers: 0 to 5, a no-op at either end");
 }
 
 console.log("check:shell passed");

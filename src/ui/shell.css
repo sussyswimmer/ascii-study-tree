@@ -1316,6 +1316,116 @@
   color: var(--ink-3);
 }
 
+/* Animals on screen: - n + in one row. */
+.animals-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+
+.animals-n {
+  width: 34px;
+  color: var(--ink);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.animals-of {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* ---------- Collection (P4, spec 2.3): an ASCII herbarium ---------- */
+
+/* Taller than the other cards: it is a list to read down. The arrows scroll it (data-own-keys), not the garden. */
+.collection-panel {
+  max-height: calc(100vh - 32px - 72px);
+}
+
+.herb-count {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.herb {
+  padding: 10px 0 6px;
+}
+
+.herb-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* A dotted rule between the rarity and its count, like a label line on a herbarium sheet. */
+.herb-rule {
+  flex: 1 1 auto;
+  height: 0;
+  border-top: 1px dashed var(--line-2);
+}
+
+.herb-found {
+  color: var(--ink-3);
+  text-transform: none;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.herb-row {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  column-gap: 8px;
+  align-items: baseline;
+  padding: 5px 0 5px 2px;
+}
+
+.herb-row + .herb-row {
+  border-top: 1px solid var(--line);
+}
+
+.herb-mark {
+  color: var(--c, var(--ink-4));
+  text-align: center;
+}
+
+.herb-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.herb-n {
+  color: var(--ink-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.herb-meta {
+  grid-column: 2 / 4;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.unfound .herb-name {
+  color: var(--ink-3);
+  letter-spacing: 0.15em;
+}
+
+.herb-hint {
+  color: var(--ink-3);
+}
+
 /* ---------- Onboarding ---------- */
 
 .onboard-wrap {

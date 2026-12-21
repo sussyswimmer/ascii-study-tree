@@ -1,5 +1,5 @@
 // The rail and the sidebar (decision 40, spec 2.11). At rest a slim rail of icons sits on the left over the garden: the opener, Garden (back to the tree),
-// a dot per live subject and Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the
+// Collection, a dot per live subject and Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the
 // garden (the canvas never resizes): the same entries with names, then the sections and their subjects with this week's minutes, drag to sort, and the
 // inline adds. Moving off it slides it back after a short grace, unless a menu, an input or a drag inside it is active; the pin keeps it open.
 
@@ -42,6 +42,7 @@ interface SideProps {
   panel: Panel | null;
   openSubject(id: string): void;
   openSettings(): void;
+  openCollection(): void;
   home(): void;
   say(text: string): void;
 }
@@ -80,7 +81,7 @@ interface FocusAfter {
 }
 
 /** What a rail button does, by its data-rail. */
-type RailAction = "opener" | "home" | "settings" | `subject:${string}`;
+type RailAction = "opener" | "home" | "settings" | "collection" | `subject:${string}`;
 
 export function Side(p: SideProps) {
   const { garden } = p;
@@ -248,6 +249,7 @@ export function Side(p: SideProps) {
   const runRail = (action: RailAction): void => {
     if (action === "home") p.home();
     else if (action === "settings") p.openSettings();
+    else if (action === "collection") p.openCollection();
     else if (action.startsWith("subject:")) p.openSubject(action.slice(8));
     // The opener: the sidebar it opens is already out.
   };
@@ -676,6 +678,18 @@ export function Side(p: SideProps) {
             Back to the tree
           </span>
         </button>
+        <button
+          type="button"
+          class={p.panel?.kind === "collection" ? "rail-btn current" : "rail-btn"}
+          aria-label="Collection"
+          data-rail="collection"
+          onClick={p.openCollection}
+        >
+          <Icon name="collection" />
+          <span class="tip" aria-hidden="true">
+            Collection
+          </span>
+        </button>
         <span class="rail-rule" aria-hidden="true" />
         <ul class="rail-dots" aria-label="Subjects">
           {live.map((s) => (
@@ -773,6 +787,16 @@ export function Side(p: SideProps) {
               <button type="button" class="row-main nav-row" aria-label="Garden, back to the tree" onClick={p.home}>
                 <Icon name="garden" />
                 <span class="row-label">Garden</span>
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class={p.panel?.kind === "collection" ? "row-main nav-row current" : "row-main nav-row"}
+                onClick={p.openCollection}
+              >
+                <Icon name="collection" />
+                <span class="row-label">Collection</span>
               </button>
             </li>
           </ul>

@@ -3,7 +3,7 @@
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Garden, Session, Subject } from "../state/store";
+import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, useColor } from "./bits";
 import { addable, archivedNamed, clockText, COUNTS_FROM_S, exactSubject, findSubjects, liveSeconds, mostRecent, stopText } from "./shell-rules";
@@ -11,7 +11,7 @@ import { addable, archivedNamed, clockText, COUNTS_FROM_S, exactSubject, findSub
 /** At most this many subjects are listed while typing. */
 const SHOWN = 7;
 
-export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string): void }) {
+export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
   return open ? <Running session={open} subject={subject} onStopped={onStopped} /> : <Picker subjects={garden.subjects} />;
@@ -213,7 +213,7 @@ function pointerMoved(e: PointerEvent): boolean {
 /** The focused/idle/distracted bar: one glyph a cell. P2 knows only focused time, so every cell is focused; idle and distracted stay at zero. */
 const BAR_CELLS = 14;
 
-function Running({ session, subject, onStopped }: { session: Session; subject: Subject | undefined; onStopped(text: string): void }) {
+function Running({ session, subject, onStopped }: { session: Session; subject: Subject | undefined; onStopped(text: string, stopped: Stopped): void }) {
   const [now, setNow] = useState(() => store.now());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -230,12 +230,12 @@ function Running({ session, subject, onStopped }: { session: Session; subject: S
 
   const stop = async (): Promise<void> => {
     setBusy(true);
-    let text = "";
+    let stopped: Stopped | undefined;
     const ok = await attempt(async () => {
-      text = stopText(name, await store.stopSession());
+      stopped = await store.stopSession();
     }, setError);
     setBusy(false);
-    if (ok) onStopped(text);
+    if (ok && stopped) onStopped(stopText(name, stopped), stopped);
   };
 
   return (

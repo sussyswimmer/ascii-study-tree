@@ -26,6 +26,7 @@ export function useColor<T extends HTMLElement>(color: string | undefined) {
 
 const PATHS = {
   garden: "M5 20h14M12 20v-8M12 12c0-3-2-5-6-5 0 3 2 5 6 5zM12 9c0-3 2-5 6-5 0 3-2 5-6 5z",
+  collection: "M5 4h14v16H5zM9 16c0-5 2.5-8 7-8 0 4.5-2.5 8-7 8zM9 16l4-4",
   settings: "M4 7h8M18 7h2M4 17h2M12 17h8M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
   pin: "M9 4h6M10 4v5l-3 4h10l-3-4V4M12 13v7",
   close: "M6 6l12 12M18 6L6 18",
