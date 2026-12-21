@@ -1,7 +1,7 @@
 // check:shell: the app shell's pure rules (src/ui/shell-rules.ts, decision 40). Pure, so it runs in Node with no browser. Finding a subject as you type,
 // "Add <name>", what Start starts, the sidebar's lists, where a dragged row lands and the ids sent to store.reorder, Alt+Arrow moves, the hover intent
 // (a crossing pointer leaves it shut, a resting one opens it, the grace before it closes, held open by a menu, input or drag), the timer and minutes as
-// text, onboarding's draft rows, and the starter templates in assets/templates.json.
+// text, onboarding's draft rows, the starter templates in assets/templates.json, and the daily goal's text, typed values, steppers and top line (P3).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -17,6 +17,18 @@ import {
   CLOSED,
   clockText,
   COUNTS_FROM_S,
+  canStep,
+  dayWatch,
+  freezeText,
+  GOAL_MET_TEXT,
+  GOAL_STEP,
+  GOAL_TYPED_ERROR,
+  goalText,
+  hmText,
+  parseGoal,
+  stepGoal,
+  topLine,
+  WEEKDAYS,
   draftOrder,
   draftProblems,
   dropIndex,
@@ -45,8 +57,9 @@ import {
   THROUGH_MS,
   THROUGH_PX,
   uiColor,
+  stepPress,
 } from "../src/ui/shell-rules.ts";
-import { cleanName } from "../src/state/garden-rules.ts";
+import { checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import type { Section, Subject } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -55,7 +68,7 @@ const MIN = 60_000;
 let n = 0;
 function subject(name: string, more: Partial<Subject> = {}): Subject {
   n++;
-  return { id: `s${n}`, sectionId: null, name, color: "#3A6EA5", sort: n, archived: false, points: 0, minutes7d: 0, lastStudiedAt: null, ...more };
+  return { id: `s${n}`, sectionId: null, name, color: "#3A6EA5", sort: n, archived: false, points: 0, minutes7d: 0, lastStudiedAt: null, week: [0, 0, 0, 0, 0, 0, 0], ...more };
 }
 const names = (list: readonly { name: string }[]): string[] => list.map((s) => s.name);
 
@@ -388,6 +401,132 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     }
   }
   ok("templates.json: the six templates, generic, every name valid");
+}
+
+// ---- 8. The daily goal (P3) ----
+{
+  assert.equal(WEEKDAYS.length, 7);
+  assert.deepEqual(
+    WEEKDAYS.map((d) => d.short),
+    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+    "Monday first, as goal.1 to goal.7",
+  );
+  assert.equal(DEFAULT_GOALS.length, WEEKDAYS.length);
+
+  assert.equal(hmText(0), "0:00");
+  assert.equal(hmText(45), "0:45");
+  assert.equal(hmText(120), "2:00");
+  assert.equal(hmText(72.9), "1:12", "whole minutes, floored");
+  assert.equal(hmText(GOAL_MAX), "24:00");
+  assert.equal(hmText(-5), "0:00");
+  assert.equal(hmText(Number.NaN), "0:00");
+  assert.equal(goalText(0), "Rest day");
+  assert.equal(goalText(90), "1:30");
+  ok("hmText and goalText: h:mm, 0 as Rest day");
+
+  const minutes = (typed: string): number | string => {
+    const r = parseGoal(typed);
+    return "minutes" in r ? r.minutes : r.error;
+  };
+  assert.equal(minutes("1:30"), 90);
+  assert.equal(minutes(" 2:00 "), 120);
+  assert.equal(minutes("0:45"), 45);
+  assert.equal(minutes("24:00"), GOAL_MAX);
+  assert.equal(minutes("90"), 90, "a bare number is minutes");
+  assert.equal(minutes("060"), 60);
+  assert.equal(minutes("45m"), 45);
+  assert.equal(minutes("45 min"), 45);
+  assert.equal(minutes("2h"), 120);
+  assert.equal(minutes("1h30"), 90);
+  assert.equal(minutes("1H 30M"), 90, "any case");
+  assert.equal(minutes("0"), 0);
+  assert.equal(minutes("Rest day"), 0, "the text a rest day shows reads back as 0");
+  assert.equal(minutes("rest"), 0);
+  assert.equal(minutes(goalText(0)), 0);
+  for (const m of [0, 1, 15, 59, 60, 61, 125, 1439, 1440]) assert.equal(minutes(goalText(m)), m, `goalText(${m}) reads back`);
+  assert.equal(minutes("25:00"), 1500, "past 1440 is still read, so the store says what a goal may be");
+  assert.throws(() => checkGoal(String(minutes("25:00"))), /A goal is 0 to 1440 minutes\./, "and the store refuses it");
+  for (const bad of ["", "  ", "abc", "1:75", "1:5", "-30", "1.5", "1,5", "1h75", ":30", "2:", "1:30:00", "\u0661\u0662", "99999h"]) {
+    assert.equal(minutes(bad), GOAL_TYPED_ERROR, `"${bad}" cannot be read`);
+  }
+  for (const typed of ["1:30", "90", "2h", "rest", "24:00", "0"]) {
+    const r = parseGoal(typed);
+    assert.ok("minutes" in r && Number.isInteger(r.minutes) && r.minutes >= 0);
+    assert.equal(checkGoal(String("minutes" in r ? r.minutes : -1)), "minutes" in r ? r.minutes : -1, "sent as plain digits the store takes");
+  }
+  ok("parseGoal: h:mm, minutes, 1h30, rest; text it cannot read says how to type it");
+
+  assert.equal(GOAL_STEP, 15);
+  assert.equal(stepGoal(120, 1), 135);
+  assert.equal(stepGoal(120, -1), 105);
+  assert.equal(stepGoal(50, 1), 60, "an off-step goal lands on the next step up");
+  assert.equal(stepGoal(50, -1), 45, "or down");
+  assert.equal(stepGoal(0, -1), 0, "never below 0");
+  assert.equal(stepGoal(15, -1), 0, "down to a rest day");
+  assert.equal(stepGoal(GOAL_MAX, 1), GOAL_MAX, "never past 1440");
+  assert.equal(stepGoal(1430, 1), GOAL_MAX);
+  assert.equal(stepGoal(5000, -1), 1425, "out of range in, in range out");
+  assert.equal(stepGoal(-30, 1), 15);
+  assert.ok(!canStep(0, -1) && canStep(0, 1));
+  assert.ok(canStep(GOAL_MAX, -1) && !canStep(GOAL_MAX, 1));
+  assert.ok(canStep(1439, 1));
+  for (let m = 0; m <= GOAL_MAX; m++) {
+    for (const d of [-1, 1] as const) {
+      const next = stepGoal(m, d);
+      assert.ok(next >= 0 && next <= GOAL_MAX && next % GOAL_STEP === 0, `stepGoal(${m}, ${d}) on a step, in bounds`);
+      if (canStep(m, d)) assert.ok(d > 0 ? next > m : next < m, `stepGoal(${m}, ${d}) moves that way`);
+      else assert.equal(next, m, `stepGoal(${m}, ${d}) stays at the bound`);
+      assert.equal(checkGoal(String(next)), next, "every stepped value is one the store takes");
+    }
+  }
+  ok("stepGoal and canStep: 15 minutes, onto a step, 0 to 1440");
+
+  // A stepper at its limit stays focusable (aria-disabled), so a press there must do nothing rather than send the same goal again.
+  assert.equal(stepPress(1425, 1), GOAL_MAX, "23:45 up to 24:00");
+  assert.equal(stepPress(GOAL_MAX, 1), undefined, "at 24:00, + does nothing");
+  assert.equal(stepPress(15, -1), 0, "down to a rest day");
+  assert.equal(stepPress(0, -1), undefined, "at a rest day, - does nothing");
+  for (let m = 0; m <= GOAL_MAX; m++) for (const d of [-1, 1] as const) assert.equal(stepPress(m, d), canStep(m, d) ? stepGoal(m, d) : undefined);
+  ok("stepPress: a press at a limit is a no-op; elsewhere it steps");
+
+  // The day turning over: the check tells the listeners once a day, with the window left open and nothing changed through the store.
+  {
+    let day = "2026-12-21";
+    let told = 0;
+    const check = dayWatch(
+      () => day,
+      () => told++,
+    );
+    assert.equal(check(), false);
+    assert.equal(told, 0, "the same day: nothing");
+    day = "2026-12-22";
+    assert.equal(check(), true);
+    assert.equal(check(), false, "once a turn, not on every check after it");
+    assert.equal(told, 1);
+    day = "2026-12-21";
+    assert.equal(check(), true, "a clock set back is a turn too");
+    assert.equal(told, 2);
+  }
+  ok("dayWatch: tells its listener once each time the day differs from the last seen");
+
+  const today = { date: "2026-12-21", focusedS: 72 * 60 + 30, goalS: 120 * 60, streakDay: false };
+  const streak = { current: 6, best: 9, freezeLeft: 1 };
+  assert.deepEqual(topLine(today, streak), { streak: "streak 6", best: "Best streak 9", day: "1:12 / 2:00" });
+  assert.equal(topLine({ ...today, focusedS: 0 }, streak).day, "0:00 / 2:00");
+  assert.equal(topLine({ ...today, focusedS: 7300, streakDay: true }, streak).day, "goal met");
+  assert.equal(topLine({ ...today, goalS: 0 }, streak).day, "rest day");
+  assert.equal(topLine({ ...today, goalS: 0, focusedS: 9000 }, streak).day, "rest day", "a rest day never shows a ratio");
+  assert.equal(topLine(today, { current: 0, best: 0, freezeLeft: 0 }).streak, "streak 0");
+  for (const t of [topLine(today, streak), topLine({ ...today, streakDay: true }, streak), topLine({ ...today, goalS: 0 }, streak)]) {
+    assert.ok(`${t.streak}  ${t.day}`.length <= 28, "one short line");
+  }
+  assert.equal(freezeText(1), "One streak freeze a week. 1 left this week.");
+  assert.equal(freezeText(0), "One streak freeze a week. 0 left this week.");
+  assert.equal(GOAL_MET_TEXT, "Goal met for today.");
+  for (const text of [GOAL_MET_TEXT, freezeText(1), GOAL_TYPED_ERROR, goalText(0), topLine(today, streak).best]) {
+    assert.ok(!text.includes("\u2014") && !/\p{Extended_Pictographic}/u.test(text), "plain copy");
+  }
+  ok("topLine, freezeText and the goal's note");
 }
 
 console.log("check:shell passed");

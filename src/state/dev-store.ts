@@ -13,6 +13,19 @@
 // - The tree row is made by the first get_garden, from the legacy seed when one is passed, else a random u32. The seed never changes after that.
 // - Nothing is ever hard-deleted: deletes set deleted_at, and restore clears it.
 //
+// P3 (spec 2.5; the pure rules are in garden-rules.ts, which the Rust half follows too):
+// - Days are local calendar dates from an injected function (localDate, by default this machine's zone), so checks pin days and cross midnights.
+// - Each tick weighs the minutes it credits (weigh): x1.25 from minute 26, x1.1 once the tick's day's goal is met before the minute, at most x1.5,
+//   summed in thousandths. The open session's sum, and what it has put on each day (DayShare), are kept in memory only; a restart closes the session
+//   with the points already credited.
+// - The daily rows keep each day's counted seconds (each tick's on the tick's day; at minute 10 the first 600 s at once), the goal the day had when its
+//   row was first written, and whether it is a streak day. The tick that makes a day a streak day sends "tilth://goal", at most once a date: each is
+//   recorded in the events table (type "goal", payload {"date":"..."}). Every past day from the first counted one gets a row with the goal it has then,
+//   when the streak is worked out and before a goal changes (unrowedDays), so changing a goal never rewrites the past.
+// - Each tick's counted seconds also go on its session, by day (`days`, the Rust half's session_days), and a subject's week is read from them.
+// - Freezes are written lazily by getGarden, and by the first tick after the store opens and the first on each new local date (streakOf).
+// - Closing a session writes its one runs row (ended_by "stop" or "restart") and its longest run (all of it: a manual session is one run in P3).
+//
 // Storage is never trusted to work (P1 drew the garden with localStorage blocked, and so must P2):
 // - Nothing here throws for want of storage. Storage that cannot be read gives a store in memory; one whose write fails keeps working in memory from then
 //   on (persistent turns false, and one warning is logged), and stops reading storage too, so older rows there never replace newer ones in memory.
@@ -21,8 +34,34 @@
 // - Two tabs share one tilth.dev.db. Every call reads it again first (only when its revision mark has changed), so no tab writes back rows it has not
 //   seen. A tab whose open session another tab closed (by the restart rule, or a stop) lets it go quietly at its next read and stops its timer.
 
-import { cleanColor, cleanName, COUNT_FROM_S, counts, creditFor, pickColor, pointsFor, seedFrom, TICK_MS, uuidv7 } from "./garden-rules.ts";
-import type { Deleted, Garden, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types.ts";
+import {
+  addToDay,
+  checkGoal,
+  cleanColor,
+  cleanName,
+  COUNT_FROM_S,
+  counts,
+  type Day,
+  type DayRow,
+  type DayShare,
+  goalSecondsOn,
+  goalsFrom,
+  goalWeekday,
+  localDateOf,
+  pickColor,
+  regoal,
+  seedFrom,
+  pointsOf,
+  splitByDay,
+  streakOf,
+  TICK_MS,
+  unrowedDays,
+  uuidv7,
+  weekdayOf,
+  weekOf,
+  weigh,
+} from "./garden-rules.ts";
+import type { Deleted, Garden, Goal, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types.ts";
 
 /** The one localStorage key the dev store keeps its rows in, written whole so a credit is one write. */
 export const DB_KEY = "tilth.dev.db";
@@ -30,7 +69,6 @@ export const DB_KEY = "tilth.dev.db";
 export const SKEW_KEY = "tilth.dev.skew";
 /** Unreadable rows are copied to this key plus the ms they were found at, before anything is written over them. */
 export const BAD_KEY = `${DB_KEY}.bad-`;
-const WEEK_MS = 7 * 86_400_000;
 
 export interface KeyValue {
   getItem(key: string): string | null;
@@ -48,6 +86,8 @@ export interface DevStoreOptions {
   every?: (fn: () => void, ms: number) => unknown;
   /** Stops a timer `every` started, as clearInterval does. */
   clear?: (handle: unknown) => void;
+  /** The local calendar date of a time, "YYYY-MM-DD". Left out, this machine's zone (Date's local fields). */
+  localDate?: (ms: number) => Day;
 }
 
 interface Row {
@@ -76,7 +116,28 @@ interface SessionRow extends Row {
   endedAt: number | null;
   focusedS: number;
   points: number;
+  /** Seconds of the longest unbroken run, set when the session closes: all of it, since a manual session is one run in P3. Missing in P2 rows. */
+  longestRunS?: number;
+  /** The counted seconds each tick put on its local day (the Rust half's session_days), so a subject's week agrees with the daily rows. Missing in P2
+   * rows, which are laid out on their span instead. */
+  days?: Record<Day, number>;
   status: Status;
+}
+interface RunRow {
+  id: string;
+  sessionId: string;
+  startedAt: number;
+  endedAt: number;
+  endedBy: "stop" | "restart";
+}
+interface DailyRow extends DayRow {
+  updatedAt: number;
+}
+interface EventRow {
+  id: string;
+  at: number;
+  type: string;
+  payload: string;
 }
 interface TreeRow {
   id: string;
@@ -96,9 +157,13 @@ interface Db {
   sessions: SessionRow[];
   tree: TreeRow | null;
   settings: Record<string, string>;
+  /** The daily table, by date. Missing in P2 rows. */
+  daily: Record<Day, DailyRow>;
+  runs: RunRow[];
+  events: EventRow[];
 }
 
-const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {} });
+const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {}, daily: {}, runs: [], events: [] });
 
 /** The rows' revision mark, read from the start of the stored text without parsing the rest; null when it is not there. */
 function markOf(raw: string): string | null {
@@ -124,12 +189,10 @@ function parseDb(raw: string): Db | null {
     sessions: Array.isArray(db.sessions) ? db.sessions : [],
     tree: db.tree ?? null,
     settings: db.settings && typeof db.settings === "object" ? db.settings : {},
+    daily: db.daily && typeof db.daily === "object" && !Array.isArray(db.daily) ? db.daily : {},
+    runs: Array.isArray(db.runs) ? db.runs : [],
+    events: Array.isArray(db.events) ? db.events : [],
   };
-}
-
-/** Focused seconds of a session that fall at or after `since`, its focused time counted back from where it reached (as the Rust half's query counts). */
-function secondsSince(s: { startedAt: number; focusedS: number }, since: number): number {
-  return Math.min(s.focusedS, Math.max(0, Math.trunc((s.startedAt + s.focusedS * 1000 - since) / 1000)));
 }
 
 const isSeed = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
@@ -156,8 +219,15 @@ export class DevStore implements Store {
   private readonly random: (n: number) => Uint8Array;
   private readonly every?: (fn: () => void, ms: number) => unknown;
   private readonly clear?: (handle: unknown) => void;
+  private readonly localDate: (ms: number) => Day;
   private db: Db = empty();
   private readonly listeners = new Set<(tick: Tick) => void>();
+  private readonly goalListeners = new Set<(goal: Goal) => void>();
+  /** The open session's running sum of minute weights, in thousandths of a point, and what it has put on each day. In memory only, as in the Rust half. */
+  private milli = 0;
+  private shares = new Map<Day, DayShare>();
+  /** The local date of this store's last tick, of any session: the first tick after the store opens, and the first on a new date, apply the freezes due. */
+  private tickDay: Day | null = null;
   /** This store's own tag in the revision mark. */
   private readonly tag: string;
   /** The mark of the rows last read or written: storage is parsed again only when its mark differs. */
@@ -178,6 +248,7 @@ export class DevStore implements Store {
     this.random = options.random;
     this.every = options.every;
     this.clear = options.clear;
+    this.localDate = options.localDate ?? localDateOf;
     this.tag = Array.from(this.random(4), (v) => v.toString(16).padStart(2, "0")).join("");
     let raw: string | null = null;
     try {
@@ -263,15 +334,23 @@ export class DevStore implements Store {
     this.refresh();
     this.ensureTree(legacySeed);
     const now = this.now();
+    const today = this.localDate(now);
+    const streak = this.applyFreezes(today, now);
     const tree = this.db.tree as TreeRow;
     const open = this.openRow();
+    const goals = goalsFrom(this.db.settings);
+    const row = this.db.daily[today];
+    const weeks = this.weeks(today);
     return {
       seed: tree.seed,
       totalPoints: tree.totalPoints,
       sections: this.live(this.db.sections).map(sectionOut),
-      subjects: this.live(this.db.subjects).map((s) => this.subjectOut(s, now)),
+      subjects: this.live(this.db.subjects).map((s) => this.subjectOut(s, weeks)),
       openSession: open ? sessionOut(open) : null,
       settings: { ...this.db.settings },
+      today: { date: today, focusedS: row?.focusedS ?? 0, goalS: row?.goalS ?? goalSecondsOn(today, goals), streakDay: row?.streakDay ?? false },
+      streak,
+      goals,
     };
   }
 
@@ -323,7 +402,7 @@ export class DevStore implements Store {
     const row: SubjectRow = { ...this.row(), sectionId: section, name: clean, color: picked, sort: this.nextSort(this.inSection(section)), archived: false, points: 0 };
     this.db.subjects.push(row);
     this.save();
-    return this.subjectOut(row, this.now());
+    return this.subjectOut(row, this.weeks(this.localDate(this.now())));
   }
 
   async updateSubject(id: string, patch: SubjectPatch): Promise<Subject> {
@@ -342,7 +421,7 @@ export class DevStore implements Store {
     }
     this.touch(row);
     this.save();
-    return this.subjectOut(row, this.now());
+    return this.subjectOut(row, this.weeks(this.localDate(this.now())));
   }
 
   async archiveSubject(id: string, archived: boolean): Promise<void> {
@@ -385,7 +464,7 @@ export class DevStore implements Store {
     this.touch(into);
     this.touch(from);
     this.save();
-    return this.subjectOut(into, this.now());
+    return this.subjectOut(into, this.weeks(this.localDate(this.now())));
   }
 
   /**
@@ -427,6 +506,8 @@ export class DevStore implements Store {
     const row: SessionRow = { ...this.row(), subjectId, source: "manual", startedAt: now, endedAt: null, focusedS: 0, points: 0, status: "open" };
     this.db.sessions.push(row);
     this.lastTick = now;
+    this.milli = 0;
+    this.shares = new Map();
     this.save();
     this.own(row.id);
     return sessionOut(row);
@@ -438,7 +519,7 @@ export class DevStore implements Store {
     if (!open) throw new Error("No session is running.");
     // This store's own session gains the time since its last tick first. One another tab opened is closed with what its last tick saved.
     if (open.id === this.ownId) this.tick();
-    this.close(open);
+    this.close(open, "stop");
     this.letGo();
     this.save();
     return { session: sessionOut(open), counted: open.status === "planted" };
@@ -456,17 +537,30 @@ export class DevStore implements Store {
     if (typeof value !== "string") throw new Error("A setting's value is text.");
     if (name === "" || [...name].length > KEY_MAX || [...value].length > VALUE_MAX) throw new Error("That setting is too long or empty.");
     if (name.toLowerCase() === DEVICE_KEY) throw new Error("That setting cannot be changed.");
+    // P3: a weekday's goal is whole minutes, 0 to 1440. Checked before the cap, as the Rust half checks.
+    const weekday = goalWeekday(name);
+    const minutes = weekday === null ? null : checkGoal(value);
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
-    this.db.settings[name] = value;
+    // The days already past take a row with the goal they had, before it changes.
+    if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
+    // A goal is kept as plain digits ("060" as "60").
+    this.db.settings[name] = minutes === null ? value : String(minutes);
+    if (weekday !== null && minutes !== null) {
+      // Today's row takes its weekday's new goal; past rows keep theirs. A row is not made for it: the goal set now stands for a day with no row.
+      const now = this.now();
+      const today = this.localDate(now);
+      const row = this.db.daily[today];
+      if (row && weekdayOf(today) === weekday) this.db.daily[today] = { ...regoal(row, minutes * 60), updatedAt: now };
+    }
     this.save();
   }
 
   async listTrash(): Promise<Trash> {
     this.refresh();
-    const now = this.now();
+    const weeks = this.weeks(this.localDate(this.now()));
     return {
       sections: this.db.sections.filter((s) => s.deletedAt !== null).map((s): Deleted<Section> => ({ ...sectionOut(s), deletedAt: s.deletedAt as number })),
-      subjects: this.db.subjects.filter((s) => s.deletedAt !== null).map((s): Deleted<Subject> => ({ ...this.subjectOut(s, now), deletedAt: s.deletedAt as number })),
+      subjects: this.db.subjects.filter((s) => s.deletedAt !== null).map((s): Deleted<Subject> => ({ ...this.subjectOut(s, weeks), deletedAt: s.deletedAt as number })),
     };
   }
 
@@ -498,10 +592,20 @@ export class DevStore implements Store {
     };
   }
 
+  async onGoal(handler: (goal: Goal) => void): Promise<() => void> {
+    this.goalListeners.add(handler);
+    return () => {
+      this.goalListeners.delete(handler);
+    };
+  }
+
   /**
-   * The 60 s tick: the open session gains the whole seconds that passed since its last tick, the points they earn are credited to its subject and the
-   * tree in one write, and a tick goes out. Only the session this store opened ticks here, so two tabs never both count one session's time. Nothing happens
-   * when it is not open any more (another tab closed it): it is let go quietly. Returns the tick sent.
+   * The 60 s tick: the open session gains the whole seconds that passed since its last tick, the minutes it newly credits are weighed (weigh), and
+   * the points they earn go to its subject and the tree, with the counted seconds to the tick's day, in one write. A tick goes out, and "tilth://goal"
+   * too if this made today a streak day (once a date). The first tick after the store opens, and one on another local date than the last, first
+   * apply the freezes due. Only the session this store opened
+   * ticks here, so two tabs never both count one session's time. Nothing happens when it is not open any more (another tab closed it): it is let go
+   * quietly. Returns the tick sent.
    */
   tick(): Tick | undefined {
     this.refresh();
@@ -515,11 +619,36 @@ export class DevStore implements Store {
     if (now < this.lastTick || this.lastTick === 0) this.lastTick = now;
     const secs = Math.floor((now - this.lastTick) / 1000);
     this.lastTick += secs * 1000;
+    const day = this.localDate(now);
+    if (day !== this.tickDay) {
+      this.applyFreezes(day, now);
+      this.tickDay = day;
+    }
     const before = open.focusedS;
     open.focusedS += secs;
-    const delta = creditFor(before, open.focusedS);
-    open.points = pointsFor(open.focusedS);
+    const kept = this.db.daily[day];
+    const goalS = kept ? kept.goalS : goalSecondsOn(day, goalsFrom(this.db.settings));
+    const share = this.shares.get(day) ?? { otherS: kept?.focusedS ?? 0, minutes: 0 };
+    const weighed = weigh(before, open.focusedS, this.milli, share, goalS);
+    this.milli = weighed.milli;
+    if (counts(open.focusedS)) this.shares.set(day, weighed.share);
+    const delta = Math.max(0, pointsOf(this.milli) - open.points);
+    open.points += delta;
     this.touch(open);
+    let goal: Goal | undefined;
+    if (weighed.dayAddS > 0) {
+      const days = open.days ?? {};
+      days[day] = (days[day] ?? 0) + weighed.dayAddS;
+      open.days = days;
+      const next = addToDay(kept, day, weighed.dayAddS, goalS);
+      this.db.daily[day] = { ...next.row, updatedAt: now };
+      // At most once a date, recorded as the Rust half records it.
+      const payload = JSON.stringify({ date: day });
+      if (next.reached && !this.db.events.some((e) => e.type === "goal" && e.payload === payload)) {
+        this.db.events.push({ id: this.newId(), at: now, type: "goal", payload });
+        goal = { date: day, focusedS: next.row.focusedS, goalS: next.row.goalS };
+      }
+    }
     const subject = this.db.subjects.find((s) => s.id === open.subjectId);
     if (subject && delta > 0) {
       subject.points += delta;
@@ -537,6 +666,15 @@ export class DevStore implements Store {
         listener(tick);
       } catch (e) {
         console.error("Tilth dev store: a tick listener failed", e);
+      }
+    }
+    if (goal) {
+      for (const listener of this.goalListeners) {
+        try {
+          listener(goal);
+        } catch (e) {
+          console.error("Tilth dev store: a goal listener failed", e);
+        }
       }
     }
     return tick;
@@ -559,8 +697,8 @@ export class DevStore implements Store {
   /** Writes the rows whole, with a new revision mark first. Never throws: a write that fails leaves the store in memory from then on. */
   private save(): void {
     if (!this.stored) return;
-    const { sections, subjects, sessions, tree, settings } = this.db;
-    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings };
+    const { sections, subjects, sessions, tree, settings, daily, runs, events } = this.db;
+    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events };
     try {
       const raw = JSON.stringify(next);
       this.storage.setItem(DB_KEY, raw);
@@ -609,6 +747,8 @@ export class DevStore implements Store {
   private letGo(): void {
     this.ownId = null;
     this.lastTick = 0;
+    this.milli = 0;
+    this.shares = new Map();
     if (this.timer !== undefined) this.clear?.(this.timer);
     this.timer = undefined;
   }
@@ -665,38 +805,74 @@ export class DevStore implements Store {
     return this.db.tree;
   }
 
-  /** Ends a session at started_at + focused_s, keeping the points it earned: planted from 10 focused minutes, else discarded. */
-  private close(row: SessionRow): void {
+  /**
+   * Ends a session at started_at + focused_s, keeping the points it earned: planted from 10 focused minutes, else discarded. Its one unbroken run (P3: a
+   * manual session is one run) is written to the runs table, discarded or not (run stats leave out discarded sessions, spec 3.3), and is its longest run.
+   */
+  private close(row: SessionRow, endedBy: RunRow["endedBy"]): void {
     row.endedAt = row.startedAt + row.focusedS * 1000;
     row.status = counts(row.focusedS) ? "planted" : "discarded";
+    row.longestRunS = row.focusedS;
     this.touch(row);
+    this.db.runs.push({ id: this.newId(), sessionId: row.id, startedAt: row.startedAt, endedAt: row.endedAt, endedBy });
   }
 
   /** The restart rule: any session still open was cut short by a quit or a crash, and is closed with what its last tick saved. */
   private recover(now: number): void {
     for (const row of this.db.sessions) {
       if (row.status !== "open") continue;
-      this.close(row);
+      this.close(row, "restart");
       row.updatedAt = now;
     }
   }
 
   /**
-   * A subject as the contract sends it, with its week's minutes and when it was last studied: from its planted sessions, and the open one once it has 10
-   * focused minutes (it is then sure to be planted). The week counts the focused seconds that fall in the last 7 days, counted back from where each
-   * session reached, as the Rust half does.
+   * Works out the streak on `today` and writes the freezes it calls for (streakOf): a missed day's row gets freeze_used, made with 0 seconds and the goal
+   * set now for its weekday when it has none. First every past day from the first counted day that has no row gets one, with the goal set now for its
+   * weekday (unrowedDays), so it keeps that goal. Saved only when a row was written.
    */
-  private subjectOut(row: SubjectRow, now: number): Subject {
-    const since = now - WEEK_MS;
-    let weekS = 0;
-    let last: number | null = null;
-    for (const s of this.db.sessions) {
-      if (s.subjectId !== row.id || s.deletedAt !== null) continue;
-      if (s.status !== "planted" && !(s.status === "open" && s.focusedS >= COUNT_FROM_S)) continue;
-      weekS += secondsSince(s, since);
-      const end = s.endedAt ?? s.startedAt + s.focusedS * 1000;
-      last = last === null ? end : Math.max(last, end);
+  private applyFreezes(today: Day, now: number): { current: number; best: number; freezeLeft: number } {
+    const goals = goalsFrom(this.db.settings);
+    const unrowed = unrowedDays(today, Object.values(this.db.daily));
+    for (const day of unrowed) {
+      this.db.daily[day] = { date: day, focusedS: 0, goalS: goalSecondsOn(day, goals), streakDay: false, freezeUsed: false, updatedAt: now };
     }
+    const { freezes, ...streak } = streakOf(today, Object.values(this.db.daily), goals);
+    for (const day of freezes) {
+      const row = this.db.daily[day] ?? { date: day, focusedS: 0, goalS: goalSecondsOn(day, goals), streakDay: false, freezeUsed: false, updatedAt: now };
+      this.db.daily[day] = { ...row, freezeUsed: true, updatedAt: now };
+    }
+    if (freezes.length > 0 || unrowed.length > 0) this.save();
+    return streak;
+  }
+
+  /**
+   * Each subject's week (weekOf), today first: from its planted sessions and the open one once it has 10 focused minutes (it is then sure to be planted),
+   * each by the seconds its ticks put on each day (`days`, as the daily rows have them), or, for a session from before P3 kept them, laid out as
+   * [startedAt, startedAt + focusedS s) and split at local midnight (splitByDay). The same sessions give when it was last studied.
+   */
+  private weeks(today: Day): Map<string, { week: number[]; last: number | null }> {
+    const perDay = new Map<string, Map<Day, number>>();
+    const last = new Map<string, number>();
+    for (const s of this.db.sessions) {
+      if (s.deletedAt !== null) continue;
+      if (s.status !== "planted" && !(s.status === "open" && s.focusedS >= COUNT_FROM_S)) continue;
+      const days = perDay.get(s.subjectId) ?? new Map<Day, number>();
+      perDay.set(s.subjectId, days);
+      const own = s.days && Object.keys(s.days).length > 0 ? Object.entries(s.days).map(([day, secs]): [Day, number] => [day, secs * 1000]) : null;
+      for (const [day, ms] of own ?? splitByDay(s.startedAt, s.startedAt + s.focusedS * 1000, this.localDate)) days.set(day, (days.get(day) ?? 0) + ms);
+      const end = s.endedAt ?? s.startedAt + s.focusedS * 1000;
+      last.set(s.subjectId, Math.max(last.get(s.subjectId) ?? -Infinity, end));
+    }
+    const out = new Map<string, { week: number[]; last: number | null }>();
+    for (const [id, days] of perDay) out.set(id, { week: weekOf(days, today), last: last.get(id) ?? null });
+    return out;
+  }
+
+  /** A subject as the contract sends it, with its week (from `weeks`), the week's sum and when it was last studied. */
+  private subjectOut(row: SubjectRow, weeks: ReadonlyMap<string, { week: number[]; last: number | null }>): Subject {
+    const studied = weeks.get(row.id);
+    const week = studied ? studied.week : new Array<number>(7).fill(0);
     return {
       id: row.id,
       sectionId: row.sectionId,
@@ -705,8 +881,9 @@ export class DevStore implements Store {
       sort: row.sort,
       archived: row.archived,
       points: row.points,
-      minutes7d: Math.floor(weekS / 60),
-      lastStudiedAt: last,
+      minutes7d: week.reduce((sum, m) => sum + m, 0),
+      lastStudiedAt: studied ? studied.last : null,
+      week,
     };
   }
 }

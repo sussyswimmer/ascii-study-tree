@@ -1,13 +1,52 @@
 // check:store: the P2 data contract as the frontend keeps it (src/state/garden-rules.ts, src/state/dev-store.ts). Pure, so it runs in Node with no browser.
 // The crediting rule (nothing before 10 focused minutes, then 10 at once, then 1 a minute, never taken back), names, UUIDv7 ids, the tree's order and leaf
 // density, and the dev store against an injected clock and a fake storage: ticks that measure the time that passed, stop, the restart rule, one open
-// session, archive, delete, merge, reorder, trash and restore, settings, and the legacy seed.
+// session, archive, delete, merge, reorder, trash and restore, settings, and the legacy seed. Then P3: dates, goals, the minute weights and one tick's
+// credit, day rows, the streak walk with its freezes, a session's days and a subject's week, the same through the dev store (the goal event, rest days,
+// goal changes, local midnight, runs rows), and a seeded random history in three zones that must hold together.
 
 import assert from "node:assert/strict";
-import { cleanColor, cleanName, COUNT_FROM_S, creditFor, daysBetween, inTreeOrder, leafFor, NAME_MAX, pickColor, pointsFor, seedFrom, TICK_MS, uuidv7, uuidv7Time } from "../src/state/garden-rules.ts";
+import {
+  addDays,
+  addToDay,
+  checkGoal,
+  cleanColor,
+  cleanName,
+  COUNT_FROM_S,
+  creditFor,
+  type Day,
+  type DayRow,
+  dayFromNumber,
+  dayNumber,
+  daysBetween,
+  DEFAULT_GOALS,
+  GOAL_ERROR,
+  goalsFrom,
+  goalWeekday,
+  inTreeOrder,
+  localDateOf,
+  minuteWeight,
+  pointsOf,
+  mondayOf,
+  NAME_MAX,
+  pickColor,
+  pointsFor,
+  regoal,
+  seedFrom,
+  splitByDay,
+  streakOf,
+  TICK_MS,
+  uuidv7,
+  uuidv7Time,
+  weekdayOf,
+  weekOf,
+  weigh,
+  unrowedDays,
+} from "../src/state/garden-rules.ts";
+import { leafDensity } from "../src/render/tree.ts";
 import { BAD_KEY, DB_KEY, DevStore, type KeyValue, SKEW_KEY } from "../src/state/dev-store.ts";
 import { PIGMENTS } from "../src/theme.ts";
-import type { Kind, Tick } from "../src/state/types.ts";
+import type { Goal, Kind, Tick } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -127,13 +166,7 @@ async function rejects(run: Promise<unknown>, pattern: RegExp, what: string): Pr
   assert.equal(daysBetween(now - 2 * 3600_000, now), 0);
   assert.equal(daysBetween(new Date(2026, 11, 20, 23, 50).getTime(), now), 1, "calendar days, not 24 h spans");
   assert.equal(daysBetween(now + DAY, now), 0, "never negative");
-  assert.equal(leafFor({ minutes7d: 120, lastStudiedAt: now }, now), 1, "full at 2 hours in the week, studied today");
-  assert.ok(leafFor({ minutes7d: 120, lastStudiedAt: now - DAY }, now) < 1, "thinner after a day away");
-  assert.ok(leafFor({ minutes7d: 120, lastStudiedAt: now - 2 * DAY }, now) < leafFor({ minutes7d: 120, lastStudiedAt: now - DAY }, now), "thinner still after two");
-  assert.ok(leafFor({ minutes7d: 120, lastStudiedAt: now - 3 * DAY }, now) <= 0.1, "bare twigs from three days away");
-  assert.ok(leafFor({ minutes7d: 30, lastStudiedAt: now }, now) < leafFor({ minutes7d: 90, lastStudiedAt: now }, now), "more study, fuller leaves");
-  assert.equal(leafFor({ minutes7d: 0, lastStudiedAt: null }, now), 0, "never studied: bare");
-  ok("tree order: sections, their subjects, then the rest; leaf density by tree.ts's rule from the week's minutes and the days away");
+  ok("tree order: sections, their subjects, then the rest; days between two times by the local calendar");
 }
 
 // ---- the dev store against a fake clock and storage ----
@@ -149,9 +182,12 @@ class Fake {
 }
 let t = Date.UTC(2026, 11, 21, 8);
 let counter = 0;
-function open(storage: Fake): DevStore {
+/** The checks' calendar: UTC, so they do not depend on the machine's zone. Checks of other zones pass their own. */
+const utcDate = (ms: number): Day => dayFromNumber(Math.floor(ms / DAY));
+function open(storage: Fake, localDate: (ms: number) => Day = utcDate): DevStore {
   return new DevStore({
     storage,
+    localDate,
     clock: () => t,
     random: (n) => Uint8Array.from({ length: n }, (_, i) => (counter++ * 31 + i * 7) & 255),
   });
@@ -440,7 +476,8 @@ const raw = (storage: Fake): { sections: { deletedAt: number | null }[]; subject
   t += 8 * DAY;
   let g = await store.getGarden();
   assert.equal(g.subjects[0].minutes7d, 0, "a session more than 7 days old leaves the week");
-  assert.equal(g.subjects[0].points, 30, "its points stay");
+  // 25 minutes at 1, then x1.25 from minute 26: 25 + 5 x 1.25 = 31.25, so 31.
+  assert.equal(g.subjects[0].points, 31, "its points stay");
   for (const row of raw(disk).subjects) {
     assert.match(row.id, UUID7);
     assert.equal(row.deviceId, g0.settings.device_id, "every row carries the device id");
@@ -463,7 +500,7 @@ const raw = (storage: Fake): { sections: { deletedAt: number | null }[]; subject
   assert.equal(reopened.now(), t + 25 * MIN, "the skew survives a reload");
   g = await reopened.getGarden();
   assert.equal(g.openSession, null);
-  assert.equal(g.totalPoints, 55);
+  assert.equal(g.totalPoints, 56);
   ok("rows: UUIDv7 ids, device id and updated_at on each; the week is 7 days; settings persist; the dev clock skips and keeps its skew");
 }
 
@@ -526,11 +563,16 @@ const raw = (storage: Fake): { sections: { deletedAt: number | null }[]; subject
   assert.equal(got.minutes7d, 11, "at 660 s it adds 11 minutes");
   assert.equal(got.lastStudiedAt, started + 660_000, "and was studied as far as it reached");
   await store.stopSession();
-  // The week counts the focused seconds that fall in it, back from where each session reached (as db.rs counts).
-  t += 7 * DAY - 5 * MIN;
+  assert.deepEqual(got.week, [11, 0, 0, 0, 0, 0, 0], "today first");
+  // The week is the last 7 local days, today included: six days on the session is on the last of them, seven days on it has left.
+  t += 6 * DAY;
   got = (await store.getGarden()).subjects[0];
-  assert.equal(got.minutes7d, 5, "a session the week's edge cuts counts only its part inside");
-  ok("week: an open session counts from 10 focused minutes, not before; a session the week's edge cuts counts its part inside");
+  assert.deepEqual(got.week, [0, 0, 0, 0, 0, 0, 11], "six days on: the last day of the week");
+  assert.equal(got.minutes7d, 11);
+  t += DAY;
+  got = (await store.getGarden()).subjects[0];
+  assert.equal(got.minutes7d, 0, "seven days on: out of the week");
+  ok("week: an open session counts from 10 focused minutes, not before; the week is the last 7 local days, today first");
 }
 
 // ---- 12. Colours picked by the store (rule D, shared with db.rs) ----
@@ -655,13 +697,13 @@ async function warnings(fn: () => Promise<void>): Promise<number> {
   store.skip(130 * MIN);
   await store.stopSession();
   let subject = (await store.getGarden()).subjects[0];
-  assert.equal(leafFor(subject, store.now()), 1, "two hours studied today: full leaves");
+  assert.equal(leafDensity(subject.week), 1, "two hours studied today: full leaves");
   store.skip(4 * DAY);
   subject = (await store.getGarden()).subjects[0];
   assert.ok(subject.lastStudiedAt !== null && subject.lastStudiedAt > t, "the session ended on the dev clock, ahead of the real one");
-  assert.equal(leafFor(subject, store.now()), 0.08, "four days later by the store's clock: bare twigs");
-  assert.equal(leafFor(subject, t), 1, "read by the real clock instead it would still look studied today");
-  ok("leaves: worked out on the store's clock, so a skipped dev clock thins them");
+  assert.deepEqual(subject.week.slice(0, 4), [0, 0, 0, 0], "four days later by the store's clock: nothing in the last four days");
+  assert.equal(leafDensity(subject.week), 0.08, "so bare twigs");
+  ok("leaves: the store's week is on its own clock, so a skipped dev clock thins them");
 }
 
 // ---- 13. Storage that cannot be read or written: the store never throws and runs in memory ----
@@ -805,6 +847,641 @@ async function warnings(fn: () => Promise<void>): Promise<number> {
   assert.deepEqual(cleared, [1, 2]);
   assert.equal((await c.getGarden()).totalPoints, 22);
   ok("two tabs: every call reads the other tab's rows first; a tick whose session another tab closed lets it go and stops its timer");
+}
+
+// ==== P3: days, goals, multipliers, streaks (spec 2.5, "How P3 adds multipliers, goals and streaks") ====
+
+const HOUR = 3_600_000;
+/** A fake zone: the calendar of UTC shifted by `offsetMs`. */
+const zone = (offsetMs: number) => (ms: number): Day => utcDate(ms + offsetMs);
+/** Unix ms of a UTC wall time, for the fake clock. */
+const at = (y: number, mo: number, d: number, h = 0, mi = 0, sec = 0): number => Date.UTC(y, mo - 1, d, h, mi, sec);
+interface RawDaily {
+  date: string;
+  focusedS: number;
+  goalS: number;
+  streakDay: boolean;
+  freezeUsed: boolean;
+  updatedAt: number;
+}
+interface RawRun {
+  id: string;
+  sessionId: string;
+  startedAt: number;
+  endedAt: number;
+  endedBy: string;
+}
+const p3 = (storage: Fake): { daily: Record<string, RawDaily>; runs: RawRun[]; events: { type: string; payload: string }[]; sessions: { id: string; subjectId: string; status: string; focusedS: number; points: number; startedAt: number; longestRunS?: number; days?: Record<string, number> }[]; subjects: { points: number }[]; tree: { totalPoints: number } } =>
+  JSON.parse(storage.getItem(DB_KEY) ?? "{}");
+/** A day row's seconds, goal, streak day and freeze, to compare at once. */
+const rowOf = (row: RawDaily | undefined): unknown[] => (row ? [row.focusedS, row.goalS, row.streakDay, row.freezeUsed] : []);
+/** Ticks every 60 s for `minutes` minutes. */
+function study(store: DevStore, minutes: number): void {
+  for (let m = 0; m < minutes; m++) after(store, TICK_MS);
+}
+
+// ---- P3.1 Dates ----
+{
+  assert.equal(dayNumber("1970-01-01"), 0);
+  assert.equal(dayFromNumber(dayNumber("2026-12-21")), "2026-12-21");
+  assert.equal(addDays("2026-12-31", 1), "2027-01-01", "across a year");
+  assert.equal(addDays("2028-03-01", -1), "2028-02-29", "a leap day");
+  assert.equal(weekdayOf("2026-12-21"), 1, "2026-12-21 is a Monday");
+  assert.equal(weekdayOf("2026-12-27"), 7, "and the 27th a Sunday");
+  assert.equal(mondayOf("2026-12-27"), "2026-12-21", "weeks run Monday to Sunday");
+  assert.equal(mondayOf("2026-12-21"), "2026-12-21");
+  assert.equal(mondayOf("2027-01-02"), "2026-12-28", "a week across the year");
+  assert.match(localDateOf(Date.now()), /^\d{4}-\d{2}-\d{2}$/, "the machine's calendar, as YYYY-MM-DD");
+  assert.equal(localDateOf(new Date(2026, 11, 21, 23, 59).getTime()), "2026-12-21", "by the local fields");
+  assert.throws(() => dayNumber("2026-1-2"), /Not a date/);
+  ok("dates: YYYY-MM-DD calendar arithmetic, ISO weekdays, weeks from Monday, local fields");
+}
+
+// ---- P3.2 Goals ----
+{
+  assert.deepEqual(goalsFrom({}), [120, 120, 120, 120, 120, 60, 60], "2 h Monday to Friday, 1 h at the weekend");
+  assert.deepEqual([...DEFAULT_GOALS], [120, 120, 120, 120, 120, 60, 60]);
+  assert.deepEqual(goalsFrom({ "goal.1": "0", "goal.7": "1440", "goal.3": "90" }), [0, 120, 90, 120, 120, 60, 1440], "set ones are taken, Monday first");
+  assert.deepEqual(goalsFrom({ "goal.2": "abc", "goal.4": "1441" }), [120, 120, 120, 120, 120, 60, 60], "a value that is not a goal falls back to the default");
+  for (const good of ["0", "1", "60", "1440", "0120", "0000"]) assert.equal(checkGoal(good), Number(good), `goal ${good}`);
+  for (const bad of ["", "-1", "+5", " 60", "60 ", "1441", "1.5", "1e3", "abc", "\u0661\u0662", "99999999999999999999"]) assert.throws(() => checkGoal(bad), (e: unknown) => e instanceof Error && e.message === GOAL_ERROR, `goal ${JSON.stringify(bad)}`);
+  assert.equal(GOAL_ERROR, "A goal is 0 to 1440 minutes.");
+  assert.equal(goalWeekday("goal.1"), 1);
+  assert.equal(goalWeekday("goal.7"), 7);
+  for (const other of ["goal.0", "goal.8", "Goal.1", "goal.1 ", "goal.10", "goal"]) assert.equal(goalWeekday(other), null, `${other} is not a goal key`);
+  ok("goals: goal.1 (Monday) to goal.7, whole minutes 0 to 1440 as ASCII digits; defaults 120 on weekdays and 60 at the weekend");
+}
+
+// ---- P3.3 Weights and one tick's credit ----
+{
+  assert.equal(minuteWeight(1, false), 1000);
+  assert.equal(minuteWeight(25, false), 1000, "minute 25: no run bonus yet");
+  assert.equal(minuteWeight(26, false), 1250, "x1.25 from minute 26");
+  assert.equal(minuteWeight(1, true), 1100, "x1.1 with the goal met");
+  assert.equal(minuteWeight(26, true), 1375, "both: x1.375");
+  for (let m = 1; m < 400; m++) for (const g of [false, true]) assert.ok(minuteWeight(m, g) <= 1500 && Number.isInteger(minuteWeight(m, g)), "never above x1.5, whole thousandths");
+
+  // weigh(prev, next, milli, share, goal): share = { otherS: other sessions' seconds on the day, minutes: this session's minutes credited on it so far }.
+  const day = (otherS: number, minutes = 0) => ({ otherS, minutes });
+  assert.deepEqual(weigh(0, 540, 0, day(0), 7200), { milli: 0, share: day(0), dayAddS: 0 }, "under 10 minutes: nothing, and nothing for the day");
+  assert.deepEqual(weigh(540, 600, 0, day(0), 7200), { milli: 10_000, share: day(0, 10), dayAddS: 600 }, "minute 10: 10 minutes weighed at once, 600 s to the day");
+  assert.deepEqual(weigh(590, 650, 0, day(0), 7200), { milli: 10_000, share: day(0, 10), dayAddS: 650 }, "a tick past minute 10 brings every second so far");
+  assert.deepEqual(weigh(600, 660, 10_000, day(0, 10), 7200), { milli: 11_000, share: day(0, 11), dayAddS: 60 }, "then a minute at a time");
+  assert.equal(pointsOf(11_999), 11, "points are the whole part");
+  assert.equal(pointsOf(-5), 0);
+  assert.equal(weigh(540, 600, 0, day(7200), 7200).milli, 11_000, "the 10 at once each get x1.1 when earlier sessions met the goal");
+  // The goal is met during the 10 at once: minute k sees the other sessions' seconds plus 60 for each of this session's minutes before it.
+  assert.equal(weigh(540, 600, 0, day(7020), 7200).milli, 3 * 1000 + 7 * 1100, "the bonus starts at the minute that finds the goal met exactly (7020 + 3 x 60 = 7200)");
+  assert.equal(weigh(540, 600, 0, day(7019), 7200).milli, 4 * 1000 + 6 * 1100, "a second short: one minute later");
+  assert.equal(weigh(540, 600, 0, day(0), 120).milli, 2 * 1000 + 8 * 1100, "a 2-minute goal on a fresh day: the session's own minutes 1 and 2 meet it, so minutes 3 to 10 get x1.1");
+  assert.equal(weigh(600, 660, 10_800, day(0, 10), 120).milli, 10_800 + 1100, "and minute 11 too");
+  // Seconds past the session's last whole minute do not count toward the bonus: 6560 + 10 x 60 = 7160, though the day's row holds 6560 + 650 = 7210.
+  assert.equal(weigh(650, 710, 10_000, day(6560, 10), 7200).milli, 11_000, "minute 11 is weighed on whole minutes");
+  assert.equal(weigh(710, 770, 11_000, day(6560, 11), 7200).milli, 12_100, "and minute 12 finds 7220: the bonus");
+  assert.equal(weigh(1500, 1560, 25_000, day(0, 25), 7200).milli, 25_000 + 1250, "minute 26: x1.25");
+  assert.equal(weigh(1500, 1560, 25_000, day(5700, 25), 7200).milli, 25_000 + 1375, "minute 26 with the goal met: x1.375");
+  assert.equal(weigh(600, 660, 10_000, day(99_999, 10), 0).milli, 11_000, "a rest day (goal 0) never gives the goal bonus");
+  assert.deepEqual(weigh(660, 840, 11_000, day(0, 11), 7200), { milli: 14_000, share: day(0, 14), dayAddS: 180 }, "a long gap credits each minute in it");
+  assert.deepEqual(weigh(700, 650, 11_000, day(0, 11), 7200), { milli: 11_000, share: day(0, 11), dayAddS: 0 }, "nothing taken back");
+  // After local midnight the new day's share starts from its own other seconds and 0 minutes; the minute count of the session runs on.
+  assert.equal(weigh(1500, 1560, 25_000, day(0, 0), 60).milli, 25_000 + 1250, "the new day's goal is checked against the new day only");
+  const tick = (before: number, after: number, milli: number, goalMet: boolean) => weigh(before, after, milli, day(goalMet ? 7200 : 0, 0), 7200);
+  // A whole session of ticks, no goal: 25 at 1, then x1.25.
+  let milli = 0;
+  for (let s = 0; s < 90 * 60; s += 60) milli = tick(s, s + 60, milli, false).milli;
+  assert.equal(milli, 25_000 + 65 * 1250);
+  assert.equal(Math.floor(milli / 1000), 106, "90 minutes: 106 points");
+  // Points are the whole part of the sum, never rounded twice: 4 minutes at x1.375 are 5.5, so 5 points, and the next makes 6.875, so 6.
+  let m2 = 25_000;
+  const pts: number[] = [];
+  for (let s = 1500; s < 1500 + 5 * 60; s += 60) {
+    m2 = tick(s, s + 60, m2, true).milli;
+    pts.push(Math.floor(m2 / 1000));
+  }
+  assert.deepEqual(pts, [26, 27, 29, 30, 31], "26.375, 27.75, 29.125, 30.5, 31.875");
+  ok("weights: 1000, 1250 from minute 26, x1.1 with the goal met, 1375 both, never past 1500; the 10 at once weighed one by one; points are the sum's whole part");
+}
+
+// ---- P3.4 Day rows ----
+{
+  const fresh = addToDay(undefined, "2026-12-21", 600, 900);
+  assert.deepEqual(fresh, { row: { date: "2026-12-21", focusedS: 600, goalS: 900, streakDay: false, freezeUsed: false }, reached: false });
+  const reached = addToDay(fresh.row, "2026-12-21", 300, 1);
+  assert.deepEqual(reached, { row: { date: "2026-12-21", focusedS: 900, goalS: 900, streakDay: true, freezeUsed: false }, reached: true }, "a kept row keeps its goal; reached once");
+  assert.equal(addToDay(reached.row, "2026-12-21", 60, 900).reached, false, "and not again");
+  assert.equal(addToDay(undefined, "2026-12-21", 9999, 0).row.streakDay, false, "a rest day is never a streak day");
+  assert.deepEqual(regoal(fresh.row, 600), { ...fresh.row, goalS: 600, streakDay: true }, "a lowered goal makes it a streak day");
+  assert.deepEqual(regoal(reached.row, 3600), { ...reached.row, goalS: 3600, streakDay: false }, "a raised one can unmake it");
+  ok("day rows: a new row takes the goal set now, a kept one keeps its own; reaching the goal is seen once; today's goal can change");
+}
+
+// ---- P3.5 The streak walk ----
+{
+  const goals = [60, 60, 60, 60, 60, 0, 0];
+  const met = (date: string, extra: Partial<DayRow> = {}): DayRow => ({ date, focusedS: 3600, goalS: 3600, streakDay: true, freezeUsed: false, ...extra });
+  const short = (date: string, extra: Partial<DayRow> = {}): DayRow => ({ date, focusedS: 600, goalS: 3600, streakDay: false, freezeUsed: false, ...extra });
+  // 2027-01-04 is a Monday; 01-09 and 01-10 the weekend (rest days by these goals).
+  assert.deepEqual(streakOf("2027-01-06", [], goals), { current: 0, best: 0, freezeLeft: 1, freezes: [] }, "a new garden: 0, not broken");
+  assert.deepEqual(streakOf("2027-01-06", [met("2027-01-04"), met("2027-01-05")], goals), { current: 2, best: 2, freezeLeft: 1, freezes: [] }, "today not yet a streak day: no break");
+  assert.equal(streakOf("2027-01-06", [met("2027-01-04"), met("2027-01-05"), met("2027-01-06")], goals).current, 3, "today counts once reached");
+  assert.equal(streakOf("2027-01-11", [met("2027-01-07"), met("2027-01-08")], goals).current, 2, "a weekend of rest days neither counts nor breaks");
+  // A missed Wednesday: the week's freeze covers it, without adding.
+  const frozen = streakOf("2027-01-08", [met("2027-01-04"), met("2027-01-05"), met("2027-01-07")], goals);
+  assert.deepEqual(frozen, { current: 3, best: 3, freezeLeft: 0, freezes: ["2027-01-06"] }, "a freeze keeps the streak without adding to it");
+  const withRow = streakOf("2027-01-08", [met("2027-01-04"), met("2027-01-05"), { date: "2027-01-06", focusedS: 0, goalS: 3600, streakDay: false, freezeUsed: true }, met("2027-01-07")], goals);
+  assert.deepEqual(withRow, { current: 3, best: 3, freezeLeft: 0, freezes: [] }, "once written the freeze is read back, not written again");
+  // Two misses in one week: the second breaks it.
+  const twice = streakOf("2027-01-07", [met("2027-01-04"), short("2027-01-05"), met("2027-01-06")], goals);
+  assert.deepEqual(twice.freezes, ["2027-01-05"]);
+  assert.equal(twice.current, 2, "a short day takes the freeze too, its row kept");
+  const broken = streakOf("2027-01-08", [met("2027-01-04"), short("2027-01-05"), short("2027-01-06")], goals);
+  assert.deepEqual(broken, { current: 0, best: 1, freezeLeft: 0, freezes: ["2027-01-05"] }, "two misses in one week break it");
+  // Nothing to save: no freeze is used.
+  const nothing = streakOf("2027-01-08", [short("2027-01-04"), short("2027-01-05")], goals);
+  assert.deepEqual(nothing, { current: 0, best: 0, freezeLeft: 1, freezes: [] }, "a freeze is not used with nothing to save");
+  // A new week brings a new freeze.
+  const weeks = streakOf("2027-01-14", [met("2027-01-04"), met("2027-01-05"), met("2027-01-07"), met("2027-01-08"), met("2027-01-11"), met("2027-01-13")], goals);
+  assert.deepEqual(weeks, { current: 6, best: 6, freezeLeft: 0, freezes: ["2027-01-06", "2027-01-12"] }, "one freeze a week");
+  // Best: the longest run over the history.
+  const best = streakOf("2027-01-20", [met("2027-01-04"), met("2027-01-05"), met("2027-01-06"), met("2027-01-07"), short("2027-01-11"), short("2027-01-12"), met("2027-01-19")], goals);
+  assert.equal(best.best, 4, "the best streak");
+  assert.equal(best.current, 1);
+  assert.deepEqual(best.freezes, ["2027-01-08", "2027-01-11"], "Friday the 8th took its week's freeze, Monday the 11th the next; Tuesday broke it");
+  // Days with no row use the goal set now: a weekday made a rest day no longer breaks.
+  assert.equal(streakOf("2027-01-08", [met("2027-01-04"), met("2027-01-07")], [60, 0, 0, 60, 60, 0, 0]).current, 2, "rest days by the goals set now");
+  assert.equal(streakOf("2027-01-08", [met("2027-01-04"), { ...short("2027-01-05"), goalS: 0 }, met("2027-01-07")], [60, 60, 0, 60, 60, 0, 0]).current, 2, "a row's own goal 0 is a rest day");
+  // Days before the first counted day never count and never break, even a freeze row is not made for them.
+  assert.deepEqual(streakOf("2027-01-20", [met("2027-01-19")], goals), { current: 1, best: 1, freezeLeft: 1, freezes: [] });
+  // Rows after today (a clock set back) are left out of the walk.
+  assert.equal(streakOf("2027-01-05", [met("2027-01-04"), met("2027-01-09")], goals).current, 1);
+  // The past days given a row with the goal they have now, so a later change never rewrites them (streak::unrowed).
+  assert.deepEqual(unrowedDays("2026-12-21", []), [], "nothing counted yet: nothing to pin");
+  const rowsFrom = (list: [string, number, boolean][]): DayRow[] => list.map(([date, f, freezeUsed]) => ({ date, focusedS: f, goalS: 7200, streakDay: false, freezeUsed }));
+  const pinned = unrowedDays("2026-12-21", rowsFrom([["2026-12-10", 0, true], ["2026-12-14", 1800, false], ["2026-12-16", 0, true], ["2026-12-19", 3600, false], ["2026-12-23", 3600, false]]));
+  assert.deepEqual(pinned, ["2026-12-15", "2026-12-17", "2026-12-18", "2026-12-20"], "from the first counted day (not a freeze row with no time), before today");
+  ok("streak: today counts once reached and never breaks; rest days skip; one freeze a week keeps a missed day without adding; two misses break; best; past days pinned");
+}
+
+// ---- P3.6 A session's days and a subject's week ----
+{
+  const start = at(2026, 12, 21, 23, 40);
+  const span = (from: number, secs: number, zoneOf: (ms: number) => Day) => splitByDay(from, from + secs * 1000, zoneOf);
+  assert.deepEqual(span(start, 40 * 60, utcDate), [["2026-12-21", 1_200_000], ["2026-12-22", 1_200_000]], "split at local midnight, in ms");
+  assert.deepEqual(span(start, 40 * 60, zone(-HOUR)), [["2026-12-21", 2_400_000]], "an hour west, all before midnight");
+  assert.deepEqual(span(start, 40 * 60, zone(5.5 * HOUR)), [["2026-12-22", 2_400_000]], "five and a half hours east, all after");
+  assert.deepEqual(span(start + 500, 120, utcDate), [["2026-12-21", 120_000]]);
+  const odd = at(2026, 12, 21, 23, 59, 59) + 500;
+  assert.deepEqual(span(odd, 61, utcDate), [["2026-12-21", 500], ["2026-12-22", 60_500]], "cut to the ms");
+  const long = span(at(2026, 12, 20, 22), 50 * 3600, utcDate);
+  assert.deepEqual(long.map(([, ms]) => ms), [7_200_000, 86_400_000, 86_400_000], "a long one over three days");
+  assert.equal(long.reduce((a, [, b]) => a + b, 0), 50 * 3_600_000, "the days add up to the session");
+  assert.deepEqual(span(start, 0, utcDate), []);
+  assert.deepEqual(weekOf(new Map([["2026-12-21", 119_999], ["2026-12-20", 3_600_000], ["2026-12-15", 600_000], ["2026-12-14", 6_000_000]]), "2026-12-21"), [1, 60, 0, 0, 0, 0, 10], "today first, floor of each day's ms, 7 days");
+  assert.equal(leafDensity(weekOf(new Map([["2026-12-21", 7_200_000]]), "2026-12-21")), 1, "two hours today: full leaves");
+  assert.equal(leafDensity(weekOf(new Map([["2026-12-18", 7_200_000]]), "2026-12-21")), 0.08, "three days away: bare twigs");
+  ok("days: a session's seconds split at local midnight by the zone given, adding up; the week is the last 7 days, today first, whole minutes");
+}
+
+// ---- P3.7 The store: the goal bonus, the goal event, rest days, goal changes ----
+{
+  t = at(2027, 1, 4, 9); // a Monday
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  const goals: Goal[] = [];
+  await store.onGoal((g) => goals.push(g));
+  await store.setSetting("goal.1", "15");
+  let g = await store.getGarden();
+  assert.deepEqual(g.goals, [15, 120, 120, 120, 120, 60, 60]);
+  assert.deepEqual(g.today, { date: "2027-01-04", focusedS: 0, goalS: 900, streakDay: false }, "today with no row: the goal set now");
+  assert.deepEqual(g.streak, { current: 0, best: 0, freezeLeft: 1 });
+  const a = await store.createSubject("A", null);
+  await store.startSession(a.id);
+  study(store, 9);
+  assert.equal(p3(disk).daily["2027-01-04"], undefined, "an open session adds nothing to its day before minute 10");
+  study(store, 5);
+  assert.equal(p3(disk).daily["2027-01-04"].focusedS, 840);
+  assert.equal(goals.length, 0);
+  const at15 = after(store, TICK_MS);
+  assert.equal(at15?.pointsDelta, 1, "minute 15 has 840 s before it: no bonus");
+  assert.deepEqual(goals, [{ date: "2027-01-04", focusedS: 900, goalS: 900 }], "the tick that reaches the goal sends it");
+  study(store, 5);
+  const session = (await store.getGarden()).openSession;
+  // 15 at 1, then minutes 16 to 20 at x1.1: 20.5.
+  assert.equal(session?.points, 20, "the goal bonus from the minute that finds it met");
+  await store.stopSession();
+  assert.equal(goals.length, 1, "once a day");
+  g = await store.getGarden();
+  assert.deepEqual(g.today, { date: "2027-01-04", focusedS: 1200, goalS: 900, streakDay: true });
+  assert.deepEqual(g.streak, { current: 1, best: 1, freezeLeft: 1 });
+  // A second session the same day: every minute after its goal is met has the bonus, the 10 at once included; no second event.
+  await store.startSession(a.id);
+  study(store, 10);
+  assert.equal((await store.getGarden()).openSession?.points, 11, "the 10 at once at x1.1");
+  await store.stopSession();
+  assert.equal(goals.length, 1, "no second goal event that day");
+  // A stop under 10 minutes adds nothing to the day.
+  await store.startSession(a.id);
+  study(store, 9);
+  await store.stopSession();
+  assert.equal((await store.getGarden()).today.focusedS, 1800, "a stopped session under 10 minutes adds nothing");
+  // Raised past today's time and reached again: still no second event that date.
+  await store.setSetting("goal.1", "040");
+  assert.equal((await store.getSettings())["goal.1"], "40", "a goal is kept as plain digits");
+  assert.equal((await store.getGarden()).today.streakDay, false);
+  await store.startSession(a.id);
+  study(store, 10);
+  await store.stopSession();
+  assert.deepEqual((await store.getGarden()).today, { date: "2027-01-04", focusedS: 2400, goalS: 2400, streakDay: true });
+  assert.equal(goals.length, 1, "tilth://goal at most once a date");
+  assert.equal(p3(disk).events.filter((e) => e.type === "goal").length, 1, "recorded in the events table");
+
+  // Goals change today's row, never a past one; a lowered goal makes a streak day without an event.
+  t = at(2027, 1, 5, 9); // Tuesday
+  await store.startSession(a.id);
+  study(store, 30);
+  await store.stopSession();
+  g = await store.getGarden();
+  assert.deepEqual(g.today, { date: "2027-01-05", focusedS: 1800, goalS: 7200, streakDay: false });
+  await store.setSetting("goal.1", "600");
+  assert.equal(p3(disk).daily["2027-01-04"].goalS, 2400, "a past row keeps its goal");
+  await store.setSetting("goal.2", "20");
+  g = await store.getGarden();
+  assert.deepEqual(g.today, { date: "2027-01-05", focusedS: 1800, goalS: 1200, streakDay: true }, "today's row takes its new goal");
+  assert.equal(goals.length, 1, "lowering a goal sends no event");
+  assert.deepEqual(g.streak, { current: 2, best: 2, freezeLeft: 1 });
+  await store.setSetting("goal.2", "60");
+  assert.equal((await store.getGarden()).today.streakDay, false, "raised past today's time: not a streak day");
+  await rejects(store.setSetting("goal.2", "1441"), /^A goal is 0 to 1440 minutes\.$/, "a goal past a day");
+  await rejects(store.setSetting(" goal.3 ", "-1"), /^A goal is 0 to 1440 minutes\.$/, "the key is trimmed first");
+  await store.setSetting("goal.8", "anything");
+  assert.equal(p3(disk).daily["2027-01-05"].goalS, 3600);
+  // Reaching the raised goal again is a new moment of reaching it: the event comes from the stop's own last tick.
+  await store.startSession(a.id);
+  study(store, 29);
+  t += 70_000;
+  await store.stopSession();
+  assert.deepEqual(goals.at(-1), { date: "2027-01-05", focusedS: 1800 + 29 * 60 + 70, goalS: 3600 }, "the goal event from stop's last tick");
+  assert.equal(goals.length, 2);
+
+  // A rest day: goal 0 is never a streak day and never gives the bonus; it neither counts nor breaks the streak.
+  t = at(2027, 1, 6, 9); // Wednesday
+  await store.setSetting("goal.3", "0");
+  await store.startSession(a.id);
+  study(store, 20);
+  await store.stopSession();
+  g = await store.getGarden();
+  assert.deepEqual(g.today, { date: "2027-01-06", focusedS: 1200, goalS: 0, streakDay: false });
+  assert.equal(p3(disk).sessions.at(-1)?.points, 20, "no goal bonus on a rest day");
+  assert.equal(g.streak.current, 2, "a rest day neither counts nor breaks");
+  assert.equal(goals.length, 2);
+  ok("store goals: the bonus from the minute that finds the goal met; tilth://goal once a date, from a tick or a stop; rest days; goal changes reach only today");
+}
+
+// ---- P3.8 The store: across local midnight, freezes, runs ----
+{
+  t = at(2027, 1, 4, 23, 40); // Monday 23:40 UTC
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  await store.setSetting("goal.1", "15");
+  await store.setSetting("goal.2", "30");
+  const a = await store.createSubject("A", null);
+  const s = await store.startSession(a.id);
+  study(store, 40);
+  const stopped = await store.stopSession();
+  // Monday: the 10 at once at 23:50 and 9 more ticks to 23:59 (1140 s); the tick at 00:00 is Tuesday's. Monday's goal (900 s) is met from minute 16.
+  const daily = p3(disk).daily;
+  assert.deepEqual([daily["2027-01-04"].focusedS, daily["2027-01-04"].goalS, daily["2027-01-04"].streakDay], [1140, 900, true]);
+  assert.deepEqual([daily["2027-01-05"].focusedS, daily["2027-01-05"].goalS, daily["2027-01-05"].streakDay], [1260, 1800, false], "each tick on the day it came, each day its own goal");
+  // 10 + 5 at 1, minutes 16 to 19 at x1.1 (Monday), 20 to 25 at 1 and 26 to 40 at x1.25 (Tuesday, goal not met): 44.15.
+  assert.equal(stopped.session.points, 44, "the goal bonus by each minute's own day");
+  const g = await store.getGarden();
+  assert.equal(g.today.date, "2027-01-05");
+  assert.deepEqual(g.subjects[0].week, [21, 19, 0, 0, 0, 0, 0], "the week puts each minute on the day of the tick that counted it, as the days do");
+  assert.equal(g.subjects[0].minutes7d, 40);
+  assert.deepEqual(g.streak, { current: 1, best: 1, freezeLeft: 1 }, "Monday counts; Tuesday not yet");
+  // The runs row and the longest run.
+  const runs = p3(disk).runs;
+  assert.equal(runs.length, 1);
+  assert.match(runs[0].id, UUID7);
+  assert.deepEqual([runs[0].sessionId, runs[0].startedAt, runs[0].endedAt, runs[0].endedBy], [s.id, s.startedAt, s.startedAt + 2400_000, "stop"]);
+  assert.equal(p3(disk).sessions[0].longestRunS, 2400);
+
+  // Tuesday fell short of its goal. Read on Wednesday, the week's freeze covers it (written lazily, when the garden is read) without adding.
+  const goals: Goal[] = [];
+  await store.onGoal((x) => goals.push(x));
+  t = at(2027, 1, 6, 9);
+  let g2 = await store.getGarden();
+  assert.deepEqual(g2.streak, { current: 1, best: 1, freezeLeft: 0 }, "Tuesday kept by the freeze, adding nothing");
+  assert.equal(p3(disk).daily["2027-01-05"].freezeUsed, true, "the missed day's row is marked");
+  assert.equal(p3(disk).daily["2027-01-05"].focusedS, 1260, "and keeps its time");
+  await store.setSetting("goal.3", "10");
+  await store.startSession(a.id);
+  study(store, 10);
+  await store.stopSession();
+  assert.deepEqual(goals, [{ date: "2027-01-06", focusedS: 600, goalS: 600 }]);
+  g2 = await store.getGarden();
+  assert.deepEqual(g2.streak, { current: 2, best: 2, freezeLeft: 0 }, "Wednesday adds");
+  // Thursday is missed with the week's freeze gone: by Friday the streak is broken (Friday not yet studied does not break it, Thursday does).
+  t = at(2027, 1, 8, 9);
+  g2 = await store.getGarden();
+  assert.deepEqual(g2.streak, { current: 0, best: 2, freezeLeft: 0 }, "two misses in one week break it");
+  assert.deepEqual(rowOf(p3(disk).daily["2027-01-07"]), [0, 7200, false, false], "a missed day with no freeze gets a row only to keep its goal");
+  // The next Tuesday: Monday was missed with nothing to save, so the new week's freeze is kept.
+  t = at(2027, 1, 12, 9);
+  g2 = await store.getGarden();
+  assert.deepEqual(g2.streak, { current: 0, best: 2, freezeLeft: 1 }, "no freeze used with nothing to save");
+  assert.equal(p3(disk).daily["2027-01-11"].freezeUsed, false);
+
+  // The restart rule writes the runs row too, ended by "restart", discarded sessions included.
+  const kept = await store.startSession(a.id);
+  study(store, 12);
+  const reopened = open(disk);
+  await reopened.getGarden();
+  const short = await reopened.startSession(a.id);
+  t += 3 * MIN;
+  reopened.tick();
+  open(disk);
+  const byId = new Map(p3(disk).runs.map((r) => [r.sessionId, r]));
+  assert.deepEqual([byId.get(kept.id)?.endedBy, byId.get(kept.id)?.endedAt], ["restart", kept.startedAt + 12 * 60_000]);
+  assert.deepEqual([byId.get(short.id)?.endedBy, byId.get(short.id)?.endedAt], ["restart", short.startedAt + 3 * 60_000], "a discarded session has its run too");
+  const rows = p3(disk).sessions;
+  assert.deepEqual([rows.find((r) => r.id === kept.id)?.status, rows.find((r) => r.id === kept.id)?.longestRunS], ["planted", 720]);
+  assert.deepEqual([rows.find((r) => r.id === short.id)?.status, rows.find((r) => r.id === short.id)?.longestRunS], ["discarded", 180]);
+  assert.equal(p3(disk).runs.length, 4, "one run a closed session");
+  ok("store days: a session across local midnight splits by tick, each minute weighed by its own day; freezes are written lazily; runs rows on close");
+}
+
+// ---- P3.9 A tick on a new local date applies the freezes due, with no read of the garden ----
+{
+  t = at(2027, 2, 1, 9); // a Monday
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  await store.setSetting("goal.1", "10");
+  const a = await store.createSubject("A", null);
+  await store.startSession(a.id);
+  study(store, 10);
+  await store.stopSession();
+  // Tuesday is missed; on Wednesday at 23:50 a session starts, and its tick at midnight is Thursday's.
+  t = at(2027, 2, 3, 23, 50);
+  await store.startSession(a.id);
+  assert.equal(p3(disk).daily["2027-02-02"], undefined, "no freeze yet: nothing has read the garden or ticked since Monday");
+  after(store, TICK_MS);
+  assert.equal(p3(disk).daily["2027-02-02"]?.freezeUsed, true, "the first tick on a new date covers Tuesday");
+  study(store, 8);
+  after(store, TICK_MS);
+  assert.deepEqual(rowOf(p3(disk).daily["2027-02-03"]), [0, 7200, false, false], "Wednesday, missed with the freeze gone, keeps its goal and no time: its 9 minutes were not yet counted");
+  assert.equal(p3(disk).daily["2027-02-04"].focusedS, 600, "the 10 at once on Thursday");
+  await store.stopSession();
+  assert.deepEqual((await store.getGarden()).streak, { current: 0, best: 1, freezeLeft: 0 });
+  // The first tick after the store opens applies them too, with no read of the garden before it.
+  t = at(2027, 2, 15, 9); // Monday, met
+  const fresh = open(disk);
+  await fresh.startSession(a.id);
+  study(fresh, 10);
+  await fresh.stopSession();
+  t = at(2027, 2, 17, 9); // Wednesday; Tuesday had no study
+  const later = open(disk);
+  await later.startSession(a.id);
+  assert.equal(p3(disk).daily["2027-02-16"], undefined);
+  after(later, TICK_MS);
+  assert.equal(p3(disk).daily["2027-02-16"]?.freezeUsed, true, "the store's first tick works the streak out and covers Tuesday");
+  await later.stopSession();
+  ok("freezes: the first tick after opening, and the first on each new date, apply them, so they never wait for a read of the garden");
+}
+
+// ---- P3.9b A subject's week follows the ticks; a goal change never rewrites a day that has passed (both as in db.rs) ----
+{
+  // The week: Monday 22:00 to 22:20, then the machine sleeps and the first tick is at Tuesday 08:00. The dev store counts the whole gap (the app caps
+  // it at 2 minutes), and both put a tick's seconds on the tick's day, so the week agrees with the days instead of laying the session out from its start.
+  t = at(2027, 1, 4, 22);
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  const econ = await store.createSubject("Econ", null);
+  const s = await store.startSession(econ.id);
+  study(store, 20);
+  t = at(2027, 1, 5, 8);
+  after(store, 0);
+  study(store, 20);
+  await store.stopSession();
+  const db = p3(disk);
+  const gap = (at(2027, 1, 5, 8) - at(2027, 1, 4, 22, 20)) / 1000;
+  assert.deepEqual([db.daily["2027-01-04"].focusedS, db.daily["2027-01-05"].focusedS], [1200, gap + 1200]);
+  assert.deepEqual(db.sessions[0].days, { "2027-01-04": 1200, "2027-01-05": gap + 1200 }, "the session keeps each tick's seconds by day");
+  let g = await store.getGarden();
+  assert.deepEqual(g.subjects[0].week, [Math.floor((gap + 1200) / 60), 20, 0, 0, 0, 0, 0], "today's minutes on today, as today.focusedS has them");
+  assert.equal(g.today.focusedS, gap + 1200);
+  // Merged, the days go with the session.
+  const math = await store.createSubject("Math", null);
+  await store.mergeSubjects(econ.id, math.id);
+  g = await store.getGarden();
+  assert.deepEqual(g.subjects.find((x) => x.id === math.id)?.week.slice(0, 2), [Math.floor((gap + 1200) / 60), 20]);
+  assert.equal(s.subjectId, econ.id);
+  // A session from before P3 (no days of its own) is laid out on its span.
+  const old = new Fake();
+  t = at(2027, 1, 15, 8);
+  const p2 = open(old);
+  await p2.getGarden();
+  const a = await p2.createSubject("A", null);
+  const rows = JSON.parse(old.getItem(DB_KEY) ?? "{}");
+  const start = at(2027, 1, 14, 23, 45);
+  rows.sessions.push({ id: "p2", subjectId: a.id, source: "manual", startedAt: start, endedAt: start + 1_800_000, focusedS: 1800, points: 30, status: "planted", updatedAt: start, deletedAt: null, deviceId: "old" });
+  rows.rev += 1;
+  old.setItem(DB_KEY, JSON.stringify(rows));
+  assert.deepEqual((await open(old).getGarden()).subjects[0].week, [15, 15, 0, 0, 0, 0, 0]);
+  ok("week: each tick's counted seconds on the tick's day, kept on the session and moved by a merge; a session from before P3 by its span");
+}
+{
+  // Goals 10 minutes Monday to Saturday, Sunday a rest day. Mon to Sat of week 1 and Mon to Fri of week 2 met; Saturday 16 missed.
+  t = at(2027, 1, 4, 9);
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  for (let d = 1; d <= 6; d++) await store.setSetting(`goal.${d}`, "10");
+  await store.setSetting("goal.7", "0");
+  const econ = await store.createSubject("Econ", null);
+  const studyOn = async (days: number[]): Promise<void> => {
+    for (const d of days) {
+      t = at(2027, 1, 4 + d, 10);
+      await store.startSession(econ.id);
+      study(store, 10);
+      await store.stopSession();
+    }
+  };
+  await studyOn([0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11]);
+  t = at(2027, 1, 18, 9);
+  const g = await store.getGarden();
+  assert.deepEqual([g.streak.current, g.streak.best], [11, 11]);
+  const frozen = () => Object.values(p3(disk).daily).filter((x) => x.freezeUsed).map((x) => x.date).sort();
+  assert.deepEqual(frozen(), ["2027-01-16"]);
+  for (const date of ["2027-01-10", "2027-01-17"]) assert.deepEqual(rowOf(p3(disk).daily[date]), [0, 0, false, false], `${date} keeps its rest day`);
+  await store.setSetting("goal.7", "60");
+  const again = await store.getGarden();
+  assert.deepEqual(again.streak, g.streak, "a Sunday goal set now leaves the past Sundays rest days");
+  assert.deepEqual(frozen(), ["2027-01-16"], "and writes no freeze into an old week");
+  assert.equal(again.goals[6], 60);
+  ok("goals: every past day from the first counted one keeps the goal it had, so a goal changed later never rewrites it");
+}
+{
+  // A goal changed before anything has read the new day pins the days passed first.
+  t = at(2027, 1, 4, 9);
+  const disk = new Fake();
+  const store = open(disk);
+  await store.getGarden();
+  for (let d = 1; d <= 6; d++) await store.setSetting(`goal.${d}`, "10");
+  await store.setSetting("goal.7", "0");
+  const econ = await store.createSubject("Econ", null);
+  for (const d of [0, 1, 3, 4, 5]) {
+    t = at(2027, 1, 4 + d, 10);
+    await store.startSession(econ.id);
+    study(store, 10);
+    await store.stopSession();
+  }
+  assert.equal(p3(disk).daily["2027-01-06"].freezeUsed, true, "Wednesday took the week's freeze");
+  t = at(2027, 1, 11, 9);
+  assert.equal(p3(disk).daily["2027-01-10"], undefined, "nothing has run since Saturday");
+  await store.setSetting("goal.7", "30");
+  assert.deepEqual(rowOf(p3(disk).daily["2027-01-10"]), [0, 0, false, false], "Sunday pinned as the rest day it was, before the goal changed");
+  const g = await store.getGarden();
+  assert.deepEqual([g.streak.current, g.streak.best], [5, 5]);
+  const count = Object.keys(p3(disk).daily).length;
+  t += 2 * DAY;
+  await store.setSetting("motion", "paused");
+  assert.equal(Object.keys(p3(disk).daily).length, count, "any other setting writes no rows");
+  ok("goals: changing one first gives the days passed their rows, with the goal they had");
+}
+
+// ---- P3.10 A seeded random history holds together ----
+const byDateOf = (daily: Record<string, RawDaily>, date: string): RawDaily => {
+  const row = daily[date];
+  assert.ok(row, `a row for ${date}`);
+  return row;
+};
+{
+  let seed = 0x2545f491;
+  const rand = (): number => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 2 ** 32;
+  };
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(rand() * list.length)];
+  const seen = { days: 0, freezes: 0, events: 0, planted: 0, streak: 0 };
+  for (const offset of [0, -5 * HOUR, 9.5 * HOUR]) {
+    t = at(2027, 3, 1, 6);
+    const localDate = zone(offset);
+    const disk = new Fake();
+    let store = open(disk, localDate);
+    await store.getGarden();
+    // The model: each tick's counted seconds go to the tick's own local day.
+    const model = new Map<string, number>();
+    let shown = 0;
+    let events: Goal[] = [];
+    const hear = async (s: DevStore): Promise<void> => {
+      await s.onTick((tick) => {
+        const counted = (x: number): number => (x >= COUNT_FROM_S ? x : 0);
+        const day = localDate(s.now());
+        model.set(day, (model.get(day) ?? 0) + counted(tick.focusedS) - counted(shown));
+        shown = tick.focusedS;
+      });
+      await s.onGoal((g) => events.push(g));
+    };
+    await hear(store);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push((await store.createSubject(`S${i}`, null)).id);
+    for (let step = 0; step < 1500; step++) {
+      const r = rand();
+      const g = await store.getGarden();
+      if (g.openSession) {
+        if (r < 0.94) after(store, 30_000 + Math.floor(rand() * 60_000));
+        else if (r < 0.985) {
+          t += Math.floor(rand() * 90_000);
+          await store.stopSession();
+          shown = 0;
+        } else {
+          // A quit: the next launch closes the session where its last tick left it.
+          t += 60_000;
+          store = open(disk, localDate);
+          await hear(store);
+          shown = 0;
+        }
+      } else if (r < 0.5) {
+        const live = g.subjects.filter((s) => !s.archived).map((s) => s.id);
+        if (live.length) await store.startSession(pick(live));
+        shown = 0;
+      } else if (r < 0.75) t += Math.floor(rand() * 16 * HOUR);
+      else if (r < 0.8) await store.setSetting(`goal.${1 + Math.floor(rand() * 7)}`, String(pick([0, 5, 10, 15, 20, 30])));
+      else if (r < 0.88) ids.push((await store.createSubject(`S${ids.length}`, null)).id);
+      else if (r < 0.94 && g.subjects.length > 1) {
+        const [from, into] = [pick(g.subjects), pick(g.subjects)];
+        if (from.id !== into.id) await store.mergeSubjects(from.id, into.id);
+      } else if (g.subjects.length > 1) await store.deleteSubject(pick(g.subjects).id);
+    }
+    if ((await store.getGarden()).openSession) await store.stopSession();
+    const final = await store.getGarden();
+    const db = p3(disk);
+    const subjectSum = db.subjects.reduce((sum, x) => sum + x.points, 0);
+    assert.equal(subjectSum, db.tree.totalPoints, "the subjects' points, deleted ones included, add up to the tree's total");
+    assert.equal(db.sessions.reduce((sum, x) => sum + x.points, 0), db.tree.totalPoints, "and so do the sessions'");
+    const days = Object.values(db.daily);
+    for (const row of days) {
+      assert.equal(row.focusedS, model.get(row.date) ?? 0, `the day ${row.date} holds each tick's counted seconds`);
+      assert.equal(row.streakDay, row.goalS > 0 && row.focusedS >= row.goalS, "streak_day follows its row");
+    }
+    for (const [day, secs] of model) if (secs > 0) assert.ok(db.daily[day], `a day with counted time has a row (${day})`);
+    const counted = db.sessions.filter((x) => x.status === "planted").reduce((sum, x) => sum + x.focusedS, 0);
+    assert.equal(days.reduce((sum, x) => sum + x.focusedS, 0), counted, "the days add up to the planted sessions' seconds");
+    assert.equal(new Set(events.map((e) => e.date)).size, events.length, "tilth://goal at most once a date");
+    for (const e of events) {
+      assert.ok(e.focusedS >= e.goalS && e.goalS > 0, "an event only for a goal met");
+      assert.ok(byDateOf(db.daily, e.date).focusedS >= e.focusedS, "on a day with that much counted");
+    }
+    // One freeze a week at most, never on a day that met its goal.
+    const weeksFrozen = days.filter((x) => x.freezeUsed).map((x) => mondayOf(x.date));
+    assert.equal(new Set(weeksFrozen).size, weeksFrozen.length, "one freeze a week");
+    for (const x of days) if (x.freezeUsed) assert.equal(x.streakDay, false);
+    // The streak walked back from today, by the rows as they now stand, matches.
+    const goalsNow = final.goals;
+    const byDate = new Map(days.map((x) => [x.date, x]));
+    const first = days.filter((x) => x.focusedS > 0).map((x) => x.date).sort()[0];
+    let current = byDate.get(final.today.date)?.streakDay ? 1 : 0;
+    for (let d = addDays(final.today.date, -1); first !== undefined && d >= first; d = addDays(d, -1)) {
+      const row = byDate.get(d);
+      if (row?.streakDay) current++;
+      else if ((row ? row.goalS : goalsNow[weekdayOf(d) - 1] * 60) <= 0 || row?.freezeUsed) continue;
+      else break;
+    }
+    assert.equal(final.streak.current, current, "the streak walked back from today agrees");
+    assert.ok(final.streak.best >= final.streak.current);
+    // Each session's days add up to its counted seconds, and all sessions' days to each day's row.
+    const sessionsByDay = new Map<string, number>();
+    for (const x of db.sessions) {
+      const own = Object.entries(x.days ?? {});
+      assert.equal(own.reduce((a, [, n]) => a + n, 0), x.status === "planted" ? x.focusedS : 0, "a session's days hold its counted seconds");
+      for (const [d, n] of own) sessionsByDay.set(d, (sessionsByDay.get(d) ?? 0) + n);
+    }
+    for (const row of days) assert.equal(sessionsByDay.get(row.date) ?? 0, row.focusedS, `the sessions' days agree with the day ${row.date}`);
+    // Each subject's week from its sessions' days: each tick's counted seconds on its own day.
+    for (const subject of final.subjects) {
+      const perDay = new Map<string, number>();
+      for (const x of db.sessions) if (x.subjectId === subject.id && x.status === "planted") for (const [d, n] of Object.entries(x.days ?? {})) perDay.set(d, (perDay.get(d) ?? 0) + n * 1000);
+      assert.deepEqual(subject.week, weekOf(perDay, final.today.date));
+      assert.equal(subject.minutes7d, subject.week.reduce((a, b) => a + b, 0));
+    }
+    // Every past day from the first counted one has a row, so its goal is kept.
+    for (let d = first; first !== undefined && d < final.today.date; d = addDays(d, 1)) assert.ok(byDate.has(d), `a row for the past day ${d}`);
+    seen.days += days.length;
+    seen.freezes += days.filter((x) => x.freezeUsed).length;
+    seen.events += events.length;
+    seen.planted += db.sessions.filter((x) => x.status === "planted").length;
+    seen.streak = Math.max(seen.streak, final.streak.best);
+    events = [];
+  }
+  assert.ok(seen.planted > 50 && seen.freezes > 0 && seen.events > 5 && seen.streak >= 3, `the history reaches what it checks: ${JSON.stringify(seen)}`);
+  ok("random history (three zones): points add up; each day holds each tick's counted seconds; goal events once a date, only for goals met; one freeze a week; the streak agrees");
 }
 
 console.log("check:store passed");

@@ -1,4 +1,4 @@
-// The P2 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// The P2 and P3 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
 
 export interface Section {
@@ -19,13 +19,18 @@ export interface Subject {
   archived: boolean;
   points: number;
   /**
-   * Focused minutes in the last 7 days: from planted sessions, and from the open one only once it has 10 focused minutes (it is then sure to be planted).
-   * A session's focused seconds are counted back from where it reached, and only those in the week count. An open session under 10 minutes adds nothing,
-   * nor do discarded ones.
+   * Focused minutes in the last 7 local days, today included: the sum of `week`. From planted sessions, and from the open one only once it has 10
+   * focused minutes (it is then sure to be planted). An open session under 10 minutes adds nothing, nor do discarded ones.
    */
   minutes7d: number;
   /** When it was last studied: the end of its latest planted session, or how far the open one has reached once it has 10 focused minutes. null: never. */
   lastStudiedAt: number | null;
+  /**
+   * Focused minutes on each of the last 7 local days, today first (index 0 today, 6 six days ago), from the same sessions as minutes7d: each session's
+   * focused time laid out from its start and split at local midnight, then the floor of each day's seconds / 60. minutes7d is their sum. Leaf density
+   * comes from this (tree.ts leafDensity).
+   */
+  week: number[];
 }
 
 export interface Session {
@@ -34,7 +39,7 @@ export interface Session {
   startedAt: number;
   /** Focused seconds as of the last tick. */
   focusedS: number;
-  /** Points earned so far: none before 10 focused minutes. */
+  /** Points earned so far: none before 10 focused minutes; the whole part of its weighed minutes' sum. */
   points: number;
 }
 
@@ -47,6 +52,39 @@ export interface Garden {
   subjects: Subject[];
   openSession: Session | null;
   settings: Record<string, string>;
+  /** Today, by the store's local calendar. */
+  today: Today;
+  streak: Streak;
+  /** Each weekday's goal in minutes as set now (settings goal.1 to goal.7, with their defaults), Monday first. 0 is a rest day. */
+  goals: number[];
+}
+
+/** Today's counted focus against its goal. */
+export interface Today {
+  /** Local date, "YYYY-MM-DD". */
+  date: string;
+  /** Counted focused seconds today: from sessions that reached 10 minutes (an open one only from its 10th minute), each tick on the day it came. */
+  focusedS: number;
+  /** Today's goal in seconds: its daily row's, or the goal set now for its weekday. */
+  goalS: number;
+  /** Whether today's goal (above 0) is reached. */
+  streakDay: boolean;
+}
+
+export interface Streak {
+  /** Streak days back from today. Today counts once it is a streak day; rest days and days a freeze covers neither count nor break it. */
+  current: number;
+  /** The longest streak in the history. */
+  best: number;
+  /** 1 while this week (Monday to Sunday) still has its freeze, else 0. */
+  freezeLeft: number;
+}
+
+/** The payload of "tilth://goal": sent once when a tick (the last one of a stop included) makes today a streak day. */
+export interface Goal {
+  date: string;
+  focusedS: number;
+  goalS: number;
 }
 
 export interface SubjectPatch {
@@ -74,7 +112,7 @@ export type Kind = "sections" | "subjects";
 /** The payload of "tilth://tick", sent every 60 s while a session is open. */
 export interface Tick {
   subjectId: string;
-  /** Points credited by this tick (10 at once at minute 10, then 1 a minute). */
+  /** Points credited by this tick: the 10 minutes at once at minute 10, then a minute at a time, each weighed by the multipliers (spec 2.5). */
   pointsDelta: number;
   totalPoints: number;
   /** The open session's focused seconds. */
@@ -103,9 +141,15 @@ export interface Store {
   startSession(subjectId: string): Promise<Session>;
   stopSession(): Promise<Stopped>;
   getSettings(): Promise<Record<string, string>>;
+  /**
+   * goal.1 (Monday) to goal.7 (Sunday) take whole minutes from 0 to 1440 as ASCII digits, else "A goal is 0 to 1440 minutes."; changing today's weekday's
+   * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row.
+   */
   setSetting(key: string, value: string): Promise<void>;
   listTrash(): Promise<Trash>;
   restore(kind: Kind, id: string): Promise<void>;
   /** Calls back on every tick. Resolves to the function that stops listening. */
   onTick(handler: (tick: Tick) => void): Promise<() => void>;
+  /** Calls back when today's goal is reached ("tilth://goal"). Resolves to the function that stops listening. */
+  onGoal(handler: (goal: Goal) => void): Promise<() => void>;
 }

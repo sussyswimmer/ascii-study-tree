@@ -1,6 +1,6 @@
-// The app's store: a typed client for the P2 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
-// commands.rs) and ticks come as the "tilth://tick" event. In a plain browser (the Vite dev server, where the renderer is checked in Chromium) the dev
-// store (dev-store.ts) keeps the same contract in localStorage.
+// The app's store: a typed client for the P2 and P3 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// commands.rs), ticks come as the "tilth://tick" event and a reached goal as "tilth://goal". In a plain browser (the Vite dev server, where the renderer
+// is checked in Chromium) the dev store (dev-store.ts) keeps the same contract in localStorage.
 //
 // IPC: commands are snake_case; their arguments and results are camelCase on the wire (serde rename_all = "camelCase", and Tauri's own camelCase
 // argument names), so the keys below match the Rust parameter names (legacy_seed is legacySeed). Errors cross IPC as plain strings and are rethrown here
@@ -9,11 +9,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DB_KEY, DevStore, type KeyValue } from "./dev-store";
-import type { Garden, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
+import type { Garden, Goal, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
 
 export type * from "./types";
 
 export const TICK_EVENT = "tilth://tick";
+/** Sent once when a tick makes today a streak day (spec 2.5). */
+export const GOAL_EVENT = "tilth://goal";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -79,6 +81,9 @@ class TauriStore implements Store {
   async onTick(handler: (tick: Tick) => void): Promise<() => void> {
     return listen<Tick>(TICK_EVENT, (event) => handler(event.payload));
   }
+  async onGoal(handler: (goal: Goal) => void): Promise<() => void> {
+    return listen<Goal>(GOAL_EVENT, (event) => handler(event.payload));
+  }
 }
 
 /** localStorage, each touch of it able to throw (blocked storage throws on the getter itself; a full one on setItem). The dev store catches them. */
@@ -130,9 +135,13 @@ function after<A extends unknown[], R>(run: (...args: A) => Promise<R>): (...arg
   };
 }
 
+const setGoal = after((key: string, value: string) => backend.setSetting(key, value));
+
 export interface Client extends Store {
   /** Calls back after any call that changes sections, subjects, sessions or points, whether it succeeded or failed. Returns the function that stops listening. */
   onChange(handler: () => void): () => void;
+  /** Calls every onChange listener with no call made: what the garden shows moved on its own (the store's local day turned over). */
+  notify(): void;
   /** Unix ms by the store's clock: the dev store's (which a check may skip ahead), or the real one in Tauri, where the Rust half reads the system clock.
    * Whatever is worked out from the garden's times (a subject's leaves) uses this, so it agrees with the store's own `minutes7d` and `lastStudiedAt`. */
   now(): number;
@@ -163,11 +172,16 @@ export const store: Client = {
   startSession: after((subjectId: string) => backend.startSession(subjectId)),
   stopSession: after(() => backend.stopSession()),
   getSettings: () => backend.getSettings(),
-  setSetting: (key, value) => backend.setSetting(key, value),
+  // A weekday's goal changes today's goal and maybe its streak day, so the garden is read again after it; other settings (motion) change nothing it shows.
+  setSetting: (key, value) => (typeof key === "string" && key.trim().startsWith("goal.") ? setGoal(key, value) : backend.setSetting(key, value)),
   listTrash: () => backend.listTrash(),
   restore: after((kind: Kind, id: string) => backend.restore(kind, id)),
   onTick: (handler) => backend.onTick(handler),
+  onGoal: (handler) => backend.onGoal(handler),
   now: () => (devStore ? devStore.now() : Date.now()),
+  notify() {
+    for (const listener of changed) listener();
+  },
   onChange(handler) {
     changed.add(handler);
     return () => {

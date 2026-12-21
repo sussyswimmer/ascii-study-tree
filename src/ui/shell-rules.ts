@@ -1,10 +1,10 @@
 // The app shell's pure rules (decision 40, spec 2.11): finding a subject as you type, where a dragged row lands and the ids sent to store.reorder, the
-// sidebar's hover intent, the timer and minutes as text, and onboarding's draft rows. No DOM, no clock of its own, no randomness: checked in Node by
+// sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, and the daily goal's text, typed values and steppers (P3). No DOM, no clock of its own, no randomness: checked in Node by
 // `npm run check:shell` (scripts/check-shell.ts).
 
 import { subjectGlow } from "../render/garden.ts";
-import { COUNT_FROM_S, cleanName, daysBetween, inTreeOrder } from "../state/garden-rules.ts";
-import type { Section, Subject } from "../state/types.ts";
+import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder } from "../state/garden-rules.ts";
+import type { Section, Streak, Subject, Today } from "../state/types.ts";
 
 // ---- finding a subject ----
 
@@ -429,4 +429,100 @@ export function draftProblems(draft: Draft): Map<number, string> {
   check(draft.sections);
   check(draft.subjects);
   return problems;
+}
+
+// ---- the daily goal (P3, spec 2.5) ----
+
+/** The weekdays as Settings lists them, Monday first: index i is goal.(i + 1). */
+export const WEEKDAYS: readonly { short: string; long: string }[] = [
+  { short: "Mon", long: "Monday" },
+  { short: "Tue", long: "Tuesday" },
+  { short: "Wed", long: "Wednesday" },
+  { short: "Thu", long: "Thursday" },
+  { short: "Fri", long: "Friday" },
+  { short: "Sat", long: "Saturday" },
+  { short: "Sun", long: "Sunday" },
+];
+
+/** A stepper moves a goal by this many minutes. */
+export const GOAL_STEP = 15;
+
+/** Whole minutes as h:mm: 0:45, 2:00, 24:00. */
+export function hmText(minutes: number): string {
+  const m = Math.max(0, Math.floor(Number.isFinite(minutes) ? minutes : 0));
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/** A goal as Settings shows it: h:mm, or "Rest day" for 0. */
+export const goalText = (minutes: number): string => (minutes <= 0 ? "Rest day" : hmText(minutes));
+
+/** What a typed goal could not be read as. */
+export const GOAL_TYPED_ERROR = "Type minutes or h:mm, like 1:30.";
+
+/**
+ * A goal typed in Settings, as whole minutes: "1:30" (h:mm), "90" (minutes), "1h30", "2h", "45m", or "rest" (0). Any case, spaces around ignored. A value
+ * past 1440 is still read, so the store's own error says what a goal may be; text it cannot read at all gives GOAL_TYPED_ERROR.
+ */
+export function parseGoal(typed: string): { minutes: number } | { error: string } {
+  const t = typed.trim().toLowerCase().replace(/\s+/g, " ");
+  if (t === "rest" || t === "rest day" || t === "off") return { minutes: 0 };
+  const read = (h: string, m: string): { minutes: number } | { error: string } => {
+    const hours = Number(h || "0");
+    const mins = Number(m || "0");
+    if (h.length > 4 || m.length > 5 || (h !== "" && mins >= 60)) return { error: GOAL_TYPED_ERROR };
+    return { minutes: hours * 60 + mins };
+  };
+  let found = /^(\d+):([0-5]\d)$/.exec(t);
+  if (found) return read(found[1], found[2]);
+  found = /^(\d+) ?(?:m|min|mins|minutes)?$/.exec(t);
+  if (found) return read("", found[1]);
+  found = /^(\d+) ?h(?: ?(\d+) ?m?)?$/.exec(t);
+  if (found) return read(found[1], found[2] ?? "");
+  return { error: GOAL_TYPED_ERROR };
+}
+
+/** One stepper press: to the next whole step up or down (an off-step goal lands on a step), kept from 0 to 1440. */
+export function stepGoal(minutes: number, delta: -1 | 1): number {
+  const m = Math.min(GOAL_MAX, Math.max(0, Math.floor(minutes)));
+  const next = delta > 0 ? Math.floor(m / GOAL_STEP) * GOAL_STEP + GOAL_STEP : Math.ceil(m / GOAL_STEP) * GOAL_STEP - GOAL_STEP;
+  return Math.min(GOAL_MAX, Math.max(0, next));
+}
+
+/** Whether a stepper can move a goal that way: not below 0, not past 1440. */
+export const canStep = (minutes: number, delta: -1 | 1): boolean => (delta < 0 ? minutes > 0 : minutes < GOAL_MAX);
+
+/**
+ * What a stepper press does: the goal it sends, or undefined at a limit, where the press does nothing. A stepper at its limit is aria-disabled, never
+ * disabled, so the keyboard stays on it and a press there must be a no-op.
+ */
+export const stepPress = (minutes: number, delta: -1 | 1): number | undefined => (canStep(minutes, delta) ? stepGoal(minutes, delta) : undefined);
+
+/** The quiet top line (spec 2.12): the streak, and today against its goal, "goal met" once it is, or "rest day" when today's goal is 0. */
+export function topLine(today: Today, streak: Streak): { streak: string; best: string; day: string } {
+  const day = today.goalS <= 0 ? "rest day" : today.streakDay ? "goal met" : `${hmText(today.focusedS / 60)} / ${hmText(today.goalS / 60)}`;
+  return { streak: `streak ${streak.current}`, best: `Best streak ${streak.best}`, day };
+}
+
+/** The line under the goals in Settings. */
+export const freezeText = (left: number): string => `One streak freeze a week. ${Math.max(0, Math.floor(left))} left this week.`;
+
+/** The short note when today's goal is reached. */
+export const GOAL_MET_TEXT = "Goal met for today.";
+
+// ---- the day turning over ----
+
+/**
+ * A check that calls `turned` once each time the store's local day (`dayNow`) differs from the last one seen, and does nothing otherwise. The garden and
+ * the shell both read the store again when the day turns over with the window open (today's time, its goal, the streak, each week), so main.ts runs one
+ * check every minute and when the window comes back, and it tells every store.onChange listener.
+ */
+export function dayWatch(dayNow: () => string, turned: () => void): () => boolean {
+  let seen = dayNow();
+  return () => {
+    const day = dayNow();
+    if (day === seen) return false;
+    seen = day;
+    turned();
+    return true;
+  };
 }

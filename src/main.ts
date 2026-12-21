@@ -11,12 +11,13 @@ import { rainAt, showerEnd } from "./render/rain";
 import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
-import { newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
-import { inTreeOrder, leafFor } from "./state/garden-rules";
+import { leafDensity, newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
+import { inTreeOrder } from "./state/garden-rules";
 import { devStore, type Garden, store } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
 import type { GardenHost } from "./ui/host";
 import { mountShell } from "./ui/shell";
+import { dayWatch } from "./ui/shell-rules";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
@@ -179,20 +180,19 @@ function dayOf(ms: number): string {
 
 /**
  * The store's subjects in the tree's order (spec 2.6): each section's in turn, then those in no section. A bough is keyed by the subject's id, so a rename
- * never re-rolls it. Hours come from points, which are focused minutes until P3's multipliers.
+ * never re-rolls it. Hours come from points: focused minutes weighed by P3's multipliers. Leaves come from the subject's real minutes on each of the last
+ * 7 days (spec 2.2), which the store works out on its own clock and calendar.
  */
 function storedSubjects(from: Garden | undefined): Subject[] {
   if (!from) return [];
   const leaf = flag("leaf", null);
-  // The store's clock, not the page's: the dev store's may run ahead, and its minutes7d and lastStudiedAt are on that clock.
-  const now = store.now();
   return inTreeOrder(from.sections, from.subjects).map((s) => ({
     key: s.id,
     name: s.name,
     color: s.color,
     points: s.points,
     minutes: s.points,
-    leaf: leaf === null ? leafFor(s, now) : Math.min(1, Math.max(0, leaf)),
+    leaf: leaf === null ? leafDensity(s.week) : Math.min(1, Math.max(0, leaf)),
   }));
 }
 
@@ -559,8 +559,8 @@ function showMotion(): void {
 }
 
 /**
- * Starts the goal rain (spec 2.9): a light rain of ' over the garden for about 15 s. P2 calls this when the day's goal is hit; until then ?rain shows it.
- * With motion paused there is no rain.
+ * Starts the goal rain (spec 2.9): a light rain of ' over the garden for about 15 s, when the store says the day's goal is hit ("tilth://goal"), or on
+ * opening with ?rain. With motion paused there is no rain.
  */
 function shower(): void {
   if (paused) return;
@@ -788,16 +788,18 @@ if (liveRate > 0) startLive(liveRate);
 if (!placeholder) {
   // Each tick of the open session, and each change made through the store, shows at once.
   store.onTick(() => void refresh()).catch((e: unknown) => console.error("Tilth: ticks cannot be heard.", e));
+  // The day's goal reached: the rain falls (none while motion is paused).
+  store.onGoal(() => shower()).catch((e: unknown) => console.error("Tilth: the goal cannot be heard.", e));
   store.onChange(() => void refresh());
-  // Leaves thin by the calendar day, and the week's minutes slide with the clock, so the garden is read again when the store's day turns over, even with
-  // the window left open and nothing studied. Coming back to a hidden window checks too.
-  let shownDay = dayOf(store.now());
-  const checkDay = (): void => {
-    const day = dayOf(store.now());
-    if (day === shownDay) return;
-    shownDay = day;
-    void refresh();
-  };
+}
+{
+  // Leaves thin by the calendar day, the week's minutes slide with the clock, and today, its goal and the streak start again at midnight, so the garden
+  // and the shell (its top line, Settings' today) read the store again when its day turns over, even with the window left open and nothing studied.
+  // Coming back to a hidden window checks too. Every store.onChange listener hears it.
+  const checkDay = dayWatch(
+    () => dayOf(store.now()),
+    () => store.notify(),
+  );
   setInterval(checkDay, DAY_CHECK_MS);
   document.addEventListener("visibilitychange", checkDay);
 }
@@ -809,8 +811,8 @@ if (query.has("dev")) {
     /** Moves the dev store's clock on this many minutes and ticks at once. */
     skip: (minutes: number) => {
       const tick = devStore?.skip(minutes * 60_000);
-      // With no session open a skip sends no tick, but the leaves may still have thinned.
-      void refresh();
+      // With no session open a skip sends no tick, but the leaves may still have thinned and the day turned over: the garden and the shell read again.
+      store.notify();
       return tick;
     },
     garden: {
