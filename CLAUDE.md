@@ -111,6 +111,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
     A milestone reached and not yet planted is owed. The next planted session plants the first owed legendary, in that order, in place of its roll. Usually that is the session that reached the milestone. Nothing else is stored.
   - **Total hours**, for milestones and animals, is the counted focused time: the sum of `daily.focused_s`.
   - **A plant's slot** is the number of plants the garden had before it (0, 1, 2 and on), and is never reused. The renderer turns a slot into a place.
+  - **Where a slot stands** (as built, `plants.ts`): the island's first 48 slots lie on a golden-angle spiral from 1.9 out from the trunk, at least 0.8 apart, clear of the lane between the opening camera and the trunk (so a young tree shows) and of the island's rim. Past the island, plants stand in beds of 19 (a middle and two rings, 0.9 apart), filled in slot order and spread on a spiral of their own with open turf between them. A place depends on its slot alone, so adding a plant never moves another. Heights rise with rarity (common 0.35 to 0.62 units, legendary 0.9 to 1.15). Rarer plants carry more sparks in their own colours. `[DEFAULT]`
   - **A species is found** the first time it is planted. That writes an `unlocks` row (`species`, its id), and Stop reports the plant with `isNew`, so it can be announced.
   - **Gardens from before P4**: sessions planted before P4 get their plants the first time P4 opens the garden, in the order they ended. They follow the same roll and the epic cap, but owe no legendaries.
 
@@ -120,6 +121,13 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
 - They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
 - How P4 unlocks animals `[DEFAULT, 2026-12-21]`: an animal unlocks the first time the total hours (2.3) reach its mark, in the same transaction as the credit that reached it. The unlock writes an `unlocks` row (`animal`, its id). The setting `animals.max` holds the on-screen cap, 0 to 5 (default 3). Decorations (2.5 milestones) wait until after P4.
+- How the animals behave, as built (`animals.ts`) `[DEFAULT, 2026-12-21]`:
+  - **Choice**: the animals out are the unlocked ones, ranked by a hash of the garden's seed, up to the cap and in catalogue order. The owl only at night (18:00 to 06:00).
+  - **Roaming**: each animal walks a chain of legs (move, then rest), each planned from the seed, its id and the leg's number, so the same garden and time give the same places at any frame rate. On the ground they keep inside the island, off the trunk and off every plant. They rest away from the branch labels, the newest growth and the floating composer.
+  - **Perching**: the bird and the owl perch on limb ends they can be seen on, and fly between perches and the ground.
+  - **Size**: from afar an animal is drawn larger, so its longest side spans at least 6 rows, up to 3 times its size. Close up it is its own size. Only the drawing grows, never where it goes.
+  - **Celebration**: when a session ends, the animals run a short way out from the trunk and come back.
+  - **Pause**: with motion paused they stand still exactly where they are.
 
 ### 2.5 Growth rules
 - 1 growth point = 1 focused minute.
@@ -263,6 +271,8 @@ tilth/
     check-camera.ts         # camera contract: pan, glide, travel limit (CI gate)
     check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)
     check-rain.ts           # goal rain contract: seeded, in at the top, straight down, light, over on time (CI gate)
+    check-plants.ts         # base plants: placement fixed by slot, spacing, trunk clearance, the lane, beds; 24 species build the same in any order, heights per rarity; the bed rebuilds only a new plant (CI gate)
+    check-animals.ts        # animals: meshes, choice and cap, owl at night, determinism, paused stillness, roaming clear of trunk, plants, edge and avoided boxes, perches, size on screen, cost (CI gate)
     check-store.ts          # P2 crediting, P3 goals and streaks, P4 plants and unlocks, names, ids, tree order and the dev store against the contract (CI gate)
     fixtures/p4-vectors.json # FNV-1a and hash32 vectors and session draws, read by check:store and plants.rs's tests
     check-shell.ts          # the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts (CI gate)
@@ -292,7 +302,8 @@ tilth/
       labels.ts             # where branch labels go on the grid, and the hours text (pure)
       rain.ts               # the goal rain's drops from a seed, the grid's size and the shower's age (pure)
       vec.ts                # small vector helpers shared by the meshes and the tree
-      animals.ts            # roaming agents, perching, cap, avoidance (P4)
+      plants.ts             # base plants: placeFor(slot), species meshes from species.json looks, the PlantBed (level of detail, build budget, grow-in) (pure)
+      animals.ts            # animals: posed part meshes from animals.json looks, chooseAnimals (cap, night), the Herd of roaming agents, perches on limb ends (pure)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
     ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css
     state/types.ts          # the data contract shared with Rust
@@ -394,7 +405,10 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Goal rain** (`rain.ts`, 2.9): a shower builds up over 1.5 s, holds and dies away over its last 4 s. Each drop falls from just above the grid, every fall in a new seeded column, and a fall starts only while the shower is heavy enough, so drops never appear mid-air. Drops are drawn after the garden and before the labels, each replacing its cell with a pale `'`. Each shower has its own seed. Until P3 knows the day's goal, `?rain` starts one on opening.
 - **Labels** (`labels.ts`, `raster.ts`): each branch label is projected from an anchor above its subject's crown and written into the grid as real text on a black plate, one letter a cell, in any script the system fonts cover. Plain ASCII is drawn as the bundled font draws it, ligatures and all. A wide letter (CJK) takes two cells, centred and shrunk to fit when taller, and an accented capital is pressed down until it fits under the cell's top; marks below a letter are cut at the cell's bottom, as descenders are. A run in a joining, right-to-left or headline script (Arabic, Hebrew, Devanagari, Bengali and the like) is drawn whole, fitted to the cell's height and given the cells it then needs, so it reads in order and its letters join. Far away a label dims with its crown to the crown's dimmest colour, fades as the crown's cells thin out, and goes when almost none are left; its black plate fades with it. Heavier subjects are placed first; a label that would touch another moves up or down a few rows or is left out, and a placed label holds its cell against small drifts of the camera.
 - **Frame loop**: at most 30 fps on average, on a fixed grid, so the slack allowed for an early frame never adds up past 30 on any display; a new window size is applied by the next frame the grid lets through. No frames while the window is hidden; coming back starts them again. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide, the ripple and the rain stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
-- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?dev` (exposes `window.__tilth`, with `skip(minutes)` to move the dev store's clock), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow), `?rain` (the goal rain).
+- **Base plants** (`plants.ts`, decision 41): every species is built as a mesh from its `look` in `species.json` (a form, height, size, colour stops, and optional heads, nod, leaves, spots, brightness and sparks), through `garden.ts`'s flower builders (`buildWith` lends them as a `Kit`). Plants within 6 units of the camera's target are whole (about 230 to 970 vertices); further ones are a stem and one shape in one hue of the species, dimmer past the island. Meshes are built when first in view within a per-frame budget, at most 300,000 vertices are kept (least recently shown dropped first), and adding a plant builds only that plant. A new plant grows in over 1.5 s and glints; with motion paused it simply appears.
+- **Animals** (`animals.ts`): each is built once as a few rigid parts (body, head, ears, wings, legs, tail) and posed each frame. A `Mesh` may carry a `pose` (a turn, one uniform scale and a move), applied in `raster.project` after growth and sway, so nothing is rebuilt per frame (about 0.25 ms a frame for 5 animals). A mesh may also carry a `halo` number: cells next to it where something further back shows are left black, which lifts a small animal off the busy grass.
+- **The store in the garden** (`main.ts`): `setPlants(Garden.plants)`, `setAnimals(the animal unlocks, Garden.animalsMax)` on every read, and `celebrate()` when the open session ends.
+- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?dev` (exposes `window.__tilth`, with `skip(minutes)` to move the dev store's clock), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow), `?rain` (the goal rain), `?plants=24` (demo plants, slot i taking species i mod 24; the land grows to fit them), `?animals=all` or `?animals=snail,rabbit` (unlocked animals) and `?animalsMax=5` (the cap). The last three override the store's plants and animals.
 - **Sprite files**: `assets/sprites/` is not drawn by the garden. Base plants and animals are meshes (decision 41). `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`); the plant and animal sprites can be deleted once the owner agrees.
 
 ### 3.5 Tracker edge cases
@@ -409,7 +423,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:store`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:plants`, `check:animals`, `check:store`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -446,10 +460,12 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + rain + store + shell + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + plants + animals + store + shell + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
+npm run check:plants    # base plants contract only (Node, no browser)
+npm run check:animals   # animals contract only (Node, no browser)
 npm run check:store     # P2 to P4 rules and the dev store (Node, no browser)
 npm run check:shell     # the shell's pure rules (Node, no browser)
 npm run tauri build     # installer
@@ -504,6 +520,8 @@ py -3 scripts/gen-banners.py
 - C. Closed 2026-12-12: the Paper theme is retired and the one theme is black (2.9), so the question no longer applies.
 - D. The tree's mature size and pace (decision 39) are defaults: is about 18 hours for a full branch and 58 hours for a full trunk the right pace? What the cap costs: past about 40 hours in one subject the tree shows a change only every 10 hours or so, and past a few hundred hours it shows none, though the land still gains a plot every 4 minutes. The other choice is no cap, so branches keep to `b * sqrt(points)` and an old tree spreads far over the land.
 - E. Closed 2026-12-21 (decision 42): the island's placeholder flowers are removed in P4, so they no longer hide a young tree.
+- F. Earned plants are smaller than the free wild flowers of the outer land: slots are 0.8 apart, so a base plant reaches at most 0.4 units, while the first rings' wild flowers stand 1 to 4 units high (decision 42 keeps them as they are). The choices are bigger base plants on fewer, re-pinned slots, or quieter wild drifts in the first rings. For the owner and the Fable pass.
+- G. The island holds 48 base plants, about three weeks of two sessions a day; later plants stand in beds on the land, where a bed can share its spot with the land's scenery. Default: keep it. The other choice is smaller, denser plants so the island holds more.
 
 ---
 
