@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "maxDefault": 3,
+  "maxLimit": 5,
+  "animals": [
+    {
+      "id": "snail",
+      "name": "Snail",
+      "hours": 1
+    },
+    {
+      "id": "butterfly",
+      "name": "Butterfly",
+      "hours": 5
+    },
+    {
+      "id": "rabbit",
+      "name": "Rabbit",
+      "hours": 10
+    },
+    {
+      "id": "bird",
+      "name": "Bird",
+      "hours": 20,
+      "perches": true
+    },
+    {
+      "id": "cat",
+      "name": "Cat",
+      "hours": 40
+    },
+    {
+      "id": "fox",
+      "name": "Fox",
+      "hours": 75
+    },
+    {
+      "id": "owl",
+      "name": "Owl",
+      "hours": 100,
+      "night": true
+    }
+  ]
+}

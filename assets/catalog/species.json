@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "species": [
+    {
+      "id": "daisy",
+      "name": "Daisy",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "clover",
+      "name": "Clover",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "tulip",
+      "name": "Tulip",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "grass-tuft",
+      "name": "Grass tuft",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "mushroom",
+      "name": "Mushroom",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "buttercup",
+      "name": "Buttercup",
+      "rarity": "common",
+      "weight": 1
+    },
+    {
+      "id": "bluebell",
+      "name": "Bluebell",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "lavender",
+      "name": "Lavender",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "fern",
+      "name": "Fern",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "sunflower",
+      "name": "Sunflower",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "poppy",
+      "name": "Poppy",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "foxglove",
+      "name": "Foxglove",
+      "rarity": "uncommon",
+      "weight": 1
+    },
+    {
+      "id": "moonflower",
+      "name": "Moonflower",
+      "rarity": "rare",
+      "weight": 1
+    },
+    {
+      "id": "fire-lily",
+      "name": "Fire lily",
+      "rarity": "rare",
+      "weight": 1
+    },
+    {
+      "id": "crystal-fern",
+      "name": "Crystal fern",
+      "rarity": "rare",
+      "weight": 1
+    },
+    {
+      "id": "glow-cap",
+      "name": "Glow cap",
+      "rarity": "rare",
+      "weight": 1
+    },
+    {
+      "id": "frost-iris",
+      "name": "Frost iris",
+      "rarity": "rare",
+      "weight": 1
+    },
+    {
+      "id": "starbloom",
+      "name": "Starbloom",
+      "rarity": "epic",
+      "weight": 1
+    },
+    {
+      "id": "aurora-orchid",
+      "name": "Aurora orchid",
+      "rarity": "epic",
+      "weight": 1
+    },
+    {
+      "id": "ember-rose",
+      "name": "Ember rose",
+      "rarity": "epic",
+      "weight": 1
+    },
+    {
+      "id": "tide-lotus",
+      "name": "Tide lotus",
+      "rarity": "epic",
+      "weight": 1
+    },
+    {
+      "id": "phoenix-lily",
+      "name": "Phoenix lily",
+      "rarity": "legendary",
+      "weight": 1
+    },
+    {
+      "id": "glasswing-sapling",
+      "name": "Glasswing sapling",
+      "rarity": "legendary",
+      "weight": 1
+    },
+    {
+      "id": "comet-vine",
+      "name": "Comet vine",
+      "rarity": "legendary",
+      "weight": 1
+    }
+  ],
+  "odds": [
+    {
+      "minRunS": 0,
+      "percent": [
+        85,
+        15,
+        0,
+        0
+      ]
+    },
+    {
+      "minRunS": 1500,
+      "percent": [
+        62,
+        30,
+        8,
+        0
+      ]
+    },
+    {
+      "minRunS": 3600,
+      "percent": [
+        45,
+        37,
+        18,
+        0
+      ]
+    },
+    {
+      "minRunS": 5400,
+      "percent": [
+        35,
+        35,
+        22,
+        8
+      ]
+    }
+  ],
+  "oddsOrder": [
+    "common",
+    "uncommon",
+    "rare",
+    "epic"
+  ],
+  "epicPerWeek": 2,
+  "milestones": [
+    {
+      "kind": "streak",
+      "at": 30,
+      "species": "phoenix-lily"
+    },
+    {
+      "kind": "hours",
+      "at": 100,
+      "species": "glasswing-sapling"
+    },
+    {
+      "kind": "hours",
+      "at": 250,
+      "species": "comet-vine"
+    }
+  ]
+}
