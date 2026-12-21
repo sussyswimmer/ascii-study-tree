@@ -5,145 +5,576 @@
       "id": "daisy",
       "name": "Daisy",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "daisy",
+        "tall": 0.345,
+        "size": 0.21,
+        "nod": 40,
+        "petals": [
+          "#9a3a6a",
+          "#f4b8d8",
+          "#fff0f8"
+        ],
+        "accent": [
+          "#fff06a",
+          "#ffc21a",
+          "#e07a00"
+        ]
+      }
     },
     {
       "id": "clover",
       "name": "Clover",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "clover",
+        "tall": 0.345,
+        "size": 0.12,
+        "petals": [
+          "#7a0a4a",
+          "#e0308a",
+          "#ff78bc",
+          "#ffd0e8"
+        ],
+        "leaves": [
+          "#0c3a1a",
+          "#1f6a2a",
+          "#3a9a3a",
+          "#9ad880"
+        ]
+      }
     },
     {
       "id": "tulip",
       "name": "Tulip",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "tulip",
+        "tall": 0.31,
+        "size": 0.15,
+        "nod": 0,
+        "petals": [
+          "#2a0848",
+          "#6a14a8",
+          "#a83ae8",
+          "#d890ff",
+          "#f4dcff"
+        ]
+      }
     },
     {
       "id": "grass-tuft",
       "name": "Grass tuft",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "tuft",
+        "tall": 0.444,
+        "size": 0.116,
+        "petals": [
+          "#2a3a08",
+          "#5a7a14",
+          "#98b028",
+          "#d0e070"
+        ],
+        "accent": [
+          "#a07830",
+          "#f0d890",
+          "#fff6d8"
+        ]
+      }
     },
     {
       "id": "mushroom",
       "name": "Mushroom",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "mushroom",
+        "tall": 0.36,
+        "size": 0.16,
+        "petals": [
+          "#5a0a08",
+          "#c0201a",
+          "#f04a30",
+          "#ffd0b0"
+        ],
+        "accent": [
+          "#8a8068",
+          "#d8d0b8",
+          "#fff8e8"
+        ],
+        "spots": "#fff4ea"
+      }
     },
     {
       "id": "buttercup",
       "name": "Buttercup",
       "rarity": "common",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "cup",
+        "tall": 0.368,
+        "size": 0.13,
+        "petals": [
+          "#6a5000",
+          "#e0b000",
+          "#ffe020",
+          "#fff6a0"
+        ],
+        "accent": [
+          "#a0a020",
+          "#f0e060"
+        ]
+      }
     },
     {
       "id": "bluebell",
       "name": "Bluebell",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "bell",
+        "tall": 0.56,
+        "size": 0.15,
+        "petals": [
+          "#1a0c70",
+          "#3a2ad8",
+          "#6a64ff",
+          "#b0b0ff"
+        ]
+      }
     },
     {
       "id": "lavender",
       "name": "Lavender",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "lavender",
+        "tall": 0.69,
+        "size": 0.15,
+        "petals": [
+          "#2a0868",
+          "#6420c8",
+          "#9a50f8",
+          "#c8a0ff"
+        ],
+        "leaves": [
+          "#1a2a1a",
+          "#4a6a4a",
+          "#7a9a7a",
+          "#b0c8b0"
+        ]
+      }
     },
     {
       "id": "fern",
       "name": "Fern",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "fern",
+        "tall": 0.654,
+        "size": 0.135,
+        "petals": [
+          "#2a4a00",
+          "#6aa010",
+          "#a8e028",
+          "#e4ff80"
+        ]
+      }
     },
     {
       "id": "sunflower",
       "name": "Sunflower",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "sunflower",
+        "tall": 0.598,
+        "size": 0.2,
+        "nod": 35,
+        "petals": [
+          "#7a4a00",
+          "#e0a000",
+          "#ffd000",
+          "#fff070"
+        ],
+        "accent": [
+          "#1a0c04",
+          "#4a2a10",
+          "#7a4a1a"
+        ]
+      }
     },
     {
       "id": "poppy",
       "name": "Poppy",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "poppy",
+        "tall": 0.47,
+        "size": 0.26,
+        "nod": 40,
+        "petals": [
+          "#2a0600",
+          "#c03a00",
+          "#ff7010",
+          "#ffa040",
+          "#ffd090"
+        ],
+        "accent": [
+          "#2c3c14",
+          "#7c9438",
+          "#dcdc7a"
+        ]
+      }
     },
     {
       "id": "foxglove",
       "name": "Foxglove",
       "rarity": "uncommon",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "foxglove",
+        "tall": 0.23,
+        "size": 0.3,
+        "nod": 4,
+        "petals": [
+          "#4a1408",
+          "#c0502a",
+          "#ff8a5a",
+          "#ffc09a",
+          "#fff0e0"
+        ],
+        "accent": [
+          "#174a20",
+          "#2f8a3c",
+          "#9ad06a"
+        ]
+      }
     },
     {
       "id": "moonflower",
       "name": "Moonflower",
       "rarity": "rare",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "trumpet",
+        "tall": 0.46,
+        "size": 0.27,
+        "petals": [
+          "#24206a",
+          "#5a60d8",
+          "#98a4ff",
+          "#d4dcff"
+        ],
+        "accent": [
+          "#6a30c0",
+          "#c8a0ff"
+        ],
+        "leaves": [
+          "#06202a",
+          "#10443e",
+          "#1f6f5a",
+          "#5aa890"
+        ],
+        "bright": 1.05
+      }
     },
     {
       "id": "fire-lily",
       "name": "Fire lily",
       "rarity": "rare",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "lily",
+        "tall": 0.552,
+        "size": 0.207,
+        "nod": 50,
+        "petals": [
+          "#ffe070",
+          "#b81000",
+          "#ff4a00",
+          "#ff9020",
+          "#ffd070"
+        ],
+        "accent": [
+          "#fff2c0",
+          "#6a1a04"
+        ],
+        "bright": 1.05
+      }
     },
     {
       "id": "crystal-fern",
       "name": "Crystal fern",
       "rarity": "rare",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "fern",
+        "tall": 0.678,
+        "size": 0.122,
+        "petals": [
+          "#0a3a4a",
+          "#1a8ab0",
+          "#40c8f0",
+          "#a8f0ff"
+        ],
+        "bright": 1.05,
+        "sparks": [
+          "#40c8f0",
+          "#a8f0ff"
+        ]
+      }
     },
     {
       "id": "glow-cap",
       "name": "Glow cap",
       "rarity": "rare",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "mushroom",
+        "tall": 0.575,
+        "size": 0.28,
+        "petals": [
+          "#04303a",
+          "#10a0a0",
+          "#30f0c0",
+          "#b0ffe8"
+        ],
+        "accent": [
+          "#406060",
+          "#90c0c0",
+          "#e0ffff"
+        ],
+        "bright": 1.08,
+        "sparks": [
+          "#80ffd0",
+          "#e0fff4"
+        ]
+      }
     },
     {
       "id": "frost-iris",
       "name": "Frost iris",
       "rarity": "rare",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "iris",
+        "tall": 0.5,
+        "size": 0.28,
+        "nod": 12,
+        "petals": [
+          "#ffe070",
+          "#1a50c0",
+          "#4a90ff",
+          "#90c8ff",
+          "#d0ecff"
+        ],
+        "bright": 1.05
+      }
     },
     {
       "id": "starbloom",
       "name": "Starbloom",
       "rarity": "epic",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "star",
+        "tall": 0.644,
+        "size": 0.24,
+        "petals": [
+          "#6a3000",
+          "#e08a00",
+          "#ffc020",
+          "#ffe070"
+        ],
+        "accent": [
+          "#c04a00",
+          "#ff9a20",
+          "#ffd060"
+        ],
+        "bright": 1.08,
+        "sparks": [
+          "#ffc020",
+          "#ffe890"
+        ]
+      }
     },
     {
       "id": "aurora-orchid",
       "name": "Aurora orchid",
       "rarity": "epic",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "orchid",
+        "tall": 0.69,
+        "size": 0.181,
+        "petals": [
+          "#0a4a3a",
+          "#10a08a",
+          "#7a50e0",
+          "#ff60c0",
+          "#ffc0e8"
+        ],
+        "accent": [
+          "#3a0a4a",
+          "#c050c0",
+          "#fff0ff"
+        ],
+        "bright": 1.08,
+        "sparks": [
+          "#40e0b0",
+          "#ff80d0"
+        ]
+      }
     },
     {
       "id": "ember-rose",
       "name": "Ember rose",
       "rarity": "epic",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "rose",
+        "tall": 0.558,
+        "size": 0.198,
+        "nod": 40,
+        "petals": [
+          "#3a0008",
+          "#a8000e",
+          "#ff3a10",
+          "#ff8030",
+          "#ffc080"
+        ],
+        "bright": 1.08,
+        "sparks": [
+          "#ff8a20",
+          "#ffd080"
+        ]
+      }
     },
     {
       "id": "tide-lotus",
       "name": "Tide lotus",
       "rarity": "epic",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "lotus",
+        "tall": 0.575,
+        "size": 0.297,
+        "petals": [
+          "#04304a",
+          "#0a80a0",
+          "#20c0d8",
+          "#80f0f0",
+          "#c8fff8"
+        ],
+        "accent": [
+          "#e0c040",
+          "#fff0a0"
+        ],
+        "leaves": [
+          "#04281a",
+          "#0c5a3a",
+          "#1a8a5a",
+          "#60c090"
+        ],
+        "bright": 1.08,
+        "sparks": [
+          "#20c0d8",
+          "#a0fff4"
+        ]
+      }
     },
     {
       "id": "phoenix-lily",
       "name": "Phoenix lily",
       "rarity": "legendary",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "lily",
+        "heads": 2,
+        "tall": 0.77,
+        "size": 0.162,
+        "nod": 45,
+        "petals": [
+          "#fff080",
+          "#e02000",
+          "#ff7000",
+          "#ffa020",
+          "#ffe080"
+        ],
+        "accent": [
+          "#fff8d0",
+          "#8a2000"
+        ],
+        "bright": 1.1,
+        "sparks": [
+          "#ff7a10",
+          "#ffd060"
+        ]
+      }
     },
     {
       "id": "glasswing-sapling",
       "name": "Glasswing sapling",
       "rarity": "legendary",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "sapling",
+        "tall": 1.196,
+        "size": 0.27,
+        "petals": [
+          "#0a4a5a",
+          "#20a0c0",
+          "#60e0f0",
+          "#c0fcff"
+        ],
+        "accent": [
+          "#3a3a40",
+          "#a0a0b0",
+          "#e0e8f0"
+        ],
+        "bright": 1.1,
+        "sparks": [
+          "#60e0f0",
+          "#c0fcff"
+        ]
+      }
     },
     {
       "id": "comet-vine",
       "name": "Comet vine",
       "rarity": "legendary",
-      "weight": 1
+      "weight": 1,
+      "look": {
+        "form": "vine",
+        "tall": 1.0,
+        "size": 0.17,
+        "petals": [
+          "#1040a0",
+          "#3090ff",
+          "#80d0ff",
+          "#c8f0ff"
+        ],
+        "accent": [
+          "#40a8ff",
+          "#b0e8ff"
+        ],
+        "leaves": [
+          "#0a3a2a",
+          "#1a7a4a",
+          "#40b070",
+          "#a0f0c0"
+        ],
+        "bright": 1.1
+      }
     }
   ],
   "odds": [
