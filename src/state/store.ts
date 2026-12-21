@@ -1,0 +1,172 @@
+// The app's store: a typed client for the P2 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// commands.rs) and ticks come as the "tilth://tick" event. In a plain browser (the Vite dev server, where the renderer is checked in Chromium) the dev
+// store (dev-store.ts) keeps the same contract in localStorage.
+//
+// IPC: commands are snake_case; their arguments and results are camelCase on the wire (serde rename_all = "camelCase", and Tauri's own camelCase
+// argument names), so the keys below match the Rust parameter names (legacy_seed is legacySeed). Errors cross IPC as plain strings and are rethrown here
+// as Errors with that message.
+
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { DB_KEY, DevStore, type KeyValue } from "./dev-store";
+import type { Garden, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
+
+export type * from "./types";
+
+export const TICK_EVENT = "tilth://tick";
+
+/** Whether the page runs inside Tauri. */
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** An IPC command, its rejection (a string from Rust) turned into an Error. */
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (e) {
+    throw new Error(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+  }
+}
+
+class TauriStore implements Store {
+  getGarden(legacySeed?: number): Promise<Garden> {
+    return call("get_garden", { legacySeed: legacySeed ?? null });
+  }
+  createSection(name: string): Promise<Section> {
+    return call("create_section", { name });
+  }
+  renameSection(id: string, name: string): Promise<void> {
+    return call("rename_section", { id, name });
+  }
+  deleteSection(id: string): Promise<void> {
+    return call("delete_section", { id });
+  }
+  createSubject(name: string, sectionId: string | null, color?: string): Promise<Subject> {
+    return call("create_subject", { name, sectionId, color: color ?? null });
+  }
+  updateSubject(id: string, patch: SubjectPatch): Promise<Subject> {
+    return call("update_subject", { id, patch });
+  }
+  archiveSubject(id: string, archived: boolean): Promise<void> {
+    return call("archive_subject", { id, archived });
+  }
+  deleteSubject(id: string): Promise<void> {
+    return call("delete_subject", { id });
+  }
+  mergeSubjects(fromId: string, intoId: string): Promise<Subject> {
+    return call("merge_subjects", { fromId, intoId });
+  }
+  reorder(kind: Kind, ids: string[], sectionId?: string | null): Promise<void> {
+    return call("reorder", { kind, ids, sectionId: sectionId ?? null });
+  }
+  startSession(subjectId: string): Promise<Session> {
+    return call("start_session", { subjectId });
+  }
+  stopSession(): Promise<Stopped> {
+    return call("stop_session");
+  }
+  getSettings(): Promise<Record<string, string>> {
+    return call("get_settings");
+  }
+  setSetting(key: string, value: string): Promise<void> {
+    return call("set_setting", { key, value });
+  }
+  listTrash(): Promise<Trash> {
+    return call("list_trash");
+  }
+  restore(kind: Kind, id: string): Promise<void> {
+    return call("restore", { kind, id });
+  }
+  async onTick(handler: (tick: Tick) => void): Promise<() => void> {
+    return listen<Tick>(TICK_EVENT, (event) => handler(event.payload));
+  }
+}
+
+/** localStorage, each touch of it able to throw (blocked storage throws on the getter itself; a full one on setItem). The dev store catches them. */
+const local: KeyValue = {
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+};
+
+/** Storage in memory, for a dev store that could not be built over localStorage at all. */
+function memory(): KeyValue {
+  const map = new Map<string, string>();
+  return { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => void map.set(key, value) };
+}
+
+/** The dev store over localStorage. It never throws for want of storage, but should anything else go wrong it falls back to one in memory, so the garden
+ * always draws (P1 drew it with storage blocked). */
+function makeDevStore(): DevStore {
+  const options = {
+    clock: () => Date.now(),
+    random: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
+    every: (fn: () => void, ms: number) => setInterval(fn, ms),
+    clear: (handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>),
+  };
+  try {
+    return new DevStore({ ...options, storage: local });
+  } catch (e) {
+    console.warn("Tilth dev store: storage could not be used, so the garden is kept in memory.", e);
+    return new DevStore({ ...options, storage: memory() });
+  }
+}
+
+/** The dev store, when the page is not in Tauri: dev tools may skip its clock. */
+export const devStore: DevStore | undefined = inTauri ? undefined : makeDevStore();
+
+const backend: Store = devStore ?? new TauriStore();
+
+/** Calls that change what the garden shows. The garden listens, so a change made anywhere (a panel, the dev hook) shows at once. */
+const changed = new Set<() => void>();
+function after<A extends unknown[], R>(run: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+  return async (...args: A) => {
+    const result = await run(...args);
+    for (const listener of changed) listener();
+    return result;
+  };
+}
+
+export interface Client extends Store {
+  /** Calls back after any call that changes sections, subjects, sessions or points. Returns the function that stops listening. */
+  onChange(handler: () => void): () => void;
+  /** Unix ms by the store's clock: the dev store's (which a check may skip ahead), or the real one in Tauri, where the Rust half reads the system clock.
+   * Whatever is worked out from the garden's times (a subject's leaves) uses this, so it agrees with the store's own `minutes7d` and `lastStudiedAt`. */
+  now(): number;
+}
+
+// Another tab wrote the dev store's rows: read them again and show them here.
+if (devStore && typeof window !== "undefined") {
+  const dev = devStore;
+  window.addEventListener("storage", (event) => {
+    if (event.key !== null && event.key !== DB_KEY) return;
+    dev.refresh();
+    for (const listener of changed) listener();
+  });
+}
+
+export const store: Client = {
+  getGarden: (legacySeed) => backend.getGarden(legacySeed),
+  createSection: after((name: string) => backend.createSection(name)),
+  renameSection: after((id: string, name: string) => backend.renameSection(id, name)),
+  deleteSection: after((id: string) => backend.deleteSection(id)),
+  // Left out, the colour is picked by the backend (the least used of the palette), by the same rule in both halves.
+  createSubject: after((name: string, sectionId: string | null, color?: string) => backend.createSubject(name, sectionId, color)),
+  updateSubject: after((id: string, patch: SubjectPatch) => backend.updateSubject(id, patch)),
+  archiveSubject: after((id: string, archived: boolean) => backend.archiveSubject(id, archived)),
+  deleteSubject: after((id: string) => backend.deleteSubject(id)),
+  mergeSubjects: after((fromId: string, intoId: string) => backend.mergeSubjects(fromId, intoId)),
+  reorder: after((kind: Kind, ids: string[], sectionId?: string | null) => backend.reorder(kind, ids, sectionId)),
+  startSession: after((subjectId: string) => backend.startSession(subjectId)),
+  stopSession: after(() => backend.stopSession()),
+  getSettings: () => backend.getSettings(),
+  setSetting: (key, value) => backend.setSetting(key, value),
+  listTrash: () => backend.listTrash(),
+  restore: after((kind: Kind, id: string) => backend.restore(kind, id)),
+  onTick: (handler) => backend.onTick(handler),
+  now: () => (devStore ? devStore.now() : Date.now()),
+  onChange(handler) {
+    changed.add(handler);
+    return () => {
+      changed.delete(handler);
+    };
+  },
+};

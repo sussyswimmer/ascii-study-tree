@@ -1,0 +1,111 @@
+// The P2 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
+
+export interface Section {
+  id: string;
+  name: string;
+  sort: number;
+}
+
+export interface Subject {
+  id: string;
+  /** null: in no section. */
+  sectionId: string | null;
+  name: string;
+  /** CSS hex colour. */
+  color: string;
+  sort: number;
+  /** An archived subject keeps its branch and cannot start a session. */
+  archived: boolean;
+  points: number;
+  /**
+   * Focused minutes in the last 7 days: from planted sessions, and from the open one only once it has 10 focused minutes (it is then sure to be planted).
+   * A session's focused seconds are counted back from where it reached, and only those in the week count. An open session under 10 minutes adds nothing,
+   * nor do discarded ones.
+   */
+  minutes7d: number;
+  /** When it was last studied: the end of its latest planted session, or how far the open one has reached once it has 10 focused minutes. null: never. */
+  lastStudiedAt: number | null;
+}
+
+export interface Session {
+  id: string;
+  subjectId: string;
+  startedAt: number;
+  /** Focused seconds as of the last tick. */
+  focusedS: number;
+  /** Points earned so far: none before 10 focused minutes. */
+  points: number;
+}
+
+export interface Garden {
+  seed: number;
+  totalPoints: number;
+  /** Not deleted, in no particular order: sort by `sort`. */
+  sections: Section[];
+  /** Not deleted, archived ones included, in no particular order: sort by section, then `sort`. */
+  subjects: Subject[];
+  openSession: Session | null;
+  settings: Record<string, string>;
+}
+
+export interface SubjectPatch {
+  name?: string;
+  color?: string;
+  /** null moves it out of every section; left out, it stays where it is. */
+  sectionId?: string | null;
+}
+
+export interface Stopped {
+  session: Session;
+  /** Whether it reached 10 focused minutes, so it is planted and not discarded. */
+  counted: boolean;
+}
+
+export type Deleted<T> = T & { deletedAt: number };
+
+export interface Trash {
+  sections: Deleted<Section>[];
+  subjects: Deleted<Subject>[];
+}
+
+export type Kind = "sections" | "subjects";
+
+/** The payload of "tilth://tick", sent every 60 s while a session is open. */
+export interface Tick {
+  subjectId: string;
+  /** Points credited by this tick (10 at once at minute 10, then 1 a minute). */
+  pointsDelta: number;
+  totalPoints: number;
+  /** The open session's focused seconds. */
+  focusedS: number;
+}
+
+/** One async function per IPC command (spec 3.2). Every failure rejects with an Error whose message is short and plain. */
+export interface Store {
+  getGarden(legacySeed?: number): Promise<Garden>;
+  createSection(name: string): Promise<Section>;
+  renameSection(id: string, name: string): Promise<void>;
+  deleteSection(id: string): Promise<void>;
+  /** Left out, the colour is picked by the store: the palette's least used among live subjects. */
+  createSubject(name: string, sectionId: string | null, color?: string): Promise<Subject>;
+  updateSubject(id: string, patch: SubjectPatch): Promise<Subject>;
+  archiveSubject(id: string, archived: boolean): Promise<void>;
+  deleteSubject(id: string): Promise<void>;
+  /** Resolves to the subject kept, with the merged points. */
+  mergeSubjects(fromId: string, intoId: string): Promise<Subject>;
+  /**
+   * The ids given come first in that order (sort 0..k-1), then every other live row of the list in its current order (k..n-1). The list is all sections,
+   * or for subjects the section they all land in, `sectionId` (left out or null: no section); the lists moved subjects left are numbered again with no
+   * gaps. An unknown, deleted or repeated id fails the whole call and changes nothing.
+   */
+  reorder(kind: Kind, ids: string[], sectionId?: string | null): Promise<void>;
+  startSession(subjectId: string): Promise<Session>;
+  stopSession(): Promise<Stopped>;
+  getSettings(): Promise<Record<string, string>>;
+  setSetting(key: string, value: string): Promise<void>;
+  listTrash(): Promise<Trash>;
+  restore(kind: Kind, id: string): Promise<void>;
+  /** Calls back on every tick. Resolves to the function that stops listening. */
+  onTick(handler: (tick: Tick) => void): Promise<() => void>;
+}

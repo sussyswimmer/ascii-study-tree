@@ -18,7 +18,7 @@ export const SKY = {
 } as const;
 
 // Subject pigments, mixed for the retired paper theme. The garden lifts them to full strength so they glow on black.
-const PIGMENTS = [
+export const PIGMENTS: readonly string[] = [
   "#A63A2B", // madder
   "#2F4A8A", // indigo
   "#1F6B52", // viridian
