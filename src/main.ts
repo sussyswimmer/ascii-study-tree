@@ -1,16 +1,20 @@
 // Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer),
 // ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow),
-// ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI).
+// ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI),
+// ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
+// ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
 
 import demo from "../assets/catalog/demo.json";
+import { ANIMALS, ANIMALS_MAX_DEFAULT, ANIMALS_MAX_LIMIT, type Box, Herd, perchesOf } from "./render/animals";
 import { Rig, pointUnder, viewOf } from "./render/camera";
-import { buildMesh, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
+import { buildMesh, islandGround, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
 import { rainAt, showerEnd } from "./render/rain";
 import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
+import { demoPlants, type PlantIn, PlantBed, placeFor } from "./render/plants";
 import { leafDensity, newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
 import { inTreeOrder } from "./state/garden-rules";
 import { devStore, type Garden, store } from "./state/store";
@@ -48,6 +52,10 @@ const PAUSED_BUILD_MS = 50;
 const QUIET_MS = 250;
 /** With ?live, the tree is rebuilt at most this often. */
 const LIVE_MS = 500;
+/** How far from the trunk's middle the animals roam: the island, inside its rim (it dips to 0.935 of its 5.3 radius). */
+const ROAM = 4.8;
+/** The trunk's foot with its root flare is this many times its girth across (garden.ts: root lobes swell the foot by up to 0.6). */
+const ROOT_FLARE = 1.6;
 /** Longest subject name a label shows, in letters. */
 const NAME_MAX = 14;
 /** Share of the camera's distance one arrow key press moves the view. */
@@ -91,6 +99,8 @@ const heldHour = flag("hour", null);
 const givenPoints = flag("points", null);
 const points = Math.max(0, givenPoints ?? 0);
 const liveRate = flag("live", 0);
+/** ?plants=N: N demo base plants instead of the store's. */
+const demoPlantCount = flag("plants", null);
 /** Checks and screenshots show demo.json's placeholder subjects, not the store's: with ?points, ?subjects or ?live. */
 const placeholder = givenPoints !== null || query.has("subjects") || liveRate > 0;
 /** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
@@ -203,8 +213,14 @@ const seed = givenSeed !== null ? givenSeed >>> 0 : (garden?.seed ?? localSeed()
 let subjects = placeholder ? demoSubjects() : storedSubjects(garden);
 /** Points the land has grown from: the store's total, or ?points with the placeholders (plus what ?live has studied). */
 let land = placeholder ? points : (garden?.totalPoints ?? 0);
-/** All the garden's points for the trunk, which keeps a deleted subject's study. The placeholders have no total beyond their own. */
-const treeTotal = (): number | undefined => (placeholder ? undefined : land);
+/** Every plant is a session of 10 minutes or more, so demo plants come with at least the land those sessions would have grown. Only the land: the tree keeps the store's total. */
+const demoLand = demoPlantCount !== null ? 10 * Math.max(0, Math.floor(demoPlantCount)) : 0;
+land = Math.max(land, demoLand);
+/**
+ * All the garden's points for the trunk, which keeps a deleted subject's study: the store's total, never the land ?plants adds (a trunk with no
+ * branches to match would be no garden anyone could grow). The placeholders have no total beyond their own.
+ */
+const treeTotal = (): number | undefined => (placeholder ? undefined : (garden?.totalPoints ?? 0));
 const isle = buildMesh(GARDEN);
 let shape = treeShape({ seed, subjects, total: treeTotal() });
 /** The shape whose growth was last shown with a glint. Growth is measured against it. */
@@ -221,6 +237,44 @@ rig.zoomTo(rig.cam.home / flag("zoom", 1));
 const terrain = new Terrain(seed, land);
 // The land ends at the last finished ring. The ring being filled lies one spacing further out, so travel reaches that far.
 rig.limit = (x, z) => worldReach(seed, land, x, z) + SPACING;
+/** The base plants around the tree (spec 2.3): placed by slot, built when first in view, whole near the camera's target and simple further off. */
+const bed = new PlantBed(seed);
+/** The plants as last given, for the animals, who keep off them: the store's (Garden.plants), or ?plants' demo plants. Those of the first read are there on opening. */
+let plantList: readonly PlantIn[] = demoPlantCount !== null ? demoPlants(demoPlantCount) : (garden?.plants ?? []);
+bed.set(plantList);
+/** The animals roaming around the tree (spec 2.4): the store's unlocks of kind 'animal' and its animalsMax, or ?animals and ?animalsMax for checks. */
+const herd = new Herd(seed);
+/** ?animals: the dev flag's animals instead of the store's unlocks. ?animalsMax alone overrides only the cap. */
+const askedAnimals = query.get("animals");
+const askedMax = flag("animalsMax", null);
+function showAnimals(from: Garden | undefined): void {
+  const ids =
+    askedAnimals !== null
+      ? askedAnimals === "all"
+        ? ANIMALS.map((a) => a.id)
+        : askedAnimals.split(",").map((id) => id.trim())
+      : (from?.unlocks ?? []).filter((u) => u.kind === "animal").map((u) => u.ref);
+  const cap = askedMax !== null ? askedMax : (from?.animalsMax ?? ANIMALS_MAX_DEFAULT);
+  herd.setAnimals(ids, Math.min(ANIMALS_MAX_LIMIT, Math.max(0, Math.floor(cap))));
+}
+showAnimals(garden);
+/** Tells the animals about the garden as it is now: the island, the trunk's foot, the plants' places and the perches over the limbs' tips. */
+function showLand(): void {
+  herd.setLand({
+    radius: ROAM,
+    groundAt: (x, z) => islandGround(Math.hypot(x, z)),
+    trunk: ROOT_FLARE * shape.girth,
+    trunkTop: shape.height,
+    plants: plantList.map((p) => {
+      const at = placeFor(p.slot);
+      return [at.x, at.z] as const;
+    }),
+    perches: perchesOf(shape),
+  });
+}
+showLand();
+/** Boxes of cells the animals keep from resting over: the labels' plates as last placed, and the newest growth while it glints. Reused every frame. */
+const avoid: Box[] = [];
 /** The meshes of one frame: the island first, then the plots in view. Reused so a frame allocates nothing for it. */
 const scene: Mesh[] = [];
 
@@ -344,9 +398,15 @@ function draw(now: number, size: { w: number; h: number }): void {
   const began = performance.now();
   scene.length = 0;
   scene.push(isle, ...tree);
+  // Animals move on the motion clock, which stands still while paused, so a paused frame finds them exactly where they were.
+  const sight = { cam: rig.cam, view: viewOf(rig.cam), rowPx: raster.rowPx };
+  herd.update(clock / 1000, { night, paused, avoid: avoidBoxes(), project: (x, y, z) => raster.cellFrom(sight.cam, sight.view, x, y, z), depthAt: (col, row) => raster.depthAt(col, row), sight });
+  herd.meshes(sight.cam, sight.view, scene, sight.rowPx);
   // Paused, the finished garden should show at once (spec 3.4), so a frame may build for longer and the land comes in a few frames, not over seconds.
   // Not while the view is being moved, though: then a long frame would make every step of the move lag.
-  terrain.pick(rig.cam, viewOf(rig.cam), scene, paused && now - inputAt >= QUIET_MS ? PAUSED_BUILD_MS : undefined);
+  const quiet = paused && now - inputAt >= QUIET_MS;
+  bed.pick(rig.cam, viewOf(rig.cam), scene, now, quiet ? PAUSED_BUILD_MS : undefined);
+  terrain.pick(rig.cam, viewOf(rig.cam), scene, quiet ? PAUSED_BUILD_MS : undefined);
   const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
   const projected = performance.now();
@@ -354,8 +414,8 @@ function draw(now: number, size: { w: number; h: number }): void {
   if (rainFrom && now - rainFrom >= showerEnd(raster.rows)) rainFrom = 0;
   const rain = rainFrom ? rainAt(hash32(seed, showers), raster.cols, raster.rows, Math.max(0, now - rainFrom)) : undefined;
   raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: ripple.y, z: ripple.z, age }, drawnLabels, rain);
-  // Plots that had to wait for their mesh, a glide, a ripple, a glint and rain all need another frame, paused or not.
-  if (terrain.waiting || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
+  // Plots and plants that had to wait for their mesh, a plant growing in, a glide, a ripple, a glint and rain all need another frame, paused or not.
+  if (terrain.waiting || bed.waiting || bed.busy || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
   glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
@@ -382,10 +442,59 @@ function draw(now: number, size: { w: number; h: number }): void {
       `${(workSum / WINDOW).toFixed(1)} ms work (worst ${workMax.toFixed(1)}, ${(projectSum / WINDOW).toFixed(1)} mesh, ${(pickSum / WINDOW).toFixed(1)} pick, worst ${pickMax.toFixed(1)}), ` +
       `${per.toFixed(1)} ms per frame (${(1000 / per).toFixed(1)} fps, slowest ${gapMax.toFixed(0)} ms), grow ${grow.toFixed(2)}, ` +
       `${raster.drawn} of ${raster.tris} triangles, ${raster.verts} vertices, ${raster.filled} of ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}, ${size.w}x${size.h} px cells, ` +
-      `plots ${full} full ${light} light ${bare} bare, cache ${terrain.pieces} meshes ${terrain.verts} of ${CAP_VERTS} vertices, ${terrain.tilesHeld} of ${CAP_TILES} tiles, ` +
+      `plots ${full} full ${light} light ${bare} bare, plants ${bed.shown[0]} full ${bed.shown[1]} light of ${bed.count} (${bed.verts} vertices kept), animals ${herd.count}, cache ${terrain.pieces} meshes ${terrain.verts} of ${CAP_VERTS} vertices, ${terrain.tilesHeld} of ${CAP_TILES} tiles, ` +
       `at ${rig.cam.target[0].toFixed(1)} ${rig.cam.target[2].toFixed(1)}`;
     frames = workSum = workMax = projectSum = pickSum = pickMax = gapSum = gapMax = 0;
   }
+}
+
+/** The shell's root, where the composer floats over the bottom of the garden. */
+const shellRoot = need<HTMLElement>("#shell");
+/** The band at the bottom of the window the composer covers, in CSS px: at least this tall, at the composer's width. */
+const COMPOSER_BAND = 90;
+
+/** The cells under the composer and below it, to the window's bottom edge (spec 2.11): no animal comes to rest under it. Nothing while it is not shown. */
+function composerBox(): Box | undefined {
+  const el = shellRoot.querySelector<HTMLElement>(".composer");
+  if (!el || !cell) return undefined;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return undefined;
+  const box = canvas.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return undefined;
+  const sx = canvas.width / box.width;
+  const sy = canvas.height / box.height;
+  const top = Math.min(r.top, box.bottom - COMPOSER_BAND) - box.top;
+  return {
+    c0: Math.floor(((r.left - box.left) * sx - origin.x) / cell.w),
+    r0: Math.floor((top * sy - origin.y) / cell.h),
+    c1: Math.ceil(((r.right - box.left) * sx - origin.x) / cell.w),
+    r1: Math.ceil(((box.bottom - box.top) * sy - origin.y) / cell.h),
+  };
+}
+
+/** The boxes the animals keep from resting over, from the labels the last frame placed, the limbs glinting now, and the composer. */
+function avoidBoxes(): readonly Box[] {
+  avoid.length = 0;
+  const under = composerBox();
+  if (under) avoid.push(under);
+  // A label's plate takes one cell more on each side of its text.
+  for (const p of labels) avoid.push({ c0: p.col - 1, r0: p.row, c1: p.col + p.cells, r1: p.row });
+  if (glintAt && glintLimbs && glintLimbs.size > 0) {
+    let c0 = Infinity, r0 = Infinity, c1 = -Infinity, r1 = -Infinity;
+    for (const limb of shape.limbs) {
+      if (!glintLimbs.has(limb.id)) continue;
+      for (const n of limb.nodes) {
+        const at = raster.cellOf(n.p[0], n.p[1], n.p[2]);
+        if (!at) continue;
+        c0 = Math.min(c0, at[0]);
+        r0 = Math.min(r0, at[1]);
+        c1 = Math.max(c1, at[0]);
+        r1 = Math.max(r1, at[1]);
+      }
+    }
+    if (c0 <= c1) avoid.push({ c0: c0 - 2, r0: r0 - 2, c1: c1 + 2, r1: r1 + 2 });
+  }
+  return avoid;
 }
 
 /** A subject's label: its name in brackets, with its hours while the pointer is on it or a click has pinned it open. */
@@ -452,9 +561,37 @@ function regrow(): void {
   shape = next;
   // A rebuild while a glint is still fading keeps its marks: limb ids never change, so the same limbs go on glinting to the end.
   tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed, glintLimbs);
+  showLand();
   // A taller tree needs the camera a little further back.
   rig.frame(bounds());
   listBranches();
+  redraw();
+}
+
+/**
+ * Shows the garden's base plants (spec 2.3): the store's plants (Garden.plants), in any order. A plant already shown keeps its mesh, so a new plant
+ * builds one mesh; it grows in over about 1.5 s and glints, and with motion paused it simply appears.
+ */
+export function setPlants(list: readonly PlantIn[]): void {
+  plantList = [...list];
+  bed.set(plantList, paused ? undefined : performance.now());
+  showLand();
+  redraw();
+}
+
+/**
+ * Shows the animals (spec 2.4): the ids unlocked (the store's unlocks of kind 'animal') and the cap on how many are out at once (the setting
+ * animals.max, 0 to 5). Which come out is fixed by the garden's seed; the owl comes out only at night.
+ */
+export function setAnimals(unlocked: readonly string[], cap: number): void {
+  herd.setAnimals(unlocked, cap);
+  redraw();
+}
+
+/** A session has ended (the store's stop event): the animals run off a short way and come back. With motion paused they stay where they are. */
+export function celebrate(): void {
+  if (paused) return;
+  herd.celebrate(clock / 1000);
   redraw();
 }
 
@@ -490,17 +627,25 @@ function refresh(): Promise<void> {
 }
 
 function apply(next: Garden): void {
+  const before = garden;
   garden = next;
-  const before = subjects.map((s) => s.key).join("\n");
+  // The store's plants and animals (P4): a new plant grows in, and when a session has just ended the animals run off and come back (spec 2.4).
+  if (demoPlantCount === null && plantKeys(next.plants) !== plantKeys(plantList)) setPlants(next.plants);
+  showAnimals(next);
+  if (before?.openSession && !next.openSession) celebrate();
+  const order = subjects.map((s) => s.key).join("\n");
   subjects = storedSubjects(next);
   // Labels are known by their place in the order, so a new subject or a new order starts them afresh.
-  if (subjects.map((s) => s.key).join("\n") !== before) {
+  if (subjects.map((s) => s.key).join("\n") !== order) {
     heldLabels.clear();
     hotLabel = pinnedLabel = undefined;
   }
-  growLand(next.totalPoints);
+  growLand(Math.max(next.totalPoints, demoLand));
   regrow();
 }
+
+/** A list of plants as one string, to tell whether the store's plants changed. */
+const plantKeys = (list: readonly PlantIn[]): string => list.map((p) => `${p.id}|${p.species}|${p.slot}`).join("\n");
 
 /** The subjects and their hours as text, for readers who cannot see the labels. */
 function listBranches(): void {
@@ -579,6 +724,7 @@ function setPaused(next: boolean): void {
   glintAt = 0;
   glintLimbs = undefined;
   rainFrom = 0;
+  bed.settle();
   showMotion();
   redraw();
 }
@@ -790,6 +936,8 @@ if (!placeholder) {
   store.onTick(() => void refresh()).catch((e: unknown) => console.error("Tilth: ticks cannot be heard.", e));
   // The day's goal reached: the rain falls (none while motion is paused).
   store.onGoal(() => shower()).catch((e: unknown) => console.error("Tilth: the goal cannot be heard.", e));
+  // A plant planted at Stop (spec 2.3) shows at once, even when the stop came from outside the window.
+  store.onPlanted(() => void refresh()).catch((e: unknown) => console.error("Tilth: new plants cannot be heard.", e));
   store.onChange(() => void refresh());
 }
 {
@@ -829,6 +977,27 @@ if (query.has("dev")) {
       get subjects() {
         return subjects.map((s) => ({ ...s }));
       },
+      setPlants,
+      get plants() {
+        return bed.count;
+      },
+      setAnimals,
+      celebrate,
+      get animals() {
+        return herd.poses.map((p) => ({ ...p }));
+      },
+      /** Where a place in the world was drawn in the last frame, in CSS pixels from the canvas's top left. */
+      screenOf: (x: number, y: number, z: number) => {
+        const at = raster.cellOf(x, y, z);
+        if (!at || !cell) return undefined;
+        const box = canvas.getBoundingClientRect();
+        return [((origin.x + at[0] * cell.w) * box.width) / canvas.width, ((origin.y + at[1] * cell.h) * box.height) / canvas.height];
+      },
+      /** Sends the view to a place on the ground at once, as a click there would with motion paused. */
+      look: (x: number, z: number) => {
+        rig.travel(x, z, false);
+        moved();
+      },
       get tree() {
         return { height: shape.height, wood: shape.wood, limbs: shape.limbs.length, sprout: shape.sprout !== undefined };
       },
@@ -859,7 +1028,7 @@ const host: GardenHost = {
   home: goHome,
 };
 // Mounted after the garden's first read, which hands the store the seed this browser kept before P2: the shell reads the store too.
-const shell = mountShell(need<HTMLElement>("#shell"), host);
+const shell = mountShell(shellRoot, host);
 showMotion();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);
