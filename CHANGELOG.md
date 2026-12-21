@@ -1,5 +1,46 @@
 # Changelog
 
+## P2 shell, and P2 in the real window (2026-12-21)
+
+The shell of decision 40 is built on Preact:
+- **Resting:** the garden fills the window, with a slim rail on the left and the composer floating at the bottom.
+- **Sidebar:** resting the pointer on the rail for 120 ms, or pulling from the left edge, slides out the sidebar of sections and subjects. A pointer that only crosses the rail leaves it shut. It closes 300 ms after the pointer leaves, a pin keeps it open, and the keyboard opens and closes it too.
+- **Editing:** subjects and sections are sorted by dragging or with Alt+Arrow, within a section and across sections. A menu renames, recolours, moves, merges, archives and deletes.
+- **Onboarding:** asks "What are you studying for?", with six optional generic starter templates.
+- **Composer:** finds or adds a subject as you type and starts a session. It then becomes the timer bar ("Counts from 10:00"), and Stop says whether the session counted.
+- **Garden:** a click on a branch label opens that subject's panel. Settings holds motion, Replay growth and Recently removed.
+- **Design:** built on Opus, since Fable was out until Dec 23. A Fable design pass is due once it is back.
+
+Demo, in the app: open it on an empty garden, type two subjects in the onboarding, Done. Rest the pointer on the left edge and drag one subject into a section. Type part of its name in the composer, Enter, wait a minute and watch the timer, Stop. Quit and reopen: everything is where you left it.
+
+Checked:
+- **Shell, in Chromium:**
+  - A function reviewer and a design reviewer found 14 defects. All were fixed, and a third agent confirmed each against its repro.
+  - Among them: the sidebar slid in under the pointer, so a rail dot opened the wrong subject. Escape did not cancel a drag. Keyboard sorting lost focus across sections. Muted text failed contrast.
+  - The 3 leftovers that agent found were fixed in a last round.
+  - Zero CSP violations in every run.
+- **P2 in the real Tauri window, for the first time:** the debug build with the production CSP, WebKitGTK under Xvfb, driven with xdotool, through the Rust commands and SQLite, with the database read between steps. These all hold:
+  - onboarding writes UUIDv7 rows in order;
+  - a drag moves a subject into another section;
+  - a real 60 s tick arrives;
+  - Stop under 10 minutes is discarded;
+  - SIGTERM and SIGKILL mid-session are closed correctly on relaunch;
+  - errors from Rust show inline;
+  - a paused motion setting survives a relaunch;
+  - delete and restore work;
+  - no CSP violations.
+
+Fixed from that run:
+- Without a D-Bus session bus (some Linux sessions) the single-instance plugin let a second copy launch, which closed the first copy's open session. An OS lock on `tilth.lock` now keeps a second copy out on every platform.
+- SIGTERM (a kill, a logout, a shutdown on Linux and macOS) skipped the last tick, losing up to 59 s. It now quits the app normally, so the time is counted. New dependency, unix only: `signal-hook-registry`.
+- A session closed underneath the window left the composer stuck on Running. The ticker now sends a last tick, and the garden reads again after a failed call too.
+- In WebKit, Enter after typing part of a name could add the typed text as a new subject instead of picking the match. WebKit most likely moved the highlight with a pointer event from a pointer that had not moved. A row now follows the pointer only when it really moves.
+
+Known limits:
+- The 10-minute rule's counted case was proven by the cargo tests, not by studying 10 real minutes in the window.
+- At 1100 px and below the open sidebar covers the left of the composer. In a new garden the composer floats over the lower island.
+- Not yet run on Windows or macOS.
+
 ## P2 data layer (2026-12-21)
 
 The garden now keeps real data. A SQLite store in the app data folder holds the schema of spec 3.3 word for word (migration 001), plus migration 002, which lets the database itself refuse a second open session. Sixteen IPC commands cover sections, subjects, sessions, settings and the trash (spec 3.2). A running session ticks every 60 s, crediting by the 10-minute rule of spec 2.5, and the tree and the land grow from those ticks. Outside Tauri a dev store keeps the same contract in localStorage, so the garden runs in a plain browser too (`?dev` adds `window.__tilth.skip(minutes)` to move its clock on).
@@ -24,8 +65,6 @@ Known limits:
 - A database that fails to open stops the app with a short message and leaves the file as it is. A screen to recover it waits for P7.
 - Sessions planted in P2 have no plant yet; P4 must plant one for each.
 - The dev store has no locking between tabs. Each tab re-reads before every change and refreshes when another tab writes, which is enough for dev runs.
-
-Still to come in P2: the shell (decision 40), with onboarding, the slide-out sidebar, drag-sorting, and the composer that starts and stops a session.
 
 ## P1 closed (2026-12-21)
 

@@ -1,10 +1,11 @@
-# Tilth phase brief (2026-12-14, updated 2026-12-20)
+# Tilth phase brief (2026-12-14, updated 2026-12-21)
 
 Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` section 4, and a read-only audit of the code at commit `31c7cc4`. `CLAUDE.md` is still the source of truth; this file says where the work stands and what is left.
 
 ## Where it stands
 
 - Current phase: **P2 (data and manual sessions), started 2026-12-21.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
+- **P2's done-when has evidence (2026-12-21):** migrations, onboarding, drag-sorting, Start/Stop and surviving a restart were all run in the real Tauri window through SQLite (see the CHANGELOG's top entries). It waits for the owner to close it, a run on the Windows PC, and the Fable design pass on the shell (Fable was out until Dec 23, so the shell was built on Opus).
 - Earlier: P1 was done on the Mac (commits `9e3600b` to `8142be3`, pushed 2026-12-14) and audited on 2026-12-20.
 - Passing on `main`: `npm run typecheck`, `check:sprites`, `check:world`, `check:camera`, `npm run build`. `dist/index.html` has no inline style or script.
 - The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.

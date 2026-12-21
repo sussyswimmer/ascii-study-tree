@@ -40,7 +40,7 @@ Ignore the skill's advice about `toilet` and ANSI colour. In Tilth, colour comes
 | Font | JetBrains Mono (OFL, bundled) | Full box-drawing and block coverage |
 | Storage | SQLite via `rusqlite` (feature `bundled`) in the app data dir, sync-ready schema | Local-first, works offline, and sync can be added later |
 | OS tracking | `active-win-pos-rs` (active window app and title), `user-idle` (idle seconds) | Works on both platforms |
-| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`, `-single-instance` (added in P2); tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop; one copy runs at a time, so two can't share the database |
+| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`, `-single-instance` (added in P2); tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop; one copy runs at a time, so two can't share the database (on Linux the plugin needs D-Bus, so an OS lock on `tilth.lock` in the app data folder backs it up) |
 
 Check current crate and plugin versions before adding them. Do not add any other dependency without saying why in the commit message. Do not add a chart library: charts are drawn in ASCII by `render/charts.ts`.
 
@@ -222,6 +222,7 @@ tilth/
     check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)
     check-rain.ts           # goal rain contract: seeded, in at the top, straight down, light, over on time (CI gate)
     check-store.ts          # P2 crediting, names, ids, tree order and the dev store against the contract (CI gate)
+    check-shell.ts          # the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
@@ -229,6 +230,7 @@ tilth/
     sprites/decor/
     catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
+    templates.json          # optional starter templates for onboarding (spec 2.6), generic names only
     catalog/demo.json       # placeholder subjects, drawn only under the ?points, ?subjects and ?live dev flags
     fonts/JetBrainsMono-Regular.ttf
   src/
@@ -248,7 +250,7 @@ tilth/
       vec.ts                # small vector helpers shared by the meshes and the tree
       animals.ts            # roaming agents, perching, cap, avoidance (P4)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
-    ui/                     # Preact panels
+    ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css
     state/types.ts          # the data contract shared with Rust
     state/store.ts          # typed IPC client (invoke + tilth://tick); the dev store outside Tauri
     state/dev-store.ts      # the same contract in the browser, saved to localStorage, for dev runs without Tauri
@@ -351,7 +353,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:store`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:store`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -388,11 +390,12 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + rain + store + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + store + shell + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
 npm run check:store     # P2 crediting rules and the dev store (Node, no browser)
+npm run check:shell     # the shell's pure rules (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py
 ```
