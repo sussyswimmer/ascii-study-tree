@@ -1019,9 +1019,17 @@
 }
 
 /* In a narrower window the panel sits low on the right and narrower, but may still reach the top: the line keeps left of it there too. */
+/* The Rules and Review inbox cards are wider (P5). */
+.topline.beside.wide {
+  right: calc(16px + 360px + 14px);
+}
+
 @media (max-width: 1000px) {
   .topline.beside {
     right: calc(16px + 248px + 14px);
+  }
+  .topline.beside.wide {
+    right: calc(16px + 300px + 14px);
   }
 }
 
@@ -1578,4 +1586,627 @@
     gap: 10px;
     padding: 16px 20px;
   }
+}
+
+/* ---------- P5: shared bits for rules and the inbox ---------- */
+
+.badge {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 8px;
+  background: #e3e6df;
+  color: #0a0b0a;
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.field {
+  height: 30px;
+  min-width: 0;
+  padding: 0 8px;
+  background: var(--card-solid);
+  border: 1px solid var(--edge-line);
+  border-radius: 6px;
+  color: var(--ink);
+}
+
+.field:focus {
+  border-color: var(--ink-2);
+}
+
+:where(#shell) .field:focus-visible {
+  outline-offset: 0;
+}
+
+.field::placeholder {
+  color: var(--ink-3);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+:where(#shell) input[type="checkbox"],
+:where(#shell) input[type="range"] {
+  accent-color: #e3e6df;
+}
+
+:where(#shell) input[type="checkbox"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+.tag {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+/* A pattern's words, one chip each. */
+.chip {
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 4px 2px 0;
+  padding: 1px 7px;
+  background: var(--press);
+  border-radius: 4px;
+  color: var(--ink);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.panel-note.top {
+  margin: -4px 0 10px;
+}
+
+.panel-block.first {
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.form-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.form-row > span {
+  flex: none;
+  width: 64px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.form-row .field {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.form-hint {
+  margin: -2px 0 6px;
+}
+
+.form-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+/* An on/off switch: the words and a small track, the knob at the right when on. */
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 2px;
+  border-radius: 6px;
+  color: var(--ink);
+  text-align: left;
+}
+
+.switch:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.switch-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 64px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 16px;
+  border: 1px solid var(--edge-line);
+  border-radius: 8px;
+}
+
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transition: left 120ms;
+}
+
+.switch.on .switch-track {
+  background: #e3e6df;
+  border-color: #e3e6df;
+}
+
+.switch.on .switch-knob {
+  left: 14px;
+  background: #0a0b0a;
+}
+
+.switch.on .switch-state {
+  color: var(--ink);
+}
+
+:root[data-still] .switch-knob {
+  transition: none;
+}
+
+/* ---------- P5: the Rules panel ---------- */
+
+.rules-panel,
+.inbox-panel {
+  width: 360px;
+  max-height: calc(100vh - 32px - 72px);
+}
+
+@media (max-width: 1000px) {
+  .rules-panel,
+  .inbox-panel {
+    width: 300px;
+  }
+}
+
+.idle-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.idle-label {
+  flex: 1 1 auto;
+  color: var(--ink);
+}
+
+.idle-row .goal-in {
+  width: 64px;
+}
+
+.idle-words {
+  width: 76px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.idle-hint {
+  flex-basis: 100%;
+  margin-top: 2px;
+}
+
+.idle-error {
+  padding-left: 0;
+}
+
+.rules-facts {
+  margin-top: 8px;
+}
+
+.try-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.try-row input {
+  flex: 1 1 auto;
+}
+
+.try-row select {
+  flex: none;
+  width: 72px;
+}
+
+.try-out {
+  min-height: 36px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: 0 6px 6px 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.try-verdict {
+  font-weight: 400;
+  color: var(--ink);
+}
+
+/* The verdict is written out; the line beside it only echoes it. */
+.try-study {
+  border-left-color: #9fd28a;
+}
+
+.try-distract {
+  border-left-color: #e08a6a;
+}
+
+.try-neutral {
+  border-left-color: var(--ink-3);
+}
+
+.rule-list {
+  margin-bottom: 4px;
+}
+
+.rule {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px 18px minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  column-gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.rule.off .rule-label,
+.rule.off .rule-what {
+  color: var(--ink-3);
+}
+
+.rule.off .chip {
+  color: var(--ink-3);
+}
+
+.rule.mark-before::before,
+.rule.mark-after::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ink);
+  pointer-events: none;
+}
+
+.rule.mark-before::before {
+  top: -1px;
+}
+
+.rule.mark-after::after {
+  bottom: -1px;
+}
+
+.rule-grip {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  color: var(--ink-4);
+  cursor: grab;
+  touch-action: none;
+}
+
+.rule-grip:hover {
+  color: var(--ink-2);
+}
+
+.rule-grip .ico {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.6;
+}
+
+.rule-label {
+  min-width: 0;
+  /* A name of up to 80 characters wraps rather than being cut, so all of it can be read in a 300 px panel. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.rule .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.rule .icon-btn .ico {
+  width: 13px;
+  height: 13px;
+}
+
+.rule-what {
+  grid-column: 3 / -1;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.rule-flag {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+
+.rule.editing {
+  display: block;
+}
+
+.rule-form {
+  margin: 6px 0;
+  padding: 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+}
+
+.rule-form .check {
+  font-size: 12px;
+}
+
+.rule-add {
+  margin-top: 2px;
+}
+
+.rules-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* A subject's keyword rules, in its panel. */
+.kw {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+
+.kw.off .chip {
+  color: var(--ink-3);
+}
+
+.kw .chips {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kw .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.kw .icon-btn .ico {
+  width: 13px;
+  height: 13px;
+}
+
+.kw.editing {
+  display: block;
+}
+
+.kw-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.kw-add .field {
+  flex: 1 1 auto;
+}
+
+/* ---------- P5: the Review inbox ---------- */
+
+.inbox-empty {
+  padding: 14px 0 6px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+
+.inbox-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.inbox-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inbox-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.inbox-name.unsorted {
+  color: var(--ink-2);
+  font-style: italic;
+}
+
+.inbox-min {
+  flex: none;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.inbox-when {
+  margin: 3px 0 8px 16px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.inbox-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 16px;
+}
+
+.inbox-more {
+  margin-left: 16px;
+  padding: 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+}
+
+.split-row {
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.split-time {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.split-range {
+  width: 100%;
+  margin: 4px 0 0;
+}
+
+.split-ends {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-3);
+  font-size: 10px;
+}
+
+.split-preview {
+  margin-top: 8px;
+  color: var(--ink);
+}
+
+/* ---------- P5: the composer during a session ---------- */
+
+/* An auto session: a quiet line over the composer. */
+.tracking {
+  position: absolute;
+  left: 18px;
+  bottom: calc(100% + 6px);
+  padding: 3px 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-size: 11px;
+  white-space: pre;
+}
+
+.tracking-mark {
+  margin-right: 6px;
+  color: #9fd28a;
+  font-size: 8px;
+  vertical-align: 1px;
+}
+
+.run-state {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  color: var(--ink-2);
+  font-size: 10px;
+}
+
+.run-state.state-idle,
+.run-state.state-distracted {
+  border-color: var(--ink-2);
+  color: var(--ink);
+}
+
+.bar-f {
+  color: var(--c, var(--ink-2));
+}
+
+.bar-i {
+  color: var(--ink-2);
+}
+
+/* The subject's name keeps its room; the legend gives way first. */
+.composer.running .run-what {
+  flex: 0 0 auto;
+  max-width: 200px;
+}
+
+.bar-d {
+  color: #e08a6a;
+}
+
+/* ---------- P5: onboarding's apps ---------- */
+
+.ob-apps {
+  max-height: 46vh;
+}
+
+.ob-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 16px;
+  padding: 4px 0 6px;
+}
+
+.ob-check {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  color: var(--ink);
+}
+
+.ob-check input {
+  margin-top: 2px;
+}
+
+.ob-flag {
+  flex-basis: 100%;
+  padding-left: 23px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.ob-sub {
+  margin: 12px 0 4px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink);
 }

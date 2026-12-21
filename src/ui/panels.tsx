@@ -1,15 +1,16 @@
 // The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it), Settings (the daily goal per weekday, the animal limit,
 // motion, replay, recently removed) and the Collection (P4, spec 2.3: the herbarium of species found and not yet found).
-// Each is a translucent-black card at the top right; the garden stays the picture. Last sessions and keyword rules come with their phases.
+// Each is a translucent-black card at the top right; the garden stays the picture. P5 adds a subject's keyword rules (rules.tsx) and deleted rules in
+// Recently removed. Last sessions come with their phase.
 
-import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import speciesFile from "../../assets/catalog/species.json" with { type: "json" };
 import { hoursText } from "../render/labels";
 import type { Garden, Trash } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
-import { attempt, Dot, Icon, InlineInput } from "./bits";
+import { attempt, Card, Dot, InlineInput } from "./bits";
+import { KeywordRules } from "./rules";
 import type { GardenHost } from "./host";
 import { goalKey, localDateOf, weekdayOf } from "../state/garden-rules";
 import { ANIMALS_MAX_KEY } from "../state/plant-rules";
@@ -27,42 +28,12 @@ import {
   plantedText,
   stepAnimals,
   stepPress,
+  trashText,
   uiColor,
   UNFOUND_LABEL,
   UNFOUND_TEXT,
   WEEKDAYS,
 } from "./shell-rules";
-
-/** The card itself: a heading, a close button, and focus moved in when it opens. */
-function Card(p: { label: string; title: ComponentChildren; onClose(): void; children: ComponentChildren; class?: string; rail: string; ownKeys?: boolean }) {
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    ref.current?.focus();
-    return () => {
-      // Focus goes back where it came from, if that is still there and focus was in the card. Where it came from may have gone inert (a row in the sidebar
-      // that closed as the card took focus): then it goes to the rail button that opens this card, or the rail's opener, never the page.
-      const lost = (): boolean => document.activeElement === document.body || document.activeElement === null;
-      if (!lost()) return;
-      if (before?.isConnected) before.focus();
-      for (const want of [p.rail, "opener"]) {
-        if (!lost()) break;
-        document.querySelector<HTMLElement>(`[data-rail="${CSS.escape(want)}"]`)?.focus();
-      }
-    };
-  }, []);
-  return (
-    <section ref={ref} class={p.class ? `panel ${p.class}` : "panel"} role="dialog" aria-label={p.label} tabIndex={-1} data-own-keys={p.ownKeys ? "" : undefined}>
-      <header class="panel-head">
-        {p.title}
-        <button type="button" class="icon-btn" aria-label={`Close ${p.label}`} onClick={p.onClose}>
-          <Icon name="close" />
-        </button>
-      </header>
-      {p.children}
-    </section>
-  );
-}
 
 export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: string; onClose(): void }) {
   const s = garden.subjects.find((x) => x.id === id);
@@ -75,7 +46,8 @@ export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: stri
     return () => clearInterval(t);
   }, [garden]);
   if (!s) return null;
-  const running = garden.openSession;
+  // An auto session (P5) is not one the user started: Start closes it, and it holds no subject back from archiving.
+  const running = garden.openSession?.source === "manual" ? garden.openSession : null;
   const isRunning = running?.subjectId === s.id;
   const section = s.sectionId ? garden.sections.find((g) => g.id === s.sectionId) : undefined;
   const act = async (run: () => Promise<unknown>, after?: () => void): Promise<void> => {
@@ -187,6 +159,7 @@ export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: stri
           {error}
         </p>
       )}
+      {mode !== "delete" && <KeywordRules garden={garden} subject={s} />}
     </Card>
   );
 }
@@ -225,8 +198,16 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
   }, [garden]);
   const removed = trash
     ? [
-        ...trash.sections.map((g) => ({ kind: "sections" as const, id: g.id, name: g.name, color: undefined, at: g.deletedAt })),
-        ...trash.subjects.map((s) => ({ kind: "subjects" as const, id: s.id, name: s.name, color: s.color, at: s.deletedAt })),
+        ...trash.sections.map((g) => ({ kind: "sections" as const, id: g.id, name: g.name, color: undefined, at: g.deletedAt, text: trashText({ kind: "sections", name: g.name }) })),
+        ...trash.subjects.map((s) => ({ kind: "subjects" as const, id: s.id, name: s.name, color: s.color, at: s.deletedAt, text: trashText({ kind: "subjects", name: s.name }) })),
+        ...(trash.rules ?? []).map((r) => ({
+          kind: "rules" as const,
+          id: r.id,
+          name: r.label,
+          color: undefined,
+          at: r.deletedAt,
+          text: trashText({ kind: "rules", name: r.label, ruleKind: r.kind, pattern: r.pattern }),
+        })),
       ].sort((a, b) => b.at - a.at)
     : [];
 
@@ -261,12 +242,13 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
               {r.color ? <Dot color={r.color} /> : <span class="dot ring" aria-hidden="true" />}
               <span class="trash-name">
                 {r.name}
-                <span class="trash-kind">{r.kind === "sections" ? " section" : ""}</span>
+                <span class="trash-kind">{r.text.kind}</span>
+                {r.text.words}
               </span>
               <button
                 type="button"
                 class="btn small"
-                aria-label={`Restore ${r.name}`}
+                aria-label={r.text.restore}
                 onClick={() =>
                   void attempt(() => store.restore(r.kind, r.id), setError).then((ok) => {
                     if (ok) setError("");

@@ -1,5 +1,5 @@
 // The rail and the sidebar (decision 40, spec 2.11). At rest a slim rail of icons sits on the left over the garden: the opener, Garden (back to the tree),
-// Collection, a dot per live subject and Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the
+// Inbox (with its count, P5), Collection, Rules (P5), a dot per live subject and Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the
 // garden (the canvas never resizes): the same entries with names, then the sections and their subjects with this week's minutes, drag to sort, and the
 // inline adds. Moving off it slides it back after a short grace, unless a menu, an input or a drag inside it is active; the pin keeps it open.
 
@@ -14,6 +14,7 @@ import {
   clickThrough,
   dropIndex,
   groupAt,
+  inboxBadge,
   type Intent,
   type IntentEvent,
   intentDue,
@@ -43,6 +44,8 @@ interface SideProps {
   openSubject(id: string): void;
   openSettings(): void;
   openCollection(): void;
+  openInbox(): void;
+  openRules(): void;
   home(): void;
   say(text: string): void;
 }
@@ -81,12 +84,15 @@ interface FocusAfter {
 }
 
 /** What a rail button does, by its data-rail. */
-type RailAction = "opener" | "home" | "settings" | "collection" | `subject:${string}`;
+type RailAction = "opener" | "home" | "settings" | "collection" | "inbox" | "rules" | `subject:${string}`;
 
 export function Side(p: SideProps) {
   const { garden } = p;
   const { groups, archived, live } = useMemo(() => lists(garden.sections, garden.subjects), [garden]);
-  const running = garden.openSession?.subjectId ?? null;
+  // Only a session the user started holds its subject (an auto session's is a guess the inbox settles).
+  const running = garden.openSession?.source === "manual" ? garden.openSession.subjectId : null;
+  const badge = inboxBadge(garden.inboxCount);
+  const inboxLabel = garden.inboxCount > 0 ? `Inbox, ${garden.inboxCount} to review` : "Inbox";
 
   // ---- open and shut ----
   const [intent, setIntent] = useState<Intent>(CLOSED);
@@ -250,6 +256,8 @@ export function Side(p: SideProps) {
     if (action === "home") p.home();
     else if (action === "settings") p.openSettings();
     else if (action === "collection") p.openCollection();
+    else if (action === "inbox") p.openInbox();
+    else if (action === "rules") p.openRules();
     else if (action.startsWith("subject:")) p.openSubject(action.slice(8));
     // The opener: the sidebar it opens is already out.
   };
@@ -680,6 +688,23 @@ export function Side(p: SideProps) {
         </button>
         <button
           type="button"
+          class={p.panel?.kind === "inbox" ? "rail-btn current" : "rail-btn"}
+          aria-label={inboxLabel}
+          data-rail="inbox"
+          onClick={p.openInbox}
+        >
+          <Icon name="inbox" />
+          {badge && (
+            <span class="badge" aria-hidden="true">
+              {badge}
+            </span>
+          )}
+          <span class="tip" aria-hidden="true">
+            {inboxLabel}
+          </span>
+        </button>
+        <button
+          type="button"
           class={p.panel?.kind === "collection" ? "rail-btn current" : "rail-btn"}
           aria-label="Collection"
           data-rail="collection"
@@ -688,6 +713,12 @@ export function Side(p: SideProps) {
           <Icon name="collection" />
           <span class="tip" aria-hidden="true">
             Collection
+          </span>
+        </button>
+        <button type="button" class={p.panel?.kind === "rules" ? "rail-btn current" : "rail-btn"} aria-label="Rules" data-rail="rules" onClick={p.openRules}>
+          <Icon name="rules" />
+          <span class="tip" aria-hidden="true">
+            Rules
           </span>
         </button>
         <span class="rail-rule" aria-hidden="true" />
@@ -792,11 +823,33 @@ export function Side(p: SideProps) {
             <li>
               <button
                 type="button"
+                class={p.panel?.kind === "inbox" ? "row-main nav-row current" : "row-main nav-row"}
+                aria-label={inboxLabel}
+                onClick={p.openInbox}
+              >
+                <Icon name="inbox" />
+                <span class="row-label">Inbox</span>
+                {badge && (
+                  <span class="row-fig" aria-hidden="true">
+                    {garden.inboxCount}
+                  </span>
+                )}
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
                 class={p.panel?.kind === "collection" ? "row-main nav-row current" : "row-main nav-row"}
                 onClick={p.openCollection}
               >
                 <Icon name="collection" />
                 <span class="row-label">Collection</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class={p.panel?.kind === "rules" ? "row-main nav-row current" : "row-main nav-row"} onClick={p.openRules}>
+                <Icon name="rules" />
+                <span class="row-label">Rules</span>
               </button>
             </li>
           </ul>

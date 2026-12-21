@@ -8,21 +8,23 @@ import { useEscape } from "./bits";
 import { Composer } from "./composer";
 import type { GardenHost, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
+import { InboxPanel } from "./inbox";
 import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
+import { RulesPanel } from "./rules";
 import { GOAL_MET_TEXT, newAnimals, type Note, plantNote, queueAnimals, queueNote, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
 
 /** The panel showing beside the garden, if any: one at a time. */
-export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" };
+export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" } | { kind: "inbox" } | { kind: "rules" };
 
 /** How long a stopped session's result, or a note (the goal met, a plant, an animal), shows before it fades away. */
 const RESULT_MS = 4500;
 
 /** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. */
-function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; note: Note | undefined }) {
+function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "panel" | "wide"; note: Note | undefined }) {
   const line = topLine(garden.today, garden.streak);
   return (
-    <div class={beside ? "topline beside" : "topline"}>
+    <div class={beside === "wide" ? "topline beside wide" : beside ? "topline beside" : "topline"}>
       <p class="top-text">
         <span title={line.best}>
           {line.streak}
@@ -40,7 +42,10 @@ function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; no
   );
 }
 
-/** The garden as the store has it, read again after every change and every tick. Reads never overlap; a burst of changes costs at most two. */
+/**
+ * The garden as the store has it, read again after every change and every tick, and (P5) after each tracker sample while a session is open and each
+ * change to the inbox. Reads never overlap; a burst of changes costs at most two.
+ */
 function useGarden(): { garden: Garden | undefined; failed: boolean; reload: () => void } {
   const [garden, setGarden] = useState<Garden | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -73,17 +78,22 @@ function useGarden(): { garden: Garden | undefined; failed: boolean; reload: () 
     state.current.alive = true;
     reload();
     const off = store.onChange(reload);
-    let offTick: (() => void) | undefined;
+    const offs: (() => void)[] = [];
     let gone = false;
-    store.onTick(reload).then(
-      (stop) => (gone ? stop() : (offTick = stop)),
-      (e: unknown) => console.error("Tilth: the shell cannot hear ticks.", e),
-    );
+    const hear = (what: string, listen: Promise<() => void>): void => {
+      listen.then(
+        (stop) => (gone ? stop() : offs.push(stop)),
+        (e: unknown) => console.error(`Tilth: the shell cannot hear ${what}.`, e),
+      );
+    };
+    hear("ticks", store.onTick(reload));
+    hear("samples", store.onSample(reload));
+    hear("the inbox", store.onInbox(reload));
     return () => {
       gone = true;
       state.current.alive = false;
       off();
-      offTick?.();
+      for (const stop of offs) stop();
     };
   }, [reload]);
   return { garden, failed, reload };
@@ -123,6 +133,8 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
   /** Whether onboarding shows: decided once, at the first read of the garden, and kept until it is done or skipped, so the rows Done creates one by one
    * never take it away midway (an error then still shows on it). */
   const [onboarding, setOnboarding] = useState<boolean | undefined>(undefined);
+  /** Onboarding just ended: focus goes to the composer once the shell has drawn it, so the next Tab is not lost at the top of the page. */
+  const focusComposer = useRef(false);
   const latest = useRef(garden);
   latest.current = garden;
 
@@ -214,6 +226,14 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
     setOnboarding(!host.placeholder && garden.sections.length === 0 && garden.subjects.length === 0 && garden.settings.onboarded !== "1");
   }, [garden, onboarding, host]);
 
+  useEffect(() => {
+    if (!focusComposer.current || onboarding !== false || !garden) return;
+    const target = document.querySelector<HTMLElement>(".composer input, .composer button");
+    if (!target) return;
+    focusComposer.current = false;
+    if (!(document.activeElement instanceof HTMLElement) || document.activeElement === document.body) target.focus();
+  });
+
   if (!garden || onboarding === undefined) {
     return failed ? (
       <p class="shell-note" role="alert">
@@ -226,6 +246,7 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
     return (
       <Onboarding
         onFinish={() => {
+          focusComposer.current = true;
           setOnboarding(false);
           reload();
         }}
@@ -242,10 +263,12 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
         openSubject={openSubject}
         openSettings={() => setPanel((p) => (p?.kind === "settings" ? null : { kind: "settings" }))}
         openCollection={() => setPanel((p) => (p?.kind === "collection" ? null : { kind: "collection" }))}
+        openInbox={() => setPanel((p) => (p?.kind === "inbox" ? null : { kind: "inbox" }))}
+        openRules={() => setPanel((p) => (p?.kind === "rules" ? null : { kind: "rules" }))}
         home={() => host.home()}
         say={setSaid}
       />
-      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel !== null} note={head} />}
+      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel === null ? false : panel.kind === "inbox" || panel.kind === "rules" ? "wide" : "panel"} note={head} />}
       <Composer garden={garden} onStopped={onStopped} />
       {result && (
         <p class="result" key={result.n}>
@@ -255,6 +278,8 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
       {panel?.kind === "subject" && <SubjectPanel key={panel.id} garden={garden} id={panel.id} onClose={closePanel} />}
       {panel?.kind === "settings" && <SettingsPanel motion={motion} host={host} garden={garden} onClose={closePanel} />}
       {panel?.kind === "collection" && <CollectionPanel garden={garden} onClose={closePanel} />}
+      {panel?.kind === "inbox" && <InboxPanel garden={garden} onClose={closePanel} onPlanted={announcePlant} />}
+      {panel?.kind === "rules" && <RulesPanel garden={garden} onClose={closePanel} />}
       <p class="unseen" aria-live="polite">
         {said}
       </p>

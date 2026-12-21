@@ -34,6 +34,9 @@ const PATHS = {
   more: "M5 12h.01M12 12h.01M19 12h.01",
   chev: "M9 6l6 6-6 6",
   side: "M4 5h16v14H4zM9 5v14",
+  inbox: "M4 13l2.5-8h11L20 13v6H4zM4 13h5l1.5 2.5h3L15 13h5",
+  rules: "M12 3l7 3v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6zM9 12l2 2 4-4",
+  grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
 } as const;
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {
@@ -223,3 +226,37 @@ export async function attempt(run: () => Promise<unknown>, fail: (message: strin
     return false;
   }
 }
+
+// ---- the card beside the garden ----
+
+/** The card itself: a heading, a close button, and focus moved in when it opens. */
+export function Card(p: { label: string; title: ComponentChildren; onClose(): void; children: ComponentChildren; class?: string; rail: string; ownKeys?: boolean }) {
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    ref.current?.focus();
+    return () => {
+      // Focus goes back where it came from, if that is still there and focus was in the card. Where it came from may have gone inert (a row in the sidebar
+      // that closed as the card took focus): then it goes to the rail button that opens this card, or the rail's opener, never the page.
+      const lost = (): boolean => document.activeElement === document.body || document.activeElement === null;
+      if (!lost()) return;
+      if (before?.isConnected) before.focus();
+      for (const want of [p.rail, "opener"]) {
+        if (!lost()) break;
+        document.querySelector<HTMLElement>(`[data-rail="${CSS.escape(want)}"]`)?.focus();
+      }
+    };
+  }, []);
+  return (
+    <section ref={ref} class={p.class ? `panel ${p.class}` : "panel"} role="dialog" aria-label={p.label} tabIndex={-1} data-own-keys={p.ownKeys ? "" : undefined}>
+      <header class="panel-head">
+        {p.title}
+        <button type="button" class="icon-btn" aria-label={`Close ${p.label}`} onClick={p.onClose}>
+          <Icon name="close" />
+        </button>
+      </header>
+      {p.children}
+    </section>
+  );
+}
+

@@ -1,12 +1,17 @@
 // Onboarding (spec 2.6): on first launch there are no preset subjects. A calm card over the sprout asks "What are you studying for?"; the user types
 // subjects, makes sections and puts subjects in them, or starts from a template (assets/templates.json, generic names only). Every row stays editable
 // and nothing reaches the store until Done, which creates them in order. Skip leaves the garden empty. Either way 'onboarded' is set to '1'. The tour is P7.
+// P5 adds a second step, "Which apps count as study?": the seeded allowlist and blocklist as checkboxes (a box left unchecked turns its rule off, as
+// Rules can). Skip leaves them as they are.
 
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import templateFile from "../../assets/templates.json";
-import { store } from "../state/store";
+import { type Rule, store } from "../state/store";
 import {
   addDraftSection,
+  appChoices,
+  choiceChanges,
+  flagText,
   addDraftSubjects,
   applyTemplate,
   type Draft,
@@ -21,6 +26,11 @@ import {
 const TEMPLATES: readonly Template[] = templateFile.templates;
 
 export function Onboarding({ onFinish }: { onFinish(): void }) {
+  const [step, setStep] = useState<"subjects" | "apps">("subjects");
+  return step === "subjects" ? <SubjectsStep onFinish={() => setStep("apps")} /> : <AppsStep onFinish={onFinish} />;
+}
+
+function SubjectsStep({ onFinish }: { onFinish(): void }) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [entry, setEntry] = useState("");
   /** The draft section new subjects go into: none, or a section's key. */
@@ -286,6 +296,100 @@ export function Onboarding({ onFinish }: { onFinish(): void }) {
             Skip
           </button>
           <button type="button" class="btn primary" disabled={busy || count === 0} onClick={() => void done()}>
+            Done
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+/** Step 2 (P5): which of the seeded apps and sites count as study, and which pull the user away. Every box starts as its rule stands (on). */
+function AppsStep({ onFinish }: { onFinish(): void }) {
+  const [rules, setRules] = useState<Rule[] | undefined>(undefined);
+  const [checked, setChecked] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    let alive = true;
+    store.listRules().then(
+      (r) => {
+        if (!alive) return;
+        // Nothing to choose from: there is no step to show.
+        if (r.every((x) => x.kind === "map")) onFinish();
+        else setRules(r);
+      },
+      (e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (rules) card.current?.querySelector<HTMLElement>("input")?.focus();
+  }, [rules !== undefined]);
+  const choices = rules ? appChoices(rules) : { allow: [], block: [] };
+  const isOn = (r: Rule): boolean => checked.get(r.id) ?? r.enabled;
+
+  const done = async (): Promise<void> => {
+    if (busy || !rules) return;
+    setBusy(true);
+    setError("");
+    try {
+      for (const c of choiceChanges(rules, checked)) await store.updateRule(c.id, { enabled: c.enabled });
+      onFinish();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  const box = (r: Rule) => (
+    <li key={r.id}>
+      <label class="check ob-check">
+        <input type="checkbox" checked={isOn(r)} onChange={(e) => {
+            const on = e.currentTarget.checked;
+            setChecked((c) => new Map(c).set(r.id, on));
+          }} />
+        <span>{r.label}</span>
+        {flagText(r) && <span class="ob-flag">{flagText(r)}</span>}
+      </label>
+    </li>
+  );
+
+  return (
+    <div class="onboard-wrap">
+      <section ref={card} class="onboard" role="dialog" data-own-keys aria-labelledby="ob-apps-title" aria-describedby="ob-apps-lede">
+        <pre class="ob-mark" aria-hidden="true">{" \\|/\n--+--"}</pre>
+        <h1 id="ob-apps-title">Which apps count as study?</h1>
+        <p id="ob-apps-lede" class="ob-lede">
+          Tilth can notice study on its own and keep it for you to review. It keeps which rule matched, never a window title.
+        </p>
+        {rules && (
+          <div class="ob-rows ob-apps">
+            <ul class="ob-checks" aria-labelledby="ob-apps-title">
+              {choices.allow.map(box)}
+            </ul>
+            <h2 class="ob-sub" id="ob-block-title">
+              Which ones pull you away?
+            </h2>
+            <ul class="ob-checks" aria-labelledby="ob-block-title">
+              {choices.block.map(box)}
+            </ul>
+          </div>
+        )}
+        <p class="ob-label">You can change these any time in Rules.</p>
+        {error && (
+          <p class="ob-error" role="alert">
+            {error}
+          </p>
+        )}
+        <footer class="ob-foot">
+          <button type="button" class="btn quiet" disabled={busy} onClick={onFinish}>
+            Skip
+          </button>
+          <button type="button" class="btn primary" disabled={busy || !rules} onClick={() => void done()}>
             Done
           </button>
         </footer>

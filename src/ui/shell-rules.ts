@@ -1,12 +1,14 @@
 // The app shell's pure rules (decision 40, spec 2.11): finding a subject as you type, where a dragged row lands and the ids sent to store.reorder, the
 // sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, the daily goal's text, typed values and steppers (P3), and the
-// Collection, the notes for plants and animals and the animal limit's steppers (P4). No DOM, no clock of its own, no randomness: checked in Node by
-// `npm run check:shell` (scripts/check-shell.ts).
+// Collection, the notes for plants and animals and the animal limit's steppers (P4), and the rules, the Review inbox and the focus bar (P5). No DOM, no
+// clock of its own, no randomness: checked in Node by `npm run check:shell` (scripts/check-shell.ts).
 
 import { subjectGlow } from "../render/garden.ts";
 import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder } from "../state/garden-rules.ts";
 import { ANIMAL_CATALOG, type AnimalCatalog, RARITIES, SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
-import type { Plant, Rarity, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
+import { classify, inRuleOrder, type MatchOn, type RuleFlag, type RuleKind, rulesInForce, type SampleState } from "../state/classify.ts";
+import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../state/engine-rules.ts";
+import type { InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
 
 // ---- finding a subject ----
 
@@ -305,8 +307,10 @@ export const RUN_ON_S = 60;
  * taken to have come when the session's focused time reached it (wall-clock time counts as focused in P2), so a timer read mid-minute, after a reload,
  * shows the right time at once; a sleep or a late tick never runs it on by more than a minute.
  */
-export function liveSeconds(session: { startedAt: number; focusedS: number }, now: number): number {
-  const since = Math.floor((now - (session.startedAt + session.focusedS * 1000)) / 1000);
+export function liveSeconds(session: { startedAt: number; focusedS: number; idleS?: number; distractedS?: number }, now: number): number {
+  // P5: idle and distracted time are part of the session's wall time too, so the last tick came when all three together reached it.
+  const accounted = session.focusedS + (session.idleS ?? 0) + (session.distractedS ?? 0);
+  const since = Math.floor((now - (session.startedAt + accounted * 1000)) / 1000);
   return session.focusedS + Math.min(RUN_ON_S, Math.max(0, since));
 }
 
@@ -744,4 +748,319 @@ export const canStepAnimals = (n: number, delta: -1 | 1, limit: number = ANIMALS
 export function stepAnimals(n: number, delta: -1 | 1, limit: number = ANIMALS_LIMIT): number | undefined {
   const m = Math.min(limit, Math.max(0, Math.floor(n)));
   return canStepAnimals(m, delta, limit) ? m + delta : undefined;
+}
+
+// ---- P5: rules (spec 2.7 "How P5 detects") ----
+
+/** What a rule matches, in a word: the app's name or the window's title. */
+export const MATCH_TEXT: Readonly<Record<MatchOn, string>> = { app: "App", title: "Title" };
+
+/** A rule's flag in words. `manual` belongs to allow rules, `mapped` to block rules. */
+export const FLAG_TEXT: Readonly<Record<RuleFlag, string>> = {
+  manual: "Only in sessions you start",
+  mapped: "Study when the title matches a subject",
+};
+
+/** The flag a kind of rule may carry, or null (map rules carry none). */
+export const flagOf = (kind: RuleKind): RuleFlag | null => (kind === "allow" ? "manual" : kind === "block" ? "mapped" : null);
+
+/** A rule's flag in words, or "" when it has none or one that does not belong to its kind. */
+export function flagText(rule: { kind: RuleKind; flag: RuleFlag | null }): string {
+  return rule.flag !== null && flagOf(rule.kind) === rule.flag ? FLAG_TEXT[rule.flag] : "";
+}
+
+/** A pattern's alternatives as chips: split on `|`, trimmed, empty ones dropped; their case is kept, as the user typed it. */
+export function patternWords(pattern: string): string[] {
+  return pattern
+    .split("|")
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0);
+}
+
+/**
+ * Words typed for a subject's keyword rule, as a pattern: split on `|`, commas and new lines, trimmed, empty ones dropped, and a word already there in any
+ * case dropped. "" when nothing is left (the store then refuses it).
+ */
+export function keywordPattern(text: string, known: readonly string[] = []): string {
+  // Words the subject's rules already hold (`known`), in any case, are left out too.
+  const seen = new Set<string>(known.map((w) => w.trim().toLowerCase()));
+  const out: string[] = [];
+  for (const raw of text.split(/[|,\r\n]/)) {
+    const w = raw.trim();
+    const key = w.toLowerCase();
+    if (w === "" || seen.has(key)) continue;
+    seen.add(key);
+    out.push(w);
+  }
+  return out.join("|");
+}
+
+/**
+ * How a row of the trash reads (Settings, "Recently removed"), so two deleted keyword rules of one subject, or a rule and a subject of one name, can be
+ * told apart: "Economics rule: macro, micro" (a map rule, with its words), "YouTube rule", "IB section", "Economics". `restore` is the Restore button's
+ * accessible name: "Restore Economics rule: macro, micro", "Restore subject Economics".
+ */
+export function trashText(e: { kind: "sections" | "subjects" | "rules"; name: string; ruleKind?: string; pattern?: string }): { kind: string; words: string; restore: string } {
+  if (e.kind === "sections") return { kind: " section", words: "", restore: `Restore section ${e.name}` };
+  if (e.kind === "subjects") return { kind: "", words: "", restore: `Restore subject ${e.name}` };
+  const words = e.ruleKind === "map" && e.pattern !== undefined ? patternWords(e.pattern).join(", ") : "";
+  return { kind: " rule", words: words ? `: ${words}` : "", restore: `Restore ${e.name} rule${words ? `: ${words}` : ""}` };
+}
+
+/** A keyword pattern as the user edits it: its words, comma separated. */
+export const keywordText = (pattern: string): string => patternWords(pattern).join(", ");
+
+/** One kind's rules in rule order (sort, then id). */
+export function rulesOf<T extends { kind: RuleKind; sort: number; id: string }>(rules: readonly T[], kind: RuleKind): T[] {
+  return inRuleOrder(rules).filter((r) => r.kind === kind);
+}
+
+/**
+ * Every rule's id in rule order, with one kind's rules put in the order `ids` gives, in the places that kind already holds. This whole list is what goes to
+ * store.reorderRules, so moving an allow rule never moves a block or map rule. Undefined when `ids` is not exactly that kind's rules.
+ */
+export function withKindOrder(rules: readonly { kind: RuleKind; sort: number; id: string }[], kind: RuleKind, ids: readonly string[]): string[] | undefined {
+  const ordered = inRuleOrder(rules);
+  const mine = ordered.filter((r) => r.kind === kind).map((r) => r.id);
+  if (ids.length !== mine.length || new Set(ids).size !== ids.length || ids.some((id) => !mine.includes(id))) return undefined;
+  let k = 0;
+  return ordered.map((r) => (r.kind === kind ? ids[k++] : r.id));
+}
+
+/** Alt+ArrowUp or Alt+ArrowDown on a rule: one place up or down among its kind. The ids for store.reorderRules, or undefined at either end. */
+export function stepRule(rules: readonly { kind: RuleKind; sort: number; id: string }[], id: string, delta: -1 | 1): string[] | undefined {
+  const rule = rules.find((r) => r.id === id);
+  if (!rule) return undefined;
+  const mine = rulesOf(rules, rule.kind).map((r) => r.id);
+  const i = mine.indexOf(id);
+  if (i + delta < 0 || i + delta >= mine.length) return undefined;
+  return withKindOrder(rules, rule.kind, placeAt(mine, id, i + delta));
+}
+
+/** A dragged rule let go at `index` among the rest of its kind (dropIndex): the ids for store.reorderRules, or undefined when nothing moves. */
+export function dropRule(rules: readonly { kind: RuleKind; sort: number; id: string }[], id: string, index: number): string[] | undefined {
+  const rule = rules.find((r) => r.id === id);
+  if (!rule) return undefined;
+  const mine = rulesOf(rules, rule.kind).map((r) => r.id);
+  const next = placeAt(mine, id, index);
+  if (next.every((x, i) => x === mine[i])) return undefined;
+  return withKindOrder(rules, rule.kind, next);
+}
+
+/** What "Try a title" shows: the class, one word for it, and a short line saying why. */
+export interface Tried {
+  state: SampleState;
+  verdict: string;
+  detail: string;
+}
+
+/**
+ * "Try a title" (Rules panel): classes typed text as a window title, or as an app name, with the rules in force (map rules of archived or deleted
+ * subjects left out) and no idle time. Pure: the text is used for this answer only and kept nowhere. Undefined for blank text.
+ */
+export function tryText(text: string, as: MatchOn, rules: readonly Rule[], subjects: readonly Subject[], manual: boolean): Tried | undefined {
+  if (text.trim() === "") return undefined;
+  const live = new Set(subjects.filter((s) => !s.archived).map((s) => s.id));
+  const sample = as === "title" ? { app: "", title: text, idleS: 0 } : { app: text, title: "", idleS: 0 };
+  const c = classify(sample, rulesInForce(rules, live), Infinity, manual);
+  const rule = c.ruleId === null ? undefined : rules.find((r) => r.id === c.ruleId);
+  const subject = c.subjectId === null ? undefined : subjects.find((s) => s.id === c.subjectId);
+  const forSubject = subject ? ` Sorted to ${subject.name}.` : "";
+  if (c.state === "distract") return { state: c.state, verdict: "Distracting", detail: `Blocked by ${rule?.label ?? "a rule"}.${forSubject}` };
+  if (c.state === "study") {
+    const by = rule ? (rule.kind === "map" ? `the keywords for ${subject?.name ?? "a subject"}` : rule.label) : "a rule";
+    return { state: c.state, verdict: "Study", detail: `Counted by ${by}.${forSubject}` };
+  }
+  return {
+    state: c.state,
+    verdict: "Neutral",
+    detail: `${subject ? `No allow or block rule matches.${forSubject}` : "No rule matches."} ${manual ? "In a session you start it counts as focused." : "It starts nothing on its own."}`,
+  };
+}
+
+// ---- P5: the idle limit ----
+
+/** The idle limit's steppers move it this many seconds. */
+export const IDLE_STEP_S = 30;
+
+/** Seconds as the idle limit reads: "30 s", "2 min", "2 min 30 s". */
+export function idleText(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m === 0) return `${r} s`;
+  return r === 0 ? `${m} min` : `${m} min ${r} s`;
+}
+
+/** The idle limit in its field: m:ss. */
+export function idleField(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export const IDLE_TYPED_ERROR = "Type m:ss, from 0:30 to 30:00.";
+
+/** A typed idle limit: "2:30" (m:ss), "2" (minutes), "45s" or "45 s" (seconds), "3 min". 30 s to 30 min, else IDLE_TYPED_ERROR. */
+export function parseIdle(typed: string): { seconds: number } | { error: string } {
+  const t = typed.trim().toLowerCase();
+  let s: number | undefined;
+  let m: RegExpExecArray | null;
+  if ((m = /^(\d{1,2}):([0-5]\d)$/.exec(t))) s = Number(m[1]) * 60 + Number(m[2]);
+  else if ((m = /^(\d{1,2})\s*(?:m|min|mins|minutes?)?$/.exec(t))) s = Number(m[1]) * 60;
+  else if ((m = /^(\d{1,4})\s*(?:s|sec|secs|seconds?)$/.exec(t))) s = Number(m[1]);
+  if (s === undefined || s < IDLE_MIN_S || s > IDLE_MAX_S) return { error: IDLE_TYPED_ERROR };
+  return { seconds: s };
+}
+
+/** A stepper press on the idle limit: to the next multiple of 30 s up or down, kept within 30 s to 30 min. Undefined at either end. */
+export function stepIdle(seconds: number, delta: -1 | 1): number | undefined {
+  const s = Math.min(IDLE_MAX_S, Math.max(IDLE_MIN_S, Math.round(seconds)));
+  const next = delta > 0 ? Math.floor(s / IDLE_STEP_S) * IDLE_STEP_S + IDLE_STEP_S : Math.ceil(s / IDLE_STEP_S) * IDLE_STEP_S - IDLE_STEP_S;
+  const clamped = Math.min(IDLE_MAX_S, Math.max(IDLE_MIN_S, next));
+  return clamped === s ? undefined : clamped;
+}
+
+// ---- P5: the focus bar ----
+
+/** The state a manual session's samples put it in, as one word; null before the first sample (and always on the clock). */
+export function stateWord(state: SampleState | null): "Focused" | "Idle" | "Distracted" | null {
+  if (state === null) return null;
+  return state === "idle" ? "Idle" : state === "distract" ? "Distracted" : "Focused";
+}
+
+/**
+ * The focused, idle and distracted cells of a bar `cells` long, in proportion to their seconds (largest remainder). Every part above 0 gets a cell when
+ * there are cells enough, taken from the largest part. All focused when nothing is known yet.
+ */
+export function barCells(focusedS: number, idleS: number, distractedS: number, cells: number): [number, number, number] {
+  const parts = [focusedS, idleS, distractedS].map((v) => Math.max(0, v));
+  const total = parts[0] + parts[1] + parts[2];
+  const n = Math.max(0, Math.floor(cells));
+  if (total <= 0) return [n, 0, 0];
+  const exact = parts.map((v) => (v / total) * n);
+  const out = exact.map(Math.floor) as [number, number, number];
+  let left = n - out[0] - out[1] - out[2];
+  const order = [0, 1, 2].sort((a, b) => exact[b] - out[b] - (exact[a] - out[a]) || a - b);
+  for (let i = 0; left > 0; i = (i + 1) % 3, left--) out[order[i]]++;
+  for (let i = 0; i < 3; i++) {
+    if (parts[i] > 0 && out[i] === 0) {
+      const big = [0, 1, 2].reduce((a, b) => (out[b] > out[a] ? b : a));
+      if (out[big] > 1) {
+        out[big]--;
+        out[i]++;
+      }
+    }
+  }
+  return out;
+}
+
+/** The bar's legend: "42 min focused · 3 idle · 1 distracted", whole minutes. */
+export function barLegend(focusedS: number, idleS: number, distractedS: number): string {
+  const m = (s: number): number => Math.floor(Math.max(0, s) / 60);
+  return `${m(focusedS)} min focused \u00b7 ${m(idleS)} idle \u00b7 ${m(distractedS)} distracted`;
+}
+
+/** The bar's short legend beside the timer (which shows the focused time): "4m idle · 1m distracted". */
+export function barAside(idleS: number, distractedS: number): string {
+  const m = (s: number): number => Math.floor(Math.max(0, s) / 60);
+  return `${m(idleS)}m idle \u00b7 ${m(distractedS)}m distracted`;
+}
+
+/**
+ * The seconds a sample-driven timer shows: the focused seconds the store last gave, plus, while focused, the time since they were seen, at most one
+ * sample's worth (SAMPLE_CAP_S). Idle or distracted, it stands still.
+ */
+export function trackedSeconds(focusedS: number, seenAt: number, now: number, focused: boolean): number {
+  if (!focused) return focusedS;
+  return focusedS + Math.min(SAMPLE_CAP_S, Math.max(0, Math.floor((now - seenAt) / 1000)));
+}
+
+/** The composer's quiet line during an auto session: "Tracking Econ  12 min", or "Tracking Unsorted  3 min". */
+export function trackingText(name: string | undefined, focusedS: number): string {
+  return `Tracking ${name ?? "Unsorted"}  ${Math.floor(Math.max(0, focusedS) / 60)} min`;
+}
+
+// ---- P5: the Review inbox ----
+
+/** The rail's count: "" for none, then the number, "9+" past 9. */
+export const inboxBadge = (n: number): string => (n <= 0 ? "" : n > 9 ? "9+" : String(Math.floor(n)));
+
+/** A time of day by the local clock, 24 hours: "09:05". */
+export function timeText(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** When an inbox session ran: "Today 14:05 to 15:10", "Yesterday 09:00 to 09:40", "Mon 14 Dec 14:05 to 15:10". */
+export function inboxWhen(s: { startedAt: number; endedAt: number }, now: number): string {
+  const days = daysBetween(s.startedAt, now);
+  const d = new Date(s.startedAt);
+  const day = days === 0 ? "Today" : days === 1 ? "Yesterday" : `${SHORT_DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  return `${day} ${timeText(s.startedAt)} to ${timeText(s.endedAt)}`;
+}
+
+/** Whole focused minutes: "42 min". */
+export const minText = (seconds: number): string => `${Math.floor(Math.max(0, seconds) / 60)} min`;
+
+/** An inbox session's idle and distracted time, each only when it is a minute or more: "4 min idle", "4 min idle, 2 min distracted", or "" for none. */
+export function inboxAside(s: { idleS: number; distractedS: number }): string {
+  const parts: string[] = [];
+  if (s.idleS >= 60) parts.push(`${minText(s.idleS)} idle`);
+  if (s.distractedS >= 60) parts.push(`${minText(s.distractedS)} distracted`);
+  return parts.join(", ");
+}
+
+/** A session's parts under this many focused minutes are discarded when it is split (spec 2.7). */
+export const SPLIT_KEEP_MIN = COUNT_FROM_S / 60;
+
+/** Where Split may cut: whole minutes strictly inside the session. Undefined when the session is too short to hold one. */
+export function splitRange(s: { startedAt: number; endedAt: number }): { min: number; max: number; step: number } | undefined {
+  const step = 60_000;
+  const min = Math.floor(s.startedAt / step) * step + step;
+  const max = Math.ceil(s.endedAt / step) * step - step;
+  return min <= max ? { min, max, step } : undefined;
+}
+
+/** Split's starting place: the whole minute nearest the middle, inside the range. */
+export function splitMiddle(s: { startedAt: number; endedAt: number }): number | undefined {
+  const r = splitRange(s);
+  if (!r) return undefined;
+  const mid = Math.round((s.startedAt + s.endedAt) / 2 / r.step) * r.step;
+  return Math.min(r.max, Math.max(r.min, mid));
+}
+
+/**
+ * Both parts' focused minutes if the session were split at `at`, as near as the inbox can tell: its focused time shared in proportion to each part's
+ * wall time (the inbox does not carry its runs, so the store's own split, by its runs, may differ by a little). `kept` says whether each part reaches 10.
+ */
+export function splitPreview(s: Pick<InboxSession, "startedAt" | "endedAt" | "focusedS">, at: number): { first: number; second: number; kept: [boolean, boolean] } {
+  const whole = Math.max(1, s.endedAt - s.startedAt);
+  const part = Math.min(whole, Math.max(0, at - s.startedAt));
+  const firstS = Math.floor((s.focusedS * part) / whole);
+  const first = Math.floor(firstS / 60);
+  const second = Math.floor((s.focusedS - firstS) / 60);
+  return { first, second, kept: [first >= SPLIT_KEEP_MIN, second >= SPLIT_KEEP_MIN] };
+}
+
+/** Split's preview in words. */
+export function splitText(p: { first: number; second: number; kept: [boolean, boolean] }): string {
+  const one = (n: number, keep: boolean): string => `about ${n} min${keep ? "" : ", discarded"}`;
+  return `Before: ${one(p.first, p.kept[0])}. After: ${one(p.second, p.kept[1])}.`;
+}
+
+// ---- P5: onboarding's apps ----
+
+/** The seeded (and any other) allow and block rules, in rule order, for "Which apps count as study?" and "Which ones pull you away?". */
+export function appChoices<T extends { kind: RuleKind; sort: number; id: string }>(rules: readonly T[]): { allow: T[]; block: T[] } {
+  return { allow: rulesOf(rules, "allow"), block: rulesOf(rules, "block") };
+}
+
+/** The rules whose box differs from how they stand: each with the enabled it should take. A rule left out of `checked` stays as it is. */
+export function choiceChanges(rules: readonly { id: string; enabled: boolean }[], checked: ReadonlyMap<string, boolean>): { id: string; enabled: boolean }[] {
+  return rules.flatMap((r) => {
+    const want = checked.get(r.id);
+    return want === undefined || want === r.enabled ? [] : [{ id: r.id, enabled: want }];
+  });
 }

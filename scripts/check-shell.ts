@@ -2,7 +2,8 @@
 // "Add <name>", what Start starts, the sidebar's lists, where a dragged row lands and the ids sent to store.reorder, Alt+Arrow moves, the hover intent
 // (a crossing pointer leaves it shut, a resting one opens it, the grace before it closes, held open by a menu, input or drag), the timer and minutes as
 // text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
-// Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4).
+// Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
+// order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -82,9 +83,49 @@ import {
   UNFOUND_LABEL,
   UNFOUND_TEXT,
 } from "../src/ui/shell-rules.ts";
+import {
+  appChoices,
+  barAside,
+  barCells,
+  barLegend,
+  choiceChanges,
+  dropRule,
+  FLAG_TEXT,
+  flagOf,
+  flagText,
+  IDLE_STEP_S,
+  IDLE_TYPED_ERROR,
+  idleField,
+  idleText,
+  inboxAside,
+  inboxBadge,
+  inboxWhen,
+  keywordPattern,
+  keywordText,
+  MATCH_TEXT,
+  minText,
+  parseIdle,
+  patternWords,
+  rulesOf,
+  splitMiddle,
+  splitPreview,
+  splitRange,
+  splitText,
+  stateWord,
+  stepIdle,
+  stepRule,
+  timeText,
+  trackedSeconds,
+  trackingText,
+  trashText,
+  tryText,
+  withKindOrder,
+} from "../src/ui/shell-rules.ts";
+import { alternatives } from "../src/state/classify.ts";
+import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
-import type { Section, Subject, Unlock } from "../src/state/types.ts";
+import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -738,6 +779,266 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     }
   }
   ok("the animal limit's steppers: 0 to 5, a no-op at either end");
+}
+
+// ---- 12. Rules: words, chips and order (P5) ----
+{
+  assert.equal(MATCH_TEXT.app, "App");
+  assert.equal(MATCH_TEXT.title, "Title");
+  assert.equal(FLAG_TEXT.manual, "Only in sessions you start");
+  assert.equal(FLAG_TEXT.mapped, "Study when the title matches a subject");
+  assert.equal(flagOf("allow"), "manual");
+  assert.equal(flagOf("block"), "mapped");
+  assert.equal(flagOf("map"), null);
+  assert.equal(flagText({ kind: "allow", flag: "manual" }), FLAG_TEXT.manual);
+  assert.equal(flagText({ kind: "block", flag: "mapped" }), FLAG_TEXT.mapped);
+  assert.equal(flagText({ kind: "block", flag: "manual" }), "", "a flag on the wrong kind is not shown (classify ignores it too)");
+  assert.equal(flagText({ kind: "allow", flag: null }), "");
+
+  assert.deepEqual(patternWords("Google Classroom|- Classroom"), ["Google Classroom", "- Classroom"]);
+  assert.deepEqual(patternWords(" a | | B "), ["a", "B"], "trimmed, empty dropped, case kept");
+  assert.deepEqual(patternWords("||"), []);
+  assert.equal(keywordPattern("Econ, macro | Paper 1\nmacro"), "Econ|macro|Paper 1", "commas, bars and lines split; a repeat in any case dropped");
+  assert.equal(keywordPattern(" , | "), "");
+  assert.equal(keywordText("Econ|macro|Paper 1"), "Econ, macro, Paper 1");
+  assert.equal(keywordPattern(keywordText("Econ|macro")), "Econ|macro", "edit text goes back to the same pattern");
+  // Every keyword pattern matches what its words match (classify's alternatives see the same words, lowercased).
+  for (const text of ["HSK, Mandarin", "a|b,c", "  Paper 2  "]) {
+    assert.deepEqual(alternatives(keywordPattern(text)), patternWords(keywordPattern(text)).map((w) => w.toLowerCase()));
+  }
+
+  const rule = (id: string, kind: Rule["kind"], sort: number, more: Partial<Rule> = {}): Rule => ({
+    id,
+    kind,
+    matchOn: "title",
+    pattern: id,
+    label: id.toUpperCase(),
+    subjectId: null,
+    enabled: true,
+    flag: null,
+    sort,
+    ...more,
+  });
+  const rules = [rule("a1", "allow", 0), rule("b1", "block", 1), rule("a2", "allow", 2), rule("m1", "map", 3), rule("a3", "allow", 4), rule("b2", "block", 5)];
+  assert.deepEqual(rulesOf(rules, "allow").map((r) => r.id), ["a1", "a2", "a3"]);
+  assert.deepEqual(rulesOf([...rules].reverse(), "block").map((r) => r.id), ["b1", "b2"], "rule order, whatever order they come in");
+  assert.deepEqual(withKindOrder(rules, "allow", ["a3", "a1", "a2"]), ["a3", "b1", "a1", "m1", "a2", "b2"], "the kind's places stay; others never move");
+  assert.equal(withKindOrder(rules, "allow", ["a1", "a2"]), undefined, "not the whole kind");
+  assert.equal(withKindOrder(rules, "allow", ["a1", "a1", "a2"]), undefined, "a repeat");
+  assert.equal(withKindOrder(rules, "allow", ["a1", "a2", "b1"]), undefined, "another kind's rule");
+  assert.deepEqual(stepRule(rules, "a2", -1), ["a2", "b1", "a1", "m1", "a3", "b2"]);
+  assert.deepEqual(stepRule(rules, "a2", 1), ["a1", "b1", "a3", "m1", "a2", "b2"]);
+  assert.equal(stepRule(rules, "a1", -1), undefined, "top of its kind");
+  assert.equal(stepRule(rules, "b2", 1), undefined, "bottom of its kind");
+  assert.equal(stepRule(rules, "zz", 1), undefined);
+  assert.deepEqual(stepRule(rules, "b1", 1), ["a1", "b2", "a2", "m1", "a3", "b1"]);
+  assert.deepEqual(dropRule(rules, "a1", 2), ["a2", "b1", "a3", "m1", "a1", "b2"], "dropped after the rest of its kind");
+  assert.equal(dropRule(rules, "a1", 0), undefined, "let go where it was");
+  // A step and a step back give the order it had.
+  const once = stepRule(rules, "a3", -1) as string[];
+  const back = stepRule(once.map((id, i) => ({ ...(rules.find((r) => r.id === id) as Rule), sort: i })), "a3", 1);
+  assert.deepEqual(back, rules.map((r) => r.id));
+  ok("rules: match and flag words, chips, keyword text, kind order, Alt+Arrow and drops");
+}
+
+// ---- 13. Try a title (P5) ----
+{
+  const econ = subject("Econ");
+  const old = subject("Latin", { archived: true });
+  const rules: Rule[] = [
+    { id: "r1", kind: "allow", matchOn: "title", pattern: "- Google Docs", label: "Google Docs", subjectId: null, enabled: true, flag: null, sort: 0 },
+    { id: "r2", kind: "allow", matchOn: "title", pattern: "- Google Search", label: "Google Search", subjectId: null, enabled: true, flag: "manual", sort: 1 },
+    { id: "r3", kind: "block", matchOn: "title", pattern: "- YouTube", label: "YouTube", subjectId: null, enabled: true, flag: "mapped", sort: 2 },
+    { id: "r4", kind: "block", matchOn: "app", pattern: "discord", label: "Discord", subjectId: null, enabled: true, flag: null, sort: 3 },
+    { id: "r5", kind: "map", matchOn: "title", pattern: "Econ|macro", label: "Econ", subjectId: econ.id, enabled: true, flag: null, sort: 4 },
+    { id: "r6", kind: "map", matchOn: "title", pattern: "Cicero", label: "Latin", subjectId: old.id, enabled: true, flag: null, sort: 5 },
+    { id: "r7", kind: "allow", matchOn: "title", pattern: "Notion", label: "Notion", subjectId: null, enabled: false, flag: null, sort: 6 },
+  ];
+  const subjects = [econ, old];
+  assert.equal(tryText("   ", "title", rules, subjects, true), undefined, "blank text tries nothing");
+  const docs = tryText("Essay - Google Docs", "title", rules, subjects, false);
+  assert.equal(docs?.state, "study");
+  assert.equal(docs?.verdict, "Study");
+  assert.match(docs?.detail ?? "", /Google Docs/);
+  assert.equal(tryText("cats - Google Search", "title", rules, subjects, true)?.state, "study", "Search counts in a session you start");
+  assert.equal(tryText("cats - Google Search", "title", rules, subjects, false)?.state, "neutral", "and not otherwise (decision 43)");
+  const yt = tryText("Funny cats - YouTube", "title", rules, subjects, true);
+  assert.equal(yt?.state, "distract");
+  assert.equal(yt?.verdict, "Distracting");
+  assert.match(yt?.detail ?? "", /YouTube/);
+  const ytEcon = tryText("Macro lecture 3 - YouTube", "title", rules, subjects, true);
+  assert.equal(ytEcon?.state, "study", "YouTube counts when a subject's keywords match (spec 2.7)");
+  assert.match(ytEcon?.detail ?? "", /Econ/);
+  assert.equal(tryText("Discord.exe", "app", rules, subjects, true)?.state, "distract", "as an app name");
+  assert.equal(tryText("Discord", "title", rules, subjects, true)?.state, "neutral", "an app rule never reads a title");
+  assert.equal(tryText("Cicero - YouTube", "title", rules, subjects, true)?.state, "distract", "an archived subject's keywords are not in force");
+  assert.equal(tryText("My Notion page", "title", rules, subjects, true)?.state, "neutral", "a rule turned off is passed over");
+  const sorted = tryText("econ notes", "title", rules, subjects, false);
+  assert.equal(sorted?.state, "neutral");
+  assert.match(sorted?.detail ?? "", /Sorted to Econ/);
+  for (const t of [docs, yt, ytEcon, sorted]) assert.ok(t && !/\u2014/.test(t.detail + t.verdict), "no em dashes");
+  ok("tryText: the pure classify on typed text, archived keywords left out, manual-only rules");
+}
+
+// ---- 14. The idle limit (P5) ----
+{
+  assert.equal(idleText(30), "30 s");
+  assert.equal(idleText(120), "2 min");
+  assert.equal(idleText(150), "2 min 30 s");
+  assert.equal(idleField(120), "2:00");
+  assert.equal(idleField(1800), "30:00");
+  assert.equal(idleField(45), "0:45");
+  assert.deepEqual(parseIdle("2:30"), { seconds: 150 });
+  assert.deepEqual(parseIdle(" 5 "), { seconds: 300 });
+  assert.deepEqual(parseIdle("45s"), { seconds: 45 });
+  assert.deepEqual(parseIdle("45 sec"), { seconds: 45 });
+  assert.deepEqual(parseIdle("3 min"), { seconds: 180 });
+  assert.deepEqual(parseIdle("30:00"), { seconds: 1800 });
+  assert.deepEqual(parseIdle("0:30"), { seconds: 30 });
+  for (const bad of ["0:29", "30:01", "31", "", "abc", "2:75", "-1", "10s"]) assert.deepEqual(parseIdle(bad), { error: IDLE_TYPED_ERROR }, bad);
+  assert.equal(stepIdle(120, 1), 150);
+  assert.equal(stepIdle(120, -1), 90);
+  assert.equal(stepIdle(30, -1), undefined, "at the bottom");
+  assert.equal(stepIdle(1800, 1), undefined, "at the top");
+  assert.equal(stepIdle(45, 1), 60, "an odd value steps to the next multiple");
+  assert.equal(stepIdle(45, -1), 30);
+  for (let s = IDLE_MIN_S; s <= IDLE_MAX_S; s += 15) {
+    for (const d of [-1, 1] as const) {
+      const next = stepIdle(s, d);
+      if (next !== undefined) assert.equal(checkIdle(String(next)), next, "every stepper value is one the store takes");
+    }
+    assert.equal(parseIdle(idleField(s)).hasOwnProperty("seconds"), true, "the field's own text reads back");
+  }
+  assert.equal(IDLE_STEP_S, 30);
+  ok("the idle limit: words, m:ss, typed values and 30 s steppers within 30 s to 30 min");
+}
+
+// ---- 15. The focus bar and the composer (P5) ----
+{
+  assert.equal(stateWord(null), null);
+  assert.equal(stateWord("study"), "Focused");
+  assert.equal(stateWord("neutral"), "Focused", "neutral time is focused in a session you start");
+  assert.equal(stateWord("idle"), "Idle");
+  assert.equal(stateWord("distract"), "Distracted");
+  assert.deepEqual(barCells(0, 0, 0, 14), [14, 0, 0], "nothing known: all focused");
+  assert.deepEqual(barCells(600, 0, 0, 14), [14, 0, 0]);
+  assert.deepEqual(barCells(700, 350, 350, 14), [7, 4, 3], "largest remainder; a tie goes to the earlier part");
+  for (const [f, i, d] of [
+    [700, 350, 350],
+    [3000, 10, 5],
+    [1, 1, 1],
+    [0, 600, 0],
+    [2995, 600, 205],
+  ]) {
+    const cells = barCells(f, i, d, 14);
+    assert.equal(cells[0] + cells[1] + cells[2], 14, "always the bar's width");
+    [f, i, d].forEach((v, k) => assert.equal(cells[k] > 0, v > 0, "a part shows exactly when it is there"));
+  }
+  assert.deepEqual(barCells(2800, 140, 60, 14), [12, 1, 1], "a sliver still gets its cell");
+  assert.deepEqual(barCells(500, 500, 0, 4), [2, 2, 0]);
+  assert.equal(barLegend(2995, 600, 205), "49 min focused \u00b7 10 idle \u00b7 3 distracted");
+  assert.equal(barAside(600, 205), "10m idle \u00b7 3m distracted");
+  assert.equal(trackedSeconds(300, 1000, 4000, true), 303, "runs on while focused");
+  assert.equal(trackedSeconds(300, 1000, 60_000, true), 300 + SAMPLE_CAP_S, "never past one sample's worth");
+  assert.equal(trackedSeconds(300, 1000, 60_000, false), 300, "stands still idle or distracted");
+  assert.equal(trackedSeconds(300, 5000, 1000, true), 300, "a clock behind never runs it back");
+  assert.equal(trackingText("Econ", 754), "Tracking Econ  12 min");
+  assert.equal(trackingText(undefined, 59), "Tracking Unsorted  0 min");
+  // P2's clock timer, with P5's idle and distracted time in the wall time.
+  assert.equal(liveSeconds({ startedAt: 0, focusedS: 120, idleS: 60, distractedS: 30 }, 230_000), 140, "from where all three reached");
+  ok("the focus bar: state words, cells in proportion, the legend, the timer between samples, the tracking line");
+}
+
+// ---- 16. The Review inbox (P5) ----
+{
+  assert.equal(inboxBadge(0), "");
+  assert.equal(inboxBadge(3), "3");
+  assert.equal(inboxBadge(10), "9+");
+  const day = new Date(2026, 11, 21, 14, 5).getTime();
+  assert.equal(timeText(day), "14:05");
+  assert.equal(timeText(new Date(2026, 11, 21, 9, 0).getTime()), "09:00");
+  const s = { startedAt: day, endedAt: day + 65 * MIN, focusedS: 50 * 60 };
+  assert.equal(inboxWhen(s, day + 70 * MIN), "Today 14:05 to 15:10");
+  assert.equal(inboxWhen(s, new Date(2026, 11, 22, 9, 0).getTime()), "Yesterday 14:05 to 15:10");
+  assert.equal(inboxWhen(s, new Date(2026, 11, 24, 9, 0).getTime()), "Mon 21 Dec 14:05 to 15:10");
+  assert.equal(minText(599), "9 min");
+  assert.equal(minText(3000), "50 min");
+  const r = splitRange(s);
+  assert.ok(r);
+  assert.equal(r?.min, day + MIN, "strictly after the start");
+  assert.equal(r?.max, day + 64 * MIN, "strictly before the end");
+  assert.equal(splitRange({ startedAt: day + 10_000, endedAt: day + 50_000 }), undefined, "no whole minute inside");
+  const odd = { startedAt: day + 10_000, endedAt: day + 3 * MIN + 20_000 };
+  assert.deepEqual(splitRange(odd), { min: day + MIN, max: day + 3 * MIN, step: MIN }, "whole minutes strictly inside");
+  const mid = splitMiddle(s) as number;
+  assert.ok(mid > s.startedAt && mid < s.endedAt && mid % MIN === 0);
+  const half = splitPreview(s, day + 26 * MIN);
+  assert.deepEqual(half, { first: 20, second: 30, kept: [true, true] }, "focused time shared by wall time");
+  const early = splitPreview(s, day + 5 * MIN);
+  assert.equal(early.kept[0], false, "a part under 10 minutes is discarded");
+  assert.equal(early.first + early.second <= 50 && early.first + early.second >= 49, true, "the parts add up to the whole, give or take a minute");
+  assert.equal(splitText(half), "Before: about 20 min. After: about 30 min.");
+  assert.equal(splitText(early), `Before: about ${early.first} min, discarded. After: about ${early.second} min.`);
+  ok("the inbox: badge, times, whole minutes, the split range and its preview");
+}
+
+// ---- 17. Onboarding's apps (P5) ----
+{
+  const seeded = JSON.parse(readFileSync(new URL("../assets/seeds.json", import.meta.url), "utf8")) as {
+    allowlist: { label: string; match: "app" | "title"; pattern: string; flag?: "manual" | "mapped" }[];
+    blocklist: { label: string; match: "app" | "title"; pattern: string; flag?: "manual" | "mapped" }[];
+  };
+  const rules: Rule[] = [...seeded.allowlist.map((e) => ({ ...e, kind: "allow" as const })), ...seeded.blocklist.map((e) => ({ ...e, kind: "block" as const }))].map(
+    (e, i) => ({ id: `r${i}`, kind: e.kind, matchOn: e.match, pattern: e.pattern, label: e.label, subjectId: null, enabled: true, flag: e.flag ?? null, sort: i }),
+  );
+  // Every seed is a rule the store would take, and every flag shows in words.
+  for (const r of rules) {
+    cleanRule(r, new Set());
+    if (r.flag) assert.notEqual(flagText(r), "");
+  }
+  const { allow, block } = appChoices([...rules, { ...rules[0], id: "m", kind: "map", subjectId: "s" }]);
+  assert.deepEqual(
+    allow.map((r) => r.label),
+    seeded.allowlist.map((e) => e.label),
+  );
+  assert.deepEqual(
+    block.map((r) => r.label),
+    seeded.blocklist.map((e) => e.label),
+  );
+  const checked = new Map<string, boolean>([
+    [allow[5].id, false],
+    [block[0].id, true],
+    [block[1].id, false],
+  ]);
+  assert.deepEqual(choiceChanges(rules, checked), [
+    { id: allow[5].id, enabled: false },
+    { id: block[1].id, enabled: false },
+  ]);
+  assert.deepEqual(choiceChanges(rules, new Map()), [], "Done with nothing changed changes nothing");
+  ok("onboarding's apps: the seeds in file order as boxes, and only the boxes changed are sent");
+}
+
+// ---- P5 review fixes: the inbox row's aside, keyword words a subject already has, the trash's rule rows ----
+{
+  assert.equal(inboxAside({ idleS: 240, distractedS: 0 }), "4 min idle", "only the parts of a minute or more");
+  assert.equal(inboxAside({ idleS: 59, distractedS: 120 }), "2 min distracted");
+  assert.equal(inboxAside({ idleS: 60, distractedS: 61 }), "1 min idle, 1 min distracted");
+  assert.equal(inboxAside({ idleS: 30, distractedS: 59 }), "");
+  assert.equal(keywordPattern("econ, Paper 2", ["Econ", "macro", "Paper 1"]), "Paper 2", "a word the subject has, in any case, is left out");
+  assert.equal(keywordPattern("ECON | macro", ["Econ", "macro"]), "", "nothing new: nothing to add");
+  assert.deepEqual(trashText({ kind: "rules", name: "Economics", ruleKind: "map", pattern: "macro|micro" }), {
+    kind: " rule",
+    words: ": macro, micro",
+    restore: "Restore Economics rule: macro, micro",
+  });
+  assert.deepEqual(trashText({ kind: "rules", name: "YouTube", ruleKind: "block", pattern: "- YouTube" }), { kind: " rule", words: "", restore: "Restore YouTube rule" });
+  assert.equal(trashText({ kind: "subjects", name: "Economics" }).restore, "Restore subject Economics");
+  assert.equal(trashText({ kind: "sections", name: "IB" }).restore, "Restore section IB");
+  const a = trashText({ kind: "rules", name: "Economics", ruleKind: "map", pattern: "macro|micro" }).restore;
+  const b = trashText({ kind: "rules", name: "Economics", ruleKind: "map", pattern: "solo" }).restore;
+  assert.notEqual(a, b, "two keyword rules of one subject read apart");
+  assert.equal(patternWords(" | ").length, 0, "a pattern of bars alone has no words (the rule form refuses it)");
+  ok("inbox aside shows only minutes that are there; keyword rules skip words already there; trash rows and Restore names tell rules apart");
 }
 
 console.log("check:shell passed");

@@ -1,12 +1,30 @@
 // The composer (spec 2.11): floats at the bottom centre over the garden. At rest it asks "What are you studying?", finds a subject as you type and offers
 // to add a new one; Start starts it. While a session runs it is the Focus overlay: the subject, a live timer, the focused/idle/distracted bar and Stop.
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
+// P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
+// study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, useColor } from "./bits";
-import { addable, archivedNamed, clockText, COUNTS_FROM_S, exactSubject, findSubjects, liveSeconds, mostRecent, stopText } from "./shell-rules";
+import {
+  addable,
+  archivedNamed,
+  barCells,
+  barAside,
+  barLegend,
+  clockText,
+  COUNTS_FROM_S,
+  exactSubject,
+  findSubjects,
+  liveSeconds,
+  mostRecent,
+  stateWord,
+  stopText,
+  trackedSeconds,
+  trackingText,
+} from "./shell-rules";
 
 /** At most this many subjects are listed while typing. */
 const SHOWN = 7;
@@ -14,12 +32,13 @@ const SHOWN = 7;
 export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
-  return open ? <Running session={open} subject={subject} onStopped={onStopped} /> : <Picker subjects={garden.subjects} />;
+  if (open?.source === "manual") return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} onStopped={onStopped} />;
+  return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} />;
 }
 
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
-function Picker({ subjects }: { subjects: Subject[] }) {
+function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -103,6 +122,15 @@ function Picker({ subjects }: { subjects: Subject[] }) {
         if (!(e.relatedTarget instanceof Node && form.current?.contains(e.relatedTarget))) setListOpen(false);
       }}
     >
+      {tracking && !showList && (
+        <p class="tracking" role="status">
+          <span class="tracking-mark" aria-hidden="true">
+            {"\u25cf"}
+          </span>
+          {tracking}
+          <span class="unseen">. Start a session to take over.</span>
+        </p>
+      )}
       {showList && (
         <ul class="picker" id="composer-list" role="listbox" aria-label="Subjects">
           {options.map((o, i) => (
@@ -210,23 +238,42 @@ function pointerMoved(e: PointerEvent): boolean {
   return `${e.screenX},${e.screenY}` !== pointerBefore;
 }
 
-/** The focused/idle/distracted bar: one glyph a cell. P2 knows only focused time, so every cell is focused; idle and distracted stay at zero. */
+/** The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. */
 const BAR_CELLS = 14;
+const BAR_GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573" } as const;
 
-function Running({ session, subject, onStopped }: { session: Session; subject: Subject | undefined; onStopped(text: string, stopped: Stopped): void }) {
+function Running({
+  session,
+  subject,
+  tracking,
+  onStopped,
+}: {
+  session: Session;
+  subject: Subject | undefined;
+  tracking: boolean;
+  onStopped(text: string, stopped: Stopped): void;
+}) {
   const [now, setNow] = useState(() => store.now());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const bar = useColor<HTMLSpanElement>(subject?.color);
+  // A sample-driven session: when its focused seconds were last seen to change, so the timer runs on from there between samples.
+  const seen = useRef({ focusedS: session.focusedS, at: store.now() });
+  if (seen.current.focusedS !== session.focusedS) seen.current = { focusedS: session.focusedS, at: store.now() };
   useEffect(() => {
     setNow(store.now());
     const id = setInterval(() => setNow(store.now()), 1000);
     return () => clearInterval(id);
   }, [session.id, session.focusedS]);
-  const secs = liveSeconds(session, now);
+  // With Tracking off (or no tracker) the clock drives the session, whatever class a last sample had: no state word, and the clock's timer.
+  const word = tracking ? stateWord(session.state) : null;
+  // Without samples (the clock drives it, P2's rule) the timer runs on from the last tick; with them, from the last sample, and only while focused.
+  const secs = word === null ? liveSeconds(session, now) : trackedSeconds(session.focusedS, seen.current.at, now, word === "Focused");
   const mins = Math.floor(secs / 60);
   const name = subject?.name ?? "Your subject";
   const counting = secs >= COUNTS_FROM_S;
+  const [f, i, d] = barCells(secs, session.idleS, session.distractedS, BAR_CELLS);
+  const legend = barLegend(secs, session.idleS, session.distractedS);
 
   const stop = async (): Promise<void> => {
     setBusy(true);
@@ -244,16 +291,26 @@ function Running({ session, subject, onStopped }: { session: Session; subject: S
         <p class="run-what">
           {subject && <Dot color={subject.color} />}
           <b class="run-name">{name}</b>
+          {word && (
+            <span class={`run-state state-${word.toLowerCase()}`}>
+              <span class="unseen">, </span>
+              {word}
+            </span>
+          )}
         </p>
         <p class="run-bar">
-          <span class="bar" role="img" aria-label={`${mins} min focused, 0 idle, 0 distracted`} ref={bar}>
-            {"\u2501".repeat(BAR_CELLS)}
+          <span class="bar" role="img" aria-label={legend}>
+            <span class="bar-f" ref={bar}>
+              {BAR_GLYPH.focused.repeat(f)}
+            </span>
+            <span class="bar-i">{BAR_GLYPH.idle.repeat(i)}</span>
+            <span class="bar-d">{BAR_GLYPH.distracted.repeat(d)}</span>
           </span>
           <span class="run-legend" aria-hidden="true">
-            {counting ? `${mins} focused \u00b7 0 idle \u00b7 0 distracted` : "Counts from 10:00"}
+            {counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00"}
           </span>
         </p>
-        <p class="run-time" role="timer" aria-label="Time focused">
+        <p class="run-time" role="timer" aria-label={`Time focused, ${mins} min`}>
           {clockText(secs)}
         </p>
         <button type="button" class="btn-stop" disabled={busy} onClick={() => void stop()}>
