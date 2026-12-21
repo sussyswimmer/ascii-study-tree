@@ -1,5 +1,19 @@
 # Changelog
 
+## P3 closed, P4 started (2026-12-21)
+
+The owner closed P3 on the evidence below. P4 (plants and animals) starts with its data rules set as `[DEFAULT]`s in `CLAUDE.md` 2.3 and 2.4:
+- the catalogue of 24 species;
+- the odds by longest run;
+- at most two epics a week;
+- legendaries owed from milestones;
+- a slot for each plant;
+- animals unlocked by total hours.
+
+Still owed from earlier phases:
+- a run on the Windows PC;
+- the Fable design pass on the shell after Dec 23.
+
 ## P3: goals, streaks and multipliers (2026-12-21)
 
 P3's rules are built to the `[DEFAULT]`s in spec 2.5, in Rust and identically in the dev store:

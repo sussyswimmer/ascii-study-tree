@@ -83,12 +83,43 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - Rarity is rolled from a weighted table that depends on the session. The roll is seeded by the session id, so it can be reproduced.
 - The first time you get a species, it's announced and added to a **Collection** screen (an ASCII herbarium) where species you haven't found yet show as `???`.
 - Plants are placed in slots around the base and arranged so they never cover the trunk.
+- How P4 plants `[DEFAULT, 2026-12-21]`:
+  - **The catalogue** is `assets/catalog/species.json`, 24 species in catalogue order:
+    - Common: daisy, clover, tulip, grass tuft, mushroom, buttercup.
+    - Uncommon: bluebell, lavender, fern, sunflower, poppy, foxglove.
+    - Rare: moonflower, fire lily, crystal fern, glow cap, frost iris.
+    - Epic: starbloom, aurora orchid, ember rose, tide lotus.
+    - Legendary: phoenix lily, glasswing sapling, comet vine.
+    - Each species has an id, a name, a rarity and a weight among its rarity (1 unless changed).
+  - **What plants**: a session plants one plant when it is planted (10 counted minutes or more): at Stop, or when the next launch closes it. Auto sessions (P5) plant when they are confirmed in the Review inbox. A discarded session plants nothing.
+  - **The odds** come from the session's longest unbroken run. Until P5 that is the whole of a manual session's credited time.
+
+    | Longest run | Common | Uncommon | Rare | Epic |
+    |---|---|---|---|---|
+    | under 25 min | 85% | 15% | 0 | 0 |
+    | 25 to 59 min | 62% | 30% | 8% | 0 |
+    | 60 to 89 min | 45% | 37% | 18% | 0 |
+    | 90 min or more | 35% | 35% | 22% | 8% |
+
+  - **At most 2 epics a week**, Monday to Sunday by the local date the plant was planted. A third epic roll that week plants a rare instead.
+  - **The roll** is seeded by the session id, so it can be reproduced. `h` is the session id's UTF-8 bytes hashed with FNV-1a 32. The rarity comes from `hash32(h, 1) / 2^32` laid on the table's percentages in the order common, uncommon, rare, epic. The species comes from `hash32(h, 2) / 2^32` laid on the weights of that rarity's species, in catalogue order. `hash32` is the one in `world.ts`. Rust and the dev store give the same plant for the same session.
+  - **Legendaries come only from milestones**, one species for each:
+    - a streak of 30 days (the best streak reaching 30): phoenix lily;
+    - 100 total hours: glasswing sapling;
+    - 250 total hours: comet vine.
+
+    A milestone reached and not yet planted is owed. The next planted session plants the first owed legendary, in that order, in place of its roll. Usually that is the session that reached the milestone. Nothing else is stored.
+  - **Total hours**, for milestones and animals, is the counted focused time: the sum of `daily.focused_s`.
+  - **A plant's slot** is the number of plants the garden had before it (0, 1, 2 and on), and is never reused. The renderer turns a slot into a place.
+  - **A species is found** the first time it is planted. That writes an `unlocks` row (`species`, its id), and Stop reports the plant with `isNew`, so it can be announced.
+  - **Gardens from before P4**: sessions planted before P4 get their plants the first time P4 opens the garden, in the order they ended. They follow the same roll and the epic cap, but owe no legendaries.
 
 ### 2.4 Animals `[LOCKED: alive but not cluttered]`
 - Animals roam around the tree. **At most 3 are on screen at once by default**, and the user can set this from 0 to 5.
 - They unlock with total hours: snail at 1h, butterfly at 5h, rabbit at 10h, bird at 20h (it perches on branches), cat at 40h, fox at 75h, owl at 100h (night only).
 - Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
 - They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
+- How P4 unlocks animals `[DEFAULT, 2026-12-21]`: an animal unlocks the first time the total hours (2.3) reach its mark, in the same transaction as the credit that reached it. The unlock writes an `unlocks` row (`animal`, its id). The setting `animals.max` holds the on-screen cap, 0 to 5 (default 3). Decorations (2.5 milestones) wait until after P4.
 
 ### 2.5 Growth rules
 - 1 growth point = 1 focused minute.
@@ -387,7 +418,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, so what P3 still owes is now built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and starting the rain when a goal is hit.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day.
 
 ---
 
