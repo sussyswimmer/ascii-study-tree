@@ -664,6 +664,8 @@ interface Stand {
   start: number;
   /** Stem, leaf and sway size against the island's flowers, which are 1. */
   girth: number;
+  /** Sides of the stem, when not the ones its girth gives: a quiet wild flower keeps its full-size stem's count, so its random stream stays as it was. */
+  sides?: number;
 }
 
 interface Flower {
@@ -755,7 +757,7 @@ function flower(f: Omit<Flower, "az" | "dist">, stand: Stand, stemTones: number,
     const s = k / segs;
     nodes.push({ p: at(s), t: tangent(s), r: (0.075 - 0.03 * s) * girth, birth: start + RISE * s, sway: swayAt(s) });
   }
-  tube(nodes, stemTones, { span: 0.06 });
+  tube(nodes, stemTones, { span: 0.06, sides: stand.sides });
 
   const spin = rand() * TAU;
   for (let k = 0; k < f.leaves.count; k++) {
@@ -1635,6 +1637,21 @@ const SKIRT = 0.7;
 const SWAY_ROOM = 0.15;
 /** Flower hues are rounded to this many degrees, so the palette stays small. */
 const HUE_STEP = 8;
+/**
+ * Near home the wild flowers sit back, so the base plants someone earned read as the garden's flowers (decision 45). Out to QUIET_NEAR from the trunk a drift is
+ * built at most QUIET_SHORT of its size, and no taller than QUIET_TOP (the tallest base plant, plants.ts) to the top of its head, with its light scaled by QUIET_DIM.
+ * From there to QUIET_FAR it eases back to its full look, so no ring-shaped edge shows. It is keyed on the plot's centre alone, so every plot keeps one look.
+ */
+const QUIET_NEAR = 14;
+const QUIET_FAR = 22;
+const QUIET_SHORT = 0.7;
+const QUIET_TOP = 1.15;
+const QUIET_DIM = 0.62;
+/** How quiet a plot's flowers are, from 1 near home to 0 from QUIET_FAR out. */
+function quietAt(x: number, z: number): number {
+  const u = clamp01((QUIET_FAR - Math.hypot(x, z)) / (QUIET_FAR - QUIET_NEAR));
+  return u * u * (3 - 2 * u);
+}
 const HEADS_OF: Record<Species, Head> = { lily, daisy, tulip, bell, rose, poppy, cosmos, iris, cornflower, foxglove, allium };
 /** The patterns of each species: the island's flowers first, then the wild colourways. */
 const KIN = new Map<Species, Pattern[]>(SPECIES.map((s) => [s, [...FLOWERS, ...WILD].filter((k) => k.head === HEADS_OF[s])]));
@@ -1726,20 +1743,30 @@ function plot(p: Plot, detail: Detail, seed: number, world: number): void {
   const stems = hexRamp(STEMS);
   const leaves = hexRamp(LEAVES);
   fine = PLOT_FINE;
+  const quiet = quietAt(p.x, p.z);
+  bright = 1 - quiet * (1 - QUIET_DIM);
   p.flowers.forEach((f, i) => {
     // The island's flowers of the same species are the patterns, with the wild colourways: one of them lends its colours and leaves.
     const kin = KIN.get(f.species) ?? FLOWERS;
     const like = kin[f.variant % kin.length];
     const away: V3 = [Math.sin(f.yaw), 0, Math.cos(f.yaw)];
     const base: V3 = [f.x, f.y, f.z];
+    // Which flowers stand is settled at their full size, so a quiet drift holds the same flowers in the same places.
     if (crowded(f.x, f.z, f.reach, f.y + f.tall + f.scale * HEAD_ROOM)) return;
+    const k = 1 - quiet * (1 - Math.min(QUIET_SHORT, QUIET_TOP / (f.tall + f.scale * HEAD_ROOM)));
+    const g = k === 1 ? f : { ...f, scale: f.scale * k, tall: f.tall * k };
     const start = 0.46 + born * 0.2 + i * 0.008;
     hue = Math.round(f.hue / HUE_STEP) * HUE_STEP;
-    if (detail === 1) puff(f, like.petals, base, start, stems);
-    else flower({ ...like, size: f.scale, tall: f.tall, nod: f.nod }, { base, away, face: away, lean: f.lean, start, girth: f.scale / like.size }, stems, leaves);
+    if (detail === 1) puff(g, like.petals, base, start, stems);
+    else {
+      // The stem keeps the sides its full size would have (tube's own rule), so the mesh and the stream after it are as they were, only smaller.
+      const sides = Math.max(4, Math.min(MAX_SIDES, Math.round(4 + 0.075 * (f.scale / like.size) * 28)));
+      flower({ ...like, size: g.scale, tall: g.tall, nod: g.nod }, { base, away, face: away, lean: g.lean, start, girth: g.scale / like.size, sides }, stems, leaves);
+    }
   });
   hue = 0;
   fine = 1;
+  bright = 1;
 }
 
 /** One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place, and `world` is the seed of the garden it lies in. The study tree is its own mesh (buildTree). */
@@ -1759,6 +1786,7 @@ export function buildMesh(things: Thing[], seed: number = ISLAND_SEED): Mesh {
   out = fresh();
   rand = rng(seed);
   mark = 0;
+  bright = 1;
   for (const thing of things) {
     if (thing.kind === "plot") plot(thing.plot, thing.detail, seed, thing.world);
     else {
