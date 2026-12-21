@@ -176,6 +176,45 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - **Lock-in mode** `[DEFAULT, on during manual sessions]`: when a blocklisted app or site comes to the front during a session, Tilth puts an always-on-top ASCII overlay over it ("Your tree is waiting", the time left in the session, and buttons for **Back to work** and **Allow 5 min**). Every time this happens it is logged as a **blocked attempt** against that rule, so the Stats screen can show what was blocked.
 - Browsers are detected from window titles, because Chrome puts the page title in the window title. Detecting exact URLs needs a companion Chrome extension; that is v2 and can merge with Focus Lock.
 - **Privacy**: raw window titles and URLs are never stored. Only the id of the matched rule and the classification are kept. No telemetry.
+- How P5 detects `[DEFAULT, 2026-12-21]` (decisions 43 and 44):
+  - **Rules** (`rules` table; migration 005 adds `flag` and `sort`): a rule has a kind (`allow`, `block`, `map`), what it matches (`app` or `title`), a pattern, a label, a subject (map rules only) and enabled.
+    - An allow rule may be flagged `manual`: it counts only in a manual session (Google Search, decision 43).
+    - A block rule may be flagged `mapped`: it counts as study when a map rule matches the same title (YouTube, 2.7).
+  - **Patterns**: alternatives separated by `|`, each trimmed and matched as a case-insensitive substring (Unicode lowercase) of the app name or the window title. Empty alternatives are ignored, and a pattern with none never matches. No regular expressions. The app name is the foreground process's executable name, lowercase, without its extension.
+  - **Seeds** come from `assets/seeds.json`, inserted once (setting `rules.seeded`). A seed the user deletes never comes back.
+    - Allow: Google Docs, RevisionDojo, Google Classroom, Google Slides, Google Sheets, Google Search (`manual`).
+    - Block: YouTube (`mapped`), Instagram, Discord, Reddit, X, Steam. Game executables are left to the user, because no list of them holds.
+  - **A sample is classed** (pure: `classify.rs` and its TypeScript twin), given the rules, the idle threshold and whether a manual session is open:
+    1. Idle for the threshold or longer (setting `idle.s`, default 120, 30 to 1800) is IDLE.
+    2. The first enabled map rule that matches, in rule order, names the sample's subject.
+    3. A block rule that matches makes it DISTRACT, unless the rule is `mapped` and a map rule matched: then it is STUDY.
+    4. Otherwise an allow rule that matches makes it STUDY. A `manual` allow rule counts only in a manual session.
+    5. Anything else is NEUTRAL.
+  - **Time**: the tracker samples every 5 s. A sample stands for the seconds since the one before, 10 at most. A gap over 30 s (sleep, a locked screen) counts nothing and ends the run.
+  - **A manual session**:
+    - STUDY and NEUTRAL time is focused, IDLE time is idle and DISTRACT time is distracted. Its subject is the one chosen at Start.
+    - An unbroken run is focused time with no IDLE or DISTRACT sample and no sleep gap in it.
+    - Crediting keeps P2 and P3 (nothing before 10 focused minutes, then 10 at once, then whole minutes at each tick).
+    - A credited minute gets x1.25 when the run it ends in has passed 25 minutes at its end.
+    - Without the tracker (setting `tracker.on` off, or the system gives no window) a manual session falls back to P2's wall-clock time.
+  - **Runs** are written as they happen: the row is updated at each 60 s save, so a crash keeps them. `longest_run_s` is the longest.
+  - **Auto sessions** (`source = 'auto'`), with the tracker on and no session open:
+    - A STUDY sample opens one, and each later STUDY sample adds to its focused time. Idle and distracted time are kept too.
+    - It closes after 5 minutes with no STUDY sample, ending at the last one. Starting a manual session closes it at once, and a launch closes one left open the same way.
+    - Its subject is the map subject with the most STUDY seconds (on a tie, the one seen first), or none ("Unsorted").
+    - On closing: 10 focused minutes or more go to the Review inbox (`status = 'inbox'`); less is discarded. It credits nothing until it is planted.
+  - **The Review inbox** (`resolve_inbox`):
+    - **Plant** needs a live subject. It credits the session's focused minutes then, in time order, on the days they happened (from its runs). It applies the run bonus, and the goal bonus against what `daily` already holds for that day plus the session's earlier minutes. Then it plants a base plant (planted now) and says so with `tilth://planted`. A past day it lifts to its goal becomes a streak day; the goal event is for today only.
+    - **Reassign** changes the subject and keeps it in the inbox.
+    - **Split** at a time inside it makes two sessions: runs are cut at that time, and idle and distracted time are shared in proportion to each part's length. A part under 10 focused minutes is discarded.
+    - **Discard** drops it.
+  - **Lock-in** (setting `lockin.on`, default on; manual sessions only, decision 44):
+    - A DISTRACT sample in a manual session shows the overlay and writes a `blocks` row for that appearance.
+    - **Back to work** (`back`) hides it. If the same rule is still in front 10 s later, it shows again as a new appearance.
+    - **Allow 5 min** (`allow5`) keeps that rule from bringing the overlay for 5 minutes. Its time still counts as distracted.
+    - With no button pressed, it closes itself as `ignored` when the blocked app leaves the front or the session ends.
+    - The overlay never takes focus from an allowlisted app. Since the timer is free (decision 29), "the time left" reads as what is left of today's goal.
+  - **Privacy**: the title never leaves the tracker's thread. Events carry only the class, the rule id and the subject id. A test feeds titles with a marker string through the whole engine and finds the marker nowhere in the database file or its journal.
 
 ### 2.8 Desktop presence
 - Main window: the full garden, a slim icon rail on the left and a composer floating at the bottom (the shell, 2.11). `[LOCKED 2026-12-21]`
@@ -446,7 +485,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too.
 
 ---
 
@@ -517,15 +556,19 @@ py -3 scripts/gen-banners.py
 | 40 | The app shell (2026-12-21): calm by default, the garden fills the window with a slim icon rail and a floating composer; the pointer on the rail (or a drag from the left edge) slides out the full sidebar of sections and subjects from `design/shell`. Replaces the bottom dock (see 2.8, 2.11) |
 | 41 | Base plants and animals are 3D meshes drawn through the glyph renderer, like the rest of the garden, not flat sprites (2026-12-21). Opus builds them now and Fable restyles them after Dec 23, with the shell |
 | 42 | The island's eleven placeholder flowers are removed (2026-12-21, closes 7.E). A new garden is the island, its grass and the sprout; every flower on the island is a base plant someone earned. The wild flowers of the outer land stay |
+| 43 | Google Search on the allowlist counts only during a manual session; Docs, Classroom, Slides and Sheets always count (2026-12-21, closes 7.A) |
+| 44 | The lock-in overlay shows during manual sessions only; in an auto session a blocked app pauses focus and nothing is covered (2026-12-21, closes 7.B) |
+| 45 | The outer land's wild flowers nearest the island are made shorter and dimmer, so earned base plants stand out; base plants and their slots stay as they are (2026-12-21, closes 7.F; amends decision 42) |
+| 46 | The island keeps 48 base plants at their readable size; later plants stand in beds on the land (2026-12-21, closes 7.G) |
 
 ## 7. Still open
-- A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.
-- B. Lock-in mode: overlay on blocked apps during manual sessions only, or during auto sessions too? Default: manual only.
+- A. Closed 2026-12-21 (decision 43): Google Search counts only during a manual session; Classroom, Docs, Slides and Sheets always count.
+- B. Closed 2026-12-21 (decision 44): the lock-in overlay shows during manual sessions only.
 - C. Closed 2026-12-12: the Paper theme is retired and the one theme is black (2.9), so the question no longer applies.
 - D. The tree's mature size and pace (decision 39) are defaults: is about 18 hours for a full branch and 58 hours for a full trunk the right pace? What the cap costs: past about 40 hours in one subject the tree shows a change only every 10 hours or so, and past a few hundred hours it shows none, though the land still gains a plot every 4 minutes. The other choice is no cap, so branches keep to `b * sqrt(points)` and an old tree spreads far over the land.
 - E. Closed 2026-12-21 (decision 42): the island's placeholder flowers are removed in P4, so they no longer hide a young tree.
-- F. Earned plants are smaller than the free wild flowers of the outer land: slots are 0.8 apart, so a base plant reaches at most 0.4 units, while the first rings' wild flowers stand 1 to 4 units high (decision 42 keeps them as they are). The choices are bigger base plants on fewer, re-pinned slots, or quieter wild drifts in the first rings. For the owner and the Fable pass.
-- G. The island holds 48 base plants, about three weeks of two sessions a day; later plants stand in beds on the land, where a bed can share its spot with the land's scenery. Default: keep it. The other choice is smaller, denser plants so the island holds more.
+- F. Closed 2026-12-21 (decision 45): the wild flowers nearest the island are made quieter, so earned plants stand out.
+- G. Closed 2026-12-21 (decision 46): the island keeps 48 base plants, then beds on the land.
 
 ---
 

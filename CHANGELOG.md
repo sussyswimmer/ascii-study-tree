@@ -1,5 +1,15 @@
 # Changelog
 
+## P4 closed, P5 started (2026-12-21)
+
+The owner closed P4 and answered four open questions:
+- 7.A: Google Search counts only in manual sessions (decision 43).
+- 7.B: the lock-in overlay shows in manual sessions only (decision 44).
+- 7.F: the wild flowers nearest the island are to be quieter (decision 45).
+- 7.G: the island keeps 48 plants (decision 46).
+
+P5 (detection and lock-in) starts with its rules as `[DEFAULT]`s in spec 2.7: patterns, seeds, how a sample is classed, auto sessions, the Review inbox, lock-in and privacy. The seeds are in `assets/seeds.json`.
+
 ## P4: plants and animals (2026-12-21)
 
 Every session that counts now plants a flower at the foot of the tree, and animals come to the garden as the hours add up. The rules are `[DEFAULT]`s in spec 2.3 and 2.4, and decisions 41 and 42 record your choices.
