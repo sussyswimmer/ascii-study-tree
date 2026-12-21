@@ -263,14 +263,16 @@ tilth/
     check-camera.ts         # camera contract: pan, glide, travel limit (CI gate)
     check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)
     check-rain.ts           # goal rain contract: seeded, in at the top, straight down, light, over on time (CI gate)
-    check-store.ts          # P2 crediting, names, ids, tree order and the dev store against the contract (CI gate)
+    check-store.ts          # P2 crediting, P3 goals and streaks, P4 plants and unlocks, names, ids, tree order and the dev store against the contract (CI gate)
+    fixtures/p4-vectors.json # FNV-1a and hash32 vectors and session draws, read by check:store and plants.rs's tests
     check-shell.ts          # the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
     sprites/animals/<animal>/<frame>.txt + .color.txt
     sprites/decor/
-    catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
+    catalog/species.json    # the 24 species (id, name, rarity, weight), the odds by unbroken run, epicPerWeek, milestones (P4; read by plants.rs and plant-rules.ts)
+    catalog/animals.json    # animals (id, name, hours, night, perches), maxDefault and maxLimit (P4)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
     templates.json          # optional starter templates for onboarding (spec 2.6), generic names only
     catalog/demo.json       # placeholder subjects, drawn only under the ?points, ?subjects and ?live dev flags
@@ -297,28 +299,33 @@ tilth/
     state/store.ts          # typed IPC client (invoke + tilth://tick); the dev store outside Tauri
     state/dev-store.ts      # the same contract in the browser, saved to localStorage, for dev runs without Tauri
     state/garden-rules.ts   # crediting, names, ids, tree order (pure; npm run check:store)
+    state/plant-rules.ts    # P4 roll, epic cap, legendaries owed, slots, animal unlocks (pure; npm run check:store)
     theme.ts                # font, cell size, sky colours, subject colour generator
   src-tauri/
     src/
       main.rs
       tracker.rs            # sampling loop, idle, classification
       classify.rs           # rule matching (pure, unit-tested)
-      growth.rs             # points, multipliers, rarity rolls (pure, unit-tested)
+      growth.rs             # points, multipliers (pure, unit-tested)
+      streak.rs             # goals, streak days, the streak and freezes (pure, unit-tested)
+      plants.rs             # P4 roll, epic cap, legendaries owed, animal unlocks, from the catalogues (pure, unit-tested)
       lockin.rs             # overlay window on blocked apps
       stats.rs              # aggregate queries for charts
-      db.rs                 # migrations, queries
+      db.rs                 # migrations, queries; plants and unlocks in the close and credit transactions
+      db_p4_tests.rs        # P4 planting and unlock rules against the database (cargo test)
       commands.rs           # #[tauri::command] IPC surface
       tray.rs
-    migrations/*.sql
+    migrations/*.sql        # 001 init, 002 one open session, 003 session_days, 004_plants.sql (P4 unique indexes)
+    tests/fixtures/p4-rolls.json # roll vectors either side of every cut, read by plants.rs's tests and check:store
 ```
 
 ### 3.1 Data flow
 Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory -> if DISTRACT and lock-in mode is on, `lockin.rs` shows the overlay and logs a `blocked` event.
 Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place, rebuilding only the parts of its mesh the tick changed (3.4), and draws the next frame.
-When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
+When a session ends: if it is planted, `db.rs` rolls its base plant with `plants.rs` inside the same transaction that closes it, writes the `plants` row (and the species' `unlocks` row the first time), and Stop emits `tilth://planted`; the launch-time close plants silently. An auto-detected session goes to `sessions.status = 'inbox'` instead (P5) and plants when the user plants it. Animal unlocks are written in the transaction of the credit that reaches their hours.
 
 ### 3.2 IPC commands
-Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached.
+Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached. P4 adds to `get_garden` `plants` (live plants in slot order: `{ id, sessionId, species, rarity, slot, plantedAt }`), `unlocks` (`{ kind, ref, at }` by `at` then `ref`) and `animalsMax`, to `stop_session`'s result `planted` (that plant with `isNew`, or null), and the event `tilth://planted` with the same object, sent by Stop only (the launch close plants silently).
 
 Still to come, from the original plan:
 `start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
@@ -364,6 +371,9 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INT
 CREATE TABLE session_days (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
   date TEXT NOT NULL, focused_s INTEGER NOT NULL, updated_at INTEGER NOT NULL, device_id TEXT NOT NULL);
 CREATE UNIQUE INDEX session_day ON session_days(session_id, date);
+-- migration 004 (P4): at most one plant per session, and each species or animal found once
+CREATE UNIQUE INDEX plant_per_session ON plants(session_id);
+CREATE UNIQUE INDEX unlock_once ON unlocks(kind, ref);
 ```
 No column ever holds a raw window title or URL. A rule's `label` is the user's own name for it ("YouTube").
 
@@ -425,7 +435,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, the P2 crediting and dev store by `npm run check:store`; `db.rs` and `growth.rs` by `cargo test`).
+- Pure logic (`classify.rs`, `growth.rs`, `streak.rs`, `plants.rs`, `tree.ts` maths, `world/world.ts`, `garden-rules.ts`, `plant-rules.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, the P2 to P4 rules in `garden-rules.ts` and `plant-rules.ts` and the dev store by `npm run check:store`; `db.rs`, `growth.rs`, `streak.rs` and `plants.rs` by `cargo test`). The roll's hash vectors are shared by both halves (`scripts/fixtures/p4-vectors.json`, `src-tauri/tests/fixtures/p4-rolls.json`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -440,7 +450,7 @@ npm run check           # typecheck + sprites + world + camera + tree + rain + s
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
-npm run check:store     # P2 crediting rules and the dev store (Node, no browser)
+npm run check:store     # P2 to P4 rules and the dev store (Node, no browser)
 npm run check:shell     # the shell's pure rules (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py
