@@ -9,13 +9,36 @@ import { Composer } from "./composer";
 import type { GardenHost, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
 import { SettingsPanel, SubjectPanel } from "./panels";
+import { GOAL_MET_TEXT, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
 
 /** The panel showing beside the garden, if any: one at a time. */
 export type Panel = { kind: "subject"; id: string } | { kind: "settings" };
 
-/** How long a stopped session's result shows before it fades away. */
+/** How long a stopped session's result, or the goal's note, shows before it fades away. */
 const RESULT_MS = 4500;
+
+/** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the goal's note under it. */
+function TopLine({ garden, beside, note }: { garden: Garden; beside: boolean; note: number }) {
+  const line = topLine(garden.today, garden.streak);
+  return (
+    <div class={beside ? "topline beside" : "topline"}>
+      <p class="top-text">
+        <span title={line.best}>
+          {line.streak}
+          <span class="unseen">, {line.best.toLowerCase()}</span>
+        </span>
+        <span class="unseen">, today </span>
+        <span class={garden.today.streakDay ? "top-day met" : "top-day"}>{line.day}</span>
+      </p>
+      {note > 0 && (
+        <p class="goal-note" key={note} aria-hidden="true">
+          {GOAL_MET_TEXT}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** The garden as the store has it, read again after every change and every tick. Reads never overlap; a burst of changes costs at most two. */
 function useGarden(): { garden: Garden | undefined; failed: boolean; reload: () => void } {
@@ -80,6 +103,8 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
   const [panel, setPanel] = useState<Panel | null>(null);
   const [result, setResult] = useState<{ text: string; n: number } | null>(null);
   const [said, setSaid] = useState("");
+  /** Counts the goals reached while open: a new one shows the note again. 0: none to show. */
+  const [goalNote, setGoalNote] = useState(0);
   /** Whether onboarding shows: decided once, at the first read of the garden, and kept until it is done or skipped, so the rows Done creates one by one
    * never take it away midway (an error then still shows on it). */
   const [onboarding, setOnboarding] = useState<boolean | undefined>(undefined);
@@ -112,6 +137,31 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
     const id = setTimeout(() => setResult(null), RESULT_MS);
     return () => clearTimeout(id);
   }, [result]);
+
+  // Today's goal reached: the rain falls (main.ts), and a short note shows under the top line and is read out.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    store
+      .onGoal(() => {
+        setGoalNote((n) => (n > 0 ? n + 1 : 1));
+        setSaid(GOAL_MET_TEXT);
+        reload();
+      })
+      .then(
+        (stop) => (gone ? stop() : (off = stop)),
+        (e: unknown) => console.error("Tilth: the shell cannot hear the goal.", e),
+      );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, [reload]);
+  useEffect(() => {
+    if (goalNote === 0) return;
+    const id = setTimeout(() => setGoalNote(0), RESULT_MS);
+    return () => clearTimeout(id);
+  }, [goalNote]);
 
   const closePanel = useCallback(() => setPanel(null), []);
   useEscape(panel !== null, closePanel);
@@ -151,6 +201,7 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
         home={() => host.home()}
         say={setSaid}
       />
+      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel !== null} note={goalNote} />}
       <Composer garden={garden} onStopped={showResult} />
       {result && (
         <p class="result" key={result.n}>

@@ -962,6 +962,69 @@
   animation: none;
 }
 
+/* ---------- Top line (spec 2.12, P3) ---------- */
+
+/* Small and quiet at the top right: the streak and today against its goal. One short line on a faint plate, so it reads over the garden without
+   drawing the eye from it. Never over the rail; beside a panel at the top right, it moves left of it. */
+.topline {
+  position: fixed;
+  z-index: 15;
+  top: 10px;
+  right: 14px;
+  max-width: calc(100vw - var(--rail) - 28px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.top-text {
+  display: flex;
+  gap: 14px;
+  padding: 3px 9px;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 10px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* The streak's title shows the best streak on hover. */
+.top-text > span:first-child {
+  pointer-events: auto;
+  cursor: default;
+}
+
+.top-day.met {
+  color: var(--ink-2);
+}
+
+.goal-note {
+  padding: 5px 12px;
+  background: var(--card);
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  color: var(--ink);
+  animation: result-fade 4.5s forwards;
+}
+
+:root[data-still] .goal-note {
+  animation: none;
+}
+
+.topline.beside {
+  right: calc(16px + 312px + 14px);
+}
+
+/* In a narrower window the panel sits low on the right and narrower, but may still reach the top: the line keeps left of it there too. */
+@media (max-width: 1000px) {
+  .topline.beside {
+    right: calc(16px + 248px + 14px);
+  }
+}
+
 /* ---------- Buttons in panels and onboarding ---------- */
 
 .btn {
@@ -1147,6 +1210,91 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* Daily goal: a row a weekday, Mon to Sun. */
+.goals li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+
+.goal-day {
+  width: 34px;
+  color: var(--ink-2);
+}
+
+/* Today's row: brighter and underlined, so colour is not the only cue; "today" is written beside it where there is room. */
+.goal.today .goal-day {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.step {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--line-2);
+  border-radius: 13px;
+  color: var(--ink-2);
+  line-height: 1;
+}
+
+.step:hover:not([aria-disabled="true"]) {
+  background: var(--hover);
+  border-color: var(--edge-line);
+  color: var(--ink);
+}
+
+/* At its limit a stepper stays in the tab order (aria-disabled), so focus is never dropped to the page; it only looks and reads as unavailable. */
+.step[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.goal-in {
+  width: 76px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--card-solid);
+  /* 3:1 against the card, as every field's line (WCAG 1.4.11). */
+  border: 1px solid var(--edge-line);
+  border-radius: 6px;
+  color: var(--ink);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-in:focus {
+  border-color: var(--ink-2);
+}
+
+.goal-in:focus-visible {
+  outline-offset: 0;
+}
+
+.goal-in[aria-invalid="true"] {
+  border-color: var(--ink);
+}
+
+.goal-today {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+@media (max-width: 1000px) {
+  .goal-today {
+    display: none;
+  }
+}
+
+.goal-error {
+  flex-basis: 100%;
+  padding: 0 0 4px 40px;
+  color: var(--ink);
+  font-size: 11px;
 }
 
 .trash li {

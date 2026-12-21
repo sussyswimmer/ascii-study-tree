@@ -1,4 +1,5 @@
-// The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it) and Settings (motion, replay, recently removed).
+// The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it) and Settings (the daily goal per weekday, motion, replay,
+// recently removed).
 // Each is a translucent-black card at the top right; the garden stays the picture. Last sessions and keyword rules come with their phases.
 
 import type { ComponentChildren } from "preact";
@@ -9,7 +10,8 @@ import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
 import { attempt, Dot, Icon, InlineInput } from "./bits";
 import type { GardenHost } from "./host";
-import { agoText, uiColor } from "./shell-rules";
+import { goalKey, weekdayOf } from "../state/garden-rules";
+import { agoText, canStep, freezeText, goalText, parseGoal, stepPress, uiColor, WEEKDAYS } from "./shell-rules";
 
 /** The card itself: a heading, a close button, and focus moved in when it opens. */
 function Card(p: { label: string; title: ComponentChildren; onClose(): void; children: ComponentChildren; class?: string; rail: string }) {
@@ -210,6 +212,8 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
 
   return (
     <Card label="Settings" class="settings-panel" rail="settings" onClose={onClose} title={<h2 class="panel-title">Settings</h2>}>
+      <Goals garden={garden} />
+
       <section class="panel-block" aria-labelledby="set-motion">
         <h3 id="set-motion">Motion</h3>
         <div class="set-row">
@@ -260,5 +264,119 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
         </p>
       )}
     </Card>
+  );
+}
+
+/** Daily goal (spec 2.5): one row a weekday, Monday first, each with - and + steppers of 15 minutes and a typed value. 0 is a rest day. */
+function Goals({ garden }: { garden: Garden }) {
+  const today = weekdayOf(garden.today.date);
+  return (
+    <section class="panel-block" aria-labelledby="set-goal">
+      <h3 id="set-goal">Daily goal</h3>
+      <ul class="goals">
+        {WEEKDAYS.map((day, i) => (
+          <GoalRow key={day.short} weekday={i + 1} short={day.short} long={day.long} minutes={garden.goals[i] ?? 0} today={today === i + 1} />
+        ))}
+      </ul>
+      <p class="panel-note" id="goal-hint">
+        Type minutes or h:mm. 0 is a rest day.
+      </p>
+      <p class="panel-note">{freezeText(garden.streak.freezeLeft)}</p>
+    </section>
+  );
+}
+
+function GoalRow(p: { weekday: number; short: string; long: string; minutes: number; today: boolean }) {
+  // What the row shows: the store's goal, or the last value sent while it is on its way (steppers pressed fast build on each other).
+  const [shown, setShown] = useState(p.minutes);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const sent = useRef(0);
+  const pending = useRef(0);
+  // The store's goal shows once nothing sent from here is still on its way.
+  useEffect(() => {
+    if (pending.current === 0) setShown(p.minutes);
+  }, [p.minutes]);
+  const id = `goal-${p.weekday}`;
+
+  const save = async (minutes: number): Promise<void> => {
+    setError("");
+    setShown(minutes);
+    const n = ++sent.current;
+    pending.current++;
+    const ok = await attempt(() => store.setSetting(goalKey(p.weekday), String(minutes)), (m) => n === sent.current && setError(m));
+    pending.current--;
+    // Refused: the row shows the goal the store still has (the garden is read again either way, but may not change).
+    if (!ok && n === sent.current) setShown(p.minutes);
+  };
+  // A stepper at its limit stays focusable (aria-disabled, not disabled), so a press that reaches 0 or 24:00 keeps the keyboard in the row; it does nothing.
+  const step = (delta: -1 | 1): void => {
+    const next = stepPress(shown, delta);
+    if (next !== undefined) void save(next);
+  };
+  const commit = (): void => {
+    if (typed === null) return;
+    const read = parseGoal(typed);
+    if ("error" in read) {
+      setError(read.error);
+      return;
+    }
+    setTyped(null);
+    if (read.minutes !== shown) void save(read.minutes);
+  };
+
+  return (
+    <li class={p.today ? "goal today" : "goal"}>
+      <label class="goal-day" for={`${id}-in`} title={p.long}>
+        {p.short}
+        <span class="unseen">{p.today ? `${p.long}, today` : p.long}</span>
+      </label>
+      <button type="button" class="step" aria-label={`15 minutes less on ${p.long}`} aria-disabled={!canStep(shown, -1)} onClick={() => step(-1)}>
+        <span aria-hidden="true">-</span>
+      </button>
+      <input
+        id={`${id}-in`}
+        class="goal-in"
+        type="text"
+        inputMode="text"
+        autoComplete="off"
+        spellcheck={false}
+        maxLength={12}
+        value={typed ?? goalText(shown)}
+        aria-invalid={error !== ""}
+        aria-describedby={error ? `${id}-err goal-hint` : "goal-hint"}
+        onFocus={(e) => e.currentTarget.select()}
+        onInput={(e) => {
+          setTyped(e.currentTarget.value);
+          setError("");
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape" && (typed !== null || error !== "")) {
+            // The edit is dropped; the panel stays open (its Escape is the next one).
+            e.preventDefault();
+            e.stopPropagation();
+            setTyped(null);
+            setError("");
+          }
+        }}
+        onBlur={commit}
+      />
+      <button type="button" class="step" aria-label={`15 minutes more on ${p.long}`} aria-disabled={!canStep(shown, 1)} onClick={() => step(1)}>
+        <span aria-hidden="true">+</span>
+      </button>
+      {p.today && (
+        <span class="goal-today" aria-hidden="true">
+          today
+        </span>
+      )}
+      {error && (
+        <p class="goal-error" id={`${id}-err`} role="alert">
+          {error}
+        </p>
+      )}
+    </li>
   );
 }
