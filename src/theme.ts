@@ -29,6 +29,9 @@ export const PIGMENTS: readonly string[] = [
   "#A83660", // rose
 ];
 
+/** Each pigment's name, in the same order: a swatch is named, never shown by colour alone. */
+export const PIGMENT_NAMES: readonly string[] = ["Madder", "Indigo", "Viridian", "Raw sienna", "Plum", "Petrol", "Moss", "Rose"];
+
 /** Colour for the subject at this place in the user's order. */
 // shortcut: repeats after 8 subjects, replace with a hue walk when subjects get editable colours (P2).
 export function subjectColor(order: number): string {

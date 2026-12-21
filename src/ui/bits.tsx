@@ -1,0 +1,224 @@
+// Small parts every panel uses: the colour dot, icons, the Escape stack, an inline name input and the popup menu.
+// CSP: nothing here writes a style attribute. A subject's colour and a menu's place go in through CSS custom properties set with the CSSOM.
+
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { uiColor } from "./shell-rules";
+
+/** A subject's colour as a small dot. Its name is always written next to it: colour is never the only cue. */
+export function Dot({ color, class: extra }: { color: string; class?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.style.setProperty("--c", uiColor(color));
+  }, [color]);
+  return <span ref={ref} class={extra ? `dot ${extra}` : "dot"} aria-hidden="true" />;
+}
+
+/** Sets --c on an element to a subject's colour. */
+export function useColor<T extends HTMLElement>(color: string | undefined) {
+  const ref = useRef<T>(null);
+  useLayoutEffect(() => {
+    if (color) ref.current?.style.setProperty("--c", uiColor(color));
+    else ref.current?.style.removeProperty("--c");
+  }, [color]);
+  return ref;
+}
+
+const PATHS = {
+  garden: "M5 20h14M12 20v-8M12 12c0-3-2-5-6-5 0 3 2 5 6 5zM12 9c0-3 2-5 6-5 0 3-2 5-6 5z",
+  settings: "M4 7h8M18 7h2M4 17h2M12 17h8M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
+  pin: "M9 4h6M10 4v5l-3 4h10l-3-4V4M12 13v7",
+  close: "M6 6l12 12M18 6L6 18",
+  plus: "M12 5v14M5 12h14",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
+  chev: "M9 6l6 6-6 6",
+  side: "M4 5h16v14H4zM9 5v14",
+} as const;
+
+export function Icon({ name }: { name: keyof typeof PATHS }) {
+  return (
+    <svg class={`ico ico-${name}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
+
+// ---- Escape: the innermost open thing closes first ----
+
+const layers: { close: () => void }[] = [];
+
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", (e) => {
+    // An input that cancels its edit, or a list that closes, takes its own Escape first and stops it there.
+    if (e.key !== "Escape" || e.defaultPrevented || layers.length === 0) return;
+    e.preventDefault();
+    layers[layers.length - 1].close();
+  });
+}
+
+/** While `active`, Escape calls `close`, unless something opened later is still open: that one closes first. */
+export function useEscape(active: boolean, close: () => void): void {
+  const latest = useRef(close);
+  latest.current = close;
+  useEffect(() => {
+    if (!active) return;
+    const layer = { close: () => latest.current() };
+    layers.push(layer);
+    return () => {
+      const at = layers.indexOf(layer);
+      if (at >= 0) layers.splice(at, 1);
+    };
+  }, [active]);
+}
+
+// ---- an inline name input ----
+
+export interface InlineProps {
+  /** The input's accessible name. */
+  label: string;
+  initial?: string;
+  placeholder?: string;
+  /** Saves the name; a rejection's message is shown under the input as it is. Resolving closes the input (the caller does it). */
+  onSave(name: string): Promise<void>;
+  onCancel(): void;
+  class?: string;
+}
+
+/** A name typed in place: Enter saves, Escape cancels. Leaving it empty, or as it was, cancels it too. The store's error shows under it. */
+export function InlineInput(p: InlineProps) {
+  const [value, setValue] = useState(p.initial ?? "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ref = useRef<HTMLInputElement>(null);
+  const id = useRef(`in-${++inputs}`).current;
+  // Focus as soon as it is drawn, so the first keys typed land in it.
+  useLayoutEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
+  const save = async (): Promise<void> => {
+    if (busy) return;
+    if (value.trim() === "" || value === p.initial) return p.onCancel();
+    setBusy(true);
+    try {
+      await p.onSave(value);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+      ref.current?.focus();
+    }
+  };
+  return (
+    <div class={p.class ? `inline ${p.class}` : "inline"}>
+      <input
+        ref={ref}
+        type="text"
+        value={value}
+        placeholder={p.placeholder}
+        aria-label={p.label}
+        aria-invalid={error !== ""}
+        aria-describedby={error ? `${id}-err` : undefined}
+        maxLength={80}
+        autoComplete="off"
+        spellcheck={false}
+        disabled={busy}
+        onInput={(e) => {
+          setValue(e.currentTarget.value);
+          setError("");
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void save();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            p.onCancel();
+          }
+        }}
+        onBlur={() => {
+          if (!busy && (value.trim() === "" || value === p.initial)) p.onCancel();
+        }}
+      />
+      {error && (
+        <p class="inline-error" id={`${id}-err`} role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+let inputs = 0;
+
+// ---- the popup menu ----
+
+export interface MenuProps {
+  label: string;
+  /** Where it opens, in CSS px: by a "..." button, or where the pointer right-clicked. */
+  at: { x: number; y: number };
+  /** Which view of the menu is showing: a change moves focus to its first item. */
+  view: string;
+  /** `refocus`: give focus back to whatever opened the menu (Escape, Tab, a choice made); not after a click elsewhere. */
+  onClose(refocus: boolean): void;
+  children: ComponentChildren;
+}
+
+const ITEMS = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [data-menu-focus]:not(:disabled)';
+
+/** A popup menu: arrows, Home and End move through it, Escape and Tab close it, a click outside closes it. */
+export function Menu(p: MenuProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(p.onClose);
+  close.current = p.onClose;
+  useEscape(true, () => p.onClose(true));
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const box = el.getBoundingClientRect();
+    const x = Math.max(8, Math.min(p.at.x, innerWidth - box.width - 8));
+    const below = p.at.y + box.height <= innerHeight - 8;
+    const y = below ? p.at.y : Math.max(8, p.at.y - box.height);
+    el.style.setProperty("--x", `${Math.round(x)}px`);
+    el.style.setProperty("--y", `${Math.round(y)}px`);
+    el.querySelector<HTMLElement>(ITEMS)?.focus();
+  }, [p.at.x, p.at.y, p.view]);
+  useEffect(() => {
+    const outside = (e: PointerEvent): void => {
+      if (ref.current && e.target instanceof Node && !ref.current.contains(e.target)) close.current(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, []);
+  const onKeyDown = (e: KeyboardEvent): void => {
+    const items = [...(ref.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    let next = -1;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (at + 1) % items.length;
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = (at - 1 + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "Tab") {
+      e.preventDefault();
+      p.onClose(true);
+      return;
+    } else return;
+    e.preventDefault();
+    items[next]?.focus();
+  };
+  return (
+    <div ref={ref} class="menu" role="menu" aria-label={p.label} tabIndex={-1} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+      {p.children}
+    </div>
+  );
+}
+
+/** Runs a store call and hands its error message to `fail`. Resolves to whether it worked. */
+export async function attempt(run: () => Promise<unknown>, fail: (message: string) => void): Promise<boolean> {
+  try {
+    await run();
+    return true;
+  } catch (e) {
+    fail(e instanceof Error ? e.message : String(e));
+    return false;
+  }
+}

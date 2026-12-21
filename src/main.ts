@@ -15,6 +15,8 @@ import { newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./rende
 import { inTreeOrder, leafFor } from "./state/garden-rules";
 import { devStore, type Garden, store } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
+import type { GardenHost } from "./ui/host";
+import { mountShell } from "./ui/shell";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
@@ -129,10 +131,6 @@ function need<T extends Element>(selector: string): T {
 }
 const canvas = need<HTMLCanvasElement>("#view");
 const glow = need<HTMLCanvasElement>("#glow");
-const replay = need<HTMLButtonElement>("#replay");
-const homeButton = need<HTMLButtonElement>("#home");
-const motion = need<HTMLButtonElement>("#motion");
-const note = need<HTMLElement>("#motion-note");
 const readout = need<HTMLOutputElement>("#fps");
 const branches = need<HTMLUListElement>("#branches");
 function pen(target: HTMLCanvasElement): CanvasRenderingContext2D {
@@ -554,12 +552,10 @@ function resize(width: number, height: number): void {
   refreshSky();
 }
 
+/** The shell's panels that show motion's state (the Settings panel's button and note, Replay growth), told whenever it changes. */
+const motionListeners = new Set<() => void>();
 function showMotion(): void {
-  motion.textContent = paused ? "Motion: paused" : "Motion: on";
-  motion.disabled = calm.matches;
-  note.hidden = !calm.matches;
-  // Replaying is motion, so the control only shows when motion is allowed.
-  replay.hidden = paused || heldGrow !== null;
+  for (const listener of motionListeners) listener();
 }
 
 /**
@@ -587,15 +583,19 @@ function setPaused(next: boolean): void {
   redraw();
 }
 
-motion.addEventListener("click", () => {
+function toggleMotion(): void {
+  // The OS's wish wins: while it asks for reduced motion the button is disabled, and a stray call changes nothing.
+  if (calm.matches) return;
   saveMotion(paused ? "on" : "paused");
   setPaused(!paused);
-});
+}
 calm.addEventListener("change", () => setPaused(calm.matches || heldGrow !== null || storedPause()));
-replay.addEventListener("click", () => {
+function replayGrowth(): void {
+  // Replaying is motion, so it is offered only when motion is allowed.
+  if (paused || heldGrow !== null) return;
   growStart = performance.now();
   schedule();
-});
+}
 
 /** Sends the view to the ground under a place in the window, given in CSS pixels. Paused motion jumps there with no ring. */
 function travelTo(clientX: number, clientY: number): void {
@@ -669,9 +669,9 @@ canvas.addEventListener("pointerup", (e) => {
   // A zoom since the press makes the last painted depth stale, so the click would land off.
   if (!press.drag && !press.zoomed && e.button === 0 && e.timeStamp - press.at <= CLICK_MS) {
     const label = labelUnder(e.clientX, e.clientY);
-    // shortcut: a click on a label pins its hours open (a touch screen has no hover). It opens the Subject panel once that exists (P2).
     if (label === undefined) travelTo(e.clientX, e.clientY);
-    else {
+    // A click on a label opens its Subject panel (spec 2.2). A placeholder subject has none, so its hours are pinned open instead (a touch screen has no hover).
+    else if (!shell.openSubject(subjects[label]?.key ?? "")) {
       pinnedLabel = pinnedLabel === label ? undefined : label;
       redraw();
     }
@@ -681,14 +681,24 @@ canvas.addEventListener("pointerup", (e) => {
 canvas.addEventListener("pointercancel", (e) => {
   if (press && e.pointerId === press.id) press = undefined;
 });
-homeButton.addEventListener("click", () => {
+function goHome(): void {
   rig.travel(0, 0, !paused);
   moved();
-});
+}
 /** Arrow keys as steps across the screen: right, and ahead into the view. */
 const KEYS: Record<string, [right: number, ahead: number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+/**
+ * Whether a key belongs to the control it was pressed in: text being typed, a menu or list that moves its own focus with the arrows, or a card that keeps
+ * the keys while it covers the garden (onboarding, marked data-own-keys). The small panels beside the garden do not: with focus on one, the arrows still
+ * pan and Home still goes back to the tree.
+ */
+function keyTaken(e: KeyboardEvent): boolean {
+  if (e.defaultPrevented) return true;
+  const at = e.target instanceof Element ? e.target : null;
+  return at !== null && at.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], [role="listbox"], [data-own-keys]') !== null;
+}
 window.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.ctrlKey || e.altKey || e.metaKey || keyTaken(e)) return;
   const step = KEYS[e.key];
   if (step) rig.pan(step[0] * rig.cam.dist * KEY_STEP, step[1] * rig.cam.dist * KEY_STEP, !paused);
   else if (e.key === "Home") rig.travel(0, 0, !paused);
@@ -824,6 +834,30 @@ if (query.has("dev")) {
   };
 }
 if (query.has("rain")) shower();
+
+const host: GardenHost = {
+  get paused() {
+    return paused;
+  },
+  get calm() {
+    return calm.matches;
+  },
+  get canReplay() {
+    return !paused && heldGrow === null;
+  },
+  placeholder,
+  onMotion(handler) {
+    motionListeners.add(handler);
+    return () => {
+      motionListeners.delete(handler);
+    };
+  },
+  toggleMotion,
+  replay: replayGrowth,
+  home: goHome,
+};
+// Mounted after the garden's first read, which hands the store the seed this browser kept before P2: the shell reads the store too.
+const shell = mountShell(need<HTMLElement>("#shell"), host);
 showMotion();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);
