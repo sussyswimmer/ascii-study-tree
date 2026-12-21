@@ -23,6 +23,10 @@ const GAIN = 1.5;
 const NEAR_BAND = 0.25;
 /** Stands for "nothing here" in the depth buffers. */
 const FAR = 1e9;
+/** How far behind a halo mesh's cell a neighbour must be to be cut away for its outline, in world units: what stands level with it stays. */
+const HALO_GAP = 0.25;
+/** The per-cell mark of an outline cell; halo numbers run below it. */
+const OUTLINE = 255;
 /** Light a vertex sinks to at the far edge of the view, and the light below which a cell counts as fading. Shading alone never goes that low. */
 const FADE = 4;
 const FADE_FROM = -0.5;
@@ -146,11 +150,17 @@ export class Raster {
   private zs = new Float32Array(0);
   private ls = new Float32Array(0);
   private ms = new Uint16Array(0);
+  /** The halo number of the mesh that drew each sample (0 for none). */
+  private hs = new Uint8Array(0);
   // Per cell, reused every frame.
   private cz = new Float32Array(0);
   private cl = new Float32Array(0);
   private cm = new Uint16Array(0);
   private cc = new Uint8Array(0);
+  /** Per cell: the halo number of the nearest mesh (0 for none), or OUTLINE where the cell is part of the outline around one. */
+  private ch_ = new Uint8Array(0);
+  /** Whether the last render drew any halo mesh, so paint can skip the outline pass. */
+  private haloed = false;
   // Per vertex scratch, reused for every mesh: screen place in samples, depth, light. It grows to the largest mesh seen.
   private sx = new Float32Array(0);
   private sy = new Float32Array(0);
@@ -174,6 +184,11 @@ export class Raster {
   private readonly texts = new Map<string, { cells: number; alpha: Uint8Array }>();
   private family = "monospace";
 
+  /** A cell's height in device pixels. */
+  get rowPx(): number {
+    return this.ch;
+  }
+
   /** Depth of what was drawn in a cell by the last paint, or 0 where nothing was. */
   depthAt(col: number, row: number): number {
     const z = col >= 0 && row >= 0 && col < this.cols && row < this.rows ? this.cz[row * this.cols + col] : FAR;
@@ -192,10 +207,12 @@ export class Raster {
     this.zs = new Float32Array(cells * SSX * SSY);
     this.ls = new Float32Array(cells * SSX * SSY);
     this.ms = new Uint16Array(cells * SSX * SSY);
+    this.hs = new Uint8Array(cells * SSX * SSY);
     this.cz = new Float32Array(cells);
     this.cl = new Float32Array(cells);
     this.cm = new Uint16Array(cells);
     this.cc = new Uint8Array(cells);
+    this.ch_ = new Uint8Array(cells);
     this.image = new ImageData(width, height);
     this.pixels = new Uint32Array(this.image.data.buffer);
 
@@ -346,6 +363,11 @@ export class Raster {
   cellOf(x: number, y: number, z: number): [col: number, row: number, depth: number] | undefined {
     const { cam, view } = this;
     if (!cam || !view) return undefined;
+    return this.cellFrom(cam, view, x, y, z);
+  }
+
+  /** The cell a place in the world is drawn in on this grid by a camera, before it renders (the animals' frame, from its first): as cellOf. */
+  cellFrom(cam: Camera, view: View, x: number, y: number, z: number): [col: number, row: number, depth: number] | undefined {
     const dx = x - cam.target[0], dy = y - cam.target[1], dz = z - cam.target[2];
     const depth = cam.dist - (dx * view.bx + dy * view.by + dz * view.bz);
     if (depth < 1) return undefined;
@@ -360,6 +382,7 @@ export class Raster {
   render(cam: Camera, grow: number, time: number, meshes: Mesh[], glint = 0): void {
     const { zs, wave } = this;
     zs.fill(FAR);
+    this.haloed = false;
     for (let i = 0; i < WIND_STEPS; i++) wave[i] = Math.sin(time * 1.1 + (i / WIND_STEPS) * Math.PI * 2);
     if (this.colours.length < (PALETTE.length / 3) * SHADES) this.colours = colourTable(PALETTE, this.colours);
     const view = viewOf(cam);
@@ -375,7 +398,7 @@ export class Raster {
         this.sz = new Float32Array(mesh.verts);
         this.sl = new Float32Array(mesh.verts);
       }
-      this.drawn += this.project(mesh, cam, view, grow, glint);
+      this.drawn += this.project(mesh, cam, view, mesh.grow ?? grow, glint);
       this.shown++;
       this.tris += mesh.tris;
       this.verts += mesh.verts;
@@ -384,7 +407,7 @@ export class Raster {
 
   /** Projects one mesh into the depth samples. Returns how many of its triangles landed in the window. */
   private project(mesh: Mesh, cam: Camera, view: View, grow: number, glint: number): number {
-    const { zs, ls, ms, sx, sy, sz, sl, wave, cols, rows, cw, ch } = this;
+    const { zs, ls, ms, hs, sx, sy, sz, sl, wave, cols, rows, cw, ch } = this;
     const { pos, from, via, nrm, birth, span, ao, sway, gust, kind, tone, verts, index, ramp, tris } = mesh;
     const { bx, by, bz, rx, rz, ux, uy, uz } = view;
     const cy = rx, sn = -rz;
@@ -399,6 +422,13 @@ export class Raster {
     const halfH = (rows * ch) / 2;
     const fogNear = dist - cam.hazeFrom;
     const fogDepth = cam.hazeDepth;
+    // A part that has just arrived on its own (a new base plant) glints whole.
+    const lift = mesh.glint ?? 0;
+    // A moving part (an animal's) is turned and moved into place as a whole.
+    const xf = mesh.pose;
+    // A halo mesh marks the samples it wins; any other mesh nearer clears them.
+    const halo = mesh.halo !== undefined && mesh.halo > 0 && mesh.halo < OUTLINE ? mesh.halo | 0 : 0;
+    if (halo) this.haloed = true;
 
     for (let i = 0; i < verts; i++) {
       const b = birth[i];
@@ -425,6 +455,12 @@ export class Raster {
       x += s * wave[g];
       z += s * 0.6 * wave[(g + 16) & 63];
       if (pk === SPECK) y += s * wave[(g * 3 + 40) & 63];
+      if (xf) {
+        const px = x, py = y, pz = z;
+        x = xf[0] * px + xf[1] * py + xf[2] * pz + xf[9];
+        y = xf[3] * px + xf[4] * py + xf[5] * pz + xf[10];
+        z = xf[6] * px + xf[7] * py + xf[8] * pz + xf[11];
+      }
 
       const dx = x - tx, dy = y - ty, dz = z - tz;
       const zc = dist - (dx * bx + dy * by + dz * bz);
@@ -437,7 +473,18 @@ export class Raster {
       sy[i] = (halfH - (dx * ux + dy * uy + dz * uz) * inv) * subY;
       sz[i] = zc;
 
-      const nx = nrm[j], ny = nrm[j + 1], nz = nrm[j + 2];
+      let nx = nrm[j], ny = nrm[j + 1], nz = nrm[j + 2];
+      if (xf) {
+        const ax = nx, ay = ny, az = nz;
+        nx = xf[0] * ax + xf[1] * ay + xf[2] * az;
+        ny = xf[3] * ax + xf[4] * ay + xf[5] * az;
+        nz = xf[6] * ax + xf[7] * ay + xf[8] * az;
+        // The pose may scale as well as turn (an animal drawn larger than it was built), so the normal is brought back to unit length.
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
+      }
       let ndv = nx * bx + ny * by + nz * bz;
       let ndl = nx * lx + ny * ly + nz * lz;
       let shade: number;
@@ -464,7 +511,7 @@ export class Raster {
         const gone = zc >= farFrom + farDepth ? 1 : (zc - farFrom) / farDepth;
         shade -= gone * (shade + FADE);
       }
-      sl[i] = shade + young * 0.6; // new growth flashes as it arrives
+      sl[i] = shade + young * 0.6 + lift; // new growth flashes as it arrives
     }
     // The newest growth of a tree that has just grown glints once.
     const fresh = mesh.fresh;
@@ -534,6 +581,7 @@ export class Raster {
             zs[s] = z;
             ls[s] = l;
             ms[s] = base + ((m + 0.5) | 0);
+            hs[s] = halo;
           }
           z += dzdx;
           l += dldx;
@@ -554,6 +602,7 @@ export class Raster {
         zs[s] = sz[i];
         ls[s] = sl[i];
         ms[s] = dotRamp[d] * TONES + ((tone[i] + 0.5) | 0);
+        hs[s] = halo;
       }
     }
     return drawn;
@@ -561,7 +610,9 @@ export class Raster {
 
   /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
   paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[], rain?: readonly Drop[]): void {
-    const { zs, ls, ms, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
+    const { zs, ls, ms, hs, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
+    const halo = this.ch_;
+    const haloed = this.haloed;
     if (!image || !cam || !view) return;
     // The ring eases out as it spreads and fades as it goes.
     const ringAt = ripple ? RIPPLE_REACH * (1 - (1 - ripple.age) ** 3) : 0;
@@ -589,6 +640,7 @@ export class Raster {
         }
         cc[idx] = cover;
         cz[idx] = near;
+        if (haloed) halo[idx] = 0;
         if (cover === 0) continue;
         // The nearest surface names the cell's colour. Its light is the mean of the samples on that surface.
         let sum = 0;
@@ -603,8 +655,10 @@ export class Raster {
         }
         cl[idx] = sum / n;
         cm[idx] = ms[at];
+        if (haloed) halo[idx] = hs[at];
       }
     }
+    if (haloed) this.outline();
 
     pixels.fill(0);
     let filled = 0;
@@ -615,6 +669,8 @@ export class Raster {
         let rgb: number;
         // Light below FADE_FROM marks ground past the far edge: it keeps a shrinking share of its cells, then none.
         const thin = cover !== 0 && cl[idx] < FADE_FROM ? (cl[idx] + FADE) / (FADE + FADE_FROM) : 1;
+        // The outline around a halo mesh stays black.
+        if (haloed && halo[idx] === OUTLINE) continue;
         if (cover === 0 || (thin < 1 && thin <= grain(col, row))) {
           // Nothing of the garden is here, so the sky shows through.
           if (!sky || sky.level[idx] === 0) continue;
@@ -677,6 +733,34 @@ export class Raster {
     if (labels) for (const label of labels) this.write(label, ox, oy, width);
     ctx.putImageData(image, 0, 0);
     this.filled = filled;
+  }
+
+  /**
+   * Marks the outline around the halo meshes: each cell next to one (the eight around it) where something further back shows, or nothing does. The
+   * cells just left and right of it, where a glyph is narrow against its height, are taken a second cell out, so the outline reads as wide as it is tall.
+   */
+  private outline(): void {
+    const { cz, cc, cols, rows } = this;
+    const halo = this.ch_;
+    for (let row = 0, idx = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++, idx++) {
+        const own = halo[idx];
+        if (own === 0 || own === OUTLINE) continue;
+        const z = cz[idx] + HALO_GAP;
+        for (let dr = -1; dr <= 1; dr++) {
+          const r = row + dr;
+          if (r < 0 || r >= rows) continue;
+          for (let dc = -2; dc <= 2; dc++) {
+            if ((dc === -2 || dc === 2) && dr !== 0) continue;
+            const c = col + dc;
+            if (c < 0 || c >= cols) continue;
+            const k = r * cols + c;
+            if (halo[k] === own) continue;
+            if (cc[k] === 0 || cz[k] > z) halo[k] = OUTLINE;
+          }
+        }
+      }
+    }
   }
 
   /** Draws one raindrop over its cell: whatever the cell held gives way to the drop's glyph, so the drop reads as a drop and not as a heavier glyph. */

@@ -901,11 +901,15 @@ const glintOf = (m: Mesh, limbs: Limb[]): { count: number; leaves: number; past:
   );
 }
 
-// 11. The island under the tree is the same in every garden, and it is pinned: its flowers were first drawn from the stream the placeholder tree shared,
-// and must stay where they were approved. A change to this hash moves them, so it has to be meant.
-const ISLAND = "e0c82e63f9404bdf595d5379d73c4dcd574f58d445394a3c9a09f0fd8fa72d82";
-assert.equal(digest(buildMesh([{ kind: "island" }, { kind: "flowers" }, { kind: "specks" }])), ISLAND, "the island, its flowers and its specks are as pinned");
-ok("the island, its flowers and its specks are pinned");
+// 11. The island under the tree is the same in every garden, and it is pinned. A change to this hash reshapes it, so it has to be meant.
+// Re-pinned in P4 (spec 7.E): the eleven placeholder flowers are still built, so the stream and the specks after them stay where they were, but their geometry is
+// thrown away, since base plants take their place. Against the old pin, the island's 3,936 vertices and the 70 specks are identical in every field; only the
+// specks' dot indices moved down by the 9,612 flower vertices that went. "flowers" now adds no geometry. Then the island's grass inside 4.7 was halved in
+// length, so a common base plant's head stands clear of it (the stream draws the same numbers, so the specks did not move).
+const ISLAND = "4ed420390b5746f2b63b62544f6f8b8f5f0f886b0068421fa9c4b54302a06f46";
+assert.equal(digest(buildMesh([{ kind: "island" }, { kind: "flowers" }, { kind: "specks" }])), ISLAND, "the island and its specks are as pinned");
+assert.equal(buildMesh([{ kind: "flowers" }]).verts, 0, "the placeholder flowers draw nothing");
+ok("the island and its specks are pinned, and the placeholder flowers draw nothing");
 
 // 12. The tree of a seed is pinned too. Once a garden's seed is stored (P2), a change here reshapes a user's tree, so it has to be meant.
 const shapeDigest = (shape: TreeShape): string => createHash("sha256").update(JSON.stringify(shape, (_, v) => (typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v))).digest("hex").slice(0, 16);
