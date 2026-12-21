@@ -1,5 +1,32 @@
 # Changelog
 
+## P2 data layer (2026-12-21)
+
+The garden now keeps real data. A SQLite store in the app data folder holds the schema of spec 3.3 word for word (migration 001), plus migration 002, which lets the database itself refuse a second open session. Sixteen IPC commands cover sections, subjects, sessions, settings and the trash (spec 3.2). A running session ticks every 60 s, crediting by the 10-minute rule of spec 2.5, and the tree and the land grow from those ticks. Outside Tauri a dev store keeps the same contract in localStorage, so the garden runs in a plain browser too (`?dev` adds `window.__tilth.skip(minutes)` to move its clock on).
+
+Demo: with `?dev`, make a section and a subject, start a session, skip 12 minutes and stop. The session counts, the total is 12 and the land has grown from 1 plot to 4. Reload in the middle of a session and it is closed where its credited time ended, planted with its points.
+
+Checked:
+- `cargo test`, 44 tests: the migrations, a database from a newer Tilth refused and left untouched, names, colours, reordering, merging, the 10-minute rule, the clocks, restart, the trash, settings, and no column that could hold a window title.
+- `check:store`, the same rules against the dev store.
+- Two reviewers fuzzed the Rust store and the dev store against each other: about 5.5 million names and 80 random histories of 120 steps. Same results, same error messages.
+- An existing garden keeps its seed and its world, byte for byte.
+- Blocked or full browser storage still draws the garden, which runs from memory.
+
+The interim rules (wall-clock time counts as focused until P5; a gap counts 2 minutes at most; the total never drops) are `[DEFAULT]`s in spec 2.5.
+
+Added dependencies:
+- `rusqlite` (bundled SQLite), as the spec's stack says.
+- `uuid` (v7 row ids, v4 random seed).
+- `tauri-plugin-single-instance`: a second copy would close the first copy's running session.
+
+Known limits:
+- A database that fails to open stops the app with a short message and leaves the file as it is. A screen to recover it waits for P7.
+- Sessions planted in P2 have no plant yet; P4 must plant one for each.
+- The dev store has no locking between tabs. Each tab re-reads before every change and refreshes when another tab writes, which is enough for dev runs.
+
+Still to come in P2: the shell (decision 40), with onboarding, the slide-out sidebar, drag-sorting, and the composer that starts and stops a session.
+
 ## P1 closed (2026-12-21)
 
 The owner closed P1 on the evidence of the acceptance audit below, so P2 starts. The glyph ramp's change on Retina and 200% displays (faintest steps `` `'~ `` in place of `_.:`) stands, since he did not ask for the old steps back. Still owed and carried into P2: a run on the Windows PC.

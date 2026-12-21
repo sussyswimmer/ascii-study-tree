@@ -40,7 +40,7 @@ Ignore the skill's advice about `toilet` and ANSI colour. In Tilth, colour comes
 | Font | JetBrains Mono (OFL, bundled) | Full box-drawing and block coverage |
 | Storage | SQLite via `rusqlite` (feature `bundled`) in the app data dir, sync-ready schema | Local-first, works offline, and sync can be added later |
 | OS tracking | `active-win-pos-rs` (active window app and title), `user-idle` (idle seconds) | Works on both platforms |
-| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`; tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop |
+| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`, `-single-instance` (added in P2); tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop; one copy runs at a time, so two can't share the database |
 
 Check current crate and plugin versions before adding them. Do not add any other dependency without saying why in the commit message. Do not add a chart library: charts are drawn in ASCII by `render/charts.ts`.
 
@@ -94,6 +94,14 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - 1 growth point = 1 focused minute.
 - Multipliers: x1.25 during an unbroken run of 25+ min, x1.1 on a streak day. The combined multiplier never goes above x1.5. `[DEFAULT]`
 - A session counts only if it has at least 10 focused minutes. `[DEFAULT]`
+- How P2 credits a manual session, until the tracker (P5) can tell focused time from idle `[DEFAULT, 2026-12-21]`:
+  - Wall-clock time counts as focused. A gap between ticks of more than 2 minutes (the machine slept, the clock jumped) counts as 2 minutes at most, and a clock set back counts nothing.
+  - Nothing is credited before 10 focused minutes. At minute 10 the session gets 10 points at once, then 1 a minute. Points are never taken back.
+  - A subject's points and the tree's total change together, in one transaction. The total never drops: deleting or archiving a subject leaves its wood on the trunk. Merging moves the points to the other subject.
+  - At most one session is open. If the app quits during a session, the next launch closes it where its credited time ended: planted if it reached 10 minutes, discarded otherwise. Only one copy of the app runs at a time.
+  - A subject's week (`minutes7d`, for leaf density) counts planted sessions, and the open one once it has passed 10 minutes.
+  - Names of sections and subjects are trimmed and hold 1 to 40 characters (Unicode scalar values) in any script. Control characters are refused, and so is a name with nothing visible in it.
+  - A new subject takes the pigment that the fewest live subjects use.
 - Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
 - **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
 - Milestones at every 10 total hours unlock a decoration (bench, pond, lantern, fence) or an animal.
@@ -196,7 +204,7 @@ The owner chose the shell on 2026-12-21 (decision 40): the sketch's dock is repl
 - **Level of detail**: plots within 10 units of where the camera looks are built in full; out to 24 units they keep a quarter of their grass, and trees, small things and flowers become plain shapes; further out they are bare ground, with each tree a stem and one shape so the skyline holds. Past a fixed far distance the land thins out to black, so a frame draws a bounded area however big the world is.
 - **Bounded cache**: plots are looked up in square tiles 16 units wide and their meshes are built the first time they show. At most 400,000 vertices of meshes and 160 tiles are kept, dropping the least recently shown first; what the current frame shows is never dropped. A frame spends about 4 ms at most on lookups and building (2 ms more for bare ground); the rest waits for later frames in a cheaper form. The first build of a frame may start without checking its expected cost, but only in the frame's first millisecond, so a slow build runs past the budget at most once a frame. With motion paused, once the view and the window have been still for a quarter of a second, a frame may spend 50 ms, so the finished garden shows within a few frames.
 - **Cost follows the view**, not the size of the garden: `npm run check:world` asserts that finding the plots in a 60 x 40 area at a million points takes under 5 ms (median).
-- Until real points exist (P2), the point total comes from the `?points=` dev flag and is 0 by default. With the flag, the placeholder subjects share those points, so the tree and the land grow together; without it, the placeholder tree stands on the island alone.
+- The point total is the garden's `tree.total_points` (P2), so the tree and the land grow together from real study. A new garden is the island and the sprout. The dev flags `?points=`, `?subjects=` and `?live=` still draw the placeholder subjects of `catalog/demo.json` instead, and `?live` grows the land too.
 
 ---
 
@@ -213,6 +221,7 @@ tilth/
     check-camera.ts         # camera contract: pan, glide, travel limit (CI gate)
     check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)
     check-rain.ts           # goal rain contract: seeded, in at the top, straight down, light, over on time (CI gate)
+    check-store.ts          # P2 crediting, names, ids, tree order and the dev store against the contract (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
@@ -220,7 +229,7 @@ tilth/
     sprites/decor/
     catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
-    catalog/demo.json       # P0 placeholder data; the tree's subjects still come from it; removed in P2
+    catalog/demo.json       # placeholder subjects, drawn only under the ?points, ?subjects and ?live dev flags
     fonts/JetBrainsMono-Regular.ttf
   src/
     main.ts                 # frame loop, input (click, drag, wheel, keys), pause, dev flags
@@ -240,7 +249,10 @@ tilth/
       animals.ts            # roaming agents, perching, cap, avoidance (P4)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
     ui/                     # Preact panels
-    state/store.ts          # app state, IPC wrappers
+    state/types.ts          # the data contract shared with Rust
+    state/store.ts          # typed IPC client (invoke + tilth://tick); the dev store outside Tauri
+    state/dev-store.ts      # the same contract in the browser, saved to localStorage, for dev runs without Tauri
+    state/garden-rules.ts   # crediting, names, ids, tree order (pure; npm run check:store)
     theme.ts                # font, cell size, sky colours, subject colour generator
   src-tauri/
     src/
@@ -261,7 +273,10 @@ Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory ->
 Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place, rebuilding only the parts of its mesh the tick changed (3.4), and draws the next frame.
 When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
 
-### 3.2 IPC commands (initial)
+### 3.2 IPC commands
+Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop.
+
+Still to come, from the original plan:
 `start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
 
 ### 3.3 Schema (SQLite, migration 001). Sync-ready.
@@ -307,7 +322,7 @@ No column ever holds a raw window title or URL. A rule's `label` is the user's o
 ### 3.4 Renderer
 The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D canvas (2.9).
 
-- **Meshes** (`garden.ts`): the island, the tree, the island's flowers, floating specks and every ground plot, with its scenery trees, small things and flowers, are built as triangle meshes. Each vertex carries its place, normal, colour (a tone on a shared colour ramp), the moment it grows in, baked shade, how far it sways, and a kind that sets how it is lit: solid, sheet (petals and leaves, lit on both sides), bush (a leaf clump lit as one mass) or speck. The same things and seed always give the same mesh. The study tree's skeleton comes from `tree.ts` (2.2) and `buildTree` skins it with bark, twigs and leaf clumps; each limb draws its own random numbers from its id, so rebuilding a grown tree does not reshuffle the bark. The tree uses the garden's seed. Until P2 its subjects are placeholders from `catalog/demo.json`. The tree draws at most 7,000 leaves. Under that nothing is thinned. Past it (about 16 subjects of 100 hours each) each subject with a branch may have an even share, and a crown that asks for more is thinned to it, so a frame's cost stays bounded however much is studied. Then a minute of study thins no other crown; a new subject's first branch takes its share from the others. The app keeps the tree as separate meshes (`TreeMeshes`: the trunk, one mesh per subject, the sprout's tuft) and rebuilds only the parts a growth tick changed; laid end to end they are `buildTree`'s one mesh, which `check:tree` asserts.
+- **Meshes** (`garden.ts`): the island, the tree, the island's flowers, floating specks and every ground plot, with its scenery trees, small things and flowers, are built as triangle meshes. Each vertex carries its place, normal, colour (a tone on a shared colour ramp), the moment it grows in, baked shade, how far it sways, and a kind that sets how it is lit: solid, sheet (petals and leaves, lit on both sides), bush (a leaf clump lit as one mass) or speck. The same things and seed always give the same mesh. The study tree's skeleton comes from `tree.ts` (2.2) and `buildTree` skins it with bark, twigs and leaf clumps; each limb draws its own random numbers from its id, so rebuilding a grown tree does not reshuffle the bark. The tree uses the garden's seed and the store's subjects, in the user's order (each section in turn, then subjects in no section), each branch keyed by the subject's id. The tree draws at most 7,000 leaves. Under that nothing is thinned. Past it (about 16 subjects of 100 hours each) each subject with a branch may have an even share, and a crown that asks for more is thinned to it, so a frame's cost stays bounded however much is studied. Then a minute of study thins no other crown; a new subject's first branch takes its share from the others. The app keeps the tree as separate meshes (`TreeMeshes`: the trunk, one mesh per subject, the sprout's tuft) and rebuilds only the parts a growth tick changed; laid end to end they are `buildTree`'s one mesh, which `check:tree` asserts.
 - **Camera** (`camera.ts`): orbits a target on the ground with a 30 degree field of view. Turn and tilt come from dragging (tilt is clamped), plus a slow idle drift; distance is 0.3 to 1.4 times the home distance, and coming close lowers the gaze to the flower heads. A click lands on the surface drawn under the pointer, or on a ground plane where nothing is drawn. Travel glides on a critically damped spring: a click's glide settles within a cell in under a second, and a long trip, such as Home from the edge of a big garden, in up to about 1.5 s.
 - **Rasteriser** (`raster.ts`): triangles are filled into a depth buffer at 2 x 2 samples per cell, with depth tested per sample and light and colour interpolated across each triangle.
 - **Lighting**: one key lamp high and to the left that turns with the camera. Petals seen from behind are lit more weakly and pick up a rim at grazing angles. Cells with something nearer just up and to the left are shaded; open air there gives them a lit rim.
@@ -318,10 +333,10 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Sky** (`sky.ts`): fills the cells the garden leaves empty. The sun is up from 06:00 to 18:00; at night a shaded moon and seeded stars. The disc climbs the left of the sky, highest at midday or midnight. It follows the real clock, rebuilt every 15 s and when the window comes back.
 - **Growth and sway**: on opening, the garden grows in over 7 s and new growth flashes brighter (**Replay growth** shows it again). While the tree grows, the parts of its mesh that changed are rebuilt from the new points (most of them while the trunk still grows, under about 73 hours in all; after that only the studied subject's), the newest growth glints (2.2) and the camera's framing follows the tree's height. Each vertex sways by its own amount on a shared wind wave, phased by its place so neighbours move together like a gust, more with height and distance from the trunk.
 - **Ripple**: a ring spreading 6 units from the clicked place (a crown as well as the ground) over 0.6 s, lighting the glyphs it crosses and making them heavier.
-- **Goal rain** (`rain.ts`, 2.9): a shower builds up over 1.5 s, holds and dies away over its last 4 s. Each drop falls from just above the grid, every fall in a new seeded column, and a fall starts only while the shower is heavy enough, so drops never appear mid-air. Drops are drawn after the garden and before the labels, each replacing its cell with a pale `'`. Each shower has its own seed. Until P2 knows the day's goal, `?rain` starts one on opening.
+- **Goal rain** (`rain.ts`, 2.9): a shower builds up over 1.5 s, holds and dies away over its last 4 s. Each drop falls from just above the grid, every fall in a new seeded column, and a fall starts only while the shower is heavy enough, so drops never appear mid-air. Drops are drawn after the garden and before the labels, each replacing its cell with a pale `'`. Each shower has its own seed. Until P3 knows the day's goal, `?rain` starts one on opening.
 - **Labels** (`labels.ts`, `raster.ts`): each branch label is projected from an anchor above its subject's crown and written into the grid as real text on a black plate, one letter a cell, in any script the system fonts cover. Plain ASCII is drawn as the bundled font draws it, ligatures and all. A wide letter (CJK) takes two cells, centred and shrunk to fit when taller, and an accented capital is pressed down until it fits under the cell's top; marks below a letter are cut at the cell's bottom, as descenders are. A run in a joining, right-to-left or headline script (Arabic, Hebrew, Devanagari, Bengali and the like) is drawn whole, fitted to the cell's height and given the cells it then needs, so it reads in order and its letters join. Far away a label dims with its crown to the crown's dimmest colour, fades as the crown's cells thin out, and goes when almost none are left; its black plate fades with it. Heavier subjects are placed first; a label that would touch another moves up or down a few rows or is left out, and a placed label holds its cell against small drifts of the camera.
 - **Frame loop**: at most 30 fps on average, on a fixed grid, so the slack allowed for an early frame never adds up past 30 on any display; a new window size is applied by the next frame the grid lets through. No frames while the window is hidden; coming back starts them again. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide, the ripple and the rain stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
-- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow), `?rain` (the goal rain).
+- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer), `?subjects=9` (how many placeholder subjects), `?dev` (exposes `window.__tilth`, with `skip(minutes)` to move the dev store's clock), `?leaf=0.1` (leaf density of every branch), `?live=30` (points a second studied in the first subject, to watch the tree grow), `?rain` (the goal rain).
 - **Sprite files**: `assets/sprites/` is no longer drawn by the garden. `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`), so they stay valid until it is decided whether species and animals (2.3, 2.4) come back as sprites or are built as meshes.
 
 ### 3.5 Tracker edge cases
@@ -336,7 +351,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:store`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -362,7 +377,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`).
+- Pure logic (`classify.rs`, `growth.rs`, `tree.ts` maths, `world/world.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, the P2 crediting and dev store by `npm run check:store`; `db.rs` and `growth.rs` by `cargo test`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -373,10 +388,11 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + rain + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + store + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
+npm run check:store     # P2 crediting rules and the dev store (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py
 ```
