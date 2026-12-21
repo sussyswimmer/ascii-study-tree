@@ -102,6 +102,17 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - A subject's week (`minutes7d`, for leaf density) counts planted sessions, and the open one once it has passed 10 minutes.
   - Names of sections and subjects are trimmed and hold 1 to 40 characters (Unicode scalar values) in any script. Control characters are refused, and so is a name with nothing visible in it.
   - A new subject takes the pigment that the fewest live subjects use.
+- How P3 adds multipliers, goals and streaks `[DEFAULT, 2026-12-21]`:
+  - **Days** are local calendar dates (`YYYY-MM-DD`). A credited minute belongs to the day on which it is credited. The 10 minutes a session is credited at once at minute 10 belong to that day too. The `daily` row for a day keeps its focused seconds (from counted sessions only, so an open session adds nothing to the day before its minute 10), the goal it had and whether it is a streak day.
+  - **Goals**: settings `goal.1` (Monday) to `goal.7` (Sunday), in whole minutes from 0 to 1440. The defaults are 120 Monday to Friday and 60 on Saturday and Sunday. A day's row keeps the goal it had, so changing a goal changes today and later days and never rewrites the past. A goal of 0 makes a rest day.
+  - **A streak day** is a day whose focused time reaches its goal (above 0). Reaching it sends `tilth://goal` once that day, and the goal rain falls (none while motion is paused).
+  - **The streak** counts streak days back from today. Today counts once it is a streak day, and until then it does not break the streak. A rest day neither counts nor breaks it. A missed past day breaks it, unless a freeze covers it: one a week (Monday to Sunday). A freeze is used up automatically on the first missed day of that week when there is a streak of at least 1 to save, and it keeps the streak without adding to it. The best streak is the longest such run in the history.
+  - **Multipliers**, for each credited minute of a session:
+    - x1.25 from the 26th minute of an unbroken run. Until the tracker (P5) can see idle time, a manual session is one unbroken run.
+    - x1.1 once that day's goal is already met before the minute starts.
+    - Combined they never pass x1.5.
+    - Points are worked out in thousandths, and a session's points are the whole part of its sum, so nothing rounds twice. The 10 minutes credited at once at minute 10 are weighed one by one, in order.
+  - **Leaves** use each subject's real minutes for each of the last 7 days (the `leafDensity` rule of 2.2).
 - Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
 - **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
 - Milestones at every 10 total hours unlock a decoration (bench, pond, lantern, fence) or an animal.
@@ -372,7 +383,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. What P3 still owes waits for P2: real points from sessions, leaf density from real days, multipliers, streaks, goals, and starting the rain when a goal is hit.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, so what P3 still owes is now built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and starting the rain when a goal is hit.
 
 ---
 

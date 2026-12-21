@@ -1,5 +1,9 @@
 # Changelog
 
+## P2 closed (2026-12-21)
+
+The owner closed P2 on the evidence of the run in the real Tauri window (below), so P3 starts. Still owed and carried into P3: a run on the Windows PC, and the Fable design pass on the shell once Fable is back on Dec 23.
+
 ## P2 shell, and P2 in the real window (2026-12-21)
 
 The shell of decision 40 is built on Preact:

@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P2 (data and manual sessions), started 2026-12-21.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
+- Current phase: **P3 (tree and growth), started 2026-12-21**, the day the owner closed P2. Its renderer half was built early (2026-12-19); what is left is multipliers, goals per weekday, streaks with a weekly freeze, leaves from real days and the rain on reaching a goal, with the rules set as `[DEFAULT]`s in `CLAUDE.md` 2.5.
+- Earlier phase: **P2 (data and manual sessions), started 2026-12-21, closed the same day.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
 - **P2's done-when has evidence (2026-12-21):** migrations, onboarding, drag-sorting, Start/Stop and surviving a restart were all run in the real Tauri window through SQLite (see the CHANGELOG's top entries). It waits for the owner to close it, a run on the Windows PC, and the Fable design pass on the shell (Fable was out until Dec 23, so the shell was built on Opus).
 - Earlier: P1 was done on the Mac (commits `9e3600b` to `8142be3`, pushed 2026-12-14) and audited on 2026-12-20.
 - Passing on `main`: `npm run typecheck`, `check:sprites`, `check:world`, `check:camera`, `npm run build`. `dist/index.html` has no inline style or script.
