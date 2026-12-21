@@ -1,0 +1,710 @@
+//! The tracker's OS half (CLAUDE.md 2.7 "How P5 detects", 3.1, 3.5): a background thread that,
+//! while the setting `tracker.on` is on, looks at the foreground window and the idle seconds
+//! every 5 s, classes the look with the engine's classifier and hands the class to
+//! `AppState::apply_sample`. The engine does the rest (sessions, runs, lock-in, the inbox).
+//!
+//! Privacy (2.7, 3.3): the window title exists only inside `read_system` and `Sampler::step` on
+//! this thread. It is classed outside the database lock and dropped there; it is never logged,
+//! stored, sent in an event or put in an error. What leaves this file is the class (state, rule
+//! id, subject id), the foreground window's rectangle (for the overlay's monitor) and whether the
+//! foreground window is Tilth's own.
+//!
+//! Rules `[DEFAULT, 2026-12-21]`:
+//! - **A look** is the foreground window (active-win-pos-rs: its process path, falling back to
+//!   the app name it reports, and its title) and the idle seconds (user-idle). Only the
+//!   foreground window counts, so a second monitor changes nothing (3.5).
+//! - **An error** reading the idle seconds is no sample: the engine's gap rule then counts at
+//!   most 10 s for the next one, and nothing once 30 s have gone by.
+//! - **No window** (the system says no window is in front: a locked screen on Windows, the
+//!   moment of an Alt+Tab, an X11 desktop with nothing active) is a NEUTRAL sample with no app and
+//!   no title, but only while the user is giving input (idle under 5 s). Otherwise it is no
+//!   sample, so a locked screen ends the run after 30 s and counts nothing (3.5).
+//! - **Availability**: the tracker is available from the first look that could be a sample: a
+//!   window found and the idle seconds read. Until then samples are not sent and a manual
+//!   session keeps P2's clock. A system that has given no such look after 12 looks (a minute) is
+//!   marked unavailable once, with a note on stderr (Wayland outside KWin and Hyprland, a
+//!   headless session, or KWin and Hyprland with no `DISPLAY`, where idle cannot be read). It
+//!   stays available once it has been, whatever the window (a locked screen can last hours and
+//!   must not hand a session to the clock), unless the idle seconds then fail 12 looks in a row:
+//!   it is unavailable again until a whole look returns.
+//! - **Sleep and a reopened lid** (3.5): a gap of over 30 s between two looks means the machine
+//!   slept. The engine counts nothing for it; here the idle seconds are reset at the wake, so
+//!   the time asleep never reads as idle (no backfill).
+//! - **Tilth in front while the overlay shows**: the look is skipped. Clicking the overlay brings
+//!   it to the front, and that must not close the appearance as `ignored` before the click's
+//!   answer lands. A skipped look costs nothing, since the next sample covers up to 10 s.
+//! - With `tracker.on` off, nothing is read at all.
+//!
+//! Per platform:
+//! - Windows: GetForegroundWindow and GetLastInputInfo. Neither needs a permission.
+//! - Linux: X11 (`_NET_ACTIVE_WINDOW` and the MIT-SCREEN-SAVER extension). The title is
+//!   `_NET_WM_NAME`, or WM_NAME when that is empty (`x11_wm_name`: xterm and plain Xlib apps set
+//!   only WM_NAME, and active-win-pos-rs gives them no title). Under Wayland the
+//!   window comes from KWin or Hyprland only; elsewhere the tracker is unavailable. user-idle
+//!   opens the X display with no null check, so idle is read only when `DISPLAY` is set and a
+//!   window was just read.
+//! - macOS (P8): without the Screen Recording permission, window titles come back empty, so
+//!   title rules never match and only app rules work (3.5's one-time explainer is P8's).
+//!   active-win-pos-rs's window rectangle is in points there, not pixels.
+
+use std::sync::Mutex;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager};
+
+use crate::classify::Sample;
+use crate::commands::{AppState, now_ms};
+use crate::lockin;
+
+/// Seconds between two looks (2.7).
+pub const LOOK_S: u64 = 5;
+/// A gap between two looks longer than this means the machine slept (the engine's sleep gap).
+const SLEEP_GAP_MS: i64 = 30_000;
+/// Looks with no window, from launch, before the tracker is marked unavailable.
+const GIVE_UP_LOOKS: u32 = 12;
+/// Idle seconds under which "no window" still counts as the user being at the machine.
+const ACTIVE_IDLE_S: i64 = LOOK_S as i64;
+
+/// A window's place on screen, in the system's units (pixels on Windows and X11, points on
+/// macOS).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The foreground window, as one look sees it.
+pub struct Window {
+    /// The process path or name; `classify::normalize_app` makes it the rule key.
+    pub app: String,
+    /// Never leaves this file.
+    pub title: String,
+    /// Whether the window belongs to this process (the garden or the overlay).
+    pub own: bool,
+    pub rect: Option<Rect>,
+}
+
+/// One look at the system.
+pub struct Look {
+    /// None when the system says no window is in front, or could not say.
+    pub window: Option<Window>,
+    /// Seconds since the last keyboard or mouse input; None when it could not be read.
+    pub idle_s: Option<i64>,
+}
+
+/// What `Sampler::step` did with a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stepped {
+    /// A sample went to the engine.
+    Sampled,
+    /// No sample: the look could not be read, or it is not one to count.
+    Skipped,
+}
+
+/// The tracker's memory between looks. Holds no title.
+#[derive(Debug, Default)]
+pub struct Sampler {
+    /// The wall clock of the last look, Unix ms.
+    last_look: Option<i64>,
+    /// The wall clock of the last wake from sleep; idle is counted from here at most.
+    woke_at: Option<i64>,
+    /// Whether a look has ever found a window.
+    found: bool,
+    /// Looks since launch that found no window, while none has.
+    misses: u32,
+    /// Looks in a row, once found, whose idle time could not be read.
+    idle_misses: u32,
+}
+
+impl Sampler {
+    pub fn new() -> Sampler {
+        Sampler::default()
+    }
+
+    /// Forgets the last look, so the next look after `tracker.on` comes back is not taken for a
+    /// wake from sleep. Idle is the engine's business then: its gap rule counts nothing.
+    pub fn pause(&mut self) {
+        self.last_look = None;
+    }
+
+    /// Takes one look made at `now` (Unix ms) and sends its sample to `state`, if it is one.
+    pub fn step(&mut self, look: Look, now: i64, state: &AppState) -> Stepped {
+        if let Some(last) = self.last_look
+            && now - last > SLEEP_GAP_MS
+        {
+            self.woke_at = Some(now);
+        }
+        self.last_look = Some(now);
+
+        let Look { window, idle_s } = look;
+        // Found only by a look that can become a sample: a window and the idle time both read.
+        // Where idle can never be read (Linux with no DISPLAY, e.g. Wayland on KWin or
+        // Hyprland), no look ever could, so the tracker stays unavailable and a manual session
+        // keeps P2's clock rather than waiting for samples that never come.
+        if window.is_some() && idle_s.is_some() {
+            self.idle_misses = 0;
+            if !self.found {
+                self.found = true;
+                if let Err(e) = state.set_tracker_available(true, now, Instant::now()) {
+                    eprintln!("tilth: the tracker could not start: {e}");
+                }
+            }
+        } else if self.found && idle_s.is_none() {
+            self.idle_misses = self.idle_misses.saturating_add(1);
+            if self.idle_misses == GIVE_UP_LOOKS {
+                // Idle stopped being readable: back to the clock until a whole look returns.
+                self.found = false;
+                self.misses = GIVE_UP_LOOKS;
+                eprintln!("tilth: idle time cannot be read, so manual sessions keep the clock.");
+                if let Err(e) = state.set_tracker_available(false, now, Instant::now()) {
+                    eprintln!("tilth: {e}");
+                }
+            }
+        }
+        if !self.found {
+            self.misses = self.misses.saturating_add(1);
+            if self.misses == GIVE_UP_LOOKS {
+                eprintln!(
+                    "tilth: the system gives no sampleable foreground window, so manual sessions keep the clock."
+                );
+                if let Err(e) = state.set_tracker_available(false, now, Instant::now()) {
+                    eprintln!("tilth: {e}");
+                }
+            }
+            return Stepped::Skipped;
+        }
+        let Some(idle) = idle_s else {
+            return Stepped::Skipped;
+        };
+        // Asleep is not idle: after a wake, idle counts from the wake at most.
+        let idle = match self.woke_at {
+            Some(woke) => idle.min(((now - woke) / 1000).max(0)),
+            None => idle,
+        }
+        .max(0);
+        let sample = match window {
+            Some(window) => {
+                if window.own && matches!(state.lockin_showing(now), Ok(Some(_))) {
+                    return Stepped::Skipped;
+                }
+                if let Some(rect) = window.rect {
+                    lockin::note_foreground(rect);
+                }
+                Sample {
+                    app: window.app,
+                    title: window.title,
+                    idle_s: idle,
+                }
+            }
+            None if idle < ACTIVE_IDLE_S => Sample {
+                app: String::new(),
+                title: String::new(),
+                idle_s: idle,
+            },
+            None => return Stepped::Skipped,
+        };
+        // Classed here, outside the lock; only the class goes on.
+        let class = match state.classifier() {
+            Ok(classifier) => classifier.classify(&sample),
+            Err(e) => {
+                eprintln!("tilth: the rules could not be read: {e}");
+                return Stepped::Skipped;
+            }
+        };
+        drop(sample);
+        match state.apply_sample(&class, now) {
+            Ok(()) => Stepped::Sampled,
+            Err(e) => {
+                eprintln!("tilth: a sample was not counted: {e}");
+                Stepped::Skipped
+            }
+        }
+    }
+}
+
+/// Reads the foreground window and the idle seconds.
+pub fn read_system() -> Look {
+    // A panic in a platform call (user-idle subtracts tick counts that can wrap on Windows)
+    // costs one look, not the tracker. Release builds abort on panic, and there the
+    // subtraction wraps instead of panicking.
+    std::panic::catch_unwind(read_system_unguarded).unwrap_or(Look {
+        window: None,
+        idle_s: None,
+    })
+}
+
+fn read_system_unguarded() -> Look {
+    let window = active_win_pos_rs::get_active_window().ok().map(|w| {
+        let path = w.process_path.to_string_lossy();
+        let app = if path.is_empty() {
+            w.app_name
+        } else {
+            path.into_owned()
+        };
+        let p = w.position;
+        let rect = (p.width > 0.0 && p.height > 0.0).then_some(Rect {
+            x: p.x,
+            y: p.y,
+            width: p.width,
+            height: p.height,
+        });
+        let title = if w.title.is_empty() {
+            x11_wm_name(&w.window_id).unwrap_or_default()
+        } else {
+            w.title
+        };
+        Window {
+            app,
+            title,
+            own: w.process_id == u64::from(std::process::id()),
+            rect,
+        }
+    });
+    let idle_s = if idle_readable(window.is_some()) {
+        user_idle::UserIdle::get_time()
+            .ok()
+            .map(|t| i64::try_from(t.as_seconds()).unwrap_or(i64::MAX))
+    } else {
+        None
+    };
+    Look { window, idle_s }
+}
+
+/// The X11 window's WM_NAME, for a window whose title active-win-pos-rs gave as empty. The
+/// crate reads `_NET_WM_NAME` first and falls back to WM_NAME only when that read errs, but a
+/// window without the property answers with an empty value, not an error, so a window that sets
+/// only WM_NAME (xterm, plain Xlib apps) had no title and title rules never matched it. None
+/// when the id is not an X11 window id (a Wayland compositor's), no display answers, or the
+/// window has no WM_NAME either. The title stays in this file, as every title does.
+#[cfg(target_os = "linux")]
+fn x11_wm_name(window_id: &str) -> Option<String> {
+    use xcb::{XidNew, x};
+    let id: u32 = window_id.parse().ok().filter(|&id| id != 0)?;
+    if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+        return None;
+    }
+    let (conn, _) = xcb::Connection::connect(None).ok()?;
+    // A stale or foreign id makes the request fail with BadWindow, an error here.
+    let window = x::Window::new(id);
+    let cookie = conn.send_request(&x::GetProperty {
+        delete: false,
+        window,
+        property: x::ATOM_WM_NAME,
+        r#type: x::ATOM_ANY,
+        long_offset: 0,
+        long_length: 1024,
+    });
+    let reply = conn.wait_for_reply(cookie).ok()?;
+    if reply.format() != 8 {
+        return None;
+    }
+    let title = decode_wm_name(reply.r#type() == x::ATOM_STRING, reply.value::<u8>());
+    (!title.is_empty()).then_some(title)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_wm_name(_window_id: &str) -> Option<String> {
+    None
+}
+
+/// WM_NAME's bytes as text: type STRING is Latin-1 (ICCCM 2.7.1); UTF8_STRING, and the ASCII
+/// part of COMPOUND_TEXT, read as UTF-8. Trailing NULs are dropped.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn decode_wm_name(latin1: bool, bytes: &[u8]) -> String {
+    let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let bytes = &bytes[..end];
+    if latin1 {
+        bytes.iter().map(|&b| char::from(b)).collect()
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// Whether user-idle may be called. Its X11 code dereferences the display without checking
+/// that it opened, so on Linux it runs only with `DISPLAY` set; a window just read through X11
+/// says the display answers. Without a window, the display is trusted when `DISPLAY` is set.
+#[cfg(target_os = "linux")]
+fn idle_readable(_window_read: bool) -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn idle_readable(_window_read: bool) -> bool {
+    true
+}
+
+/// The tracker thread and the way to stop it.
+pub struct Tracker(Mutex<Option<(Sender<()>, JoinHandle<()>)>>);
+
+/// Starts the tracker thread. It sleeps on a channel, so `stop` ends it at once.
+pub fn spawn(app: AppHandle) -> Tracker {
+    let (stop, wait) = mpsc::channel::<()>();
+    let handle = std::thread::spawn(move || {
+        let mut sampler = Sampler::new();
+        while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(LOOK_S)) {
+            let state = app.state::<AppState>();
+            match state.with_db(|db| db.tracker_on()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    sampler.pause();
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("tilth: {e}");
+                    continue;
+                }
+            }
+            let look = read_system();
+            sampler.step(look, now_ms(), &state);
+        }
+    });
+    Tracker(Mutex::new(Some((stop, handle))))
+}
+
+/// Stops the tracker thread and waits for it, so no sample lands after the last tick.
+pub fn stop(app: &AppHandle) {
+    if let Some(tracker) = app.try_state::<Tracker>()
+        && let Some((stop, handle)) = tracker.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        let _ = stop.send(());
+        let _ = handle.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::commands::EventSink;
+    use crate::db::{Db, Event, RuleInput};
+
+    const T0: i64 = 1_800_000_000_000;
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<Event>>);
+
+    struct Ear(Arc<Heard>);
+
+    impl EventSink for Ear {
+        fn emit(&self, event: &Event) {
+            self.0.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    fn window(app: &str, title: &str) -> Option<Window> {
+        Some(Window {
+            app: app.to_string(),
+            title: title.to_string(),
+            own: false,
+            rect: None,
+        })
+    }
+
+    fn look(window: Option<Window>, idle_s: i64) -> Look {
+        Look {
+            window,
+            idle_s: Some(idle_s),
+        }
+    }
+
+    fn setup() -> (AppState, Arc<Heard>, String) {
+        let mut db = Db::open_in_memory(T0).unwrap();
+        let s = db.create_subject("Econ", None, None, T0).unwrap();
+        let state = AppState::new(db);
+        let heard = Arc::new(Heard::default());
+        state.set_sink(Box::new(Ear(heard.clone())));
+        (state, heard, s.id)
+    }
+
+    fn samples(heard: &Heard) -> Vec<String> {
+        heard
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Sample(s) => Some(s.state.as_str().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nothing_is_sent_until_a_window_is_found() {
+        let (state, heard, _) = setup();
+        let mut sampler = Sampler::new();
+        let mut now = T0;
+        for _ in 0..GIVE_UP_LOOKS + 3 {
+            now += 5_000;
+            assert_eq!(sampler.step(look(None, 0), now, &state), Stepped::Skipped);
+        }
+        assert!(samples(&heard).is_empty());
+        let g = state.garden(None, now, Instant::now()).unwrap();
+        assert!(!g.tracker.available, "never found a window");
+
+        now += 5_000;
+        assert_eq!(
+            sampler.step(look(window("C:\\x\\Code.exe", "notes"), 0), now, &state),
+            Stepped::Sampled,
+            "the engine takes it"
+        );
+        assert!(
+            samples(&heard).is_empty(),
+            "with no session open and nothing studied, it says nothing"
+        );
+        let g = state.garden(None, now, Instant::now()).unwrap();
+        assert!(g.tracker.available, "a window makes it available");
+    }
+
+    #[test]
+    fn a_window_with_no_idle_reading_never_makes_it_available() {
+        let (state, heard, subject) = setup();
+        let mut sampler = Sampler::new();
+        let unread = || Look {
+            window: window("notes", "x"),
+            idle_s: None,
+        };
+        let mut now = T0;
+        state.start(&subject, now, Instant::now()).unwrap();
+        for _ in 0..GIVE_UP_LOOKS + 3 {
+            now += 5_000;
+            assert_eq!(sampler.step(unread(), now, &state), Stepped::Skipped);
+        }
+        let g = state.garden(None, now, Instant::now()).unwrap();
+        assert!(!g.tracker.available, "no look could ever be a sample");
+        assert!(samples(&heard).is_empty());
+
+        // Found by a whole look, then idle fails 12 looks in a row: unavailable again.
+        now += 5_000;
+        assert_eq!(
+            sampler.step(look(window("notes", "x"), 0), now, &state),
+            Stepped::Sampled
+        );
+        assert!(
+            state
+                .garden(None, now, Instant::now())
+                .unwrap()
+                .tracker
+                .available
+        );
+        for _ in 0..GIVE_UP_LOOKS {
+            now += 5_000;
+            sampler.step(unread(), now, &state);
+        }
+        assert!(
+            !state
+                .garden(None, now, Instant::now())
+                .unwrap()
+                .tracker
+                .available,
+            "idle stopped being readable: the session goes back to the clock"
+        );
+    }
+
+    #[test]
+    fn a_manual_session_hears_each_look() {
+        let (state, heard, subject) = setup();
+        let mut sampler = Sampler::new();
+        sampler.step(look(window("notes", "x"), 0), T0, &state);
+        state.start(&subject, T0, Instant::now()).unwrap();
+        let mut now = T0;
+        for idle in [0, 1, 2] {
+            now += 5_000;
+            assert_eq!(
+                sampler.step(look(window("notes", "x"), idle), now, &state),
+                Stepped::Sampled
+            );
+        }
+        // No window while the user types: neutral. No window and nobody there: no sample.
+        now += 5_000;
+        assert_eq!(sampler.step(look(None, 1), now, &state), Stepped::Sampled);
+        now += 5_000;
+        assert_eq!(sampler.step(look(None, 60), now, &state), Stepped::Skipped);
+        // Idle could not be read: no sample.
+        now += 5_000;
+        let unread = Look {
+            window: window("notes", "x"),
+            idle_s: None,
+        };
+        assert_eq!(sampler.step(unread, now, &state), Stepped::Skipped);
+        assert_eq!(samples(&heard), ["neutral"; 4]);
+    }
+
+    #[test]
+    fn a_wake_resets_idle() {
+        let (state, heard, subject) = setup();
+        state
+            .set_setting("idle.s", "60", T0, Instant::now())
+            .unwrap();
+        let mut sampler = Sampler::new();
+        sampler.step(look(window("notes", "x"), 0), T0, &state);
+        state.start(&subject, T0, Instant::now()).unwrap();
+        // An hour asleep: the system says 3600 s idle, but only 5 s have passed since the wake.
+        let woke = T0 + 3_600_000;
+        sampler.step(look(window("notes", "x"), 3_600), woke, &state);
+        sampler.step(look(window("notes", "x"), 3_605), woke + 5_000, &state);
+        assert_eq!(samples(&heard), ["neutral", "neutral"]);
+        // Once the user really is away past the limit, it is idle again.
+        for n in 2..=13 {
+            sampler.step(
+                look(window("notes", "x"), 3_600 + n * 5),
+                woke + n * 5_000,
+                &state,
+            );
+        }
+        let heard = samples(&heard);
+        assert_eq!(heard[..12], ["neutral"; 12]);
+        assert_eq!(heard[12..], ["idle", "idle"]);
+    }
+
+    #[test]
+    fn tilth_in_front_while_the_overlay_shows_is_skipped() {
+        let (state, heard, subject) = setup();
+        state
+            .with_db(|db| {
+                db.create_rule(
+                    &RuleInput {
+                        kind: "block".into(),
+                        match_on: "title".into(),
+                        pattern: "videos".into(),
+                        label: "Videos".into(),
+                        subject_id: None,
+                        enabled: None,
+                        flag: None,
+                    },
+                    T0,
+                )
+            })
+            .unwrap();
+        let mut sampler = Sampler::new();
+        sampler.step(look(window("notes", "x"), 0), T0, &state);
+        state.start(&subject, T0, Instant::now()).unwrap();
+        sampler.step(look(window("browser", "videos"), 0), T0 + 5_000, &state);
+        assert!(state.lockin_showing(T0 + 5_000).unwrap().is_some());
+        let own = Some(Window {
+            app: "tilth".into(),
+            title: "Tilth".into(),
+            own: true,
+            rect: None,
+        });
+        assert_eq!(
+            sampler.step(look(own, 0), T0 + 10_000, &state),
+            Stepped::Skipped
+        );
+        assert!(
+            state.lockin_showing(T0 + 10_000).unwrap().is_some(),
+            "still up for the click"
+        );
+        state.lockin_respond("back", T0 + 11_000).unwrap();
+        assert_eq!(
+            samples(&heard),
+            ["distract"],
+            "the skipped look sent nothing"
+        );
+    }
+
+    #[test]
+    fn wm_name_decodes_latin1_and_utf8() {
+        assert_eq!(decode_wm_name(true, b"Funny cats - YouTube"), "Funny cats - YouTube");
+        // STRING is Latin-1: 0xE9 is e-acute, not a broken UTF-8 byte.
+        assert_eq!(decode_wm_name(true, b"Caf\xe9 notes"), "Caf\u{e9} notes");
+        assert_eq!(
+            decode_wm_name(false, "\u{6c49}\u{8bed} HSK".as_bytes()),
+            "\u{6c49}\u{8bed} HSK"
+        );
+        assert_eq!(decode_wm_name(false, b"Docs\0\0"), "Docs");
+        assert_eq!(decode_wm_name(true, b"\0"), "");
+        assert_eq!(decode_wm_name(false, b""), "");
+    }
+
+    #[test]
+    fn wm_name_needs_an_x11_window_id() {
+        // A Wayland compositor's ids (KWin's UUIDs, Hyprland's hex addresses) and the null
+        // window are never looked up.
+        assert_eq!(x11_wm_name(""), None);
+        assert_eq!(x11_wm_name("0"), None);
+        assert_eq!(x11_wm_name("0x55d1c2a0"), None);
+        assert_eq!(x11_wm_name("{6f1c9e0e-2b1a-4d6e-9a59-0d1c1f3b9a10}"), None);
+    }
+
+    /// D1: a window that sets only WM_NAME (as xterm does) gets its title from WM_NAME, so title
+    /// rules match it. Runs only where an X display answers (`DISPLAY` set, e.g. under Xvfb);
+    /// the window is never mapped, so nothing shows.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wm_name_fallback_reads_a_window_without_net_wm_name() {
+        use xcb::{Xid, x};
+        if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+            return;
+        }
+        let Ok((conn, screen)) = xcb::Connection::connect(None) else {
+            return;
+        };
+        let root = conn
+            .get_setup()
+            .roots()
+            .nth(usize::try_from(screen).unwrap())
+            .unwrap()
+            .root();
+        let make = |name: Option<(&[u8], x::Atom)>| {
+            let window: x::Window = conn.generate_id();
+            conn.send_and_check_request(&x::CreateWindow {
+                depth: x::COPY_FROM_PARENT as u8,
+                wid: window,
+                parent: root,
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+                border_width: 0,
+                class: x::WindowClass::InputOutput,
+                visual: x::COPY_FROM_PARENT,
+                value_list: &[],
+            })
+            .unwrap();
+            if let Some((bytes, kind)) = name {
+                conn.send_and_check_request(&x::ChangeProperty {
+                    mode: x::PropMode::Replace,
+                    window,
+                    property: x::ATOM_WM_NAME,
+                    r#type: kind,
+                    data: bytes,
+                })
+                .unwrap();
+            }
+            window
+        };
+        // _NET_WM_NAME exists as an atom (any EWMH window manager has it) but not on the window.
+        conn.wait_for_reply(conn.send_request(&x::InternAtom {
+            only_if_exists: false,
+            name: b"_NET_WM_NAME",
+        }))
+        .unwrap();
+        let utf8 = conn
+            .wait_for_reply(conn.send_request(&x::InternAtom {
+                only_if_exists: false,
+                name: b"UTF8_STRING",
+            }))
+            .unwrap()
+            .atom();
+        let plain = make(Some((b"Funny cats - YouTube", x::ATOM_STRING)));
+        let latin1 = make(Some((b"Caf\xe9 - YouTube", x::ATOM_STRING)));
+        let wide = make(Some(("\u{6c49}\u{8bed} HSK".as_bytes(), utf8)));
+        let bare = make(None);
+        let id = |w: x::Window| w.resource_id().to_string();
+        assert_eq!(x11_wm_name(&id(plain)).as_deref(), Some("Funny cats - YouTube"));
+        assert_eq!(x11_wm_name(&id(latin1)).as_deref(), Some("Caf\u{e9} - YouTube"));
+        assert_eq!(x11_wm_name(&id(wide)).as_deref(), Some("\u{6c49}\u{8bed} HSK"));
+        assert_eq!(x11_wm_name(&id(bare)), None, "no WM_NAME either");
+        for w in [plain, latin1, wide, bare] {
+            conn.send_request(&x::DestroyWindow { window: w });
+        }
+        conn.flush().unwrap();
+        assert_eq!(x11_wm_name(&id(plain)), None, "a destroyed window has no title");
+    }
+}

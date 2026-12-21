@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
@@ -45,6 +46,15 @@ export default defineConfig(() => ({
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
+    },
+  },
+  // Two pages: the garden, and the lock-in overlay that src-tauri/src/lockin.rs opens over a blocked app.
+  build: {
+    rolldownOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        overlay: fileURLToPath(new URL("./overlay.html", import.meta.url)),
+      },
     },
   },
 }));

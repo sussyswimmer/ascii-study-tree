@@ -30,6 +30,19 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 # Desktop only: the plugin does not build for mobile targets.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5"
+# P5 tracker (tracker.rs), the two crates CLAUDE.md 1 locks in. active-win-pos-rs reads the
+# foreground window's process and title (Win32, AppKit/CoreGraphics, X11 or KWin/Hyprland);
+# user-idle reads the seconds since the last keyboard or mouse input (GetLastInputInfo,
+# IOKit HIDIdleTime, the X11 screen-saver extension).
+active-win-pos-rs = "0.11"
+user-idle = "0.6"
+
+# Linux only: the tracker reads an X11 window's WM_NAME itself when active-win-pos-rs gives an
+# empty title (tracker.rs `x11_wm_name`). The crate's _NET_WM_NAME read returns Ok("") for a
+# window that sets only WM_NAME (xterm and other plain Xlib apps), so its own WM_NAME fallback
+# never runs. xcb is already in the build through active-win-pos-rs, same version and feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = { version = "1.7", features = ["randr"] }
 
 # Unix only: turns SIGTERM and SIGINT into a normal quit, so the last tick is counted
 # (lib.rs quit_on_signals). On Linux it is already built for the single-instance plugin.

@@ -14,7 +14,8 @@
 //! - Freezes: one per ISO week (Monday to Sunday). Going through the past days from the first
 //!   counted day, oldest first, a missed day with no freeze is covered by one when the kept run
 //!   before it has at least 1 streak day and no day of its week has a freeze yet. A freeze once
-//!   written is never undone.
+//!   written is undone only when its day becomes a streak day after all (an inbox session
+//!   planted later, `db.rs` add_to_day), which hands the week's freeze back.
 //! - The best streak is the highest the streak has stood on any day, by the same rules.
 //! - Past days from the first counted day get a row as soon as they are seen (`unrowed`), with
 //!   the goal their weekday has then, so changing a goal never rewrites the past. Only today

@@ -83,6 +83,20 @@
 //! - `animals.max` is a whole number 0 to 5 (`plants::parse_animals_max`), kept as plain digits;
 //!   `get_garden` reports it as `animalsMax`, 3 when unset.
 //! - Merging, archiving or deleting subjects never touches plants or unlocks.
+//!
+//! P5 rules `[DEFAULT, 2026-12-21]` kept here and in `db_p5.rs` (the pure rules are in
+//! `classify.rs` and `engine.rs`; spec 2.7 "How P5 detects"):
+//! - The open session's tracker state (`engine::Live`) lives in memory beside it
+//!   (`LiveSession`). A manual session is driven by samples when the tracker is on
+//!   (`tracker.on`, default on) and available (`set_tracker_available`) at Start, else by the
+//!   clock as in P2. `AppState` moves a session between the two when either changes.
+//! - Every manual session's focus lies on runs: the clock's time extends one run from the
+//!   session's start (P3); samples make and end runs (`engine.rs`). A run's row is written when
+//!   it starts, its `ended_at` at each save (tick) and at its end. A credited minute's run bonus
+//!   is its run's (`Live::run_bonus`). Closing ends the open run ('stop', 'restart'); a session
+//!   that never had a run row gets P3's one run, as before. `longest_run_s` is the longest run.
+//! - A closed manual session ends at `started_at + (focused_s + idle_s + distracted_s) s`.
+//! - Auto sessions, rules, the inbox and lock-in: see `db_p5.rs`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -93,9 +107,18 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
+use crate::classify::State;
+use crate::engine::{self, Live, Source};
 use crate::growth::{self, DayShare};
 use crate::plants::{self, Rarity};
 use crate::streak::{self, Day, Streak};
+
+#[path = "db_p5.rs"]
+mod p5;
+pub use p5::{
+    Drive, Event, InboxCount, InboxSession, LockinEvent, Resolved, Rule, RuleInput, RulePatch,
+    SampleEvent, Tracker,
+};
 
 /// Migrations in order. Migration n sets `PRAGMA user_version` to n.
 const MIGRATIONS: &[&str] = &[
@@ -103,6 +126,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_one_open_session.sql"),
     include_str!("../migrations/003_session_days.sql"),
     include_str!("../migrations/004_plants.sql"),
+    include_str!("../migrations/005_detection.sql"),
 ];
 
 /// Longest name, in characters.
@@ -151,6 +175,7 @@ const BUSY: &str = "Stop the session first.";
 /// The error when no session is open. The clock in `commands.rs` stops when it sees this.
 pub const NO_SESSION: &str = "No session is running.";
 const ALREADY_RUNNING: &str = "A session is already running.";
+const ARCHIVED: &str = "That subject is archived.";
 const NEWER: &str = "This garden was saved by a newer Tilth.";
 const OPEN_FAILED: &str = "Could not open the garden";
 
@@ -195,10 +220,17 @@ pub struct Subject {
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
-    pub subject_id: String,
+    /// Always set on a manual session; an auto session's may be none ("Unsorted").
+    pub subject_id: Option<String>,
+    /// "manual" or "auto" (P5).
+    pub source: Source,
     pub started_at: i64,
     pub focused_s: i64,
     pub points: i64,
+    pub idle_s: i64,
+    pub distracted_s: i64,
+    /// The open session's last sample's class (P5), or null.
+    pub state: Option<State>,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -220,6 +252,10 @@ pub struct Garden {
     pub unlocks: Vec<Unlock>,
     /// The on-screen animal cap: the `animals.max` setting, else 3.
     pub animals_max: i64,
+    /// Sessions waiting in the Review inbox (P5).
+    pub inbox_count: i64,
+    /// Whether the tracker is on and available (P5).
+    pub tracker: Tracker,
 }
 
 /// A plant in the garden (P4, spec 2.3).
@@ -307,6 +343,8 @@ pub struct Tick {
 pub struct Trash {
     pub sections: Vec<Section>,
     pub subjects: Vec<Subject>,
+    /// Deleted rules (P5).
+    pub rules: Vec<Rule>,
 }
 
 /// Fields `update_subject` may change. A missing field is left as it is; `sectionId: null`
@@ -331,14 +369,16 @@ fn present<'de, D: Deserializer<'de>>(
 pub enum Kind {
     Section,
     Subject,
+    Rule,
 }
 
 impl Kind {
-    /// "section" or "sections", "subject" or "subjects".
+    /// "section" or "sections", "subject" or "subjects", "rule" or "rules".
     pub fn parse(kind: &str) -> Result<Kind> {
         match kind {
             "section" | "sections" => Ok(Kind::Section),
             "subject" | "subjects" => Ok(Kind::Subject),
+            "rule" | "rules" => Ok(Kind::Rule),
             _ => fail("Unknown kind."),
         }
     }
@@ -506,6 +546,162 @@ pub struct Db {
     credit: Option<Credit>,
     /// The local date of the last tick, so the first tick of a new date works out freezes.
     last_tick_day: Option<NaiveDate>,
+    /// The open session's tracker state (P5). In memory only.
+    live: Option<LiveSession>,
+    /// Whether the system gives the tracker a foreground window (P5). Set by the OS layer.
+    tracker_available: bool,
+    /// Per block rule, the moment before which it may not bring the overlay (Back to work,
+    /// Allow 5 min).
+    quiet: BTreeMap<String, i64>,
+    /// Events for `AppState` to send (P5): `take_events`.
+    events: Vec<Event>,
+}
+
+/// The open session's tracker state and the rows of its runs (P5).
+#[derive(Debug, Clone)]
+struct LiveSession {
+    id: String,
+    engine: Live,
+    /// Driven by the tracker's samples rather than the clock.
+    sampled: bool,
+    /// Each engine run's `runs` row (None: the one run of a session picked up with no memory,
+    /// which has no row; closing writes P3's one run for a session with no rows).
+    run_ids: Vec<Option<String>>,
+    /// The lock-in overlay showing, if any.
+    lock: Option<Showing>,
+}
+
+impl LiveSession {
+    fn new(id: &str, source: Source, started_at: i64, sampled: bool) -> LiveSession {
+        LiveSession {
+            id: id.to_string(),
+            engine: Live::new(source, started_at),
+            sampled,
+            run_ids: Vec::new(),
+            lock: None,
+        }
+    }
+
+    /// A manual session picked up from its row with no memory of it: clock-driven, its focus
+    /// one run from its start (P3).
+    fn resume(session: &Session) -> LiveSession {
+        let engine = Live::resume_manual(
+            session.started_at,
+            session.focused_s,
+            session.idle_s,
+            session.distracted_s,
+        );
+        LiveSession {
+            id: session.id.clone(),
+            run_ids: vec![None; engine.runs.len()],
+            engine,
+            sampled: false,
+            lock: None,
+        }
+    }
+}
+
+/// One lock-in appearance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Showing {
+    block_id: String,
+    rule_id: String,
+    label: String,
+}
+
+/// Writes what a sample or a tick did to the runs: a row for each run started, the end of each
+/// run ended.
+fn write_runs(tx: &Connection, live: &mut LiveSession, changes: &[engine::Change]) -> Result<()> {
+    live.run_ids.resize(live.engine.runs.len(), None);
+    for change in changes {
+        match *change {
+            engine::Change::Started(i) => {
+                let run = &live.engine.runs[i];
+                let id = new_id();
+                tx.execute(
+                    "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![id, live.id, run.started_at, run.ended_at(), run.ended_by],
+                )?;
+                live.run_ids[i] = Some(id);
+            }
+            engine::Change::Ended(i) => {
+                if let Some(id) = &live.run_ids[i] {
+                    let run = &live.engine.runs[i];
+                    tx.execute(
+                        "UPDATE runs SET ended_at = ?2, ended_by = ?3 WHERE id = ?1",
+                        params![id, run.ended_at(), run.ended_by],
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The open run's row takes the run's end as it stands (each save).
+fn touch_run(tx: &Connection, live: &LiveSession) -> Result<()> {
+    if let Some(i) = live.engine.open_run()
+        && let Some(Some(id)) = live.run_ids.get(i)
+    {
+        tx.execute(
+            "UPDATE runs SET ended_at = ?2 WHERE id = ?1",
+            params![id, live.engine.runs[i].ended_at()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Ends a closing session's runs with `by` and returns its longest run in whole seconds. With
+/// its memory the open run ends where it stands; any row still open without it ends at its last
+/// saved end. A session with no run row gets P3's one run, `[started_at, started_at +
+/// focused_s)`.
+fn finish_runs_tx(
+    tx: &Connection,
+    session: &Session,
+    live: Option<&mut LiveSession>,
+    by: &'static str,
+) -> Result<i64> {
+    if let Some(live) = live {
+        let changes: Vec<engine::Change> = live.engine.end_run(by).into_iter().collect();
+        write_runs(tx, live, &changes)?;
+    }
+    tx.execute(
+        "UPDATE runs SET ended_by = ?2 WHERE session_id = ?1 AND ended_by IS NULL",
+        params![session.id, by],
+    )?;
+    let (rows, longest_ms) = runs_extent(tx, &session.id)?;
+    if rows == 0 {
+        tx.execute(
+            "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                new_id(),
+                session.id,
+                session.started_at,
+                session.started_at + session.focused_s * 1000,
+                by
+            ],
+        )?;
+        return Ok(session.focused_s);
+    }
+    Ok(longest_ms.unwrap_or(0).max(0) / 1000)
+}
+
+/// How many `runs` rows a session has and its longest run's length in ms.
+fn runs_extent(tx: &Connection, session_id: &str) -> Result<(i64, Option<i64>)> {
+    Ok(tx.query_row(
+        "SELECT COUNT(*), MAX(ended_at - started_at) FROM runs WHERE session_id = ?1",
+        [session_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+/// Where the open manual session's new focus comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    /// The clock's seconds since the last tick (the tracker off, P2).
+    Clock(i64),
+    /// What its samples have focused since the last save.
+    Samples,
 }
 
 // The sessions that feed `week` and `last_studied_at`: planted ones, and the open one once it has
@@ -625,7 +821,10 @@ fn apply_freezes(tx: &Connection, today: NaiveDate, now: i64) -> Result<Streak> 
 }
 
 /// Adds a tick's counted seconds to its day's row (made with `goal_s` if new). Reports the goal
-/// when this turns the day into a streak day and no goal was reported for the date before.
+/// when this turns the day into a streak day and no goal was reported for the date before; with
+/// `report` false (a past day planted from the inbox) it reports and records nothing. A day that
+/// becomes a streak day keeps no freeze: one spent on it while it still looked missed (an inbox
+/// session planted later) goes back to its week.
 fn add_to_day(
     tx: &Connection,
     day: NaiveDate,
@@ -633,6 +832,7 @@ fn add_to_day(
     goal_s: i64,
     add_s: i64,
     now: i64,
+    report: bool,
 ) -> Result<Option<GoalReached>> {
     let date = streak::date_key(day);
     let was = row.is_some_and(|r| r.streak_day);
@@ -642,10 +842,12 @@ fn add_to_day(
         "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
          VALUES (?1, ?2, ?3, ?4, 0, ?5)
          ON CONFLICT(date) DO UPDATE SET focused_s = excluded.focused_s,
-           streak_day = excluded.streak_day, updated_at = excluded.updated_at",
+           streak_day = excluded.streak_day,
+           freeze_used = CASE WHEN excluded.streak_day = 1 THEN 0 ELSE daily.freeze_used END,
+           updated_at = excluded.updated_at",
         params![date, focused_s, goal_s, is as i64, now],
     )?;
-    if !is || was {
+    if !is || was || !report {
         return Ok(None);
     }
     let payload = format!("{{\"date\":\"{date}\"}}");
@@ -846,16 +1048,25 @@ fn section_row(r: &Row<'_>) -> rusqlite::Result<Section> {
 }
 
 fn session_row(r: &Row<'_>) -> rusqlite::Result<Session> {
+    let source: Option<String> = r.get(5)?;
     Ok(Session {
         id: r.get(0)?,
         subject_id: r.get(1)?,
         started_at: r.get(2)?,
         focused_s: r.get(3)?,
         points: r.get(4)?,
+        source: source
+            .as_deref()
+            .and_then(Source::parse)
+            .unwrap_or(Source::Manual),
+        idle_s: r.get(6)?,
+        distracted_s: r.get(7)?,
+        state: None,
     })
 }
 
-const SESSION_COLUMNS: &str = "id, subject_id, started_at, focused_s, points";
+const SESSION_COLUMNS: &str =
+    "id, subject_id, started_at, focused_s, points, source, idle_s, distracted_s";
 
 fn open_session_tx(tx: &Connection) -> Result<Option<Session>> {
     let sql = format!(
@@ -911,8 +1122,62 @@ fn subjects_in(tx: &Connection, section_id: Option<&str>) -> Result<Vec<(String,
     Ok(rows)
 }
 
+/// Credits the open manual session (`live`'s) from `feed`, as a tick, inside `tx`: the clock's
+/// seconds extend its run; or its samples' focus since the last save is counted. Each newly
+/// credited minute gets its run's bonus. Saves its idle and distracted time, its longest run
+/// and its open run's end too. `live` is left as it will stand after the commit.
+#[allow(clippy::too_many_arguments)]
+fn credit_live_tx(
+    tx: &Transaction<'_>,
+    device: &str,
+    date_of: &dyn Fn(i64) -> NaiveDate,
+    credit: Option<&Credit>,
+    last_day: Option<NaiveDate>,
+    live: &mut LiveSession,
+    feed: Feed,
+    now: i64,
+) -> Result<Credited> {
+    let Some(row) = open_session_tx(tx)?.filter(|s| s.id == live.id) else {
+        return fail(NO_SESSION);
+    };
+    let secs = match feed {
+        Feed::Clock(secs) => {
+            let changes = live.engine.add_clock(secs.max(0) * 1000, now);
+            write_runs(tx, live, &changes)?;
+            secs.max(0)
+        }
+        Feed::Samples => (live.engine.focus_s() - row.focused_s).max(0),
+    };
+    let engine = &live.engine;
+    let mut done = Db::add_focus_tx(
+        tx,
+        device,
+        date_of,
+        credit,
+        last_day,
+        secs,
+        &|m| engine.run_bonus(m),
+        now,
+    )?;
+    done.session.idle_s = engine.kept_idle_ms() / 1000;
+    done.session.distracted_s = engine.kept_distract_ms() / 1000;
+    done.session.state = engine.state;
+    tx.execute(
+        "UPDATE sessions SET idle_s = ?2, distracted_s = ?3, longest_run_s = ?4 WHERE id = ?1",
+        params![
+            live.id,
+            done.session.idle_s,
+            done.session.distracted_s,
+            engine.longest_run_ms() / 1000
+        ],
+    )?;
+    touch_run(tx, live)?;
+    Ok(done)
+}
+
 fn running_on(tx: &Connection, subject_id: &str) -> Result<bool> {
-    Ok(open_session_tx(tx)?.is_some_and(|s| s.subject_id == subject_id))
+    Ok(open_session_tx(tx)?
+        .is_some_and(|s| s.source == Source::Manual && s.subject_id.as_deref() == Some(subject_id)))
 }
 
 impl Db {
@@ -970,12 +1235,17 @@ impl Db {
                 id
             }
         };
+        p5::seed_rules(&mut conn, &device_id, now)?;
         Ok(Db {
             conn,
             device_id,
             date_of: Box::new(local_date),
             credit: None,
             last_tick_day: None,
+            live: None,
+            tracker_available: false,
+            quiet: BTreeMap::new(),
+            events: Vec::new(),
         })
     }
 
@@ -1048,6 +1318,11 @@ impl Db {
             plants: self.plants()?,
             unlocks: self.unlocks()?,
             animals_max,
+            inbox_count: self.inbox_count()?,
+            tracker: Tracker {
+                on: self.tracker_on()?,
+                available: self.tracker_available,
+            },
         })
     }
 
@@ -1210,8 +1485,24 @@ impl Db {
             .ok_or_else(|| DbError(GONE_SECTION.to_string()))
     }
 
+    /// The open session (manual or auto) with what its memory knows beyond its row: the
+    /// focused, idle and distracted time up to the last sample, an auto session's subject so far,
+    /// and the last sample's class.
     pub fn open_session(&self) -> Result<Option<Session>> {
-        open_session_tx(&self.conn)
+        let Some(mut s) = open_session_tx(&self.conn)? else {
+            return Ok(None);
+        };
+        if let Some(live) = self.live.as_ref().filter(|l| l.id == s.id) {
+            let e = &live.engine;
+            s.focused_s = s.focused_s.max(e.focus_s());
+            s.idle_s = s.idle_s.max(e.kept_idle_ms() / 1000);
+            s.distracted_s = s.distracted_s.max(e.kept_distract_ms() / 1000);
+            if s.source == Source::Auto {
+                s.subject_id = e.subject().map(str::to_string).or(s.subject_id);
+            }
+            s.state = e.state;
+        }
+        Ok(Some(s))
     }
 
     // ---- sections ----
@@ -1490,6 +1781,7 @@ impl Db {
                     }
                 }
             }
+            Kind::Rule => p5::reorder_rules_tx(&tx, &self.device_id, ids, now)?,
         }
         tx.commit()?;
         Ok(())
@@ -1497,14 +1789,34 @@ impl Db {
 
     // ---- sessions ----
 
+    /// Starts a manual session. An open auto session is closed first, at its last STUDY sample
+    /// (P5); a manual one refuses.
     pub fn start_session(&mut self, subject_id: &str, now: i64) -> Result<Session> {
+        let sampled = self.tracking()?;
+        let had_auto = match open_session_tx(&self.conn)? {
+            Some(open) if open.source == Source::Manual => return fail(ALREADY_RUNNING),
+            Some(_) => true,
+            None => false,
+        };
+        let inbox_before = self.inbox_count()?;
+        // A copy: self.live stays as it is on every early return (a gone or archived subject,
+        // a database error), so a refused Start never forgets an open auto session.
+        let mut live = self.live.clone();
         let tx = self.conn.transaction()?;
-        if open_session_tx(&tx)?.is_some() {
-            return fail(ALREADY_RUNNING);
-        }
         let (archived, _) = live_subject(&tx, subject_id)?;
         if archived {
-            return fail("That subject is archived.");
+            return fail(ARCHIVED);
+        }
+        if had_auto && let Some(open) = open_session_tx(&tx)? {
+            let memory = live.as_mut().filter(|l| l.id == open.id);
+            p5::close_auto_tx(
+                &tx,
+                &self.device_id,
+                &open,
+                memory,
+                engine::ended_by::MANUAL,
+                now,
+            )?;
         }
         let id = new_id();
         let inserted = tx.execute(
@@ -1523,12 +1835,18 @@ impl Db {
         tx.commit()?;
         let session = Session {
             id,
-            subject_id: subject_id.to_string(),
+            subject_id: Some(subject_id.to_string()),
+            source: Source::Manual,
             started_at: now,
             focused_s: 0,
             points: 0,
+            idle_s: 0,
+            distracted_s: 0,
+            state: None,
         };
         self.credit = Some(Credit::fresh(&session));
+        self.live = Some(LiveSession::new(&session.id, Source::Manual, now, sampled));
+        self.inbox_changed(inbox_before)?;
         Ok(session)
     }
 
@@ -1536,6 +1854,7 @@ impl Db {
     /// points now earned, to the session, its subject and the tree, and the counted seconds to
     /// the tick's day, in one transaction. `credit` is the open session's state in memory and
     /// `last_day` the date of the last tick.
+    #[allow(clippy::too_many_arguments)]
     fn add_focus_tx(
         tx: &Transaction<'_>,
         device: &str,
@@ -1543,9 +1862,12 @@ impl Db {
         credit: Option<&Credit>,
         last_day: Option<NaiveDate>,
         secs: i64,
+        run_bonus: &dyn Fn(i64) -> bool,
         now: i64,
     ) -> Result<Credited> {
-        let Some(mut session) = open_session_tx(tx)? else {
+        let Some(mut session) =
+            open_session_tx(tx)?.filter(|s| s.source == Source::Manual && s.subject_id.is_some())
+        else {
             return fail(NO_SESSION);
         };
         let mut credit = match credit {
@@ -1567,7 +1889,14 @@ impl Db {
             other_s: row.map_or(0, |r| r.focused_s),
             minutes: 0,
         });
-        let weighed = growth::weigh(prev, session.focused_s, credit.milli, share, goal_s);
+        let weighed = growth::weigh_by(
+            prev,
+            session.focused_s,
+            credit.milli,
+            share,
+            goal_s,
+            run_bonus,
+        );
         credit.milli = weighed.milli;
         if growth::counted(session.focused_s) {
             credit.days.insert(day, weighed.share);
@@ -1606,7 +1935,7 @@ impl Db {
                     device
                 ],
             )?;
-            let goal = add_to_day(tx, day, row, goal_s, weighed.day_add_s, now)?;
+            let goal = add_to_day(tx, day, row, goal_s, weighed.day_add_s, now, true)?;
             // The credit that takes the total to an animal's mark unlocks it (spec 2.4).
             unlock_animals(tx, device, now)?;
             goal
@@ -1614,7 +1943,7 @@ impl Db {
             None
         };
         let tick = Tick {
-            subject_id: session.subject_id.clone(),
+            subject_id: session.subject_id.clone().unwrap_or_default(),
             points_delta: delta,
             total_points: total,
             focused_s: session.focused_s,
@@ -1659,94 +1988,182 @@ impl Db {
         Ok(self.tick(secs, now)?.0)
     }
 
-    /// One tick of the open session, and the goal it reached, if any (`tilth://goal`).
+    /// One clock tick of the open manual session (the tracker off, P2): `secs` more focused
+    /// seconds, extending its run. Returns the tick and the goal it reached, if any
+    /// (`tilth://goal`).
     pub fn tick(&mut self, secs: i64, now: i64) -> Result<(Tick, Option<GoalReached>)> {
+        if self.ensure_live(now)?.is_none() {
+            return fail(NO_SESSION);
+        }
+        let done = self.credit_open(Feed::Clock(secs), now)?;
+        Ok((done.tick, done.goal))
+    }
+
+    /// Credits the open manual session from `feed` in one transaction, as a tick. The memory
+    /// must be the open session's (`ensure_live`).
+    fn credit_open(&mut self, feed: Feed, now: i64) -> Result<Credited> {
+        let Some(mut live) = self.live.clone() else {
+            return fail(NO_SESSION);
+        };
         let tx = self.conn.transaction()?;
-        let done = Self::add_focus_tx(
+        let done = credit_live_tx(
             &tx,
             &self.device_id,
             &*self.date_of,
             self.credit.as_ref(),
             self.last_tick_day,
-            secs,
+            &mut live,
+            feed,
             now,
         )?;
         tx.commit()?;
-        self.credit = Some(done.credit);
+        self.live = Some(live);
+        self.credit = Some(done.credit.clone());
         self.last_tick_day = Some(done.day);
-        Ok((done.tick, done.goal))
+        Ok(done)
     }
 
-    /// Closes a session at `started_at + focused_s`, 'planted' from 10 minutes, else
-    /// 'discarded', and writes its one unbroken run (P3: a manual session is one run). A planted
-    /// session plants its plant (P4), owing legendaries as of `now`'s local date.
+    /// The memory of the open session, picked up from its row if missing: a manual session as
+    /// clock-driven (`LiveSession::resume`). An open auto session with no memory is closed where
+    /// its row stands ('close'), as a launch would. Returns the open session's row, or None.
+    fn ensure_live(&mut self, now: i64) -> Result<Option<Session>> {
+        let Some(open) = open_session_tx(&self.conn)? else {
+            self.live = None;
+            return Ok(None);
+        };
+        if self.live.as_ref().is_some_and(|l| l.id == open.id) {
+            return Ok(Some(open));
+        }
+        match open.source {
+            Source::Manual => {
+                self.live = Some(LiveSession::resume(&open));
+                Ok(Some(open))
+            }
+            Source::Auto => {
+                let before = self.inbox_count()?;
+                let tx = self.conn.transaction()?;
+                p5::close_auto_tx(
+                    &tx,
+                    &self.device_id,
+                    &open,
+                    None,
+                    engine::ended_by::CLOSE,
+                    now,
+                )?;
+                tx.commit()?;
+                self.live = None;
+                self.inbox_changed(before)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Closes a manual session, 'planted' from 10 minutes, else 'discarded', and ends its runs
+    /// (`finish_runs_tx`). It ends at the latest of `started_at + (focused_s + idle_s +
+    /// distracted_s)` (P2's `started_at + focused_s` with the tracker off) and its last run's
+    /// end, or at `now` when samples drive it at Stop, so a session never ends before its own
+    /// runs. A planted session plants its plant (P4), owing legendaries as of `now`'s local
+    /// date, with its longest run's odds.
+    #[allow(clippy::too_many_arguments)]
     fn close_tx(
         tx: &Transaction<'_>,
         device: &str,
         date_of: &dyn Fn(i64) -> NaiveDate,
         session: &Session,
-        ended_by: &str,
+        live: Option<&mut LiveSession>,
+        ended_by: &'static str,
         now: i64,
     ) -> Result<(bool, Option<Planted>)> {
         let counted = growth::counted(session.focused_s);
-        let ended_at = session.started_at + session.focused_s * 1000;
+        let sampled_until = live.as_ref().filter(|l| l.sampled).map(|_| now);
+        let longest = finish_runs_tx(tx, session, live, ended_by)?;
+        let last_run_end: Option<i64> = tx.query_row(
+            "SELECT MAX(ended_at) FROM runs WHERE session_id = ?1",
+            [&session.id],
+            |r| r.get(0),
+        )?;
+        let ended_at = (session.started_at
+            + (session.focused_s + session.idle_s + session.distracted_s) * 1000)
+            .max(last_run_end.unwrap_or(i64::MIN))
+            .max(sampled_until.unwrap_or(i64::MIN));
         tx.execute(
-            "UPDATE sessions SET ended_at = ?2, status = ?3, longest_run_s = ?4, updated_at = ?5, device_id = ?6
+            "UPDATE sessions SET ended_at = ?2, status = ?3, longest_run_s = ?4, idle_s = ?5,
+               distracted_s = ?6, updated_at = ?7, device_id = ?8
              WHERE id = ?1",
             params![
                 session.id,
                 ended_at,
                 if counted { "planted" } else { "discarded" },
-                session.focused_s,
+                longest,
+                session.idle_s,
+                session.distracted_s,
                 now,
                 device
             ],
-        )?;
-        tx.execute(
-            "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![new_id(), session.id, session.started_at, ended_at, ended_by],
         )?;
         if !counted {
             return Ok((false, None));
         }
         let sown = Sown {
             id: &session.id,
-            longest_run_s: session.focused_s,
+            longest_run_s: longest,
             ended_at,
         };
         let planted = plant_tx(tx, device, date_of, &sown, Some(date_of(now)), now)?;
         Ok((true, planted))
     }
 
-    /// Stops the running session: adds `secs` (the time since the last tick), credits it, and
-    /// closes the session at `started_at + focused_s`. Also returns the goal that last tick
-    /// reached, if any.
+    /// Stops the open session. A manual one: adds `secs` (the clock's time since the last tick;
+    /// ignored for a sample-driven session, whose samples count), credits it, and closes it
+    /// (`close_tx`). An open auto session closes as it would on its own, at its last STUDY
+    /// sample (P5), crediting nothing. Also returns the goal that last tick reached, if any.
     pub fn stop_session(
         &mut self,
         secs: i64,
         now: i64,
     ) -> Result<(StopResult, Tick, Option<GoalReached>)> {
+        let Some(open) = self.ensure_live(now)? else {
+            return fail(NO_SESSION);
+        };
+        if open.source == Source::Auto {
+            return self.stop_auto(&open, now);
+        }
+        let Some(mut live) = self.live.clone() else {
+            return fail(NO_SESSION);
+        };
+        let feed = if live.sampled {
+            Feed::Samples
+        } else {
+            Feed::Clock(secs)
+        };
         let tx = self.conn.transaction()?;
-        let done = Self::add_focus_tx(
+        let done = credit_live_tx(
             &tx,
             &self.device_id,
             &*self.date_of,
             self.credit.as_ref(),
             self.last_tick_day,
-            secs,
+            &mut live,
+            feed,
             now,
         )?;
+        let hidden = p5::hide_lock_tx(&tx, &mut live, "ignored")?;
         let (counted, planted) = Self::close_tx(
             &tx,
             &self.device_id,
             &*self.date_of,
             &done.session,
-            "stop",
+            Some(&mut live),
+            engine::ended_by::STOP,
             now,
         )?;
         tx.commit()?;
+        self.live = None;
         self.credit = None;
         self.last_tick_day = Some(done.day);
+        if let Some(show) = hidden {
+            self.push_lockin(false, &show, now)?;
+        }
         Ok((
             StopResult {
                 session: done.session,
@@ -1759,25 +2176,47 @@ impl Db {
     }
 
     /// Closes every session left open by a quit or a crash, with the points it already had; a
-    /// planted one plants its plant, silently. First does what P4 does on opening a garden
+    /// planted one plants its plant, silently. An auto session closes at its last STUDY sample,
+    /// to the inbox from 10 focused minutes (P5). First does what P4 does on opening a garden
     /// (`catch_up_tx`), so plants from before P4 come before it. Returns how many were closed.
     pub fn close_open_sessions(&mut self, now: i64) -> Result<usize> {
         let tx = self.conn.transaction()?;
         catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
         let mut closed = 0;
         while let Some(session) = open_session_tx(&tx)? {
-            Self::close_tx(
-                &tx,
-                &self.device_id,
-                &*self.date_of,
-                &session,
-                "restart",
-                now,
+            // An appearance left showing when the app quit ends with its session: 'ignored'.
+            tx.execute(
+                "UPDATE blocks SET response = 'ignored' WHERE session_id = ?1 AND response IS NULL",
+                [&session.id],
             )?;
+            match session.source {
+                Source::Manual => {
+                    Self::close_tx(
+                        &tx,
+                        &self.device_id,
+                        &*self.date_of,
+                        &session,
+                        None,
+                        engine::ended_by::RESTART,
+                        now,
+                    )?;
+                }
+                Source::Auto => {
+                    p5::close_auto_tx(
+                        &tx,
+                        &self.device_id,
+                        &session,
+                        None,
+                        engine::ended_by::RESTART,
+                        now,
+                    )?;
+                }
+            }
             closed += 1;
         }
         tx.commit()?;
         self.credit = None;
+        self.live = None;
         Ok(closed)
     }
 
@@ -1796,7 +2235,8 @@ impl Db {
         if key.is_empty() || key.chars().count() > KEY_MAX || value.chars().count() > VALUE_MAX {
             return fail("That setting is too long or empty.");
         }
-        if key.to_lowercase() == DEVICE_KEY {
+        let lower = key.to_lowercase();
+        if lower == DEVICE_KEY || lower == p5::SEEDED_KEY {
             return fail("That setting cannot be changed.");
         }
         let goal_day = streak::goal_weekday(key);
@@ -1813,6 +2253,14 @@ impl Db {
                     None => return fail(plants::BAD_ANIMALS_MAX),
                 }
             }
+            None if key == p5::TRACKER_KEY || key == p5::LOCKIN_KEY => match value {
+                "1" | "0" => value.to_string(),
+                _ => return fail(p5::BAD_SWITCH),
+            },
+            None if key == p5::IDLE_KEY => match p5::parse_idle(value) {
+                Some(n) => n.to_string(),
+                None => return fail(p5::BAD_IDLE),
+            },
             None => value.to_string(),
         };
         let today = (self.date_of)(now);
@@ -1874,7 +2322,11 @@ impl Db {
         };
         let mut subjects = subjects;
         self.fill_weeks(&mut subjects, now)?;
-        Ok(Trash { sections, subjects })
+        Ok(Trash {
+            sections,
+            subjects,
+            rules: self.trashed_rules()?,
+        })
     }
 
     /// Brings a row back from the trash, at the end of its list. A subject whose section is
@@ -1919,6 +2371,7 @@ impl Db {
                     params![id, section, sort, now, self.device_id],
                 )?;
             }
+            Kind::Rule => p5::restore_rule_tx(&tx, &self.device_id, id, now)?,
         }
         tx.commit()?;
         Ok(())
@@ -2996,8 +3449,8 @@ mod tests {
         assert_eq!(m.week, [15, 0, 0, 0, 0, 0, 0]);
         let open = g.open_session.unwrap();
         assert_eq!(
-            (open.subject_id.as_str(), open.focused_s, open.points),
-            (math.id.as_str(), 900, 15)
+            (open.subject_id.as_deref(), open.focused_s, open.points),
+            (Some(math.id.as_str()), 900, 15)
         );
         assert_eq!(g.total_points, 83);
         // A session that straddles the week's first midnight counts only its part inside: the
@@ -3691,8 +4144,9 @@ mod tests {
     #[test]
     fn settings_are_capped() {
         let mut db = db();
-        // The device id is one of the 200.
-        for i in 1..SETTINGS_MAX {
+        // The device id and `rules.seeded` are two of the 200.
+        assert_eq!(db.settings().unwrap().len(), 2);
+        for i in 2..SETTINGS_MAX {
             db.set_setting(&format!("k{i}"), "x", T0).unwrap();
         }
         assert_eq!(db.settings().unwrap().len() as i64, SETTINGS_MAX);
@@ -3702,9 +4156,9 @@ mod tests {
         );
         assert!(!db.settings().unwrap().contains_key("one-more"));
         // A key already kept can still change.
-        db.set_setting("k1", "y", T0).unwrap();
+        db.set_setting("k2", "y", T0).unwrap();
         assert_eq!(
-            db.settings().unwrap().get("k1").map(String::as_str),
+            db.settings().unwrap().get("k2").map(String::as_str),
             Some("y")
         );
     }
@@ -3764,3 +4218,7 @@ mod tests {
 #[cfg(test)]
 #[path = "db_p4_tests.rs"]
 mod p4_tests;
+
+#[cfg(test)]
+#[path = "db_p5_tests.rs"]
+mod p5_tests;

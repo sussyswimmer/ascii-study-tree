@@ -66,12 +66,16 @@ pub fn goal_met(before_s: i64, goal_s: i64) -> bool {
 
 /// The weight of credited minute `m` (1-based), in thousandths of a point: 1000, 1250 from
 /// minute 26, times 1.1 (exactly, in integers) when the goal was met before it; at most 1500.
+/// For a session that is one unbroken run (P3, or the tracker off).
 pub fn minute_weight(m: i64, goal_met: bool) -> i64 {
-    let run = if m >= RUN_BONUS_FROM {
-        RUN_MILLI
-    } else {
-        PLAIN_MILLI
-    };
+    weight(m >= RUN_BONUS_FROM, goal_met)
+}
+
+/// The weight of a credited minute in thousandths of a point: 1250 when its run has passed 25
+/// minutes at its end (`in_long_run`, P5: `engine::Live::run_bonus`), else 1000; times 1.1 when
+/// the goal was met before it; at most 1500.
+pub fn weight(in_long_run: bool, goal_met: bool) -> i64 {
+    let run = if in_long_run { RUN_MILLI } else { PLAIN_MILLI };
     let w = if goal_met { run * 11 / 10 } else { run };
     w.min(MAX_MILLI)
 }
@@ -115,11 +119,26 @@ pub struct Weighed {
 /// session's minutes already credited on that day, the minutes of this tick before `m`
 /// included), reach the goal.
 pub fn weigh(prev_s: i64, next_s: i64, milli: i64, share: DayShare, goal_s: i64) -> Weighed {
+    weigh_by(prev_s, next_s, milli, share, goal_s, &|m| {
+        m >= RUN_BONUS_FROM
+    })
+}
+
+/// `weigh`, with the run bonus of each credited minute `m` (1-based) told by `run_bonus`
+/// (P5: the run the minute ends in, `engine::Live::run_bonus`).
+pub fn weigh_by(
+    prev_s: i64,
+    next_s: i64,
+    milli: i64,
+    share: DayShare,
+    goal_s: i64,
+    run_bonus: &dyn Fn(i64) -> bool,
+) -> Weighed {
     let mut milli = milli;
     let mut share = share;
     for m in credited_minutes(prev_s) + 1..=credited_minutes(next_s) {
         let before = share.other_s + share.minutes * POINT_S;
-        milli += minute_weight(m, goal_met(before, goal_s));
+        milli += weight(run_bonus(m), goal_met(before, goal_s));
         share.minutes += 1;
     }
     let day_add_s = if counted(next_s) {
@@ -293,6 +312,22 @@ mod tests {
                 assert!(w <= MAX_MILLI);
             }
         }
+    }
+
+    #[test]
+    fn the_run_bonus_can_come_from_the_runs() {
+        assert_eq!(weight(false, false), 1000);
+        assert_eq!(weight(true, false), 1250);
+        assert_eq!(weight(false, true), 1100);
+        assert_eq!(weight(true, true), 1375);
+        // A second run that passes 25 minutes at session minute 40: only minutes 40 on gain.
+        let w = weigh_by(540, 45 * 60, 0, DayShare::default(), 0, &|m| m >= 40);
+        assert_eq!(w.milli, 39 * 1000 + 6 * 1250);
+        // The one-run rule is `weigh`.
+        let a = weigh_by(540, 45 * 60, 0, DayShare::default(), 0, &|m| {
+            m >= RUN_BONUS_FROM
+        });
+        assert_eq!(a, weigh(540, 45 * 60, 0, DayShare::default(), 0));
     }
 
     #[test]

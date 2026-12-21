@@ -1,8 +1,12 @@
+pub mod classify;
 pub mod commands;
 pub mod db;
+pub mod engine;
 pub mod growth;
+pub mod lockin;
 pub mod plants;
 pub mod streak;
+pub mod tracker;
 
 use tauri::{Manager, RunEvent};
 
@@ -35,8 +39,17 @@ pub fn run() {
             // plants its plant if it counted. Before that, the first opening under P4 plants the
             // sessions planted before P4 and unlocks the animals the total already passes.
             db.close_open_sessions(now)?;
-            app.manage(AppState::new(db));
+            let state = AppState::new(db);
+            // Lock-in events show or hide the overlay window, then every event goes to the
+            // windows.
+            state.set_sink(Box::new(lockin::OverlaySink::new(
+                app.handle().clone(),
+                Box::new(commands::TauriSink(app.handle().clone())),
+            )));
+            app.manage(state);
             app.manage(commands::spawn_ticker(app.handle().clone()));
+            // Looks at the foreground window every 5 s while `tracker.on` is on.
+            app.manage(tracker::spawn(app.handle().clone()));
             #[cfg(unix)]
             if let Err(e) = quit_on_signals(app.handle().clone()) {
                 eprintln!("tilth: a kill or a logout will skip the last tick: {e}");
@@ -60,11 +73,22 @@ pub fn run() {
             commands::set_setting,
             commands::list_trash,
             commands::restore,
+            commands::list_rules,
+            commands::create_rule,
+            commands::update_rule,
+            commands::delete_rule,
+            commands::reorder_rules,
+            commands::list_inbox,
+            commands::resolve_inbox,
+            commands::lockin_respond,
+            commands::lockin_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if let RunEvent::Exit = event {
+                // No sample lands after the last tick.
+                tracker::stop(app);
                 commands::shutdown(app);
             }
         });

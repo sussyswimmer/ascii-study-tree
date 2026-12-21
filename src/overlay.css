@@ -1,0 +1,148 @@
+/* The lock-in overlay (overlay.html, src-tauri/src/lockin.rs): black, the garden's font, the TILTH banner. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --sheet: #000000;
+  --text: #c4c8d2;
+  --muted: #8a8f9c;
+  --edge: #5a5f6c;
+  --press: #4a4f5c;
+  --focus: #ffd66b;
+  --leaf: #9fd28a;
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--sheet);
+  color: var(--text);
+  font: 14px/1.5 "JetBrains Mono", monospace;
+}
+
+.lockin {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+.banner {
+  margin: 0 0 12px;
+  color: var(--leaf);
+  font: inherit;
+  line-height: 1.15;
+  /* The lines share one width; the block is centred, the lines are not. */
+  text-align: left;
+  white-space: pre;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 400;
+}
+
+h1::before,
+h1::after {
+  color: var(--muted);
+}
+
+h1::before {
+  content: "\2500\2500  ";
+}
+
+h1::after {
+  content: "  \2500\2500";
+}
+
+p {
+  margin: 0;
+}
+
+.rule {
+  color: var(--text);
+}
+
+.goal {
+  color: var(--muted);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+button {
+  min-width: 160px;
+  height: 40px;
+  padding: 0 20px;
+  border: 1px solid var(--edge);
+  border-radius: 20px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #15171b;
+}
+
+button:active {
+  background: var(--press);
+}
+
+button.primary {
+  border-color: #e3e6df;
+  background: #e3e6df;
+  color: #0a0b0a;
+}
+
+button.primary:hover {
+  background: #ffffff;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.note {
+  min-height: 1.5em;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lockin {
+    animation: fade-in 0.2s ease-out;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

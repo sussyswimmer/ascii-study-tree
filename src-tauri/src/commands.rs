@@ -11,9 +11,16 @@
 //!
 //! `Instant` leaves out time the machine spent suspended on Linux and macOS, but may include it
 //! on Windows; there the 120 s cap in `growth::MAX_GAP_S` is the backstop against a long sleep.
+//!
+//! P5: the clock drives only a manual session started while the tracker is off or unavailable.
+//! Otherwise the tracker's samples drive it (`AppState::sample` or `classifier` then
+//! `apply_sample`, every 5 s) and the ticker's `tick` saves it every 60 s. `sync` moves the open
+//! manual session between the two whenever `tracker.on` or the tracker's availability changes.
+//! Everything the database queues (`db::Event`: sample, lockin, inbox, planted, goal, tick) goes
+//! to the `EventSink` once the lock is let go.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,9 +28,11 @@ use std::collections::BTreeMap;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::classify::{Class, Classifier, Sample};
 use crate::db::{
-    self, Db, Garden, GoalReached, Kind, Planted, Section, Session, StopResult, Subject,
-    SubjectPatch, Tick, Trash,
+    self, Db, Drive, Event, Garden, GoalReached, InboxSession, Kind, LockinEvent, Planted,
+    Resolved, Rule, RuleInput, RulePatch, Section, Session, StopResult, Subject, SubjectPatch,
+    Tick, Trash,
 };
 use crate::growth;
 
@@ -93,19 +102,103 @@ pub struct Inner {
     clock: Option<Clock>,
 }
 
-pub struct AppState(Mutex<Inner>);
+/// Where the database's events go: the window in the app, a list in tests.
+pub trait EventSink: Send + Sync {
+    fn emit(&self, event: &Event);
+}
+
+/// Sends events to the window.
+pub struct TauriSink(pub AppHandle);
+
+impl EventSink for TauriSink {
+    fn emit(&self, event: &Event) {
+        if let Err(e) = self.0.emit(event.name(), event.payload()) {
+            eprintln!("tilth: {} not sent: {e}", event.name());
+        }
+    }
+}
+
+pub struct AppState {
+    inner: Mutex<Inner>,
+    sink: OnceLock<Box<dyn EventSink>>,
+}
 
 type Res<T> = Result<T, String>;
 
 impl AppState {
     pub fn new(db: Db) -> Self {
-        AppState(Mutex::new(Inner { db, clock: None }))
+        AppState {
+            inner: Mutex::new(Inner { db, clock: None }),
+            sink: OnceLock::new(),
+        }
+    }
+
+    /// Sets where events go. The first call wins.
+    pub fn set_sink(&self, sink: Box<dyn EventSink>) {
+        let _ = self.sink.set(sink);
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // A panic elsewhere must not lock the user out of their garden: the data is in SQLite,
         // and every write is a transaction, so the state behind a poisoned lock is still whole.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sends the events the database queued, once its lock is let go.
+    fn send(&self, mut inner: MutexGuard<'_, Inner>) {
+        let events = inner.db.take_events();
+        drop(inner);
+        if let Some(sink) = self.sink.get() {
+            for event in &events {
+                sink.emit(event);
+            }
+        }
+    }
+
+    /// Runs `f` on the database under the lock, then sends what it queued.
+    pub fn with_db<T>(&self, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Res<T> {
+        let mut inner = self.lock();
+        let out = f(&mut inner.db).map_err(|e| e.0);
+        self.send(inner);
+        out
+    }
+
+    /// Moves the open manual session between the clock and the tracker's samples when tracking
+    /// (`tracker.on` and available) no longer matches what drives it: the samples so far are
+    /// saved and the clock takes over from `now`, or the clock's time up to `now` is ticked and
+    /// samples take over. A clock-driven session with no clock gets one.
+    fn sync(inner: &mut Inner, now: i64, mono: Instant) -> Res<()> {
+        let db = &mut inner.db;
+        let tracking = db.tracking().map_err(|e| e.0)?;
+        match db.drive(now).map_err(|e| e.0)? {
+            Some((id, Drive::Samples)) if !tracking => {
+                if let Some((tick, goal)) = db.save(now).map_err(|e| e.0)? {
+                    db.queue(Event::Tick(tick));
+                    if let Some(goal) = goal {
+                        db.queue(Event::Goal(goal));
+                    }
+                }
+                db.to_clock(now).map_err(|e| e.0)?;
+                inner.clock = Some(Clock::new(id, now, mono));
+            }
+            Some((id, Drive::Clock)) => {
+                if tracking {
+                    if let Some(clock) = inner.clock.take().filter(|c| c.session_id == id) {
+                        let (tick, goal) = db.tick(clock.gap(now, mono).0, now).map_err(|e| e.0)?;
+                        db.queue(Event::Tick(tick));
+                        if let Some(goal) = goal {
+                            db.queue(Event::Goal(goal));
+                        }
+                    }
+                    db.to_samples(now);
+                } else if inner.clock.as_ref().is_none_or(|c| c.session_id != id) {
+                    inner.clock = Some(Clock::new(id, now, mono));
+                }
+            }
+            Some(_) => inner.clock = None,
+            None => {}
+        }
+        Ok(())
     }
 
     /// Counts the time since the clock's mark into the open session. None when nothing runs.
@@ -113,10 +206,24 @@ impl AppState {
     /// underneath the clock, the clock stops too, so later ticks are quiet and Start works, and
     /// this tick reports the closed session as it stands, crediting nothing. Like Stop's last
     /// tick, it tells the window to read the garden again, which drops its running view.
+    ///
+    /// A session driven by samples (or an auto session) is saved instead (`Db::save`): a manual
+    /// one reports its tick, an auto one may close.
     pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Ticked>> {
         let mut inner = self.lock();
-        let Inner { db, clock } = &mut *inner;
-        let running = clock.as_mut()?;
+        let out = Self::tick_locked(&mut inner, now, mono);
+        self.send(inner);
+        out
+    }
+
+    fn tick_locked(inner: &mut Inner, now: i64, mono: Instant) -> Option<Res<Ticked>> {
+        if let Err(e) = Self::sync(inner, now, mono) {
+            return Some(Err(e));
+        }
+        let Inner { db, clock } = inner;
+        let Some(running) = clock.as_mut() else {
+            return db.save(now).map_err(|e| e.0).transpose();
+        };
         let (secs, leftover) = running.gap(now, mono);
         match db.tick(secs, now) {
             Ok(ticked) => {
@@ -136,12 +243,17 @@ impl AppState {
         }
     }
 
-    /// Starts a session and its clock.
+    /// Starts a manual session, and its clock when the tracker is off or unavailable. An open
+    /// auto session closes first.
     pub fn start(&self, subject_id: &str, now: i64, mono: Instant) -> Res<Session> {
         let mut inner = self.lock();
-        let session = inner.db.start_session(subject_id, now).map_err(|e| e.0)?;
-        inner.clock = Some(Clock::new(session.id.clone(), now, mono));
-        Ok(session)
+        let started = inner.db.start_session(subject_id, now).map_err(|e| e.0);
+        if let Ok(session) = &started {
+            let clocked = matches!(inner.db.drive(now), Ok(Some((_, Drive::Clock))));
+            inner.clock = clocked.then(|| Clock::new(session.id.clone(), now, mono));
+        }
+        self.send(inner);
+        started
     }
 
     /// Stops the running session, counting the time since the last tick first. The clock stops
@@ -150,7 +262,7 @@ impl AppState {
     pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick, Option<GoalReached>)> {
         let mut inner = self.lock();
         let secs = inner.clock.as_ref().map_or(0, |c| c.gap(now, mono).0);
-        match inner.db.stop_session(secs, now) {
+        let out = match inner.db.stop_session(secs, now) {
             Ok(out) => {
                 inner.clock = None;
                 Ok(out)
@@ -161,7 +273,78 @@ impl AppState {
                 }
                 Err(e.0)
             }
-        }
+        };
+        self.send(inner);
+        out
+    }
+
+    /// The rules, idle limit and session kind to class samples against, so the tracker can
+    /// class a sample outside the lock (the title never leaves its thread).
+    pub fn classifier(&self) -> Res<Classifier> {
+        self.lock().db.classifier().map_err(|e| e.0)
+    }
+
+    /// Applies a classed sample taken at `at` (Unix ms on the sample clock).
+    pub fn apply_sample(&self, class: &Class, at: i64) -> Res<()> {
+        let mut inner = self.lock();
+        let out = Self::sync(&mut inner, at, Instant::now())
+            .and_then(|()| inner.db.apply_sample(class, at).map_err(|e| e.0));
+        self.send(inner);
+        out
+    }
+
+    /// Classes a sample and applies it, under one lock. Returns its class.
+    pub fn sample(&self, sample: &Sample, at: i64) -> Res<Class> {
+        let mut inner = self.lock();
+        let out = Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
+            let class = inner.db.classifier().map_err(|e| e.0)?.classify(sample);
+            inner.db.apply_sample(&class, at).map_err(|e| e.0)?;
+            Ok(class)
+        });
+        self.send(inner);
+        out
+    }
+
+    /// The OS layer says whether the system gives it a foreground window.
+    pub fn set_tracker_available(&self, available: bool, now: i64, mono: Instant) -> Res<()> {
+        let mut inner = self.lock();
+        inner.db.set_tracker_available(available);
+        let out = Self::sync(&mut inner, now, mono);
+        self.send(inner);
+        out
+    }
+
+    /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
+    pub fn set_setting(&self, key: &str, value: &str, now: i64, mono: Instant) -> Res<()> {
+        let mut inner = self.lock();
+        let out = inner
+            .db
+            .set_setting(key, value, now)
+            .map_err(|e| e.0)
+            .and_then(|()| Self::sync(&mut inner, now, mono));
+        self.send(inner);
+        out
+    }
+
+    /// The answer to the lock-in overlay: "back" or "allow5".
+    pub fn lockin_respond(&self, action: &str, at: i64) -> Res<()> {
+        self.with_db(|db| db.lockin_respond(action, at))
+    }
+
+    /// The lock-in appearance showing, if any.
+    pub fn lockin_showing(&self, now: i64) -> Res<Option<LockinEvent>> {
+        self.lock().db.lockin_showing(now).map_err(|e| e.0)
+    }
+
+    pub fn resolve_inbox(
+        &self,
+        id: &str,
+        action: &str,
+        subject_id: Option<&str>,
+        split_at: Option<i64>,
+        now: i64,
+    ) -> Res<Resolved> {
+        self.with_db(|db| db.resolve_inbox(id, action, subject_id, split_at, now))
     }
 
     /// The garden, with the running session's time shown up to now, not just to its last tick.
@@ -367,11 +550,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Res<BTreeMap<String, String>>
 
 #[tauri::command]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
-    state
-        .lock()
-        .db
-        .set_setting(&key, &value, now_ms())
-        .map_err(|e| e.0)
+    state.set_setting(&key, &value, now_ms(), Instant::now())
 }
 
 #[tauri::command]
@@ -379,7 +558,66 @@ pub fn list_trash(state: State<'_, AppState>) -> Res<Trash> {
     state.lock().db.list_trash(now_ms()).map_err(|e| e.0)
 }
 
-/// `kind`: "section" or "subject" (the plural works too).
+#[tauri::command]
+pub fn list_rules(state: State<'_, AppState>) -> Res<Vec<Rule>> {
+    state.lock().db.list_rules().map_err(|e| e.0)
+}
+
+/// `input`: `{ kind, matchOn, pattern, label, subjectId?, enabled?, flag? }`.
+#[tauri::command]
+pub fn create_rule(state: State<'_, AppState>, input: RuleInput) -> Res<Rule> {
+    state.with_db(|db| db.create_rule(&input, now_ms()))
+}
+
+/// `patch`: any of `{ kind, matchOn, pattern, label, subjectId, enabled, flag }`; `subjectId:
+/// null` and `flag: null` clear.
+#[tauri::command]
+pub fn update_rule(state: State<'_, AppState>, id: String, patch: RulePatch) -> Res<Rule> {
+    state.with_db(|db| db.update_rule(&id, &patch, now_ms()))
+}
+
+#[tauri::command]
+pub fn delete_rule(state: State<'_, AppState>, id: String) -> Res<()> {
+    state.with_db(|db| db.delete_rule(&id, now_ms()))
+}
+
+#[tauri::command]
+pub fn reorder_rules(state: State<'_, AppState>, ids: Vec<String>) -> Res<()> {
+    state.with_db(|db| db.reorder_rules(&ids, now_ms()))
+}
+
+#[tauri::command]
+pub fn list_inbox(state: State<'_, AppState>) -> Res<Vec<InboxSession>> {
+    state.lock().db.list_inbox().map_err(|e| e.0)
+}
+
+/// `action`: "plant", "reassign", "split" or "discard". Emits `tilth://planted`, `tilth://goal`
+/// (today only) and `tilth://inbox` as they happen.
+#[tauri::command]
+pub fn resolve_inbox(
+    state: State<'_, AppState>,
+    id: String,
+    action: String,
+    subject_id: Option<String>,
+    split_at: Option<i64>,
+) -> Res<Resolved> {
+    state.resolve_inbox(&id, &action, subject_id.as_deref(), split_at, now_ms())
+}
+
+/// `action`: "back" or "allow5".
+#[tauri::command]
+pub fn lockin_respond(state: State<'_, AppState>, action: String) -> Res<()> {
+    state.lockin_respond(&action, now_ms())
+}
+
+/// The lock-in appearance showing, as `tilth://lockin` carried it, or null. The overlay page
+/// asks on load, since the show event goes out before it listens.
+#[tauri::command]
+pub fn lockin_state(state: State<'_, AppState>) -> Res<Option<LockinEvent>> {
+    state.lockin_showing(now_ms())
+}
+
+/// `kind`: "section", "subject" or "rule" (the plural works too).
 #[tauri::command]
 pub fn restore(state: State<'_, AppState>, kind: String, id: String) -> Res<()> {
     let kind = Kind::parse(&kind).map_err(|e| e.0)?;
