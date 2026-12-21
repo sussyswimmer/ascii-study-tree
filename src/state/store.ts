@@ -115,18 +115,23 @@ export const devStore: DevStore | undefined = inTauri ? undefined : makeDevStore
 
 const backend: Store = devStore ?? new TauriStore();
 
-/** Calls that change what the garden shows. The garden listens, so a change made anywhere (a panel, the dev hook) shows at once. */
+/**
+ * Calls that change what the garden shows. The garden listens, so a change made anywhere (a panel, the dev hook) shows at once. It hears a failed call
+ * too: a failure can mean the garden shown is out of date (a session closed underneath, so Stop says none is running), and reading it again shows that.
+ */
 const changed = new Set<() => void>();
 function after<A extends unknown[], R>(run: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
   return async (...args: A) => {
-    const result = await run(...args);
-    for (const listener of changed) listener();
-    return result;
+    try {
+      return await run(...args);
+    } finally {
+      for (const listener of changed) listener();
+    }
   };
 }
 
 export interface Client extends Store {
-  /** Calls back after any call that changes sections, subjects, sessions or points. Returns the function that stops listening. */
+  /** Calls back after any call that changes sections, subjects, sessions or points, whether it succeeded or failed. Returns the function that stops listening. */
   onChange(handler: () => void): () => void;
   /** Unix ms by the store's clock: the dev store's (which a check may skip ahead), or the real one in Tauri, where the Rust half reads the system clock.
    * Whatever is worked out from the garden's times (a subject's leaves) uses this, so it agrees with the store's own `minutes7d` and `lastStudiedAt`. */
