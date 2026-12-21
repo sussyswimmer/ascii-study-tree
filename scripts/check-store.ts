@@ -3,7 +3,10 @@
 // density, and the dev store against an injected clock and a fake storage: ticks that measure the time that passed, stop, the restart rule, one open
 // session, archive, delete, merge, reorder, trash and restore, settings, and the legacy seed. Then P3: dates, goals, the minute weights and one tick's
 // credit, day rows, the streak walk with its freezes, a session's days and a subject's week, the same through the dev store (the goal event, rest days,
-// goal changes, local midnight, runs rows), and a seeded random history in three zones that must hold together.
+// goal changes, local midnight, runs rows), and a seeded random history in three zones that must hold together. Then P4: the roll's hashes against the
+// vectors shared with the Rust half (scripts/fixtures/p4-vectors.json), the catalogues, the odds rows and cuts, species weights, the epic cap by local
+// week, legendaries owed by milestones, planting at Stop and at launch, slots, isNew, the pre-P4 backfill, animal unlocks, animals.max, and a seeded
+// random history of plants and unlocks in three zones.
 
 import assert from "node:assert/strict";
 import {
@@ -46,7 +49,32 @@ import {
 import { leafDensity } from "../src/render/tree.ts";
 import { BAD_KEY, DB_KEY, DevStore, type KeyValue, SKEW_KEY } from "../src/state/dev-store.ts";
 import { PIGMENTS } from "../src/theme.ts";
-import type { Goal, Kind, Tick } from "../src/state/types.ts";
+import { readFileSync } from "node:fs";
+import { hash32 } from "../src/world/world.ts";
+import {
+  ANIMAL_CATALOG,
+  ANIMALS_MAX_ERROR,
+  animalsMaxFrom,
+  animalsReached,
+  capEpic,
+  checkAnimalsMax,
+  choosePlant,
+  drawsFor,
+  epicsInWeek,
+  fnv1a32,
+  oddsRowFor,
+  owedLegendaries,
+  type PlantLike,
+  RARITIES,
+  type Rarity,
+  rarityOf,
+  rollPlant,
+  SPECIES_CATALOG,
+  type SpeciesCatalog,
+  speciesOf,
+  unlockOrder,
+} from "../src/state/plant-rules.ts";
+import type { Goal, Kind, Planted, Tick } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -1482,6 +1510,640 @@ const byDateOf = (daily: Record<string, RawDaily>, date: string): RawDaily => {
   }
   assert.ok(seen.planted > 50 && seen.freezes > 0 && seen.events > 5 && seen.streak >= 3, `the history reaches what it checks: ${JSON.stringify(seen)}`);
   ok("random history (three zones): points add up; each day holds each tick's counted seconds; goal events once a date, only for goals met; one freeze a week; the streak agrees");
+}
+
+// ==== P4: plants, rarity, legendaries, animals (spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals") ====
+
+interface RawPlant {
+  id: string;
+  sessionId: string;
+  species: string;
+  rarity: Rarity;
+  slot: number;
+  plantedAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  deviceId: string;
+}
+interface RawUnlock {
+  id: string;
+  kind: string;
+  ref: string;
+  at: number;
+  deviceId: string;
+}
+interface RawSession {
+  id: string;
+  subjectId: string;
+  status: string;
+  focusedS: number;
+  startedAt: number;
+  endedAt: number | null;
+  longestRunS?: number;
+}
+const p4 = (storage: Fake): { plants: RawPlant[]; unlocks: RawUnlock[]; sessions: RawSession[]; daily: Record<string, RawDaily>; settings: Record<string, string> } =>
+  JSON.parse(storage.getItem(DB_KEY) ?? "{}");
+const TWO32 = 2 ** 32;
+/** The garden's total counted seconds, as the milestones and animals read it. */
+const totalSOf = (storage: Fake): number => Object.values(p4(storage).daily).reduce((sum, r) => sum + r.focusedS, 0);
+
+/** A dev store whose random bytes come from `queue` first (one entry per call), then from the usual counter. Lets a check choose a session's id. */
+function openQueued(storage: Fake, queue: Uint8Array[], localDate: (ms: number) => Day = utcDate): DevStore {
+  return new DevStore({
+    storage,
+    localDate,
+    clock: () => t,
+    random: (n) => queue.shift() ?? Uint8Array.from({ length: n }, (_, i) => (counter++ * 31 + i * 7) & 255),
+  });
+}
+/** Random bytes that make uuidv7(ms, bytes) an id whose draws pass `test`. */
+function bytesFor(ms: number, test: (id: string) => boolean): Uint8Array {
+  for (let k = 0; k < 1_000_000; k++) {
+    const bytes = Uint8Array.from({ length: 10 }, (_, i) => (i < 4 ? (k >>> (8 * i)) & 255 : (i * 37) & 255));
+    if (test(uuidv7(ms, bytes))) return bytes;
+  }
+  throw new Error("no id found");
+}
+/** An id-like string (UUIDv7-shaped) numbered k, for searching draws in the pure rules. */
+const idNumbered = (k: number): string => uuidv7(Date.UTC(2027, 0, 1) + k, Uint8Array.from({ length: 10 }, (_, i) => (k >>> ((i % 4) * 8)) & 255));
+/** The first numbered id whose draws pass `test`. */
+function idWhere(test: (d: { u1: number; u2: number }) => boolean): string {
+  for (let k = 0; k < 1_000_000; k++) {
+    const id = idNumbered(k);
+    if (test(drawsFor(id))) return id;
+  }
+  throw new Error("no id found");
+}
+/** u1 as a share of 2^32, in percent (exact enough to pick ids by; the rules compare exactly). */
+const pct = (u: number): number => (u * 100) / TWO32;
+
+/** Writes rows as a garden from before P4 left them: sessions closed, days counted, no plants and no unlocks. */
+function craft(storage: Fake, rows: { sessions: RawSession[]; daily?: RawDaily[]; settings?: Record<string, string>; plants?: RawPlant[] }): void {
+  const device = "00000000-0000-7000-8000-000000000001";
+  const subject = { id: "subject-1", updatedAt: 0, deletedAt: null, deviceId: device, sectionId: null, name: "Econ", color: "#A63A2B", sort: 0, archived: false, points: 0 };
+  const sessions = rows.sessions.map((s) => ({ updatedAt: 0, deletedAt: null, deviceId: device, source: "manual", points: Math.floor(s.focusedS / 60), ...s }));
+  const db: Record<string, unknown> = {
+    rev: 1,
+    by: "",
+    version: 1,
+    sections: [],
+    subjects: [subject],
+    sessions,
+    tree: { id: "tree-1", seed: 7, totalPoints: sessions.reduce((sum, s) => sum + s.points, 0), updatedAt: 0, deviceId: device },
+    settings: { device_id: device, ...(rows.settings ?? {}) },
+    daily: Object.fromEntries((rows.daily ?? []).map((r) => [r.date, r])),
+    runs: [],
+    events: [],
+  };
+  if (rows.plants) db.plants = rows.plants;
+  storage.setItem(DB_KEY, JSON.stringify(db));
+}
+/** A day row that met a 10-minute goal with `focusedS` counted seconds. */
+const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goalS: 600, streakDay: true, freezeUsed: false, updatedAt: 0 });
+
+// ---- P4.1 FNV-1a and hash32 against the vectors shared with the Rust half ----
+{
+  const vectors = JSON.parse(readFileSync(new URL("./fixtures/p4-vectors.json", import.meta.url), "utf8")) as {
+    sessions: { id: string; fnv: number; u1: number; u2: number }[];
+    texts: { text: string; fnv: number }[];
+    hash32: { a: number; b: number; hash: number }[];
+  };
+  assert.ok(vectors.sessions.length >= 20 && vectors.texts.length > 0 && vectors.hash32.length > 0, "the vectors are there");
+  for (const v of vectors.texts) assert.equal(fnv1a32(v.text), v.fnv, `FNV-1a over UTF-8: ${JSON.stringify(v.text)}`);
+  // Known FNV-1a 32 values, so the fixture itself is right.
+  assert.equal(fnv1a32(""), 0x811c9dc5);
+  assert.equal(fnv1a32("a"), 0xe40c292c);
+  assert.equal(fnv1a32("foobar"), 0xbf9cf968);
+  for (const v of vectors.hash32) assert.equal(hash32(v.a, v.b), v.hash, `hash32(${v.a}, ${v.b})`);
+  for (const v of vectors.sessions) {
+    assert.match(v.id, UUID7);
+    assert.deepEqual(drawsFor(v.id), { h: v.fnv, u1: v.u1, u2: v.u2 }, `the draws of ${v.id}`);
+    assert.equal(v.u1, hash32(v.fnv, 1));
+    assert.equal(v.u2, hash32(v.fnv, 2));
+  }
+  // The Rust half's roll vectors (src-tauri/tests/fixtures/p4-rolls.json, ids either side of every cut): the same plant here. Read unconditionally, as
+  // plants.rs's include_str! does, and held to the same count (more than 100), so a missing or emptied file fails here instead of checking nothing.
+  const rollsUrl = new URL("../src-tauri/tests/fixtures/p4-rolls.json", import.meta.url);
+  const rollsFile = JSON.parse(readFileSync(rollsUrl, "utf8")) as { rolls: { sessionId: string; longestRunS: number; epicsThisWeek: number; rarity: string; species: string }[] };
+  assert.ok(Array.isArray(rollsFile.rolls) && rollsFile.rolls.length > 100, `p4-rolls.json holds more than 100 roll vectors (it has ${rollsFile.rolls?.length ?? 0})`);
+  let rolls = 0;
+  for (const r of rollsFile.rolls) {
+    assert.deepEqual(rollPlant(r.sessionId, r.longestRunS, r.epicsThisWeek), { species: r.species, rarity: r.rarity }, `the Rust half's roll vector ${JSON.stringify(r)}`);
+    rolls++;
+  }
+  assert.equal(rolls, rollsFile.rolls.length);
+  ok(`p4 hash: FNV-1a 32 over UTF-8 and hash32 match scripts/fixtures/p4-vectors.json, shared with the Rust half; ${rolls} of its roll vectors agree`);
+}
+
+// ---- P4.2 The catalogues ----
+{
+  const c = SPECIES_CATALOG;
+  assert.equal(c.species.length, 24, "24 species");
+  assert.equal(new Set(c.species.map((s) => s.id)).size, 24, "ids are unique");
+  const count = (r: Rarity): number => c.species.filter((s) => s.rarity === r).length;
+  assert.deepEqual(RARITIES.map(count), [6, 6, 5, 4, 3], "6 common, 6 uncommon, 5 rare, 4 epic, 3 legendary");
+  for (const s of c.species) assert.ok(Number.isInteger(s.weight) && s.weight > 0, `${s.id}: a whole weight above 0`);
+  assert.deepEqual(c.oddsOrder, ["common", "uncommon", "rare", "epic"]);
+  assert.deepEqual(c.odds.map((r) => r.minRunS), [0, 1500, 3600, 5400], "rows from 0, 25, 60 and 90 minutes");
+  for (const r of c.odds) {
+    assert.equal(r.percent.length, 4);
+    assert.equal(r.percent.reduce((a, b) => a + b, 0), 100, "each row adds to 100");
+  }
+  assert.deepEqual(c.odds.map((r) => r.percent), [[85, 15, 0, 0], [62, 30, 8, 0], [45, 37, 18, 0], [35, 35, 22, 8]], "the table of spec 2.3");
+  assert.equal(c.epicPerWeek, 2);
+  assert.deepEqual(c.milestones.map((m) => [m.kind, m.at, m.species]), [["streak", 30, "phoenix-lily"], ["hours", 100, "glasswing-sapling"], ["hours", 250, "comet-vine"]]);
+  for (const m of c.milestones) assert.equal(c.species.find((s) => s.id === m.species)?.rarity, "legendary");
+  const a = ANIMAL_CATALOG;
+  assert.deepEqual(a.animals.map((x) => [x.id, x.hours]), [["snail", 1], ["butterfly", 5], ["rabbit", 10], ["bird", 20], ["cat", 40], ["fox", 75], ["owl", 100]]);
+  assert.equal(a.maxDefault, 3);
+  assert.equal(a.maxLimit, 5);
+  assert.ok(!a.animals.some((x) => c.species.some((s) => s.id === x.id)), "no animal shares an id with a species");
+  ok("p4 catalogues: 24 species by rarity with whole weights, the odds of spec 2.3, the milestones, the animals and their hours");
+}
+
+// ---- P4.3 The odds rows at each boundary, and the rarity cuts ----
+{
+  assert.equal(oddsRowFor(0).minRunS, 0);
+  assert.equal(oddsRowFor(1499).minRunS, 0, "1499 s: the first row");
+  assert.equal(oddsRowFor(1500).minRunS, 1500, "1500 s: from 25 minutes");
+  assert.equal(oddsRowFor(3599).minRunS, 1500);
+  assert.equal(oddsRowFor(3600).minRunS, 3600, "from 60 minutes");
+  assert.equal(oddsRowFor(5399).minRunS, 3600);
+  assert.equal(oddsRowFor(5400).minRunS, 5400, "from 90 minutes");
+  assert.equal(oddsRowFor(1e9).minRunS, 5400);
+  // The exact cuts: u1 * 100 < c * 2^32.
+  for (const row of SPECIES_CATALOG.odds) {
+    let c = 0;
+    for (let i = 0; i < 4; i++) {
+      c += row.percent[i];
+      if (row.percent[i] === 0 || c === 100) continue;
+      const cut = Math.ceil((c * TWO32) / 100);
+      assert.equal(rarityOf(cut - 1, row), SPECIES_CATALOG.oddsOrder[i], `just under ${c}% in the row from ${row.minRunS} s`);
+      assert.notEqual(rarityOf(cut, row), SPECIES_CATALOG.oddsOrder[i], `at ${c}% in the row from ${row.minRunS} s`);
+    }
+    assert.equal(rarityOf(0, row), "common");
+    assert.equal(rarityOf(TWO32 - 1, row), SPECIES_CATALOG.oddsOrder[row.percent.findLastIndex((p) => p > 0)], "the top of the range is the last rarity with a chance");
+  }
+  assert.equal(rarityOf(3650722201, oddsRowFor(0)), "common", "u1 = floor(0.85 * 2^32) is still common");
+  assert.equal(rarityOf(3650722202, oddsRowFor(0)), "uncommon");
+  // Sessions whose u1 lands on either side of a cut that moves between rows: the same id rolls differently a second apart.
+  const roll = (id: string, s: number): Rarity => rollPlant(id, s, 0).rarity;
+  const a = idWhere(({ u1 }) => pct(u1) >= 62 && pct(u1) < 85);
+  assert.deepEqual([roll(a, 1499), roll(a, 1500)], ["common", "uncommon"], "62% to 85%: common under 25 minutes, uncommon from 25");
+  const b = idWhere(({ u1 }) => pct(u1) >= 85 && pct(u1) < 92);
+  assert.deepEqual([roll(b, 1499), roll(b, 1500)], ["uncommon", "uncommon"]);
+  const r = idWhere(({ u1 }) => pct(u1) >= 92);
+  assert.deepEqual([roll(r, 1499), roll(r, 1500)], ["uncommon", "rare"], "past 92%: rare from 25 minutes");
+  const c = idWhere(({ u1 }) => pct(u1) >= 45 && pct(u1) < 62);
+  assert.deepEqual([roll(c, 3599), roll(c, 3600)], ["common", "uncommon"], "45% to 62%: common under 60 minutes, uncommon from 60");
+  const d = idWhere(({ u1 }) => pct(u1) >= 82 && pct(u1) < 92);
+  assert.deepEqual([roll(d, 3599), roll(d, 3600)], ["uncommon", "rare"], "82% to 92%: rare from 60 minutes");
+  const e = idWhere(({ u1 }) => pct(u1) >= 92);
+  assert.deepEqual([roll(e, 5399), roll(e, 5400)], ["rare", "epic"], "past 92%: epic only from 90 minutes");
+  const f = idWhere(({ u1 }) => pct(u1) >= 35 && pct(u1) < 45);
+  assert.deepEqual([roll(f, 5399), roll(f, 5400)], ["common", "uncommon"], "35% to 45%: uncommon from 90 minutes");
+  const g = idWhere(({ u1 }) => pct(u1) >= 70 && pct(u1) < 82);
+  assert.deepEqual([roll(g, 5399), roll(g, 5400)], ["uncommon", "rare"], "70% to 82%: rare from 90 minutes");
+  // Over many ids the shares follow the row.
+  const tally = new Map<Rarity, number>();
+  for (let k = 0; k < 20_000; k++) {
+    const x = rollPlant(idNumbered(k), 5400, 0).rarity;
+    tally.set(x, (tally.get(x) ?? 0) + 1);
+  }
+  for (const [rarity, p] of [["common", 35], ["uncommon", 35], ["rare", 22], ["epic", 8]] as const) {
+    assert.ok(Math.abs(((tally.get(rarity) ?? 0) / 20_000) * 100 - p) < 1.5, `about ${p}% ${rarity} from 90 minutes`);
+  }
+  ok("p4 odds: the row is the last whose minRunS <= the run (1499/1500, 3599/3600, 5399/5400 s); exact cuts at u1 * 100 < c * 2^32; ids either side of each cut");
+}
+
+// ---- P4.4 The species weight cuts ----
+{
+  const custom: SpeciesCatalog = {
+    ...SPECIES_CATALOG,
+    species: [
+      { id: "a", name: "A", rarity: "rare", weight: 1 },
+      { id: "x", name: "X", rarity: "common", weight: 5 },
+      { id: "b", name: "B", rarity: "rare", weight: 2 },
+      { id: "c", name: "C", rarity: "rare", weight: 3 },
+    ],
+  };
+  // W = 6: a for u2 * 6 < 2^32, b below 3 * 2^32, c the rest.
+  assert.equal(speciesOf("rare", 0, custom), "a");
+  assert.equal(speciesOf("rare", 715827882, custom), "a", "floor(2^32 / 6) is still the first");
+  assert.equal(speciesOf("rare", 715827883, custom), "b");
+  assert.equal(speciesOf("rare", 2147483647, custom), "b");
+  assert.equal(speciesOf("rare", 2147483648, custom), "c", "2^31 is exactly half: the third");
+  assert.equal(speciesOf("rare", TWO32 - 1, custom), "c");
+  // The real catalogue: equal weights split the range evenly, in catalogue order.
+  for (const rarity of RARITIES) {
+    const pool = SPECIES_CATALOG.species.filter((s) => s.rarity === rarity);
+    for (let i = 0; i < pool.length; i++) {
+      const from = Math.ceil((i * TWO32) / pool.length);
+      assert.equal(speciesOf(rarity, from, SPECIES_CATALOG), pool[i].id, `${rarity}: the ${i}th share starts at ${from}`);
+      if (from > 0) assert.equal(speciesOf(rarity, from - 1, SPECIES_CATALOG), pool[i - 1].id);
+    }
+  }
+  assert.throws(() => speciesOf("epic", 0, custom), /No species/);
+  ok("p4 species: the first whose cumulative weight c has u2 * W < c * 2^32, in catalogue order, at the exact cuts");
+}
+
+// ---- P4.5 The epic cap: a third epic in a local week plants a rare; a new week, Monday by local time, resets it ----
+{
+  const plantAt = (ms: number, rarity: Rarity = "epic"): PlantLike => ({ species: "starbloom", rarity, plantedAt: ms });
+  // 2027-03-01 is a Monday.
+  const mon = at(2027, 3, 1, 10);
+  const plants = [plantAt(mon), plantAt(mon + DAY), plantAt(mon + 2 * DAY, "rare"), plantAt(mon - DAY), { ...plantAt(mon + 3 * DAY), deletedAt: 5 }];
+  assert.equal(epicsInWeek(plants, mon + 6 * DAY, utcDate), 2, "two live epics this week: rare ones, last week's and deleted ones do not count");
+  assert.equal(epicsInWeek(plants, mon + 7 * DAY, utcDate), 0, "next Monday starts afresh");
+  assert.equal(capEpic("epic", 2), "rare");
+  assert.equal(capEpic("epic", 1), "epic");
+  assert.equal(capEpic("rare", 5), "rare");
+  // Sunday/Monday in local time: 9.5 h east of UTC, Monday 00:30 local is still Sunday in UTC.
+  const east = zone(9.5 * HOUR);
+  const sundayUtc = at(2027, 3, 7, 15, 0);
+  assert.equal(east(sundayUtc), "2027-03-08");
+  assert.equal(epicsInWeek(plants, sundayUtc, east), 0, "local Monday: a new week");
+  assert.equal(epicsInWeek(plants, sundayUtc, utcDate), 2, "the same moment is Sunday in UTC: the old week");
+  const epicId = idWhere(({ u1 }) => pct(u1) >= 92);
+  const base = { sessionId: epicId, longestRunS: 5400, plants, legendaries: true, bestStreak: 0, totalS: 0 };
+  assert.equal(choosePlant({ ...base, plantedAt: sundayUtc, localDate: utcDate }).rarity, "rare", "a third epic in the week becomes a rare");
+  assert.equal(choosePlant({ ...base, plantedAt: sundayUtc, localDate: utcDate }).species, speciesOf("rare", drawsFor(epicId).u2), "its species from the rares, by u2");
+  assert.equal(choosePlant({ ...base, plantedAt: sundayUtc, localDate: east }).rarity, "epic", "in the new local week it stays epic");
+
+  // The same through the dev store: three 90-minute sessions whose ids roll epic, in one zone 9.5 h east of UTC.
+  const run = async (localDate: (ms: number) => Day, starts: number[]): Promise<Planted[]> => {
+    const queue: Uint8Array[] = [];
+    const disk = new Fake();
+    t = at(2027, 3, 1, 0);
+    const store = openQueued(disk, queue, localDate);
+    await store.getGarden();
+    const econ = await store.createSubject("Econ", null);
+    const out: Planted[] = [];
+    for (const start of starts) {
+      t = start;
+      queue.push(bytesFor(t, (id) => pct(drawsFor(id).u1) >= 92));
+      const s = await store.startSession(econ.id);
+      assert.ok(pct(drawsFor(s.id).u1) >= 92, "the session rolls epic");
+      study(store, 90);
+      const stopped = await store.stopSession();
+      assert.ok(stopped.planted);
+      assert.equal(stopped.planted.plantedAt, start + 90 * MIN, "planted at the session's end");
+      out.push(stopped.planted);
+    }
+    return out;
+  };
+  // Local Tue and Wed; then one ending local Sunday 23:50; then one ending local Monday 01:20 (still Sunday in UTC).
+  const starts = [at(2027, 3, 2, 0), at(2027, 3, 3, 0), at(2027, 3, 7, 12, 50), at(2027, 3, 7, 14, 20)];
+  assert.deepEqual((await run(east, starts)).map((p) => p.rarity), ["epic", "epic", "rare", "epic"], "east: the third is capped, the fourth starts a new local week");
+  assert.deepEqual((await run(utcDate, starts)).map((p) => p.rarity), ["epic", "epic", "rare", "rare"], "UTC: the fourth is still in the old week");
+  ok("p4 epic cap: two live epics a local week (Monday to Sunday by planted_at's local date); the third rolls a rare; a new local week resets");
+}
+
+// ---- P4.6 Legendaries: owed by milestones, planted once each, in order, in place of the roll ----
+{
+  const none = new Set<string>();
+  assert.deepEqual(owedLegendaries(29, 100 * 3600 - 1, none), [], "nothing reached");
+  assert.deepEqual(owedLegendaries(30, 0, none), ["phoenix-lily"], "a best streak of 30");
+  assert.deepEqual(owedLegendaries(0, 100 * 3600, none), ["glasswing-sapling"], "exactly 100 hours");
+  assert.deepEqual(owedLegendaries(31, 250 * 3600, none), ["phoenix-lily", "glasswing-sapling", "comet-vine"], "in milestone order");
+  assert.deepEqual(owedLegendaries(31, 250 * 3600, new Set(["glasswing-sapling"])), ["phoenix-lily", "comet-vine"], "one planted is owed no more");
+  const id = idNumbered(3);
+  const base = { sessionId: id, longestRunS: 600, plantedAt: at(2027, 3, 1), localDate: utcDate, bestStreak: 40, totalS: 300 * 3600 };
+  assert.deepEqual(choosePlant({ ...base, plants: [], legendaries: true }), { species: "phoenix-lily", rarity: "legendary", slot: 0 });
+  assert.deepEqual(choosePlant({ ...base, plants: [], legendaries: false }), { ...rollPlant(id, 600, 0), slot: 0 }, "the backfill owes none");
+  const deleted: PlantLike = { species: "phoenix-lily", rarity: "legendary", plantedAt: 0, deletedAt: 1 };
+  assert.equal(choosePlant({ ...base, plants: [deleted], legendaries: true }).species, "glasswing-sapling", "a deleted plant of the species still counts as planted");
+
+  // Through the dev store: a garden from before P4 with a 30-day streak and 102.5 hours owes two at once, planted over the next two sessions.
+  const disk = new Fake();
+  t = at(2027, 4, 1, 9);
+  const daily = Array.from({ length: 30 }, (_, i) => metDay(addDays("2027-04-01", -30 + i), 12_300));
+  const old = { id: "0190a000-0000-7000-8000-00000000000a", subjectId: "subject-1", status: "planted", focusedS: 900, startedAt: at(2027, 3, 20, 9), endedAt: at(2027, 3, 20, 9, 15) };
+  craft(disk, { sessions: [old], daily });
+  const store = open(disk);
+  let db = p4(disk);
+  assert.equal(db.plants.length, 1, "the old session is backfilled");
+  assert.deepEqual([db.plants[0].species, db.plants[0].rarity], [rollPlant(old.id, 0, 0).species, rollPlant(old.id, 0, 0).rarity], "by its roll (no longest run before P3: the first row), owing no legendary");
+  const heard: Planted[] = [];
+  await store.onPlanted((p) => heard.push(p));
+  const g = await store.getGarden();
+  assert.equal(g.streak.best, 30);
+  const out: (Planted | null)[] = [];
+  for (const minutes of [10, 5, 12, 11]) {
+    await store.startSession("subject-1");
+    study(store, minutes);
+    out.push((await store.stopSession()).planted);
+    t += HOUR;
+  }
+  assert.deepEqual(out.map((p) => p && [p.species, p.rarity, p.slot, p.isNew]), [
+    ["phoenix-lily", "legendary", 1, true],
+    null,
+    ["glasswing-sapling", "legendary", 2, true],
+    [rollPlant(out[3]?.sessionId ?? "", 660, 0).species, rollPlant(out[3]?.sessionId ?? "", 660, 0).rarity, 3, out[3]?.species !== db.plants[0].species],
+  ], "the streak's first, then the hours', then the roll; a session under 10 minutes plants nothing");
+  assert.deepEqual(heard, out.filter((p) => p !== null), "tilth://planted carries each plant Stop reports");
+  db = p4(disk);
+  assert.equal(db.plants.filter((p) => p.rarity === "legendary").length, 2, "each legendary once");
+  ok("p4 legendaries: owed in milestone order (best streak 30, 100 h, 250 h, exact), planted once each in place of the roll, two owed over two sessions");
+}
+
+// ---- P4.7 Planting: under 10 minutes nothing, the launch close plants silently, slots never reused, isNew the first time only ----
+{
+  const disk = new Fake();
+  t = at(2027, 5, 3, 9);
+  let store = open(disk);
+  await store.getGarden();
+  const econ = await store.createSubject("Econ", null);
+  const heard: Planted[] = [];
+  await store.onPlanted((p) => heard.push(p));
+  await store.startSession(econ.id);
+  study(store, 9);
+  t += 59_000;
+  const short = await store.stopSession();
+  assert.equal(short.counted, false);
+  assert.equal(short.planted, null, "9 min 59 s plants nothing");
+  assert.equal(p4(disk).plants.length, 0);
+  // The launch close: an open session that reached 10 minutes is planted at its last tick's end when the store opens again, with no event.
+  const s = await store.startSession(econ.id);
+  study(store, 12);
+  t += 5 * HOUR;
+  store = open(disk);
+  await store.onPlanted((p) => heard.push(p));
+  let db = p4(disk);
+  assert.equal(db.plants.length, 1, "the launch close plants");
+  assert.deepEqual([db.plants[0].sessionId, db.plants[0].slot, db.plants[0].plantedAt], [s.id, 0, s.startedAt + 12 * MIN]);
+  assert.deepEqual([db.plants[0].species, db.plants[0].rarity], [rollPlant(s.id, 720, 0).species, rollPlant(s.id, 720, 0).rarity]);
+  assert.deepEqual(db.unlocks.filter((u) => u.kind === "species").map((u) => [u.ref, u.at]), [[db.plants[0].species, db.plants[0].plantedAt]], "found at planted_at");
+  // An open session under 10 minutes is discarded at launch and plants nothing.
+  await store.startSession(econ.id);
+  study(store, 4);
+  store = open(disk);
+  assert.equal(p4(disk).plants.length, 1);
+  // A deleted plant keeps its slot: the next plant takes the slot after it.
+  const raw0 = JSON.parse(disk.getItem(DB_KEY) ?? "{}");
+  raw0.plants[0].deletedAt = t;
+  disk.setItem(DB_KEY, JSON.stringify(raw0));
+  store = open(disk);
+  await store.onPlanted((p) => heard.push(p));
+  const g0 = await store.getGarden();
+  assert.equal(g0.plants.length, 0, "get_garden lists live plants only");
+  const seen = new Set<string>([db.plants[0].species]);
+  const news: boolean[] = [];
+  for (let i = 0; i < 14; i++) {
+    await store.startSession(econ.id);
+    study(store, 10 + (i % 3));
+    const p = (await store.stopSession()).planted;
+    assert.ok(p);
+    assert.equal(p.slot, i + 1, "slots go on after every plant, deleted ones included");
+    assert.equal(p.isNew, !seen.has(p.species), "isNew only the first time a species is planted");
+    news.push(p.isNew);
+    seen.add(p.species);
+    t += 3 * HOUR;
+  }
+  assert.ok(news.includes(false) && news.includes(true), "both a new species and a repeat were seen");
+  db = p4(disk);
+  assert.equal(new Set(db.unlocks.filter((u) => u.kind === "species").map((u) => u.ref)).size, db.unlocks.filter((u) => u.kind === "species").length, "one unlock a species");
+  const g = await store.getGarden();
+  assert.deepEqual(g.plants.map((p) => p.slot), Array.from({ length: 14 }, (_, i) => i + 1), "get_garden: live plants in slot order");
+  assert.deepEqual(Object.keys(g.plants[0]).sort(), ["id", "plantedAt", "rarity", "sessionId", "slot", "species"]);
+  assert.ok(g.plants.every((p) => UUID7.test(p.id)));
+  for (let i = 1; i < g.unlocks.length; i++) assert.ok(g.unlocks[i - 1].at < g.unlocks[i].at || (g.unlocks[i - 1].at === g.unlocks[i].at && g.unlocks[i - 1].ref <= g.unlocks[i].ref), "unlocks by at, then ref");
+  assert.ok(heard.length === 14, "Stop sent tilth://planted each time; the launch close sent none");
+  // Merging, archiving and deleting subjects leave plants and unlocks alone.
+  const math = await store.createSubject("Math", null);
+  const before = JSON.stringify([p4(disk).plants, p4(disk).unlocks]);
+  await store.mergeSubjects(econ.id, math.id);
+  await store.archiveSubject(math.id, true);
+  await store.deleteSubject(math.id);
+  assert.equal(JSON.stringify([p4(disk).plants, p4(disk).unlocks]), before, "subjects never touch plants or unlocks");
+  ok("p4 planting: under 10 minutes nothing; the launch close plants with no event; slots never reused; isNew the first time; unlocks by at then ref");
+}
+
+// ---- P4.8 The backfill of gardens from before P4: idempotent, in ended_at order (ties by id), the epic cap, no legendaries ----
+{
+  const disk = new Fake();
+  t = at(2027, 6, 1, 12);
+  const end = at(2027, 5, 10, 10);
+  const session = (id: string, endedAt: number, focusedS: number, status = "planted", longestRunS?: number): RawSession => ({ id, subjectId: "subject-1", status, focusedS, startedAt: endedAt - focusedS * 1000, endedAt, ...(longestRunS === undefined ? {} : { longestRunS }) });
+  // Ids that roll epic from 90 minutes, so the cap shows in the backfill too.
+  const epics: string[] = [];
+  for (let k = 0; epics.length < 3; k++) if (pct(drawsFor(idNumbered(k)).u1) >= 92) epics.push(idNumbered(k));
+  const rows = [
+    session("c-late", end + 3 * DAY, 700),
+    session(epics[0], end + 1 * HOUR, 5400, "planted", 5400),
+    session("b-tie", end, 800),
+    session("a-tie", end, 900),
+    session("gone", end - DAY, 300, "discarded"),
+    session(epics[1], end + 2 * HOUR, 5400, "planted", 5400),
+    session(epics[2], end + 3 * HOUR, 5400, "planted", 5400),
+  ];
+  // 300 hours and a 30-day streak: the backfill still owes no legendary.
+  const daily = Array.from({ length: 30 }, (_, i) => metDay(addDays("2027-05-01", i), 36_000));
+  craft(disk, { sessions: rows, daily });
+  const store = open(disk);
+  const db = p4(disk);
+  assert.deepEqual(db.plants.map((p) => p.sessionId), ["a-tie", "b-tie", epics[0], epics[1], epics[2], "c-late"], "in ended_at order, ties by id; discarded ones plant nothing");
+  assert.deepEqual(db.plants.map((p) => p.slot), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(db.plants.map((p) => p.plantedAt), [end, end, end + HOUR, end + 2 * HOUR, end + 3 * HOUR, end + 3 * DAY], "planted at ended_at");
+  assert.deepEqual(db.plants.slice(2, 5).map((p) => p.rarity), ["epic", "epic", "rare"], "the epic cap holds in the backfill");
+  assert.ok(!db.plants.some((p) => p.rarity === "legendary"), "the backfill owes no legendaries");
+  // Species unlocks at each species' first planted_at.
+  const first = new Map<string, number>();
+  for (const p of db.plants) if (!first.has(p.species)) first.set(p.species, p.plantedAt);
+  assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "species").map((u) => [u.ref, u.at])), first);
+  // Animals the total already passes unlock at open, at now.
+  assert.deepEqual(db.unlocks.filter((u) => u.kind === "animal").map((u) => [u.ref, u.at]), ANIMAL_CATALOG.animals.map((a) => [a.id, t]), "every animal 300 hours reach, at the open");
+  const g = await store.getGarden();
+  assert.equal(g.plants.length, 6);
+  // Opening again changes nothing.
+  const kept = disk.getItem(DB_KEY);
+  open(disk);
+  const again = p4(disk);
+  assert.deepEqual([again.plants, again.unlocks], [db.plants, db.unlocks], "idempotent");
+  assert.ok(kept !== null);
+  // The first legendary comes with the next planted session.
+  await store.startSession("subject-1");
+  study(store, 10);
+  const p = (await store.stopSession()).planted;
+  assert.deepEqual(p && [p.species, p.slot], ["phoenix-lily", 6]);
+  // A garden from before P4 left with an open session: the backfill comes first, then the launch close, which may owe a legendary.
+  const disk2 = new Fake();
+  craft(disk2, { sessions: [session("z-old", end, 700), { id: "y-open", subjectId: "subject-1", status: "open", focusedS: 660, startedAt: end + DAY, endedAt: null }], daily });
+  open(disk2);
+  assert.deepEqual(p4(disk2).plants.map((x) => [x.sessionId, x.slot, x.rarity === "legendary" ? x.species : "rolled"]), [["z-old", 0, "rolled"], ["y-open", 1, "phoenix-lily"]]);
+  ok("p4 backfill: once, in ended_at order (ties by id), the roll and the epic cap, no legendaries, before the launch close; animals unlock at open");
+}
+
+// ---- P4.9 Animals unlock at exactly their mark, once, from a tick or from Stop ----
+{
+  const disk = new Fake();
+  t = at(2027, 7, 5, 8);
+  let store = open(disk);
+  await store.getGarden();
+  const econ = await store.createSubject("Econ", null);
+  const animals = (): [string, number][] => p4(disk).unlocks.filter((u) => u.kind === "animal").map((u) => [u.ref, u.at]);
+  await store.startSession(econ.id);
+  study(store, 59);
+  assert.equal(totalSOf(disk), 3540);
+  assert.deepEqual(animals(), [], "not at 59 minutes");
+  after(store, TICK_MS);
+  assert.equal(totalSOf(disk), 3600);
+  assert.deepEqual(animals(), [["snail", t]], "the snail at exactly 1 hour, at that tick");
+  study(store, 30);
+  store = open(disk);
+  assert.deepEqual(animals().map(([id]) => id), ["snail"], "once: later ticks and opening again add nothing");
+  // From Stop: the stop's last tick reaches 5 hours.
+  await store.startSession(econ.id);
+  const need = 5 * 3600 - totalSOf(disk);
+  study(store, need / 60 - 1);
+  assert.deepEqual(animals().map(([id]) => id), ["snail"]);
+  t += 60_000;
+  const stopped = await store.stopSession();
+  assert.ok(stopped.planted);
+  assert.equal(totalSOf(disk), 5 * 3600);
+  assert.deepEqual(animals().slice(1), [["butterfly", t]], "the butterfly with the stop that reached it");
+  assert.deepEqual(animalsReached(5 * 3600 - 1, new Set()), ["snail"]);
+  assert.deepEqual(animalsReached(5 * 3600, new Set(["snail"])), ["butterfly"]);
+  assert.deepEqual(animalsReached(100 * 3600, new Set()), ANIMAL_CATALOG.animals.map((a) => a.id));
+  ok("p4 animals: unlocked at exactly their mark (total counted seconds >= hours * 3600), once, by the tick or the stop that reached it");
+}
+
+// ---- P4.10 animals.max ----
+{
+  const disk = new Fake();
+  const store = open(disk);
+  assert.equal((await store.getGarden()).animalsMax, 3, "default 3");
+  for (const v of ["0", "5", "3", "05", "000"]) {
+    await store.setSetting("animals.max", v);
+    assert.equal((await store.getSettings())["animals.max"], String(Number(v)), "kept as plain digits");
+    assert.equal((await store.getGarden()).animalsMax, Number(v));
+  }
+  await store.setSetting(" animals.max ", "4");
+  assert.equal((await store.getGarden()).animalsMax, 4, "the key is trimmed, as every key is");
+  for (const v of ["6", "-1", " 3", "3 ", "3.0", "", "x", "+2", "1e0", "99999999999999999999", "\u0663"]) {
+    await rejects(store.setSetting("animals.max", v), /^The animal limit is 0 to 5\.$/, `animals.max ${JSON.stringify(v)}`);
+  }
+  await rejects(store.setSetting("animals.max", 3 as unknown as string), /value is text/, "a value that is not text");
+  assert.equal((await store.getGarden()).animalsMax, 4, "a refused value changes nothing");
+  assert.equal(checkAnimalsMax("2"), 2);
+  assert.throws(() => checkAnimalsMax(2), new RegExp(ANIMALS_MAX_ERROR.replace(".", "\\.")));
+  assert.equal(animalsMaxFrom({ "animals.max": "9" }), 3, "a stored value out of range reads as the default");
+  assert.equal(animalsMaxFrom({}), 3);
+  ok("p4 animals.max: 0 to 5 as ASCII digits (kept as plain digits), default 3; anything else fails with one message");
+}
+
+// ---- P4.11 A seeded random history holds together ----
+{
+  let seed = 0x6d2b79f5;
+  const rand = (): number => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 2 ** 32;
+  };
+  const seen = { planted: 0, legendary: 0, epic: 0, capped: 0, launch: 0, animals: 0 };
+  for (const [offset, gapHours] of [[0, 14], [-7 * HOUR, 30], [9.5 * HOUR, 20]]) {
+    t = at(2027, 1, 4, 7);
+    const localDate = zone(offset);
+    const disk = new Fake();
+    // Some sessions are given ids that roll epic from 90 minutes, so weeks fill up with epics and the cap shows.
+    const queue: Uint8Array[] = [];
+    let store = openQueued(disk, queue, localDate);
+    await store.getGarden();
+    for (let d = 1; d <= 7; d++) await store.setSetting(`goal.${d}`, "20");
+    const subject = (await store.createSubject("Econ", null)).id;
+    // The model: total counted seconds after each tick, and when each animal's mark was crossed.
+    let total = 0;
+    let shown = 0;
+    const crossed = new Map<string, number>();
+    const stops: Planted[] = [];
+    const heard: Planted[] = [];
+    const hear = async (s: DevStore): Promise<void> => {
+      await s.onTick((tick) => {
+        const counted = (x: number): number => (x >= COUNT_FROM_S ? x : 0);
+        total += counted(tick.focusedS) - counted(shown);
+        shown = tick.focusedS;
+        for (const a of ANIMAL_CATALOG.animals) if (!crossed.has(a.id) && total >= a.hours * 3600) crossed.set(a.id, s.now());
+      });
+      await s.onPlanted((p) => heard.push(p));
+    };
+    await hear(store);
+    for (let n = 0; n < 200; n++) {
+      if (rand() < 0.3) queue.push(bytesFor(t, (id) => pct(drawsFor(id).u1) >= 92));
+      await store.startSession(subject);
+      queue.length = 0;
+      shown = 0;
+      const minutes = [4, 9, 10, 12, 30, 61, 95, 120, 150, 180][Math.floor(rand() * 10)];
+      let done = 0;
+      while (done < minutes) {
+        const step = Math.min(minutes - done, 1 + Math.floor(rand() * 8));
+        after(store, step * MIN);
+        done += step;
+      }
+      if (rand() < 0.15) {
+        // A quit: the next launch closes it.
+        t += Math.floor(rand() * 4 * HOUR);
+        store = openQueued(disk, queue, localDate);
+        await hear(store);
+        seen.launch++;
+      } else {
+        t += Math.floor(rand() * 50_000);
+        const stopped = await store.stopSession();
+        assert.equal(stopped.planted !== null, stopped.counted, "Stop plants exactly when the session counts");
+        if (stopped.planted) stops.push(stopped.planted);
+      }
+      shown = 0;
+      t += Math.floor(rand() * (rand() < 0.9 ? gapHours : 60) * HOUR);
+    }
+    const final = await store.getGarden();
+    const db = p4(disk);
+    const plantedSessions = db.sessions.filter((s) => s.status === "planted");
+    // One plant per planted session, none for any other.
+    assert.equal(db.plants.length, plantedSessions.length, "one plant per planted session");
+    assert.equal(new Set(db.plants.map((p) => p.sessionId)).size, db.plants.length);
+    for (const p of db.plants) {
+      const s = db.sessions.find((x) => x.id === p.sessionId);
+      assert.ok(s && s.status === "planted", "only planted sessions plant");
+      assert.equal(p.plantedAt, s.endedAt, "planted at ended_at");
+    }
+    // Slots 0..n-1, distinct, in planting order.
+    assert.deepEqual(db.plants.map((p) => p.slot), db.plants.map((_, i) => i), "slots 0..n-1, never reused");
+    // Every plant is its roll with the epic cap over the plants before it, or a legendary owed: each once, in milestone order.
+    const legendaries = db.plants.filter((p) => p.rarity === "legendary").map((p) => p.species);
+    for (const x of legendaries) assert.ok(SPECIES_CATALOG.milestones.some((m) => m.species === x), "a legendary only from a milestone");
+    assert.equal(new Set(legendaries).size, legendaries.length, "each legendary once");
+    db.plants.forEach((p, i) => {
+      if (p.rarity === "legendary") return;
+      const s = db.sessions.find((x) => x.id === p.sessionId) as RawSession;
+      const epicsBefore = epicsInWeek(db.plants.slice(0, i), p.plantedAt, localDate);
+      assert.deepEqual([p.species, p.rarity], [rollPlant(p.sessionId, s.longestRunS ?? 0, epicsBefore).species, rollPlant(p.sessionId, s.longestRunS ?? 0, epicsBefore).rarity], "the roll with the cap");
+      if (p.rarity === "epic") seen.epic++;
+      if (p.rarity === "rare" && rollPlant(p.sessionId, s.longestRunS ?? 0, 0).rarity === "epic") seen.capped++;
+    });
+    // No week holds more than two epics.
+    const weeks = new Map<string, number>();
+    for (const p of db.plants) if (p.rarity === "epic") weeks.set(mondayOf(localDate(p.plantedAt)), (weeks.get(mondayOf(localDate(p.plantedAt))) ?? 0) + 1);
+    for (const n of weeks.values()) assert.ok(n <= 2, "at most 2 epics a week");
+    // Nothing is owed at the end: every milestone reached has been planted.
+    assert.equal(totalSOf(disk), total, "the daily rows hold every tick's counted seconds");
+    assert.deepEqual(owedLegendaries(final.streak.best, total, new Set(db.plants.map((p) => p.species))), [], "no legendary left owed");
+    // Species unlocks are the plants' first occurrences; animal unlocks the marks crossed, at the tick that crossed them.
+    const first = new Map<string, number>();
+    for (const p of db.plants) if (!first.has(p.species)) first.set(p.species, p.plantedAt);
+    assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "species").map((u) => [u.ref, u.at])), first, "a species unlock at its first plant");
+    assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "animal").map((u) => [u.ref, u.at])), crossed, "an animal unlock at the tick that crossed its mark");
+    assert.equal(db.unlocks.length, new Set(db.unlocks.map((u) => `${u.kind}/${u.ref}`)).size, "one unlock a kind and ref");
+    // isNew and the events agree with the rows.
+    for (const p of stops) assert.equal(p.isNew, first.get(p.species) === p.plantedAt && db.plants.find((x) => x.species === p.species)?.id === p.id, "isNew for a species' first plant only");
+    assert.deepEqual(heard, stops, "tilth://planted once a Stop that planted, never for the launch close");
+    assert.deepEqual(final.plants.map((p) => p.id), db.plants.map((p) => p.id), "get_garden lists them all, in slot order");
+    assert.deepEqual(final.unlocks, unlockOrder(db.unlocks).map((u) => ({ kind: u.kind, ref: u.ref, at: u.at })));
+    seen.planted += db.plants.length;
+    seen.legendary += legendaries.length;
+    seen.animals += crossed.size;
+  }
+  assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14, `the history reaches what it checks: ${JSON.stringify(seen)}`);
+  ok("p4 random history (three zones): one plant per planted session; slots 0..n-1; each plant its roll and cap or a legendary owed; unlocks match first plants and marks");
 }
 
 console.log("check:store passed");

@@ -1,4 +1,4 @@
-// The P2 and P3 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// The P2, P3 and P4 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
 
 export interface Section {
@@ -57,6 +57,41 @@ export interface Garden {
   streak: Streak;
   /** Each weekday's goal in minutes as set now (settings goal.1 to goal.7, with their defaults), Monday first. 0 is a rest day. */
   goals: number[];
+  /** P4: the live plants around the tree, in slot order. */
+  plants: Plant[];
+  /** P4: species found and animals unlocked (decorations later), by `at` then `ref`. */
+  unlocks: Unlock[];
+  /** P4: how many animals may be on screen at once, 0 to 5: the setting animals.max, 3 when unset. */
+  animalsMax: number;
+}
+
+export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
+
+/** A base plant (spec 2.3): one per planted session. */
+export interface Plant {
+  id: string;
+  sessionId: string;
+  /** A species id from assets/catalog/species.json. */
+  species: string;
+  rarity: Rarity;
+  /** The plants the garden had before it (0, 1, 2 and on), never reused. The renderer turns it into a place. */
+  slot: number;
+  /** The session's ended_at. */
+  plantedAt: number;
+}
+
+/** A plant as Stop reports it and "tilth://planted" sends it. */
+export interface Planted extends Plant {
+  /** The first plant of its species: it was just found, and can be announced. */
+  isNew: boolean;
+}
+
+/** Something found or unlocked: a species (its first plant, at its planted_at), an animal (when the total hours reached its mark), a decoration (later). */
+export interface Unlock {
+  kind: "species" | "animal" | "decor";
+  /** A species or animal id from the catalogues. */
+  ref: string;
+  at: number;
 }
 
 /** Today's counted focus against its goal. */
@@ -98,6 +133,8 @@ export interface Stopped {
   session: Session;
   /** Whether it reached 10 focused minutes, so it is planted and not discarded. */
   counted: boolean;
+  /** P4: the plant it planted, or null when it did not count. */
+  planted: Planted | null;
 }
 
 export type Deleted<T> = T & { deletedAt: number };
@@ -143,7 +180,8 @@ export interface Store {
   getSettings(): Promise<Record<string, string>>;
   /**
    * goal.1 (Monday) to goal.7 (Sunday) take whole minutes from 0 to 1440 as ASCII digits, else "A goal is 0 to 1440 minutes."; changing today's weekday's
-   * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row.
+   * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row. animals.max takes 0 to 5 the same way, else
+   * "The animal limit is 0 to 5.".
    */
   setSetting(key: string, value: string): Promise<void>;
   listTrash(): Promise<Trash>;
@@ -152,4 +190,6 @@ export interface Store {
   onTick(handler: (tick: Tick) => void): Promise<() => void>;
   /** Calls back when today's goal is reached ("tilth://goal"). Resolves to the function that stops listening. */
   onGoal(handler: (goal: Goal) => void): Promise<() => void>;
+  /** Calls back when Stop plants a plant ("tilth://planted"). The restart rule plants silently. Resolves to the function that stops listening. */
+  onPlanted(handler: (planted: Planted) => void): Promise<() => void>;
 }

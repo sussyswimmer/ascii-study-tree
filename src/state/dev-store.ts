@@ -9,7 +9,7 @@
 //   sent. Credit goes to the subject's points and the tree's total in one write.
 // - Restart: a session still open when the store loads (the app was quit or crashed) is closed at started_at + focused_s with the points it had already
 //   earned; it is planted if it reached 10 focused minutes, else discarded. stop_session does the same for the running session, adding the time since
-//   the last tick first. Plants themselves are P4: no plant rows yet.
+//   the last tick first.
 // - The tree row is made by the first get_garden, from the legacy seed when one is passed, else a random u32. The seed never changes after that.
 // - Nothing is ever hard-deleted: deletes set deleted_at, and restore clears it.
 //
@@ -25,6 +25,15 @@
 // - Each tick's counted seconds also go on its session, by day (`days`, the Rust half's session_days), and a subject's week is read from them.
 // - Freezes are written lazily by getGarden, and by the first tick after the store opens and the first on each new local date (streakOf).
 // - Closing a session writes its one runs row (ended_by "stop" or "restart") and its longest run (all of it: a manual session is one run in P3).
+//
+// P4 (spec 2.3, 2.4; the pure rules are in plant-rules.ts, which the Rust half follows too):
+// - A session that is planted (at Stop, or by the restart rule) plants one plant in the same write: the first legendary a milestone owes, else its roll
+//   (choosePlant) with the epic cap; planted_at is its ended_at, its slot the plants the garden has ever had. The first plant of a species writes an
+//   unlocks row (species) at planted_at, and Stop reports the plant with isNew. Stop sends "tilth://planted"; the restart rule plants silently.
+// - Opening the store first plants every planted session that has none (rows from before P4), in the order they ended (ties by id), by the roll and
+//   the epic cap but owing no legendaries; then the restart rule; then any animal whose mark the total hours already reach gets its unlock, at now.
+// - Each tick that brings the total counted seconds (the sum of the daily rows) to an animal's mark writes its unlocks row (animal), at the tick's time.
+// - animals.max is 0 to 5 (checkAnimalsMax), default 3.
 //
 // Storage is never trusted to work (P1 drew the garden with localStorage blocked, and so must P2):
 // - Nothing here throws for want of storage. Storage that cannot be read gives a store in memory; one whose write fails keeps working in memory from then
@@ -61,7 +70,8 @@ import {
   weekOf,
   weigh,
 } from "./garden-rules.ts";
-import type { Deleted, Garden, Goal, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types.ts";
+import { animalsMaxFrom, animalsReached, ANIMALS_MAX_KEY, backfillOrder, checkAnimalsMax, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
+import type { Deleted, Garden, Goal, Kind, Plant, Planted, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash, Unlock } from "./types.ts";
 
 /** The one localStorage key the dev store keeps its rows in, written whole so a credit is one write. */
 export const DB_KEY = "tilth.dev.db";
@@ -139,6 +149,20 @@ interface EventRow {
   type: string;
   payload: string;
 }
+interface PlantRow extends Row {
+  sessionId: string;
+  species: string;
+  rarity: Rarity;
+  slot: number;
+  plantedAt: number;
+}
+interface UnlockRow {
+  id: string;
+  kind: Unlock["kind"];
+  ref: string;
+  at: number;
+  deviceId: string;
+}
 interface TreeRow {
   id: string;
   seed: number;
@@ -161,9 +185,12 @@ interface Db {
   daily: Record<Day, DailyRow>;
   runs: RunRow[];
   events: EventRow[];
+  /** P4: every plant ever planted (slot order), and what has been found or unlocked. Missing in P2 and P3 rows. */
+  plants: PlantRow[];
+  unlocks: UnlockRow[];
 }
 
-const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {}, daily: {}, runs: [], events: [] });
+const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {}, daily: {}, runs: [], events: [], plants: [], unlocks: [] });
 
 /** The rows' revision mark, read from the start of the stored text without parsing the rest; null when it is not there. */
 function markOf(raw: string): string | null {
@@ -192,6 +219,8 @@ function parseDb(raw: string): Db | null {
     daily: db.daily && typeof db.daily === "object" && !Array.isArray(db.daily) ? db.daily : {},
     runs: Array.isArray(db.runs) ? db.runs : [],
     events: Array.isArray(db.events) ? db.events : [],
+    plants: Array.isArray(db.plants) ? db.plants : [],
+    unlocks: Array.isArray(db.unlocks) ? db.unlocks : [],
   };
 }
 
@@ -223,6 +252,7 @@ export class DevStore implements Store {
   private db: Db = empty();
   private readonly listeners = new Set<(tick: Tick) => void>();
   private readonly goalListeners = new Set<(goal: Goal) => void>();
+  private readonly plantedListeners = new Set<(planted: Planted) => void>();
   /** The open session's running sum of minute weights, in thousandths of a point, and what it has put on each day. In memory only, as in the Rust half. */
   private milli = 0;
   private shares = new Map<Day, DayShare>();
@@ -271,7 +301,10 @@ export class DevStore implements Store {
     }
     const now = this.now();
     if (!this.db.settings.device_id) this.db.settings.device_id = this.newId();
+    // P4 opens the garden: the planted sessions from before it get their plants first, then the restart rule, then the animals already earned.
+    this.backfill();
     this.recover(now);
+    this.unlockAnimals(now);
     this.save();
   }
 
@@ -334,6 +367,11 @@ export class DevStore implements Store {
     this.refresh();
     this.ensureTree(legacySeed);
     const now = this.now();
+    // As the Rust half does on every read: any planted session still without a plant, and any animal earned with no row (none, once opened).
+    const had = this.db.plants.length + this.db.unlocks.length;
+    this.backfill();
+    this.unlockAnimals(now);
+    if (this.db.plants.length + this.db.unlocks.length !== had) this.save();
     const today = this.localDate(now);
     const streak = this.applyFreezes(today, now);
     const tree = this.db.tree as TreeRow;
@@ -351,6 +389,12 @@ export class DevStore implements Store {
       today: { date: today, focusedS: row?.focusedS ?? 0, goalS: row?.goalS ?? goalSecondsOn(today, goals), streakDay: row?.streakDay ?? false },
       streak,
       goals,
+      plants: this.db.plants
+        .filter((p) => p.deletedAt === null)
+        .sort((a, b) => a.slot - b.slot)
+        .map(plantOut),
+      unlocks: unlockOrderOut(this.db.unlocks),
+      animalsMax: animalsMaxFrom(this.db.settings),
     };
   }
 
@@ -519,10 +563,19 @@ export class DevStore implements Store {
     if (!open) throw new Error("No session is running.");
     // This store's own session gains the time since its last tick first. One another tab opened is closed with what its last tick saved.
     if (open.id === this.ownId) this.tick();
-    this.close(open, "stop");
+    const planted = this.close(open, "stop");
     this.letGo();
     this.save();
-    return { session: sessionOut(open), counted: open.status === "planted" };
+    if (planted) {
+      for (const listener of this.plantedListeners) {
+        try {
+          listener({ ...planted });
+        } catch (e) {
+          console.error("Tilth dev store: a planted listener failed", e);
+        }
+      }
+    }
+    return { session: sessionOut(open), counted: open.status === "planted", planted };
   }
 
   async getSettings(): Promise<Record<string, string>> {
@@ -540,11 +593,13 @@ export class DevStore implements Store {
     // P3: a weekday's goal is whole minutes, 0 to 1440. Checked before the cap, as the Rust half checks.
     const weekday = goalWeekday(name);
     const minutes = weekday === null ? null : checkGoal(value);
+    // P4: the animal cap is 0 to 5, kept as plain digits as a goal is.
+    const animals = name === ANIMALS_MAX_KEY ? checkAnimalsMax(value) : null;
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
     // The days already past take a row with the goal they had, before it changes.
     if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
     // A goal is kept as plain digits ("060" as "60").
-    this.db.settings[name] = minutes === null ? value : String(minutes);
+    this.db.settings[name] = minutes !== null ? String(minutes) : animals !== null ? String(animals) : value;
     if (weekday !== null && minutes !== null) {
       // Today's row takes its weekday's new goal; past rows keep theirs. A row is not made for it: the goal set now stands for a day with no row.
       const now = this.now();
@@ -596,6 +651,13 @@ export class DevStore implements Store {
     this.goalListeners.add(handler);
     return () => {
       this.goalListeners.delete(handler);
+    };
+  }
+
+  async onPlanted(handler: (planted: Planted) => void): Promise<() => void> {
+    this.plantedListeners.add(handler);
+    return () => {
+      this.plantedListeners.delete(handler);
     };
   }
 
@@ -659,6 +721,8 @@ export class DevStore implements Store {
       tree.totalPoints += delta;
       tree.updatedAt = now;
     }
+    // An animal whose mark this tick's counted time reached unlocks with it.
+    this.unlockAnimals(now);
     this.save();
     const tick: Tick = { subjectId: open.subjectId, pointsDelta: delta, totalPoints: tree.totalPoints, focusedS: open.focusedS };
     for (const listener of this.listeners) {
@@ -697,8 +761,8 @@ export class DevStore implements Store {
   /** Writes the rows whole, with a new revision mark first. Never throws: a write that fails leaves the store in memory from then on. */
   private save(): void {
     if (!this.stored) return;
-    const { sections, subjects, sessions, tree, settings, daily, runs, events } = this.db;
-    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events };
+    const { sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks } = this.db;
+    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks };
     try {
       const raw = JSON.stringify(next);
       this.storage.setItem(DB_KEY, raw);
@@ -808,13 +872,66 @@ export class DevStore implements Store {
   /**
    * Ends a session at started_at + focused_s, keeping the points it earned: planted from 10 focused minutes, else discarded. Its one unbroken run (P3: a
    * manual session is one run) is written to the runs table, discarded or not (run stats leave out discarded sessions, spec 3.3), and is its longest run.
+   * A planted session plants its plant in the same write (P4), legendaries owed included; returns it, or null when discarded.
    */
-  private close(row: SessionRow, endedBy: RunRow["endedBy"]): void {
+  private close(row: SessionRow, endedBy: RunRow["endedBy"]): Planted | null {
     row.endedAt = row.startedAt + row.focusedS * 1000;
     row.status = counts(row.focusedS) ? "planted" : "discarded";
     row.longestRunS = row.focusedS;
     this.touch(row);
     this.db.runs.push({ id: this.newId(), sessionId: row.id, startedAt: row.startedAt, endedAt: row.endedAt, endedBy });
+    return row.status === "planted" ? this.plant(row, true) : null;
+  }
+
+  /**
+   * Plants a planted session's one plant (choosePlant): at its ended_at, in the next slot, the first legendary owed when `legendaries` (not in the pre-P4
+   * backfill), else its roll with the epic cap. The first plant of a species writes its unlocks row at planted_at. A session that already has a plant
+   * plants nothing more (the Rust half's unique index plant_per_session). Returns the plant with isNew, or null.
+   */
+  private plant(row: SessionRow, legendaries: boolean): Planted | null {
+    if (this.db.plants.some((p) => p.sessionId === row.id)) return null;
+    const plantedAt = row.endedAt ?? row.startedAt + row.focusedS * 1000;
+    const now = this.now();
+    const today = this.localDate(now);
+    const choice = choosePlant({
+      sessionId: row.id,
+      // Rows closed before P3 never had a longest run written (the Rust half's column holds its default 0 for them), so they roll on the first odds row.
+      longestRunS: row.longestRunS ?? 0,
+      plantedAt,
+      plants: this.db.plants,
+      legendaries,
+      bestStreak: legendaries ? streakOf(today, Object.values(this.db.daily), goalsFrom(this.db.settings)).best : 0,
+      totalS: this.totalCountedS(),
+      localDate: this.localDate,
+    });
+    const plant: PlantRow = { ...this.row(), sessionId: row.id, species: choice.species, rarity: choice.rarity, slot: choice.slot, plantedAt };
+    this.db.plants.push(plant);
+    const isNew = !this.db.unlocks.some((u) => u.kind === "species" && u.ref === choice.species);
+    if (isNew) this.db.unlocks.push({ id: this.newId(), kind: "species", ref: choice.species, at: plantedAt, deviceId: this.db.settings.device_id });
+    return { ...plantOut(plant), isNew };
+  }
+
+  /**
+   * The pre-P4 backfill: every planted session with no plant, in the order they ended (ties by id), plants by its roll and the epic cap, owing no
+   * legendaries. Idempotent: once each has its plant, it does nothing.
+   */
+  private backfill(): void {
+    const planted = new Set(this.db.plants.map((p) => p.sessionId));
+    const waiting = this.db.sessions
+      .filter((s) => s.status === "planted" && !planted.has(s.id))
+      .map((s) => ({ id: s.id, endedAt: s.endedAt ?? s.startedAt + s.focusedS * 1000, row: s }));
+    for (const s of backfillOrder(waiting)) this.plant(s.row, false);
+  }
+
+  /** The total counted seconds: the sum of the daily rows (the total hours of spec 2.3, in seconds). */
+  private totalCountedS(): number {
+    return Object.values(this.db.daily).reduce((sum, r) => sum + r.focusedS, 0);
+  }
+
+  /** Writes an unlocks row (animal, at `at`) for every animal whose mark the total counted time reaches and that has none yet, in catalogue order. */
+  private unlockAnimals(at: number): void {
+    const have = new Set(this.db.unlocks.filter((u) => u.kind === "animal").map((u) => u.ref));
+    for (const id of animalsReached(this.totalCountedS(), have)) this.db.unlocks.push({ id: this.newId(), kind: "animal", ref: id, at, deviceId: this.db.settings.device_id });
   }
 
   /** The restart rule: any session still open was cut short by a quit or a crash, and is closed with what its last tick saved. */
@@ -889,4 +1006,6 @@ export class DevStore implements Store {
 }
 
 const sectionOut = (row: SectionRow): Section => ({ id: row.id, name: row.name, sort: row.sort });
+const plantOut = (row: PlantRow): Plant => ({ id: row.id, sessionId: row.sessionId, species: row.species, rarity: row.rarity, slot: row.slot, plantedAt: row.plantedAt });
+const unlockOrderOut = (rows: readonly UnlockRow[]): Unlock[] => unlockOrder(rows).map((u) => ({ kind: u.kind, ref: u.ref, at: u.at }));
 const sessionOut = (row: SessionRow): Session => ({ id: row.id, subjectId: row.subjectId, startedAt: row.startedAt, focusedS: row.focusedS, points: row.points });

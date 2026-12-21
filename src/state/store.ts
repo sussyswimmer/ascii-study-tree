@@ -1,5 +1,5 @@
-// The app's store: a typed client for the P2 and P3 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
-// commands.rs), ticks come as the "tilth://tick" event and a reached goal as "tilth://goal". In a plain browser (the Vite dev server, where the renderer
+// The app's store: a typed client for the P2, P3 and P4 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// commands.rs), ticks come as the "tilth://tick" event, a reached goal as "tilth://goal" and the plant Stop plants as "tilth://planted". In a plain browser (the Vite dev server, where the renderer
 // is checked in Chromium) the dev store (dev-store.ts) keeps the same contract in localStorage.
 //
 // IPC: commands are snake_case; their arguments and results are camelCase on the wire (serde rename_all = "camelCase", and Tauri's own camelCase
@@ -9,13 +9,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DB_KEY, DevStore, type KeyValue } from "./dev-store";
-import type { Garden, Goal, Kind, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
+import { ANIMALS_MAX_KEY } from "./plant-rules";
+import type { Garden, Goal, Kind, Planted, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
 
 export type * from "./types";
 
 export const TICK_EVENT = "tilth://tick";
 /** Sent once when a tick makes today a streak day (spec 2.5). */
 export const GOAL_EVENT = "tilth://goal";
+/** Sent with the plant a Stop plants (spec 2.3). */
+export const PLANTED_EVENT = "tilth://planted";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -84,6 +87,9 @@ class TauriStore implements Store {
   async onGoal(handler: (goal: Goal) => void): Promise<() => void> {
     return listen<Goal>(GOAL_EVENT, (event) => handler(event.payload));
   }
+  async onPlanted(handler: (planted: Planted) => void): Promise<() => void> {
+    return listen<Planted>(PLANTED_EVENT, (event) => handler(event.payload));
+  }
 }
 
 /** localStorage, each touch of it able to throw (blocked storage throws on the getter itself; a full one on setItem). The dev store catches them. */
@@ -135,6 +141,7 @@ function after<A extends unknown[], R>(run: (...args: A) => Promise<R>): (...arg
   };
 }
 
+/** A setting that changes what the garden shows. */
 const setGoal = after((key: string, value: string) => backend.setSetting(key, value));
 
 export interface Client extends Store {
@@ -172,12 +179,15 @@ export const store: Client = {
   startSession: after((subjectId: string) => backend.startSession(subjectId)),
   stopSession: after(() => backend.stopSession()),
   getSettings: () => backend.getSettings(),
-  // A weekday's goal changes today's goal and maybe its streak day, so the garden is read again after it; other settings (motion) change nothing it shows.
-  setSetting: (key, value) => (typeof key === "string" && key.trim().startsWith("goal.") ? setGoal(key, value) : backend.setSetting(key, value)),
+  // A weekday's goal changes today's goal and maybe its streak day, and animals.max the garden's animalsMax, so the garden is read again after them; other
+  // settings (motion) change nothing it shows.
+  setSetting: (key, value) =>
+    typeof key === "string" && (key.trim().startsWith("goal.") || key.trim() === ANIMALS_MAX_KEY) ? setGoal(key, value) : backend.setSetting(key, value),
   listTrash: () => backend.listTrash(),
   restore: after((kind: Kind, id: string) => backend.restore(kind, id)),
   onTick: (handler) => backend.onTick(handler),
   onGoal: (handler) => backend.onGoal(handler),
+  onPlanted: (handler) => backend.onPlanted(handler),
   now: () => (devStore ? devStore.now() : Date.now()),
   notify() {
     for (const listener of changed) listener();
