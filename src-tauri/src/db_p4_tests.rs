@@ -749,7 +749,6 @@ impl Lcg {
 
 #[test]
 fn random_histories_hold_together() {
-    let mut capped = 0;
     for seed in [1u64, 7, 42] {
         let mut rng = Lcg(seed);
         let mut db = Db::open_in_memory(T0).unwrap();
@@ -801,7 +800,7 @@ fn random_histories_hold_together() {
                 db.get_garden(None, now).unwrap();
             }
         }
-        capped += check_history(&db, |ms| streak::fixed_zone(ms, -300));
+        check_history(&db, |ms| streak::fixed_zone(ms, -300));
         let legendaries = all_plants(&db)
             .into_iter()
             .filter(|p| p.2 == "legendary")
@@ -811,7 +810,10 @@ fn random_histories_hold_together() {
             "every milestone was reached and planted once"
         );
     }
-    assert!(capped > 0, "some epic roll met the cap");
+    // Session ids are UUIDv7s, random in their low bits, so how many epics these histories roll
+    // is chance: asserting that one met the cap failed now and then. The cap's path through
+    // the database is pinned by the_epic_cap_is_two_live_epics_a_local_week; here it is only
+    // held to its invariant (no week over two live epics) by check_history.
 }
 
 /// Every P4 invariant a history must keep. Returns how many plants are epic rolls the cap made
