@@ -116,7 +116,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - **Privacy**: raw window titles and URLs are never stored. Only the id of the matched rule and the classification are kept. No telemetry.
 
 ### 2.8 Desktop presence
-- Main window: the full garden plus the dock.
+- Main window: the full garden, a slim icon rail on the left and a composer floating at the bottom (the shell, 2.11). `[LOCKED 2026-12-21]`
 - Mini widget: a small always-on-top window (toggled on or off) showing the tree's current growth tip and the timer. `[DEFAULT]`
 - Tray icon (menu bar on macOS) with the live timer in its tooltip and Start/Stop, Open and Quit. `[DEFAULT]`
 - Launches at login, minimized to the tray. `[DEFAULT]`
@@ -157,8 +157,9 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 ### 2.11 Panels and screens
 | Screen | Contents |
 |---|---|
-| Garden (home) | Tree, base plants, animals, sky; dock: Start focus, Subjects, Stats, Collection, Rules, Inbox, Settings |
-| Focus overlay | Subject picker, live timer, a bar showing focused/idle/distracted time, Stop |
+| Garden (home) | Tree, base plants, animals, sky, filling the window. On the left a slim rail of icons (Garden, Inbox, Stats, Collection, Rules, Settings, and a dot per subject). Moving the pointer onto the rail, or dragging out from the window's left edge, slides the full sidebar out over the garden: the same entries with names, the sections with their subjects (colour dot, today's minutes), drag to sort, and Add subject. Moving off it slides it back; a pin keeps it open. With motion paused it opens and closes without sliding. It can also be opened from the keyboard, and Escape closes it. Layout from `design/shell`, calm by default |
+| Composer | Floats at the bottom over the garden: "What are you studying?", which finds a subject as you type and offers to add a new one, the hotkey, and Start. While a session runs it becomes the timer bar (2.11 Focus overlay) |
+| Focus overlay | The composer while a session runs: subject, live timer, a bar showing focused/idle/distracted time, Stop |
 | Subject panel | Hours, branch length, leaf health, the last sessions, keyword rules |
 | Review inbox | Auto-detected sessions: subject, start, focused minutes; Plant / Reassign / Split / Discard |
 | Subjects | Sections and subjects, drag to sort, colour, rules, merge, archive |
@@ -170,6 +171,7 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 | Onboarding and tour | Enter subjects and sections, choose allowlist apps, a 4-step tour |
 
 ### 2.12 Screen sketch (the target feel)
+The owner chose the shell on 2026-12-21 (decision 40): the sketch's dock is replaced by the rail, sidebar and composer of 2.11; the garden, labels and top line keep this feel.
 ```
  TILTH                     Sat 10:27   streak 6   1h12 / 2h00
    .        *                  )              *            .
@@ -417,6 +419,7 @@ py -3 scripts/gen-banners.py
 | 37 | The garden grows outward without limit: one ground plot per 4 points in rings around the one tree; each garden draws a random seed once, and plot `i` depends only on the seed and `i` (see 2.2, 2.13) |
 | 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). `[DEFAULT]` The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it |
 | 39 | The study tree's size and pace `[DEFAULT]`: the trunk tops out at 10 units near 58 total hours; a subject's branch reaches 6.5 units at about 18 hours and eases toward 8.5 after that. Growth is continuous: study only ever lengthens limbs and opens buds (see 2.2) |
+| 40 | The app shell (2026-12-21): calm by default, the garden fills the window with a slim icon rail and a floating composer; the pointer on the rail (or a drag from the left edge) slides out the full sidebar of sections and subjects from `design/shell`. Replaces the bottom dock (see 2.8, 2.11) |
 
 ## 7. Still open
 - A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.
