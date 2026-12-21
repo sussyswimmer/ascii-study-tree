@@ -22,8 +22,8 @@ use std::collections::BTreeMap;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::db::{
-    self, Db, Garden, GoalReached, Kind, Section, Session, StopResult, Subject, SubjectPatch, Tick,
-    Trash,
+    self, Db, Garden, GoalReached, Kind, Planted, Section, Session, StopResult, Subject,
+    SubjectPatch, Tick, Trash,
 };
 use crate::growth;
 
@@ -35,6 +35,11 @@ pub const TICK_EVENT: &str = "tilth://tick";
 /// counted seconds reach its goal. The window starts the goal rain. Payload: `db::GoalReached`
 /// (`{ date, focusedS, goalS }`). A goal lowered in Settings below today's time sends nothing.
 pub const GOAL_EVENT: &str = "tilth://goal";
+
+/// Emitted by Stop when the session planted a plant (P4, spec 2.3), after its last tick and
+/// goal. Payload: `db::Planted` (`{ id, sessionId, species, rarity, slot, plantedAt, isNew }`),
+/// the same object Stop returns as `planted`. A session closed at launch plants silently.
+pub const PLANTED_EVENT: &str = "tilth://planted";
 
 /// What one tick (or Stop) tells the window.
 pub type Ticked = (Tick, Option<GoalReached>);
@@ -337,12 +342,22 @@ pub fn start_session(state: State<'_, AppState>, subject_id: String) -> Res<Sess
 }
 
 /// Stops the running session, counting the time since the last tick first. Also emits a last
-/// `tilth://tick` with what that credited, and `tilth://goal` if that reached today's goal.
+/// `tilth://tick` with what that credited, `tilth://goal` if that reached today's goal, and
+/// `tilth://planted` with the plant, if the session counted.
 #[tauri::command]
 pub fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Res<StopResult> {
     let (result, tick, goal) = state.stop(now_ms(), Instant::now())?;
     emit_tick(&app, tick, goal);
+    if let Some(planted) = &result.planted {
+        emit_planted(&app, planted);
+    }
     Ok(result)
+}
+
+fn emit_planted(app: &AppHandle, planted: &Planted) {
+    if let Err(e) = app.emit(PLANTED_EVENT, planted) {
+        eprintln!("tilth: planted not sent: {e}");
+    }
 }
 
 #[tauri::command]

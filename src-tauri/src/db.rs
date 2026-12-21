@@ -13,7 +13,7 @@
 //!   another subject into it is fine, and its session keeps running.
 //! - A session still open at launch (the app was quit or crashed) is closed at
 //!   `started_at + focused_s` with the points it had earned: 'planted' if it reached 10 focused
-//!   minutes, else 'discarded'. Stopping a session closes it the same way. Plants rows are P4.
+//!   minutes, else 'discarded'. Stopping a session closes it the same way.
 //! - The tree row is made on the first `get_garden`, seeded from the frontend's legacy
 //!   localStorage seed when one is passed, else a random u32. The seed never changes after that.
 //! - Subjects are listed in tree order: by their section's place, then their own place; subjects
@@ -58,17 +58,43 @@
 //!   days even after a capped gap. A session with no `session_days` rows (from before migration
 //!   003) is laid out on `[started_at, started_at + focused_s)`, split at local midnights. A
 //!   day's minutes are the floor of its milliseconds / 60000. `minutes7d` is the sum of `week`.
+//!
+//! P4 rules `[DEFAULT, 2026-12-21]` kept here (the pure rules and the catalogues are in
+//! `plants.rs`; spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals"):
+//! - A session that closes as 'planted' (Stop, or the launch's close) plants one plant in the
+//!   same transaction (`plant_tx`); a discarded one plants nothing. Migration 004 holds every
+//!   session to one plant, ever, and every species or animal to one `unlocks` row.
+//! - `planted_at` is the session's `ended_at`. The slot is the count of every plants row, deleted
+//!   ones included, so slots run 0, 1, 2, ... and are never reused.
+//! - The roll uses `sessions.longest_run_s` (a manual session's focused seconds, P3) and counts,
+//!   for the epic cap, live epic plants whose `planted_at` falls in the same local Monday to
+//!   Sunday week (`date_of`) as this one's.
+//! - Owed legendaries are worked out at the close, with the best streak as `get_garden` would
+//!   report it at `now`'s local date (`best_streak`, which writes nothing) and the total counted
+//!   seconds, the close's own last credit included.
+//! - The first plant of a species writes `unlocks` ('species', its id, at = `planted_at`) and is
+//!   reported `isNew`.
+//! - The credit that takes the total counted seconds (the sum of `daily.focused_s`) to an
+//!   animal's mark writes `unlocks` ('animal', its id, at = the tick's `now`) in its transaction.
+//! - Catching up (`catch_up_tx`, first thing in `get_garden` and in the launch's
+//!   `close_open_sessions`, and idempotent): every planted session with no plants row gets one,
+//!   by `ended_at` then id, with the roll and the epic cap but no legendaries; then any animal
+//!   whose mark the total passes with no row is unlocked at `now`.
+//! - `animals.max` is a whole number 0 to 5 (`plants::parse_animals_max`), kept as plain digits;
+//!   `get_garden` reports it as `animalsMax`, 3 when unset.
+//! - Merging, archiving or deleting subjects never touches plants or unlocks.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::growth::{self, DayShare};
+use crate::plants::{self, Rarity};
 use crate::streak::{self, Day, Streak};
 
 /// Migrations in order. Migration n sets `PRAGMA user_version` to n.
@@ -76,6 +102,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_init.sql"),
     include_str!("../migrations/002_one_open_session.sql"),
     include_str!("../migrations/003_session_days.sql"),
+    include_str!("../migrations/004_plants.sql"),
 ];
 
 /// Longest name, in characters.
@@ -187,6 +214,50 @@ pub struct Garden {
     pub streak: Streak,
     /// The goals in minutes, Monday first, as currently set.
     pub goals: [i64; 7],
+    /// Live plants, in slot order (P4).
+    pub plants: Vec<Plant>,
+    /// Species found and animals unlocked, by `at`, then `ref`.
+    pub unlocks: Vec<Unlock>,
+    /// The on-screen animal cap: the `animals.max` setting, else 3.
+    pub animals_max: i64,
+}
+
+/// A plant in the garden (P4, spec 2.3).
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Plant {
+    pub id: String,
+    pub session_id: String,
+    pub species: String,
+    pub rarity: Rarity,
+    /// The number of plants the garden had before it, deleted ones included. Never reused.
+    pub slot: i64,
+    /// The session's `ended_at`.
+    pub planted_at: i64,
+}
+
+/// A plant just planted: what Stop reports and `tilth://planted` carries.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Planted {
+    pub id: String,
+    pub session_id: String,
+    pub species: String,
+    pub rarity: Rarity,
+    pub slot: i64,
+    pub planted_at: i64,
+    /// The first plant of its species: it was just found.
+    pub is_new: bool,
+}
+
+/// An `unlocks` row: a species found or an animal unlocked.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unlock {
+    /// "species", "animal" or "decor".
+    pub kind: String,
+    pub r#ref: String,
+    pub at: i64,
 }
 
 /// Today's line in `get_garden`.
@@ -217,6 +288,8 @@ pub struct StopResult {
     pub session: Session,
     /// Whether the session reached 10 focused minutes.
     pub counted: bool,
+    /// The plant it planted (P4), or null when it did not count.
+    pub planted: Option<Planted>,
 }
 
 /// The payload of `tilth://tick`.
@@ -595,6 +668,174 @@ fn add_to_day(
     }))
 }
 
+/// Total counted seconds: the sum of `daily.focused_s` (spec 2.3, "Total hours"), for the hours
+/// milestones and the animals' marks.
+fn total_s(c: &Connection) -> Result<i64> {
+    Ok(
+        c.query_row("SELECT COALESCE(SUM(focused_s), 0) FROM daily", [], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+/// The best streak as of `today`, as `get_garden` reports it, written nowhere: `streak::walk`
+/// takes a past day with no row, and a freeze not yet written, as `apply_freezes` would.
+fn best_streak(c: &Connection, today: NaiveDate) -> Result<i64> {
+    Ok(streak::walk(&all_days(c)?, &goals_of(c)?, today)
+        .streak
+        .best)
+}
+
+/// Unlocks, at `at`, every animal whose mark the total counted seconds reach and that has no
+/// row yet (spec 2.4).
+fn unlock_animals(tx: &Connection, device: &str, at: i64) -> Result<()> {
+    let total = total_s(tx)?;
+    for animal in plants::animals_reached(plants::animal_catalog(), total) {
+        tx.execute(
+            "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES (?1, 'animal', ?2, ?3, ?4)
+             ON CONFLICT(kind, ref) DO NOTHING",
+            params![new_id(), animal.id, at, device],
+        )?;
+    }
+    Ok(())
+}
+
+/// A planted session, as planting reads it.
+struct Sown<'a> {
+    id: &'a str,
+    /// Its longest unbroken run in seconds (until P5 a manual session's credited focused time,
+    /// `sessions.longest_run_s`).
+    longest_run_s: i64,
+    /// Its `ended_at`: the plant's `planted_at`.
+    ended_at: i64,
+}
+
+/// Plants a planted session's one plant (spec 2.3): the first legendary owed, if `owing` gives
+/// the local date the best streak is worked out to (None for the pre-P4 backfill, which owes
+/// none), else its roll with the epic cap. Its slot is the number of plants the garden has ever
+/// had; the first plant of a species writes its `unlocks` row, at `planted_at`. None, and
+/// nothing written, if the session already has a plant.
+fn plant_tx(
+    tx: &Connection,
+    device: &str,
+    date_of: &dyn Fn(i64) -> NaiveDate,
+    sown: &Sown<'_>,
+    owing: Option<NaiveDate>,
+    now: i64,
+) -> Result<Option<Planted>> {
+    let (have, slot): (i64, i64) = tx.query_row(
+        "SELECT COUNT(*) FILTER (WHERE session_id = ?1), COUNT(*) FROM plants",
+        [sown.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if have > 0 {
+        return Ok(None);
+    }
+    let catalog = plants::species_catalog();
+    let owed = match owing {
+        Some(today) => {
+            let mut st = tx.prepare("SELECT DISTINCT species FROM plants")?;
+            let planted: HashSet<String> = st
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            plants::owed_legendaries(catalog, best_streak(tx, today)?, total_s(tx)?, |species| {
+                planted.contains(species)
+            })
+        }
+        None => Vec::new(),
+    };
+    // Live epics planted in the local week (Monday to Sunday) of this plant's planted_at.
+    let week = date_of(sown.ended_at).iso_week();
+    let mut st =
+        tx.prepare("SELECT planted_at FROM plants WHERE deleted_at IS NULL AND rarity = 'epic'")?;
+    let epics = st
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|at| date_of(*at).iso_week() == week)
+        .count() as i64;
+    let choice = plants::choose(catalog, sown.id, sown.longest_run_s, epics, &owed);
+    let id = new_id();
+    tx.execute(
+        "INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, deleted_at, device_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+        params![
+            id,
+            sown.id,
+            choice.species,
+            choice.rarity.as_str(),
+            slot,
+            sown.ended_at,
+            now,
+            device
+        ],
+    )?;
+    let is_new = tx.execute(
+        "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES (?1, 'species', ?2, ?3, ?4)
+         ON CONFLICT(kind, ref) DO NOTHING",
+        params![new_id(), choice.species, sown.ended_at, device],
+    )? == 1;
+    Ok(Some(Planted {
+        id,
+        session_id: sown.id.to_string(),
+        species: choice.species.to_string(),
+        rarity: choice.rarity,
+        slot,
+        planted_at: sown.ended_at,
+        is_new,
+    }))
+}
+
+/// What P4 does to a garden it opens, before anything else, and safe to do again: plants every
+/// planted session that has no plant (gardens from before P4, and sessions migration 002
+/// closed), in the order they ended (ties by id), with the roll and the epic cap but no
+/// legendaries; then unlocks, at `now`, every animal whose mark the total already passes.
+/// Returns how many it planted.
+fn catch_up_tx(
+    tx: &Connection,
+    device: &str,
+    date_of: &dyn Fn(i64) -> NaiveDate,
+    now: i64,
+) -> Result<usize> {
+    let mut st = tx.prepare(
+        "SELECT id, longest_run_s, COALESCE(ended_at, started_at + focused_s * 1000) AS ended
+         FROM sessions x
+         WHERE status = 'planted' AND NOT EXISTS (SELECT 1 FROM plants p WHERE p.session_id = x.id)
+         ORDER BY ended, id",
+    )?;
+    let waiting: Vec<(String, i64, i64)> = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, longest_run_s, ended_at) in &waiting {
+        let sown = Sown {
+            id,
+            longest_run_s: *longest_run_s,
+            ended_at: *ended_at,
+        };
+        plant_tx(tx, device, date_of, &sown, None, now)?;
+    }
+    unlock_animals(tx, device, now)?;
+    Ok(waiting.len())
+}
+
+fn plant_row(r: &Row<'_>) -> rusqlite::Result<Plant> {
+    let rarity: String = r.get(3)?;
+    Ok(Plant {
+        id: r.get(0)?,
+        session_id: r.get(1)?,
+        species: r.get(2)?,
+        rarity: Rarity::parse(&rarity).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                3,
+                rusqlite::types::Type::Text,
+                format!("unknown rarity {rarity:?}").into(),
+            )
+        })?,
+        slot: r.get(4)?,
+        planted_at: r.get(5)?,
+    })
+}
+
 fn section_row(r: &Row<'_>) -> rusqlite::Result<Section> {
     Ok(Section {
         id: r.get(0)?,
@@ -785,20 +1026,68 @@ impl Db {
     pub fn get_garden(&mut self, legacy_seed: Option<f64>, now: i64) -> Result<Garden> {
         let today = (self.date_of)(now);
         let tx = self.conn.transaction()?;
+        catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
         let (seed, total_points) = Self::ensure_tree(&tx, &self.device_id, legacy_seed, now)?;
         let streak = apply_freezes(&tx, today, now)?;
         tx.commit()?;
+        let settings = self.settings()?;
+        let animals_max = plants::animals_max_from(
+            plants::animal_catalog(),
+            settings.get(plants::ANIMALS_MAX_KEY).map(String::as_str),
+        );
         Ok(Garden {
             seed,
             total_points,
             sections: self.sections()?,
             subjects: self.subjects(now)?,
             open_session: self.open_session()?,
-            settings: self.settings()?,
+            settings,
             today: self.today(now)?,
             streak,
             goals: goals_of(&self.conn)?,
+            plants: self.plants()?,
+            unlocks: self.unlocks()?,
+            animals_max,
         })
+    }
+
+    /// Plants the planted sessions that have none and unlocks the animals the total already
+    /// passes (`catch_up_tx`). `get_garden` and the launch's `close_open_sessions` do this first;
+    /// returns how many sessions it planted.
+    pub fn catch_up(&mut self, now: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let planted = catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
+        tx.commit()?;
+        Ok(planted)
+    }
+
+    /// Live plants in slot order.
+    pub fn plants(&self) -> Result<Vec<Plant>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, COALESCE(session_id, ''), species, rarity, slot, planted_at FROM plants
+             WHERE deleted_at IS NULL ORDER BY slot, id",
+        )?;
+        let rows = st
+            .query_map([], plant_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Every unlock, by `at`, then `ref`, then `kind`.
+    pub fn unlocks(&self) -> Result<Vec<Unlock>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT kind, ref, at FROM unlocks ORDER BY at, ref, kind")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Unlock {
+                    kind: r.get(0)?,
+                    r#ref: r.get(1)?,
+                    at: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Today's counted seconds, goal and whether it is a streak day.
@@ -1317,7 +1606,10 @@ impl Db {
                     device
                 ],
             )?;
-            add_to_day(tx, day, row, goal_s, weighed.day_add_s, now)?
+            let goal = add_to_day(tx, day, row, goal_s, weighed.day_add_s, now)?;
+            // The credit that takes the total to an animal's mark unlocks it (spec 2.4).
+            unlock_animals(tx, device, now)?;
+            goal
         } else {
             None
         };
@@ -1386,14 +1678,16 @@ impl Db {
     }
 
     /// Closes a session at `started_at + focused_s`, 'planted' from 10 minutes, else
-    /// 'discarded', and writes its one unbroken run (P3: a manual session is one run).
+    /// 'discarded', and writes its one unbroken run (P3: a manual session is one run). A planted
+    /// session plants its plant (P4), owing legendaries as of `now`'s local date.
     fn close_tx(
         tx: &Transaction<'_>,
         device: &str,
+        date_of: &dyn Fn(i64) -> NaiveDate,
         session: &Session,
         ended_by: &str,
         now: i64,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<Planted>)> {
         let counted = growth::counted(session.focused_s);
         let ended_at = session.started_at + session.focused_s * 1000;
         tx.execute(
@@ -1412,7 +1706,16 @@ impl Db {
             "INSERT INTO runs (id, session_id, started_at, ended_at, ended_by) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![new_id(), session.id, session.started_at, ended_at, ended_by],
         )?;
-        Ok(counted)
+        if !counted {
+            return Ok((false, None));
+        }
+        let sown = Sown {
+            id: &session.id,
+            longest_run_s: session.focused_s,
+            ended_at,
+        };
+        let planted = plant_tx(tx, device, date_of, &sown, Some(date_of(now)), now)?;
+        Ok((true, planted))
     }
 
     /// Stops the running session: adds `secs` (the time since the last tick), credits it, and
@@ -1433,7 +1736,14 @@ impl Db {
             secs,
             now,
         )?;
-        let counted = Self::close_tx(&tx, &self.device_id, &done.session, "stop", now)?;
+        let (counted, planted) = Self::close_tx(
+            &tx,
+            &self.device_id,
+            &*self.date_of,
+            &done.session,
+            "stop",
+            now,
+        )?;
         tx.commit()?;
         self.credit = None;
         self.last_tick_day = Some(done.day);
@@ -1441,19 +1751,29 @@ impl Db {
             StopResult {
                 session: done.session,
                 counted,
+                planted,
             },
             done.tick,
             done.goal,
         ))
     }
 
-    /// Closes every session left open by a quit or a crash, with the points it already had.
-    /// Returns how many were closed.
+    /// Closes every session left open by a quit or a crash, with the points it already had; a
+    /// planted one plants its plant, silently. First does what P4 does on opening a garden
+    /// (`catch_up_tx`), so plants from before P4 come before it. Returns how many were closed.
     pub fn close_open_sessions(&mut self, now: i64) -> Result<usize> {
         let tx = self.conn.transaction()?;
+        catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
         let mut closed = 0;
         while let Some(session) = open_session_tx(&tx)? {
-            Self::close_tx(&tx, &self.device_id, &session, "restart", now)?;
+            Self::close_tx(
+                &tx,
+                &self.device_id,
+                &*self.date_of,
+                &session,
+                "restart",
+                now,
+            )?;
             closed += 1;
         }
         tx.commit()?;
@@ -1486,6 +1806,13 @@ impl Db {
                 Some(minutes) => minutes.to_string(),
                 None => return fail(streak::BAD_GOAL),
             },
+            // Kept as plain digits too ("05" is kept as "5").
+            None if key == plants::ANIMALS_MAX_KEY => {
+                match plants::parse_animals_max(plants::animal_catalog(), value) {
+                    Some(n) => n.to_string(),
+                    None => return fail(plants::BAD_ANIMALS_MAX),
+                }
+            }
             None => value.to_string(),
         };
         let today = (self.date_of)(now);
@@ -3433,3 +3760,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "db_p4_tests.rs"]
+mod p4_tests;

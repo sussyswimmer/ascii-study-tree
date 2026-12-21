@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod growth;
+pub mod plants;
 pub mod streak;
 
 use tauri::{Manager, RunEvent};
@@ -30,7 +31,9 @@ pub fn run() {
             // Fails with "Could not open the garden: <reason>" and leaves the file as it is; Tauri
             // reports a setup error as "Failed to setup app: ...". Recovery is P7.
             let mut db = db::Db::open(&dir.join("tilth.db"), now)?;
-            // A session left open by a quit or a crash ends with the points it had earned.
+            // A session left open by a quit or a crash ends with the points it had earned, and
+            // plants its plant if it counted. Before that, the first opening under P4 plants the
+            // sessions planted before P4 and unlocks the animals the total already passes.
             db.close_open_sessions(now)?;
             app.manage(AppState::new(db));
             app.manage(commands::spawn_ticker(app.handle().clone()));
