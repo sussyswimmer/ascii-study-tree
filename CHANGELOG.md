@@ -1,5 +1,45 @@
 # Changelog
 
+## P4: plants and animals (2026-12-21)
+
+Every session that counts now plants a flower at the foot of the tree, and animals come to the garden as the hours add up. The rules are `[DEFAULT]`s in spec 2.3 and 2.4, and decisions 41 and 42 record your choices.
+- **The catalogue**: 24 species in five rarities (`assets/catalog/species.json`). The odds improve with the longest unbroken run, with at most 2 epics a week. Legendaries come only from milestones: a 30-day streak, 100 hours and 250 hours. Rust and the dev store read the same file.
+- **The roll** is drawn from the session's id, in whole numbers, so the same session always gives the same plant. It is planted in the same transaction that closes the session. Sessions kept before P4 are planted once, the first time P4 opens the garden.
+- **Animals** unlock at 1, 5, 10, 20, 40, 75 and 100 hours. Up to 3 are on screen by default (0 to 5 in Settings).
+- **The look**: plants and animals are 3D meshes, drawn like the rest of the garden. Opus built them; Fable restyles them after Dec 23.
+  - The island's placeholder flowers are gone, and the outer land is unchanged byte for byte.
+  - Plants stand on a spiral that leaves the trunk and a lane in front of it clear. The island holds 48, then beds of 19 go out on the land.
+  - Animals roam, rest under the tree, keep off the labels and the composer, and run off when a session ends. The bird perches, and the owl comes out at night.
+  - With motion paused, nothing moves.
+- **The Collection screen** shows species found and `???` for the rest, by rarity. A note announces each plant, each new species and each animal that arrives.
+
+Demo: study 10 minutes and Stop. A note says "New species: Mushroom. Common." (or whatever the roll gave), the plant stands at the tree's foot and Collection reads 1 of 24. `?plants=24&animals=all&animalsMax=5` shows every species and five animals.
+
+Checked:
+- **Tests**: 107 Rust tests, plus `check:store`, `check:plants`, `check:animals` and `check:shell`. The roll is pinned with vectors on both sides of every cut, shared by Rust and the dev store.
+- **The two stores agree**: a reviewer ran 480 random histories, about 800,000 steps, through both and compared every field: zero differences.
+- **In the real Tauri window**, read from SQLite:
+  - An 11-minute session planted a mushroom at slot 0, at the session's end time, with its unlock. The note showed, and Collection read 1 of 24.
+  - A 3-minute session planted nothing.
+  - A session killed with SIGKILL after 11 minutes was planted at slot 1 on relaunch, with no note.
+  - The animal limit was saved and still set after a relaunch.
+  - An old P3-shaped database was planted once and rolled the same mushroom.
+- **Frame cost**: 500 plants cost about the same as none at the opening view, because far plants are drawn as simple shapes. Five animals cost about 0.25 ms a frame.
+
+Fixed after review:
+- A butterfly near the camera was blown up into a large blob: the size boost went by height, not by the animal's longest side.
+- Animals could rest under the composer.
+- The `?plants` flag grew the trunk into a bare pole.
+- A long session's notes queued for almost a minute.
+- A Rust test asserted on chance: its random session ids decided whether an epic met the weekly cap.
+
+Known limits:
+- **The look is a first pass.** Most species tell apart by colour more than by shape. Animals are small from the opening view. Earned plants are smaller than the outer land's wild flowers (spec 7.F). These are for the owner and the Fable pass.
+- **The island holds 48 plants** (spec 7.G). Beds on the land can share a spot with the land's scenery.
+- **Decorations** at every 10 hours (spec 2.5) are not built yet.
+- **A session the next launch closes plants without a note.** P7's what's-new card is to tell of it.
+- **`check:world`'s 5 ms speed gate** still fails on some runs on this cloud machine. Its last three runs passed at 3.6 to 4.5 ms.
+
 ## P3 closed, P4 started (2026-12-21)
 
 The owner closed P3 on the evidence below. P4 (plants and animals) starts with its data rules set as `[DEFAULT]`s in `CLAUDE.md` 2.3 and 2.4:

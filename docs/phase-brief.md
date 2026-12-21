@@ -4,7 +4,7 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P4 (plants and animals), started 2026-12-21**, the day the owner closed P3. Its data rules are `[DEFAULT]`s in `CLAUDE.md` 2.3 and 2.4. How plants and animals look waits for the owner's choices and the Fable design pass.
+- Current phase: **P4 (plants and animals), started 2026-12-21.** Built the same day: its data rules are tested in both stores and fuzzed with zero differences; the 24 species, 7 animals and the Collection screen are drawn and run in the real Tauri window (CHANGELOG, "P4: plants and animals"). It waits for the owner to close it. The look is Opus's first pass, for the Fable pass after Dec 23; spec 7.F and 7.G are open.
 - Earlier phase: **P3 (tree and growth), closed 2026-12-21.** Every rule is tested in both stores, fuzzed between them with zero differences, and run in the real Tauri window (CHANGELOG, "P3: goals, streaks and multipliers").
 - Earlier phase: **P2 (data and manual sessions), started 2026-12-21, closed the same day.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
 - **P2's done-when has evidence (2026-12-21):** migrations, onboarding, drag-sorting, Start/Stop and surviving a restart were all run in the real Tauri window through SQLite (see the CHANGELOG's top entries). It waits for the owner to close it, a run on the Windows PC, and the Fable design pass on the shell (Fable was out until Dec 23, so the shell was built on Opus).

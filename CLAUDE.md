@@ -120,6 +120,10 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - They unlock with total hours: snail at 1h, butterfly at 5h, rabbit at 10h, bird at 20h (it perches on branches), cat at 40h, fox at 75h, owl at 100h (night only).
 - Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
 - They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
+- How P4 shows plants `[DEFAULT, 2026-12-21]`:
+  - **Collection** (rail and sidebar, after Garden): "Collection  <found> of 24", then one list per rarity, common to legendary, each with its own found count. A found species shows its name, how many are planted and the local date it was found. One not yet found shows only `???` (read out as "Not found yet"), and an unfound legendary says how to earn it: "A 30-day streak", "100 hours", "250 hours".
+  - **Notes** under the top line, one at a time for 4.5 s each and read out as each shows: "Planted a clover.", or for the first of a species "New species: Moonflower. Rare." (from Stop or `tilth://planted`, once per plant); "A snail has come to the garden." for an animal unlocked since the last read of the garden (never on the first read; several at once make one note); and the goal's note. At most 3 wait; a plant's note goes straight after the one showing. A session the next launch closes plants without a note (the what's-new card, P7, will tell of it).
+  - **Settings** has "Animals on screen", 0 to 5, with - and + steppers.
 - How P4 unlocks animals `[DEFAULT, 2026-12-21]`: an animal unlocks the first time the total hours (2.3) reach its mark, in the same transaction as the credit that reached it. The unlock writes an `unlocks` row (`animal`, its id). The setting `animals.max` holds the on-screen cap, 0 to 5 (default 3). Decorations (2.5 milestones) wait until after P4.
 - How the animals behave, as built (`animals.ts`) `[DEFAULT, 2026-12-21]`:
   - **Choice**: the animals out are the unlocked ones, ranked by a hash of the garden's seed, up to the cap and in catalogue order. The owl only at night (18:00 to 06:00).
@@ -305,7 +309,7 @@ tilth/
       plants.ts             # base plants: placeFor(slot), species meshes from species.json looks, the PlantBed (level of detail, build budget, grow-in) (pure)
       animals.ts            # animals: posed part meshes from animals.json looks, chooseAnimals (cap, night), the Herd of roaming agents, perches on limb ends (pure)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
-    ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css
+    ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css shell-rules.ts also holds the Collection's grouping, the plant and animal notes and their queue, and the animal limit.
     state/types.ts          # the data contract shared with Rust
     state/store.ts          # typed IPC client (invoke + tilth://tick); the dev store outside Tauri
     state/dev-store.ts      # the same contract in the browser, saved to localStorage, for dev runs without Tauri
