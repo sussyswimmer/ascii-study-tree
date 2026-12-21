@@ -1,5 +1,30 @@
 # Changelog
 
+## P5: detection and lock-in (2026-12-21)
+
+Tilth now watches which window is in front, every 5 seconds, and decides whether you are studying. The rules are `[DEFAULT]`s in spec 2.7, with decisions 43 and 44.
+- **Rules**: an allowlist, a blocklist and keyword rules per subject. Each matches words in the app's name or the window's title, with no regular expressions. The seeds are in `assets/seeds.json`: Google Docs, Classroom, Slides and Sheets always count, Google Search only in a session you start, and YouTube counts as study when its title matches one of a subject's keywords.
+- **Manual sessions** now tell focused time from idle (2 minutes without input by default, 30 s to 30 min) and distracted time. The x1.25 bonus goes by unbroken run, not by the whole session. With tracking off the session runs on the wall clock as in P2.
+- **Auto sessions** open when a study window comes to the front with no session open. They close after 5 minutes without one and wait in the **Review inbox**, sorted to a subject by its keywords or left Unsorted. Nothing grows until you Plant one. You can also Reassign, Split at a minute, or Discard it.
+- **Lock-in**: in a session you start, a blocked window brings an always-on-top overlay ("Your tree is waiting") that never takes focus. Back to work, Allow 5 min, and each appearance is logged in `blocks` for the Stats screen (P6).
+- **Privacy**: a window's title never leaves the tracker's thread. Only the class, the rule's id and the subject's id go further.
+- New dependencies: `active-win-pos-rs` and `user-idle` (both chosen in the stack table), and on Linux `xcb`, already in the build through `active-win-pos-rs`, to read an X11 window's `WM_NAME` when the crate returns no title.
+
+Demo: put a Google Docs window in front for 11 minutes with no session running, then switch away. Five minutes later the Inbox shows "Unsorted, 11 min". Plant it to a subject and a flower appears. In a session you start, bring a YouTube video that isn't for study to the front and the overlay covers it.
+
+Checked:
+- **Tests**: 163 Rust tests, plus `check:store` and `check:shell`. The classifier's cases are shared by Rust and the dev store (`scripts/fixtures/p5-classify.json`).
+- **The two stores agree**: a reviewer ran about 235 random histories through both, about 1.2 million steps (samples, gaps, restarts, the inbox, lock-in), and compared every field. The 4 differences it found were fixed.
+- **Review**: three reviewers (the store fuzz, the spec and the UI) found 26 defects, and all 26 were fixed. Two were major: planting a past day used up that week's streak freeze, and a refused Start lost a running auto session. A freeze now comes back when its day becomes a streak day.
+- **The real window** (WebKitGTK under Xvfb, read through SQLite):
+  - Onboarding seeded 12 rules.
+  - A manual session recorded focused 695 s, idle 95 s and distracted 125 s in four runs, planted a clover and credited 11 points.
+  - The overlay showed over "Funny cats - YouTube" without taking focus. Allow 5 min, Back to work and ignored were each logged, and "HSK 4 vocab - YouTube" counted as study for Chinese B.
+  - An auto session of 700 s went to the inbox as Unsorted and was planted to Economics.
+  - Searching the database, its WAL, the WebKit storage and the logs for every title used found nothing, before quitting and after.
+- **Fixed from that run**: on X11 a window that sets only `WM_NAME` gave an empty title. The tracker now reads `WM_NAME` itself in that case.
+- Not yet run in the real window: the inbox's Reassign, Split and Discard (covered by the tests in both stores), and the overlay on a second monitor.
+
 ## P4 closed, P5 started (2026-12-21)
 
 The owner closed P4 and answered four open questions:
