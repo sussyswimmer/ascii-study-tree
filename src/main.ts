@@ -1,6 +1,7 @@
 // Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer),
 // ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow),
-// ?rain (the goal rain, as when the day's goal is hit).
+// ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI).
+// The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
 
 import demo from "../assets/catalog/demo.json";
 import { Rig, pointUnder, viewOf } from "./render/camera";
@@ -11,6 +12,8 @@ import { type Backdrop, type Label, pack, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
 import { newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
+import { inTreeOrder, leafFor } from "./state/garden-rules";
+import { devStore, type Garden, store } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
@@ -19,6 +22,8 @@ const GARDEN: Thing[] = [{ kind: "island" }, { kind: "flowers" }, { kind: "speck
 const GROW_SECONDS = 7;
 const FRAME_MS = 1000 / 30;
 const SKY_REFRESH_MS = 15_000;
+/** How often the garden checks whether the store's calendar day has turned over (leaves thin by the day). */
+const DAY_CHECK_MS = 60_000;
 /** Frames the cost readout averages over: three seconds at full rate. */
 const WINDOW = 90;
 /** A press is a click when the pointer stays within this many CSS pixels and lifts within this many ms. Anything else is a drag or a hold. */
@@ -44,7 +49,8 @@ const LIVE_MS = 500;
 const NAME_MAX = 14;
 /** Share of the camera's distance one arrow key press moves the view. */
 const KEY_STEP = 0.12;
-// shortcut: one stored key each, replaced by the settings table and tree.seed in P2.
+// Kept in this browser before P2. The store's settings and tree.seed hold them now: each is read once to carry an existing garden over, and is the
+// fallback only while the store cannot be reached.
 const MOTION_KEY = "tilth.motion";
 const SEED_KEY = "tilth.seed";
 
@@ -56,11 +62,18 @@ function stored(key: string): string | null {
     return null;
   }
 }
-function store(key: string, value: string): void {
+function keep(key: string, value: string): void {
   try {
     localStorage.setItem(key, value);
   } catch {
     // The wish is lost on reload, nothing more.
+  }
+}
+function forget(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // It is read only while the store has no value of its own, so a key left behind does no harm.
   }
 }
 
@@ -74,22 +87,39 @@ const heldGrow = flag("grow", null);
 const heldHour = flag("hour", null);
 const givenPoints = flag("points", null);
 const points = Math.max(0, givenPoints ?? 0);
+const liveRate = flag("live", 0);
+/** Checks and screenshots show demo.json's placeholder subjects, not the store's: with ?points, ?subjects or ?live. */
+const placeholder = givenPoints !== null || query.has("subjects") || liveRate > 0;
 /** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
 const cellWidth = Math.min(12, Math.max(2, flag("cell", CELL.w)));
 const cellCss = { w: cellWidth, h: (cellWidth * CELL.h) / CELL.w };
 /** Share of the glow layer drawn, 0 to 1. Less glow shows each glyph more plainly. */
 const glowShare = Math.min(1, Math.max(0, flag("glow", GLOW)));
 
-/** The garden's seed: the one in the address, or one drawn the first time and kept. */
-function gardenSeed(): number {
-  const given = flag("seed", null);
-  if (given !== null) return given >>> 0;
+/** The seed this browser kept before P2, if any. The store takes it the first time, so an existing garden keeps its world. */
+function legacySeed(): number | undefined {
   const kept = stored(SEED_KEY);
   // Digits only: Number("") is 0, which would pass for a seed.
-  if (kept !== null && /^\d+$/.test(kept) && Number(kept) <= 4294967295) return Number(kept);
+  return kept !== null && /^\d+$/.test(kept) && Number(kept) <= 4294967295 ? Number(kept) : undefined;
+}
+
+/** Only while the store cannot be reached: the seed kept in this browser, or one drawn now and kept. */
+function localSeed(): number {
+  const kept = legacySeed();
+  if (kept !== undefined) return kept;
   const drawn = newSeed();
-  store(SEED_KEY, String(drawn));
+  keep(SEED_KEY, String(drawn));
   return drawn;
+}
+
+/** The garden as the store has it, or nothing when the store cannot be reached: then the bare island shows and nothing is saved. */
+async function loadGarden(legacy?: number): Promise<Garden | undefined> {
+  try {
+    return await store.getGarden(legacy);
+  } catch (e) {
+    console.error("Tilth: the store could not be read.", e);
+    return undefined;
+  }
 }
 
 function need<T extends Element>(selector: string): T {
@@ -113,7 +143,7 @@ function pen(target: HTMLCanvasElement): CanvasRenderingContext2D {
 const ctx = pen(canvas);
 const glowCtx = pen(glow);
 
-/** A subject as the garden shows it. Until P2 these are placeholders from demo.json. */
+/** A subject as the garden shows it: from the store, or a placeholder from demo.json behind the dev flags. */
 interface Subject extends SubjectIn {
   name: string;
   color: string;
@@ -121,8 +151,7 @@ interface Subject extends SubjectIn {
   minutes: number;
 }
 
-// shortcut: placeholder subjects, replaced by the store's subjects in P2.
-/** The placeholder subjects. ?points shares that many points among them as demo.json does; without it they keep demo.json's own. */
+/** The placeholder subjects, for checks only (?points, ?subjects, ?live). ?points shares that many points among them as demo.json does; without it they keep demo.json's own. */
 function demoSubjects(): Subject[] {
   const count = Math.max(0, Math.min(48, Math.floor(flag("subjects", demo.subjects.length))));
   const leaf = flag("leaf", null);
@@ -144,10 +173,42 @@ function demoSubjects(): Subject[] {
   }));
 }
 
-const seed = gardenSeed();
-const subjects = demoSubjects();
+/** The local calendar day of a time, as a key: two times with the same key fall on the same day. */
+function dayOf(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+/**
+ * The store's subjects in the tree's order (spec 2.6): each section's in turn, then those in no section. A bough is keyed by the subject's id, so a rename
+ * never re-rolls it. Hours come from points, which are focused minutes until P3's multipliers.
+ */
+function storedSubjects(from: Garden | undefined): Subject[] {
+  if (!from) return [];
+  const leaf = flag("leaf", null);
+  // The store's clock, not the page's: the dev store's may run ahead, and its minutes7d and lastStudiedAt are on that clock.
+  const now = store.now();
+  return inTreeOrder(from.sections, from.subjects).map((s) => ({
+    key: s.id,
+    name: s.name,
+    color: s.color,
+    points: s.points,
+    minutes: s.points,
+    leaf: leaf === null ? leafFor(s, now) : Math.min(1, Math.max(0, leaf)),
+  }));
+}
+
+// The first read passes the seed this browser kept before P2, so an existing garden keeps its world.
+let garden = await loadGarden(legacySeed());
+const givenSeed = flag("seed", null);
+const seed = givenSeed !== null ? givenSeed >>> 0 : (garden?.seed ?? localSeed());
+let subjects = placeholder ? demoSubjects() : storedSubjects(garden);
+/** Points the land has grown from: the store's total, or ?points with the placeholders (plus what ?live has studied). */
+let land = placeholder ? points : (garden?.totalPoints ?? 0);
+/** All the garden's points for the trunk, which keeps a deleted subject's study. The placeholders have no total beyond their own. */
+const treeTotal = (): number | undefined => (placeholder ? undefined : land);
 const isle = buildMesh(GARDEN);
-let shape = treeShape({ seed, subjects });
+let shape = treeShape({ seed, subjects, total: treeTotal() });
 /** The shape whose growth was last shown with a glint. Growth is measured against it. */
 let glinted: TreeShape = shape;
 /** The tree in parts (trunk, one mesh a subject, the tuft), so a minute of study rebuilds only the parts it changed. */
@@ -159,14 +220,31 @@ const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, 
 const rig = new Rig(bounds());
 rig.heading = flag("yaw", 0) * (Math.PI / 180);
 rig.zoomTo(rig.cam.home / flag("zoom", 1));
-const terrain = new Terrain(seed, points);
+const terrain = new Terrain(seed, land);
 // The land ends at the last finished ring. The ring being filled lies one spacing further out, so travel reaches that far.
-rig.limit = (x, z) => worldReach(seed, points, x, z) + SPACING;
+rig.limit = (x, z) => worldReach(seed, land, x, z) + SPACING;
 /** The meshes of one frame: the island first, then the plots in view. Reused so a frame allocates nothing for it. */
 const scene: Mesh[] = [];
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
-const storedPause = (): boolean => stored(MOTION_KEY) === "paused";
+/** The Pause motion wish, "on" or "paused": the store's 'motion' setting, or this browser's own while the store cannot be reached. */
+let motionWish = garden ? (garden.settings.motion ?? stored(MOTION_KEY)) : stored(MOTION_KEY);
+// A wish kept in this browser before P2 moves into the store once.
+if (garden && garden.settings.motion === undefined && (motionWish === "on" || motionWish === "paused")) {
+  store.setSetting("motion", motionWish).then(
+    () => forget(MOTION_KEY),
+    (e: unknown) => console.error("Tilth: the motion setting could not be saved.", e),
+  );
+}
+function saveMotion(next: "on" | "paused"): void {
+  motionWish = next;
+  if (!garden) return keep(MOTION_KEY, next);
+  store.setSetting("motion", next).catch((e: unknown) => {
+    console.error("Tilth: the motion setting could not be saved.", e);
+    keep(MOTION_KEY, next);
+  });
+}
+const storedPause = (): boolean => motionWish === "paused";
 // A held growth value is a still to look at, so it starts paused too.
 let paused = calm.matches || heldGrow !== null || storedPause();
 let cell: { w: number; h: number } | undefined;
@@ -364,7 +442,7 @@ function placeLabels(grow: number): void {
  * Once it has gained about a cell of wood since the last glint, the limbs that grew glint once (spec 2.2). With motion paused the growth just appears.
  */
 function regrow(): void {
-  const next = treeShape({ seed, subjects });
+  const next = treeShape({ seed, subjects, total: treeTotal() });
   const gained = next.wood - glinted.wood >= GLINT_EVERY || next.limbs.length !== glinted.limbs.length;
   if (gained) {
     glintLimbs = paused ? undefined : newestGrowth(glinted, next);
@@ -380,6 +458,50 @@ function regrow(): void {
   rig.frame(bounds());
   listBranches();
   redraw();
+}
+
+/** The land has grown to `total` points: new plots join it, and every plot already built is kept. */
+function growLand(total: number): void {
+  if (total === land) return;
+  land = total;
+  terrain.grow(land);
+  redraw();
+}
+
+/** A store read under way, and whether another was asked for meanwhile. Reads never overlap, and a burst of changes costs at most two. */
+let reading: Promise<void> | undefined;
+let readAgain = false;
+
+/** Reads the garden from the store again and shows it: the tree regrows in place (only the parts that changed are rebuilt) and the land grows. */
+function refresh(): Promise<void> {
+  if (placeholder) return Promise.resolve();
+  if (reading) {
+    readAgain = true;
+    return reading;
+  }
+  reading = (async () => {
+    do {
+      readAgain = false;
+      const next = await loadGarden();
+      if (next) apply(next);
+    } while (readAgain);
+  })().finally(() => {
+    reading = undefined;
+  });
+  return reading;
+}
+
+function apply(next: Garden): void {
+  garden = next;
+  const before = subjects.map((s) => s.key).join("\n");
+  subjects = storedSubjects(next);
+  // Labels are known by their place in the order, so a new subject or a new order starts them afresh.
+  if (subjects.map((s) => s.key).join("\n") !== before) {
+    heldLabels.clear();
+    hotLabel = pinnedLabel = undefined;
+  }
+  growLand(next.totalPoints);
+  regrow();
 }
 
 /** The subjects and their hours as text, for readers who cannot see the labels. */
@@ -466,7 +588,7 @@ function setPaused(next: boolean): void {
 }
 
 motion.addEventListener("click", () => {
-  store(MOTION_KEY, paused ? "on" : "paused");
+  saveMotion(paused ? "on" : "paused");
   setPaused(!paused);
 });
 calm.addEventListener("change", () => setPaused(calm.matches || heldGrow !== null || storedPause()));
@@ -642,6 +764,8 @@ function startLive(rate: number): void {
       const gain = (rate * (now - before)) / 1000;
       first.points += gain;
       first.minutes += gain;
+      // The land grows with the study, as it does from the store's ticks.
+      growLand(land + gain);
       regrow();
     }
     before = now;
@@ -650,8 +774,55 @@ function startLive(rate: number): void {
 
 readout.hidden = !query.has("fps");
 listBranches();
-const live = flag("live", 0);
-if (live > 0) startLive(live);
+if (liveRate > 0) startLive(liveRate);
+if (!placeholder) {
+  // Each tick of the open session, and each change made through the store, shows at once.
+  store.onTick(() => void refresh()).catch((e: unknown) => console.error("Tilth: ticks cannot be heard.", e));
+  store.onChange(() => void refresh());
+  // Leaves thin by the calendar day, and the week's minutes slide with the clock, so the garden is read again when the store's day turns over, even with
+  // the window left open and nothing studied. Coming back to a hidden window checks too.
+  let shownDay = dayOf(store.now());
+  const checkDay = (): void => {
+    const day = dayOf(store.now());
+    if (day === shownDay) return;
+    shownDay = day;
+    void refresh();
+  };
+  setInterval(checkDay, DAY_CHECK_MS);
+  document.addEventListener("visibilitychange", checkDay);
+}
+if (query.has("dev")) {
+  // Dev only: lets a check drive sessions and skip the dev store's clock without a UI.
+  (window as unknown as { __tilth: unknown }).__tilth = {
+    store,
+    devStore,
+    /** Moves the dev store's clock on this many minutes and ticks at once. */
+    skip: (minutes: number) => {
+      const tick = devStore?.skip(minutes * 60_000);
+      // With no session open a skip sends no tick, but the leaves may still have thinned.
+      void refresh();
+      return tick;
+    },
+    garden: {
+      refresh,
+      get seed() {
+        return seed;
+      },
+      get totalPoints() {
+        return land;
+      },
+      get plots() {
+        return terrain.plots;
+      },
+      get subjects() {
+        return subjects.map((s) => ({ ...s }));
+      },
+      get tree() {
+        return { height: shape.height, wood: shape.wood, limbs: shape.limbs.length, sprout: shape.sprout !== undefined };
+      },
+    },
+  };
+}
 if (query.has("rain")) shower();
 showMotion();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.

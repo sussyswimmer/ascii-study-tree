@@ -43,9 +43,11 @@ export class Terrain {
   private readonly meshes = new Map<number, Mesh>();
   /** Plots by the tile their centre lies in, least recently used first. */
   private readonly tiles = new Map<number, Plot[]>();
-  private readonly count: number;
+  private count: number;
   /** No plot's centre lies further than this from the tree. */
-  private readonly edge: number;
+  private edge: number;
+  private points: number;
+  private readonly seed: number;
   /** Vertices held in built meshes. */
   verts = 0;
   /** Plots shown in the last frame at each detail. */
@@ -61,13 +63,34 @@ export class Terrain {
   /** True when the last frame ran out of time and showed some plots in another form, or not yet. */
   waiting = false;
 
-  constructor(
-    private readonly seed: number,
-    private readonly points: number,
-  ) {
+  constructor(seed: number, points: number) {
+    this.seed = seed;
+    this.points = points;
     this.count = plotCount(points);
-    // The radius is the last finished ring; the ring being filled lies one spacing further, and a centre is nudged less than a spacing off its cell.
-    this.edge = worldRadius(points) + SPACING * 2.5;
+    this.edge = Terrain.edgeFor(points);
+  }
+
+  /** The radius is the last finished ring; the ring being filled lies one spacing further, and a centre is nudged less than a spacing off its cell. */
+  private static edgeFor(points: number): number {
+    return worldRadius(points) + SPACING * 2.5;
+  }
+
+  /**
+   * The world has grown to `points`. Growth only adds plots, and a plot's mesh depends only on the seed and its index, so every built mesh is kept; only
+   * the tiles' lists of plots are looked up again, and only when a plot was added.
+   */
+  grow(points: number): void {
+    const count = plotCount(points);
+    this.points = points;
+    if (count === this.count) return;
+    this.count = count;
+    this.edge = Terrain.edgeFor(points);
+    this.tiles.clear();
+  }
+
+  /** Plots in the world now, the island included. */
+  get plots(): number {
+    return this.count;
   }
 
   get pieces(): number {
