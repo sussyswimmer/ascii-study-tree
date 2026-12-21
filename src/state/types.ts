@@ -1,5 +1,8 @@
-// The P2, P3 and P4 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// The P2 to P5 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
+
+import type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
+export type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
 
 export interface Section {
   id: string;
@@ -35,12 +38,20 @@ export interface Subject {
 
 export interface Session {
   id: string;
-  subjectId: string;
+  /** The subject chosen at Start. P5: an auto session's is its mapped subject with the most STUDY seconds so far, or null ("Unsorted"). */
+  subjectId: string | null;
   startedAt: number;
-  /** Focused seconds as of the last tick. */
+  /** Focused seconds: as of the last tick, or (P5, a tracked session read by get_garden) as of the last sample. */
   focusedS: number;
-  /** Points earned so far: none before 10 focused minutes; the whole part of its weighed minutes' sum. */
+  /** Points earned so far: none before 10 focused minutes; the whole part of its weighed minutes' sum. An auto session earns none until planted. */
   points: number;
+  /** P5: "manual" (Start) or "auto" (opened by a STUDY sample). */
+  source: "manual" | "auto";
+  /** P5: idle and distracted seconds, by the samples (0 without the tracker). */
+  idleS: number;
+  distractedS: number;
+  /** P5: the last sample's class, or null before the first (and always without the tracker). */
+  state: SampleState | null;
 }
 
 export interface Garden {
@@ -63,6 +74,86 @@ export interface Garden {
   unlocks: Unlock[];
   /** P4: how many animals may be on screen at once, 0 to 5: the setting animals.max, 3 when unset. */
   animalsMax: number;
+  /** P5: auto sessions waiting in the Review inbox. */
+  inboxCount: number;
+  /** P5: whether the tracker is switched on (setting tracker.on, default on) and whether this system gives it a window to read. */
+  tracker: { on: boolean; available: boolean };
+}
+
+/** P5: an allow, block or map rule (spec 2.7). Patterns are `|`-separated, case-insensitive substrings; no regular expressions. */
+export interface Rule {
+  id: string;
+  kind: RuleKind;
+  matchOn: MatchOn;
+  pattern: string;
+  /** The user's own name for it ("YouTube"). */
+  label: string;
+  /** A map rule's subject; null for allow and block rules. */
+  subjectId: string | null;
+  enabled: boolean;
+  /** `manual` (allow only): counts only in a manual session. `mapped` (block only): study when a map rule matches too. */
+  flag: RuleFlag | null;
+  /** Its place in rule order (then id): the first map rule that matches names the subject. */
+  sort: number;
+}
+
+/** What create_rule takes. Left out: enabled true, flag null, subjectId null. */
+export interface RuleInput {
+  kind: RuleKind;
+  matchOn: MatchOn;
+  pattern: string;
+  label: string;
+  subjectId?: string | null;
+  enabled?: boolean;
+  flag?: RuleFlag | null;
+}
+
+/** What update_rule takes: the fields to change. null clears flag and subjectId; left out, a field stays. */
+export type RulePatch = Partial<RuleInput>;
+
+/** P5: an auto session waiting in the Review inbox. */
+export interface InboxSession {
+  id: string;
+  /** Its mapped subject, or null ("Unsorted"). */
+  subjectId: string | null;
+  startedAt: number;
+  endedAt: number;
+  focusedS: number;
+  idleS: number;
+  distractedS: number;
+  longestRunS: number;
+}
+
+export type InboxAction = "plant" | "reassign" | "split" | "discard";
+
+export interface Resolved {
+  /** The plant a "plant" planted; null for the other actions. */
+  planted: Planted | null;
+  /** The inbox after the action, oldest first. */
+  sessions: InboxSession[];
+}
+
+/** The payload of "tilth://sample": sent on each sample while a session is open, or when one opens. Never a title or an app name. */
+export interface SampleEvent {
+  state: SampleState;
+  subjectId: string | null;
+  ruleId: string | null;
+  source: "manual" | "auto";
+}
+
+/** The payload of "tilth://lockin": the overlay shows (a new appearance, its blocks row `blockId`) or hides. */
+export interface LockinEvent {
+  show: boolean;
+  blockId: string;
+  /** The blocking rule's label. */
+  label: string;
+  /** What is left of today's goal: its goal less its counted focused time, never below 0. */
+  goalLeftS: number;
+}
+
+/** The payload of "tilth://inbox": the inbox's size, sent when it changes. */
+export interface InboxEvent {
+  count: number;
 }
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
@@ -142,12 +233,15 @@ export type Deleted<T> = T & { deletedAt: number };
 export interface Trash {
   sections: Deleted<Section>[];
   subjects: Deleted<Subject>[];
+  /** P5: deleted rules (a deleted seed never comes back on its own). */
+  rules: Deleted<Rule>[];
 }
 
-export type Kind = "sections" | "subjects";
+export type Kind = "sections" | "subjects" | "rules";
 
 /** The payload of "tilth://tick", sent every 60 s while a session is open. */
 export interface Tick {
+  /** Empty for an auto session with no subject (Stop on an auto session sends one tick, crediting nothing; its 60 s saves send none). */
   subjectId: string;
   /** Points credited by this tick: the 10 minutes at once at minute 10, then a minute at a time, each weighed by the multipliers (spec 2.5). */
   pointsDelta: number;
@@ -190,6 +284,39 @@ export interface Store {
   onTick(handler: (tick: Tick) => void): Promise<() => void>;
   /** Calls back when today's goal is reached ("tilth://goal"). Resolves to the function that stops listening. */
   onGoal(handler: (goal: Goal) => void): Promise<() => void>;
-  /** Calls back when Stop plants a plant ("tilth://planted"). The restart rule plants silently. Resolves to the function that stops listening. */
+  /** Calls back when Stop or an inbox plant plants a plant ("tilth://planted"). The restart rule plants silently. Resolves to the function that stops listening. */
   onPlanted(handler: (planted: Planted) => void): Promise<() => void>;
+
+  // ---- P5 ----
+
+  /** Live rules in rule order (sort, then id). */
+  listRules(): Promise<Rule[]>;
+  /**
+   * Checked in this order: label, then pattern, trimmed, 1 to 80 characters, no control character ("A rule needs a label and a pattern."); kind, matchOn,
+   * flag and enabled ("Not a valid rule."); `manual` only on allow and `mapped` only on block ("Not a valid rule."); a map rule's live subject ("Pick a
+   * subject for this rule."). Goes last in rule order.
+   */
+  createRule(input: RuleInput): Promise<Rule>;
+  /** The patch laid over the rule, then checked as createRule checks; "That rule is gone." for a deleted or unknown one. */
+  updateRule(id: string, patch: RulePatch): Promise<Rule>;
+  /** Soft-deletes it; it shows in listTrash and comes back with restore("rules", id), last in rule order. */
+  deleteRule(id: string): Promise<void>;
+  /** As reorder: the ids given first, in that order, then every other live rule in its current order; an unknown, deleted or repeated id changes nothing. */
+  reorderRules(ids: string[]): Promise<void>;
+  /** The inbox, oldest first (started_at, then id). */
+  listInbox(): Promise<InboxSession[]>;
+  /**
+   * plant (needs a live, unarchived subject: `subjectId`, else the session's; "Pick a subject first."), reassign (`subjectId`, a live subject; it stays in
+   * the inbox), split (`splitAt`, strictly inside the session; "Pick a time inside the session."), discard. "That session is not in the inbox." for one that
+   * is not there.
+   */
+  resolveInbox(id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null): Promise<Resolved>;
+  /** The overlay's buttons: "back" (Back to work) or "allow5" (Allow 5 min). Nothing happens when it is not showing. */
+  lockinRespond(action: "back" | "allow5"): Promise<void>;
+  /** "tilth://sample". Resolves to the function that stops listening. */
+  onSample(handler: (sample: SampleEvent) => void): Promise<() => void>;
+  /** "tilth://lockin". Resolves to the function that stops listening. */
+  onLockin(handler: (lockin: LockinEvent) => void): Promise<() => void>;
+  /** "tilth://inbox". Resolves to the function that stops listening. */
+  onInbox(handler: (inbox: InboxEvent) => void): Promise<() => void>;
 }

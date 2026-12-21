@@ -42,6 +42,28 @@
 //   store start afresh and write over them; if the copy cannot be written, the store runs in memory and leaves them alone.
 // - Two tabs share one tilth.dev.db. Every call reads it again first (only when its revision mark has changed), so no tab writes back rows it has not
 //   seen. A tab whose open session another tab closed (by the restart rule, or a stop) lets it go quietly at its next read and stops its timer.
+//
+// P5 (spec 2.7 "How P5 detects"; the pure rules are in classify.ts and engine-rules.ts, which the Rust half follows too):
+// - Rules: the seeds of assets/seeds.json are inserted once, at open, when the setting rules.seeded is absent (then "1"). Rules are soft-deleted, so a
+//   deleted seed never comes back on its own; the trash holds them (kind "rules").
+// - The simulated tracker: sample({app, title, idleS}) classes one sample at the dev clock and applies it, as the Rust tracker thread does every 5 s;
+//   track(minutes, sample) moves the dev clock on in 5 s samples, ticking every 60 s of it. The tracker is available once the first sample comes (with
+//   tracker.on), in memory only, as engine.rs's set_tracker_available.
+// - Every session this store runs keeps its state in memory (engine-rules.ts Engine, as db.rs keeps engine::Live beside the row). A manual session is
+//   driven by samples while the tracker is on and available, else by the wall clock as in P2 (addClock: one run from its start, so P3's numbers stand);
+//   it moves between the two when either changes (the clock is first brought up to date, and the first sample after covers 0). Its runs rows are
+//   inserted when a run starts (ended_by null) and written at its end and at each tick; its counters at each tick. Each tick credits its focused
+//   seconds, every minute weighed by its run (weighRuns). It closes at started_at + (focused + idle + distracted) s, planted from 10 minutes, its open run
+//   ended 'stop' or 'restart'; a session that never had a run row gets P3's one run; longest_run_s is its longest run.
+// - An auto session opens on a STUDY sample with no session open; it is owned like a manual one but credits nothing. Its row is written when a run
+//   starts or ends and at each 60 s save (which sends no tick). It closes at the first sample or save 300 s past its last STUDY sample ('close'), at a
+//   manual Start ('manual'), at Stop ('stop': counted when it went to the inbox, with one tick crediting nothing, as db_p5.rs stop_auto) or at the next
+//   open ('restart', by last_study_at as last saved), always ending at its last STUDY sample: 'inbox' from 10 focused minutes, else 'discarded'.
+// - resolveInbox: plant credits the minutes on the days they happened (minutesAlong, weighInbox) and plants at now; reassign, split (splitSession) and
+//   discard. A subject given must not be deleted or archived; plant with none takes the session's own if it is live. lockinRespond with nothing showing
+//   fails ("The overlay is not showing."). Events: "tilth://sample", "tilth://lockin", "tilth://inbox", and "tilth://planted" and "tilth://goal" (today
+//   only) from a plant.
+// - Privacy: a sample's app name and title reach classify and nothing else; no row, event or log holds them.
 
 import {
   addToDay,
@@ -71,7 +93,76 @@ import {
   weigh,
 } from "./garden-rules.ts";
 import { animalsMaxFrom, animalsReached, ANIMALS_MAX_KEY, backfillOrder, checkAnimalsMax, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
-import type { Deleted, Garden, Goal, Kind, Plant, Planted, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash, Unlock } from "./types.ts";
+import { type Classed, classify, cmpText, inRuleOrder, type RuleFlag, type RuleKind, type MatchOn, rulesInForce, type Sample, type SampleState } from "./classify.ts";
+import {
+  applySample,
+  autoStatus,
+  autoSubject,
+  checkIdle,
+  checkSwitch,
+  cleanRule,
+  dueToClose,
+  addClock,
+  type Engine,
+  endRun,
+  focusS,
+  goalLeftS,
+  IDLE_KEY,
+  idleLimitFrom,
+  keptDistractMs,
+  keptIdleMs,
+  type Lockin,
+  LOCKIN_KEY,
+  lockinOnSample,
+  lockinRespond,
+  NOT_SHOWING,
+  longestRunMs,
+  minutesAlong,
+  newEngine,
+  newLockin,
+  type Run,
+  runBonus,
+  type RunEnd,
+  runEndedAt,
+  runOrder,
+  SAMPLE_MS,
+  secondsByDay,
+  SEEDED_KEY,
+  seedRules,
+  shown,
+  splitSession,
+  switchOn,
+  TRACKER_KEY,
+  weighInbox,
+  weighRuns,
+} from "./engine-rules.ts";
+import seedsFile from "../../assets/seeds.json" with { type: "json" };
+import type {
+  Deleted,
+  Garden,
+  Goal,
+  InboxAction,
+  InboxEvent,
+  InboxSession,
+  Kind,
+  LockinEvent,
+  Plant,
+  Planted,
+  Resolved,
+  Rule,
+  RuleInput,
+  RulePatch,
+  SampleEvent,
+  Section,
+  Session,
+  Stopped,
+  Store,
+  Subject,
+  SubjectPatch,
+  Tick,
+  Trash,
+  Unlock,
+} from "./types.ts";
 
 /** The one localStorage key the dev store keeps its rows in, written whole so a credit is one write. */
 export const DB_KEY = "tilth.dev.db";
@@ -120,7 +211,8 @@ interface SubjectRow extends Row {
 }
 type Status = "open" | "inbox" | "planted" | "discarded";
 interface SessionRow extends Row {
-  subjectId: string;
+  /** null: an auto session with no mapped subject ("Unsorted"). */
+  subjectId: string | null;
   source: "manual" | "auto";
   startedAt: number;
   endedAt: number | null;
@@ -132,13 +224,37 @@ interface SessionRow extends Row {
    * rows, which are laid out on their span instead. */
   days?: Record<Day, number>;
   status: Status;
+  /** P5: idle and distracted seconds, as of the last save. Missing before P5. */
+  idleS?: number;
+  distractedS?: number;
+  /** P5, auto: the last STUDY sample's time, as of the last save (the Rust half's sessions.last_study_at). */
+  lastStudyAt?: number | null;
 }
 interface RunRow {
   id: string;
   sessionId: string;
   startedAt: number;
   endedAt: number;
-  endedBy: "stop" | "restart";
+  /** null while the run is still going (P5). */
+  endedBy: RunEnd | null;
+}
+interface RuleRow extends Row {
+  kind: RuleKind;
+  matchOn: MatchOn;
+  pattern: string;
+  label: string;
+  subjectId: string | null;
+  enabled: boolean;
+  flag: RuleFlag | null;
+  sort: number;
+}
+interface BlockRow {
+  id: string;
+  sessionId: string;
+  ruleId: string;
+  at: number;
+  response: "back" | "allow5" | "ignored" | null;
+  deviceId: string;
 }
 interface DailyRow extends DayRow {
   updatedAt: number;
@@ -188,9 +304,12 @@ interface Db {
   /** P4: every plant ever planted (slot order), and what has been found or unlocked. Missing in P2 and P3 rows. */
   plants: PlantRow[];
   unlocks: UnlockRow[];
+  /** P5: allow, block and map rules, and each lock-in appearance. Missing before P5. */
+  rules: RuleRow[];
+  blocks: BlockRow[];
 }
 
-const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {}, daily: {}, runs: [], events: [], plants: [], unlocks: [] });
+const empty = (): Db => ({ rev: 0, by: "", version: 1, sections: [], subjects: [], sessions: [], tree: null, settings: {}, daily: {}, runs: [], events: [], plants: [], unlocks: [], rules: [], blocks: [] });
 
 /** The rows' revision mark, read from the start of the stored text without parsing the rest; null when it is not there. */
 function markOf(raw: string): string | null {
@@ -221,6 +340,8 @@ function parseDb(raw: string): Db | null {
     events: Array.isArray(db.events) ? db.events : [],
     plants: Array.isArray(db.plants) ? db.plants : [],
     unlocks: Array.isArray(db.unlocks) ? db.unlocks : [],
+    rules: Array.isArray(db.rules) ? db.rules : [],
+    blocks: Array.isArray(db.blocks) ? db.blocks : [],
   };
 }
 
@@ -229,16 +350,24 @@ const isSeed = (v: unknown): v is number => typeof v === "number" && Number.isIn
 // Messages and limits shared word for word with the Rust half (db.rs), so a call fails the same way in the browser and in the app.
 const GONE_SECTION = "That section is gone.";
 const GONE_SUBJECT = "That subject is gone.";
+const GONE_RULE = "That rule is gone.";
+const NOT_IN_INBOX = "That session is not in the inbox.";
+const PICK_SUBJECT = "Pick a subject first.";
+const ACTION_ERROR = "Unknown action.";
+const ARCHIVED = "That subject is archived.";
 /** Longest setting key and value, in Unicode scalar values, and most settings kept (db.rs KEY_MAX, VALUE_MAX, SETTINGS_MAX). */
 const KEY_MAX = 64;
 const VALUE_MAX = 4096;
 const SETTINGS_MAX = 200;
 const DEVICE_KEY = "device_id";
+/** The most one clock gap between ticks counts (growth.rs MAX_GAP_S, P2): a longer one means the machine slept or the clock jumped. */
+const MAX_GAP_S = 120;
 
-/** "sections" or "section", "subjects" or "subject", as the Rust half's Kind::parse takes them. */
-function parseKind(kind: unknown): "sections" | "subjects" {
+/** "sections" or "section", "subjects" or "subject", "rules" or "rule", as the Rust half's Kind::parse takes them. */
+function parseKind(kind: unknown): "sections" | "subjects" | "rules" {
   if (kind === "sections" || kind === "section") return "sections";
   if (kind === "subjects" || kind === "subject") return "subjects";
+  if (kind === "rules" || kind === "rule") return "rules";
   throw new Error("Unknown kind.");
 }
 
@@ -253,6 +382,17 @@ export class DevStore implements Store {
   private readonly listeners = new Set<(tick: Tick) => void>();
   private readonly goalListeners = new Set<(goal: Goal) => void>();
   private readonly plantedListeners = new Set<(planted: Planted) => void>();
+  private readonly sampleListeners = new Set<(sample: SampleEvent) => void>();
+  private readonly lockinListeners = new Set<(lockin: LockinEvent) => void>();
+  private readonly inboxListeners = new Set<(inbox: InboxEvent) => void>();
+  /** P5: the state in memory of the session this store runs (engine-rules.ts), whether samples or the clock drive it (a manual one), and the overlay's. */
+  private engine: Engine | null = null;
+  private mode: "samples" | "clock" = "clock";
+  private lockin: Lockin = newLockin();
+  /** P5: whether the simulated tracker has given a sample (with tracker.on). In memory only. */
+  private trackerAvailable = false;
+  /** P5: the dev clock at this store's last tick, so track() ticks every 60 s of dev time. */
+  private lastTickAt = 0;
   /** The open session's running sum of minute weights, in thousandths of a point, and what it has put on each day. In memory only, as in the Rust half. */
   private milli = 0;
   private shares = new Map<Day, DayShare>();
@@ -269,6 +409,8 @@ export class DevStore implements Store {
   private timer: unknown;
   /** When the open session last gained its seconds. Kept in memory only, as in the Rust half: a restart closes the session anyway. */
   private lastTick = 0;
+  /** Dev clock ms skipped (skip) since the last tick: counted in full, outside the gap cap, since a skip is study tried in a moment, not a sleep. */
+  private skipped = 0;
   private skew = 0;
 
   /** Never throws: with storage that cannot be read or written, the store runs in memory. */
@@ -301,6 +443,7 @@ export class DevStore implements Store {
     }
     const now = this.now();
     if (!this.db.settings.device_id) this.db.settings.device_id = this.newId();
+    this.seedOnce(now);
     // P4 opens the garden: the planted sessions from before it get their plants first, then the restart rule, then the animals already earned.
     this.backfill();
     this.recover(now);
@@ -353,6 +496,7 @@ export class DevStore implements Store {
   skip(ms: number): Tick | undefined {
     if (!(ms > 0)) return undefined;
     this.skew += ms;
+    if (this.ownId !== null) this.skipped += ms;
     try {
       this.storage.setItem(SKEW_KEY, String(this.skew));
     } catch {
@@ -384,7 +528,7 @@ export class DevStore implements Store {
       totalPoints: tree.totalPoints,
       sections: this.live(this.db.sections).map(sectionOut),
       subjects: this.live(this.db.subjects).map((s) => this.subjectOut(s, weeks)),
-      openSession: open ? sessionOut(open) : null,
+      openSession: open ? this.sessionNow(open) : null,
       settings: { ...this.db.settings },
       today: { date: today, focusedS: row?.focusedS ?? 0, goalS: row?.goalS ?? goalSecondsOn(today, goals), streakDay: row?.streakDay ?? false },
       streak,
@@ -395,6 +539,8 @@ export class DevStore implements Store {
         .map(plantOut),
       unlocks: unlockOrderOut(this.db.unlocks),
       animalsMax: animalsMaxFrom(this.db.settings),
+      inboxCount: this.inboxRows().length,
+      tracker: { on: switchOn(this.db.settings, TRACKER_KEY), available: this.trackerAvailable },
     };
   }
 
@@ -521,7 +667,10 @@ export class DevStore implements Store {
     this.refresh();
     const which = parseKind(kind);
     if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new Error("The list repeats an item.");
-    if (which === "sections") {
+    if (which === "rules") {
+      const given = ids.map((id) => this.ruleRow(id));
+      this.renumber(given, this.live(this.db.rules));
+    } else if (which === "sections") {
       const given = ids.map((id) => this.section(id));
       this.renumber(given, this.live(this.db.sections));
     } else {
@@ -543,27 +692,44 @@ export class DevStore implements Store {
 
   async startSession(subjectId: string): Promise<Session> {
     this.refresh();
-    if (this.openRow()) throw new Error("A session is already running.");
+    const before = this.openRow();
+    if (before && before.source === "manual") throw new Error("A session is already running.");
     const subject = this.subject(subjectId);
-    if (subject.archived) throw new Error("That subject is archived.");
+    if (subject.archived) throw new Error(ARCHIVED);
     const now = this.now();
-    const row: SessionRow = { ...this.row(), subjectId, source: "manual", startedAt: now, endedAt: null, focusedS: 0, points: 0, status: "open" };
+    // P5: an auto session open closes first, at its last STUDY sample.
+    if (before) this.closeAuto(before, "manual", now);
+    const row: SessionRow = { ...this.row(), subjectId, source: "manual", startedAt: now, endedAt: null, focusedS: 0, points: 0, status: "open", idleS: 0, distractedS: 0, longestRunS: 0 };
     this.db.sessions.push(row);
     this.lastTick = now;
+    this.skipped = 0;
+    this.lastTickAt = now;
     this.milli = 0;
     this.shares = new Map();
+    this.engine = newEngine("manual", now);
+    this.mode = this.tracking() ? "samples" : "clock";
+    this.lockin = newLockin();
     this.save();
     this.own(row.id);
-    return sessionOut(row);
+    return this.sessionNow(row);
   }
 
   async stopSession(): Promise<Stopped> {
     this.refresh();
     const open = this.openRow();
     if (!open) throw new Error("No session is running.");
+    const now = this.now();
+    if (open.source === "auto") {
+      // P5 (an interpretation): Stop closes an auto session as its 5 minutes would, at its last STUDY sample.
+      this.closeAuto(open, "stop", now);
+      // As db_p5.rs stop_auto: counted when it went to the inbox, and one last tick that credits nothing.
+      const tick: Tick = { subjectId: open.subjectId ?? "", pointsDelta: 0, totalPoints: this.ensureTree().totalPoints, focusedS: open.focusedS };
+      this.emit(this.listeners, tick, "tick");
+      return { session: sessionOut(open), counted: open.status === "inbox", planted: null };
+    }
     // This store's own session gains the time since its last tick first. One another tab opened is closed with what its last tick saved.
     if (open.id === this.ownId) this.tick();
-    const planted = this.close(open, "stop");
+    const planted = this.closeManual(open, "stop", now);
     this.letGo();
     this.save();
     if (planted) {
@@ -589,17 +755,26 @@ export class DevStore implements Store {
     const name = typeof key === "string" ? key.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") : "";
     if (typeof value !== "string") throw new Error("A setting's value is text.");
     if (name === "" || [...name].length > KEY_MAX || [...value].length > VALUE_MAX) throw new Error("That setting is too long or empty.");
-    if (name.toLowerCase() === DEVICE_KEY) throw new Error("That setting cannot be changed.");
+    // device_id and P5's rules.seeded, in any letter case, as the Rust half refuses them.
+    if (name.toLowerCase() === DEVICE_KEY || name.toLowerCase() === SEEDED_KEY) throw new Error("That setting cannot be changed.");
     // P3: a weekday's goal is whole minutes, 0 to 1440. Checked before the cap, as the Rust half checks.
     const weekday = goalWeekday(name);
     const minutes = weekday === null ? null : checkGoal(value);
     // P4: the animal cap is 0 to 5, kept as plain digits as a goal is.
     const animals = name === ANIMALS_MAX_KEY ? checkAnimalsMax(value) : null;
+    // P5: the tracker and lock-in switches are "1" or "0"; the idle limit 30 to 1800 seconds, kept as plain digits.
+    if (name === TRACKER_KEY || name === LOCKIN_KEY) checkSwitch(value);
+    const idle = name === IDLE_KEY ? checkIdle(value) : null;
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
     // The days already past take a row with the goal they had, before it changes.
     if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
     // A goal is kept as plain digits ("060" as "60").
-    this.db.settings[name] = minutes !== null ? String(minutes) : animals !== null ? String(animals) : value;
+    this.db.settings[name] = minutes !== null ? String(minutes) : animals !== null ? String(animals) : idle !== null ? String(idle) : value;
+    // P5: a manual session this store runs moves between samples and the clock as the tracker is turned off or on.
+    if (name === TRACKER_KEY && this.ownId !== null && this.openRow()?.source === "manual") {
+      if (value === "0") this.toClock(this.now());
+      else if (this.trackerAvailable) this.toSamples(this.now());
+    }
     if (weekday !== null && minutes !== null) {
       // Today's row takes its weekday's new goal; past rows keep theirs. A row is not made for it: the goal set now stands for a day with no row.
       const now = this.now();
@@ -614,15 +789,23 @@ export class DevStore implements Store {
     this.refresh();
     const weeks = this.weeks(this.localDate(this.now()));
     return {
-      sections: this.db.sections.filter((s) => s.deletedAt !== null).map((s): Deleted<Section> => ({ ...sectionOut(s), deletedAt: s.deletedAt as number })),
-      subjects: this.db.subjects.filter((s) => s.deletedAt !== null).map((s): Deleted<Subject> => ({ ...this.subjectOut(s, weeks), deletedAt: s.deletedAt as number })),
+      sections: trashOrder(this.db.sections.filter((s) => s.deletedAt !== null)).map((s): Deleted<Section> => ({ ...sectionOut(s), deletedAt: s.deletedAt as number })),
+      subjects: trashOrder(this.db.subjects.filter((s) => s.deletedAt !== null)).map((s): Deleted<Subject> => ({ ...this.subjectOut(s, weeks), deletedAt: s.deletedAt as number })),
+      rules: trashOrder(this.db.rules.filter((r) => r.deletedAt !== null)).map((r): Deleted<Rule> => ({ ...ruleOut(r), deletedAt: r.deletedAt as number })),
     };
   }
 
   /** Brings a deleted row back, last in its list. A subject whose section is still deleted comes back in no section. */
   async restore(kind: Kind, id: string): Promise<void> {
     this.refresh();
-    if (parseKind(kind) === "sections") {
+    const which = parseKind(kind);
+    if (which === "rules") {
+      const row = this.db.rules.find((r) => r.id === id && r.deletedAt !== null);
+      if (!row) throw new Error("That is not in the trash.");
+      row.sort = this.nextSort(this.live(this.db.rules));
+      row.deletedAt = null;
+      this.touch(row);
+    } else if (which === "sections") {
       const row = this.db.sections.find((s) => s.id === id && s.deletedAt !== null);
       if (!row) throw new Error("That is not in the trash.");
       row.sort = this.nextSort(this.live(this.db.sections));
@@ -677,21 +860,27 @@ export class DevStore implements Store {
       return undefined;
     }
     const now = this.now();
-    // A clock that went back gains nothing and starts measuring again from now.
-    if (now < this.lastTick || this.lastTick === 0) this.lastTick = now;
-    const secs = Math.floor((now - this.lastTick) / 1000);
-    this.lastTick += secs * 1000;
+    this.lastTickAt = now;
+    // P5: an auto session credits nothing. Its row is saved from the engine, and it closes once 300 s have passed since its last STUDY sample.
+    if (open.source === "auto") return this.tickAuto(open, now);
+    const engine = this.engine;
+    // P5: driven by samples, its focus is already in the engine; by the clock, the whole seconds since the last tick go on its run (P2).
+    const secs = engine && this.mode === "samples" ? 0 : this.clockSecs(now);
     const day = this.localDate(now);
     if (day !== this.tickDay) {
       this.applyFreezes(day, now);
       this.tickDay = day;
     }
     const before = open.focusedS;
-    open.focusedS += secs;
+    if (engine) {
+      addClock(engine, secs * 1000, now, () => this.newId());
+      open.focusedS = focusS(engine);
+    } else open.focusedS += secs;
     const kept = this.db.daily[day];
     const goalS = kept ? kept.goalS : goalSecondsOn(day, goalsFrom(this.db.settings));
     const share = this.shares.get(day) ?? { otherS: kept?.focusedS ?? 0, minutes: 0 };
-    const weighed = weigh(before, open.focusedS, this.milli, share, goalS);
+    const weighed = engine ? weighRuns(before, open.focusedS, this.milli, share, goalS, (m) => runBonus(engine, m)) : weigh(before, open.focusedS, this.milli, share, goalS);
+    this.persist(open);
     this.milli = weighed.milli;
     if (counts(open.focusedS)) this.shares.set(day, weighed.share);
     const delta = Math.max(0, pointsOf(this.milli) - open.points);
@@ -705,11 +894,7 @@ export class DevStore implements Store {
       const next = addToDay(kept, day, weighed.dayAddS, goalS);
       this.db.daily[day] = { ...next.row, updatedAt: now };
       // At most once a date, recorded as the Rust half records it.
-      const payload = JSON.stringify({ date: day });
-      if (next.reached && !this.db.events.some((e) => e.type === "goal" && e.payload === payload)) {
-        this.db.events.push({ id: this.newId(), at: now, type: "goal", payload });
-        goal = { date: day, focusedS: next.row.focusedS, goalS: next.row.goalS };
-      }
+      goal = this.goalOnce(day, next.reached, next.row, now);
     }
     const subject = this.db.subjects.find((s) => s.id === open.subjectId);
     if (subject && delta > 0) {
@@ -724,24 +909,572 @@ export class DevStore implements Store {
     // An animal whose mark this tick's counted time reached unlocks with it.
     this.unlockAnimals(now);
     this.save();
-    const tick: Tick = { subjectId: open.subjectId, pointsDelta: delta, totalPoints: tree.totalPoints, focusedS: open.focusedS };
-    for (const listener of this.listeners) {
-      try {
-        listener(tick);
-      } catch (e) {
-        console.error("Tilth dev store: a tick listener failed", e);
-      }
-    }
-    if (goal) {
-      for (const listener of this.goalListeners) {
-        try {
-          listener(goal);
-        } catch (e) {
-          console.error("Tilth dev store: a goal listener failed", e);
-        }
-      }
-    }
+    const tick: Tick = { subjectId: open.subjectId ?? "", pointsDelta: delta, totalPoints: tree.totalPoints, focusedS: open.focusedS };
+    this.emit(this.listeners, tick, "tick");
+    if (goal) this.emit(this.goalListeners, goal, "goal");
     return tick;
+  }
+
+  // ---- P5: rules, the inbox, lock-in, the simulated tracker ----
+
+  async listRules(): Promise<Rule[]> {
+    this.refresh();
+    return inRuleOrder(this.live(this.db.rules)).map(ruleOut);
+  }
+
+  async createRule(input: RuleInput): Promise<Rule> {
+    this.refresh();
+    const clean = cleanRule(input, this.liveSubjectIds());
+    const row: RuleRow = { ...this.row(), ...clean, sort: this.nextSort(this.live(this.db.rules)) };
+    this.db.rules.push(row);
+    this.save();
+    return ruleOut(row);
+  }
+
+  async updateRule(id: string, patch: RulePatch): Promise<Rule> {
+    this.refresh();
+    const row = this.ruleRow(id);
+    const p = (patch ?? {}) as RulePatch;
+    const pick = <K extends keyof RulePatch>(key: K, kept: RuleInput[K]): RuleInput[K] => (p[key] === undefined ? kept : (p[key] as RuleInput[K]));
+    const kind = pick("kind", row.kind) as RuleKind;
+    const merged: RuleInput = {
+      kind,
+      matchOn: pick("matchOn", row.matchOn) as MatchOn,
+      pattern: pick("pattern", row.pattern) as string,
+      label: pick("label", row.label) as string,
+      subjectId: pick("subjectId", row.subjectId),
+      enabled: pick("enabled", row.enabled),
+      flag: pick("flag", row.flag),
+    };
+    const clean = cleanRule(merged, this.liveSubjectIds());
+    Object.assign(row, clean);
+    this.touch(row);
+    this.save();
+    return ruleOut(row);
+  }
+
+  async deleteRule(id: string): Promise<void> {
+    this.refresh();
+    const row = this.ruleRow(id);
+    row.deletedAt = this.now();
+    this.touch(row);
+    this.save();
+  }
+
+  async reorderRules(ids: string[]): Promise<void> {
+    return this.reorder("rules", ids);
+  }
+
+  async listInbox(): Promise<InboxSession[]> {
+    this.refresh();
+    return this.inboxOut();
+  }
+
+  async resolveInbox(id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null): Promise<Resolved> {
+    this.refresh();
+    if (action !== "plant" && action !== "reassign" && action !== "split" && action !== "discard") throw new Error(ACTION_ERROR);
+    const row = this.db.sessions.find((s) => s.id === id && s.deletedAt === null && s.status === "inbox");
+    if (!row) throw new Error(NOT_IN_INBOX);
+    const now = this.now();
+    const count = this.inboxRows().length;
+    let planted: Planted | null = null;
+    let goal: Goal | undefined;
+    if (action === "plant") {
+      ({ planted, goal } = this.plantInbox(row, this.inboxSubject(subjectId ?? null, row.subjectId), now));
+    } else if (action === "reassign") {
+      if (subjectId === null || subjectId === undefined) throw new Error(PICK_SUBJECT);
+      row.subjectId = this.inboxSubject(subjectId, null).id;
+      this.touch(row);
+    } else if (action === "split") {
+      this.split(row, typeof splitAt === "number" ? splitAt : NaN, now);
+    } else {
+      row.status = "discarded";
+      this.touch(row);
+    }
+    this.save();
+    this.inboxChanged(count);
+    if (planted) this.emit(this.plantedListeners, { ...planted }, "planted");
+    if (goal) this.emit(this.goalListeners, goal, "goal");
+    return { planted, sessions: this.inboxOut() };
+  }
+
+  async lockinRespond(action: "back" | "allow5"): Promise<void> {
+    this.refresh();
+    const now = this.now();
+    const answered = lockinRespond(this.lockin, action, now);
+    if (!answered) throw new Error(NOT_SHOWING);
+    const block = this.db.blocks.find((b) => b.id === answered.blockId);
+    if (block && block.response === null) block.response = action;
+    this.save();
+    this.sendLockin(false, answered.blockId, answered.ruleId);
+  }
+
+  async onSample(handler: (sample: SampleEvent) => void): Promise<() => void> {
+    this.sampleListeners.add(handler);
+    return () => {
+      this.sampleListeners.delete(handler);
+    };
+  }
+
+  async onLockin(handler: (lockin: LockinEvent) => void): Promise<() => void> {
+    this.lockinListeners.add(handler);
+    return () => {
+      this.lockinListeners.delete(handler);
+    };
+  }
+
+  async onInbox(handler: (inbox: InboxEvent) => void): Promise<() => void> {
+    this.inboxListeners.add(handler);
+    return () => {
+      this.inboxListeners.delete(handler);
+    };
+  }
+
+  /**
+   * Dev only, the simulated tracker: classes one sample at the dev clock and applies it as the Rust tracker thread does (spec 2.7). Nothing happens with
+   * tracker.on "0" (returns null). An auto session 300 s past its last STUDY sample closes first; with no session open, a STUDY sample opens an auto one.
+   * Returns the class (the sample itself is kept nowhere).
+   */
+  sample(input: Sample): Classed | null {
+    this.refresh();
+    if (!switchOn(this.db.settings, TRACKER_KEY)) return null;
+    this.trackerAvailable = true;
+    const now = this.now();
+    let open = this.openRow();
+    if (open && open.source === "auto" && open.id === this.ownId && this.engine && dueToClose(this.engine, now)) {
+      this.closeAuto(open, "close", now);
+      open = undefined;
+    }
+    const manualOpen = open !== undefined && open.source === "manual";
+    const subjects = this.liveSubjectIds(true);
+    const classed = classify(
+      { app: String(input?.app ?? ""), title: String(input?.title ?? ""), idleS: Number(input?.idleS ?? 0) },
+      rulesInForce(this.db.rules, subjects),
+      idleLimitFrom(this.db.settings),
+      manualOpen,
+    );
+    if (open && (open.id !== this.ownId || !this.engine)) return classed;
+    if (!open) {
+      if (classed.state !== "study") return classed;
+      open = this.openAuto(now);
+    }
+    const engine = this.engine as Engine;
+    // A manual session the clock drove until now: the clock is brought up to date, and this first sample covers nothing.
+    if (this.mode === "clock") this.toSamples(now);
+    const changes = applySample(engine, classed, now, () => this.newId());
+    for (const ch of changes) this.writeRun(open, engine.runs["started" in ch ? ch.started : ch.ended]);
+    // An auto session's row is written whenever a run starts or ends (db_p5.rs persist_auto_tx), so a crash keeps it.
+    if (open.source === "auto" && changes.length > 0) this.persist(open);
+    const active = open.source === "manual" && switchOn(this.db.settings, LOCKIN_KEY);
+    const step = lockinOnSample(this.lockin, classed, now, active);
+    let lockin: [boolean, string, string] | null = null;
+    if (step && "show" in step) {
+      const block: BlockRow = { id: this.newId(), sessionId: open.id, ruleId: step.show.ruleId, at: now, response: null, deviceId: this.db.settings.device_id };
+      this.db.blocks.push(block);
+      shown(this.lockin, block.id, block.ruleId);
+      lockin = [true, block.id, block.ruleId];
+    } else if (step && "hide" in step) {
+      this.ignore(step.hide.blockId);
+      lockin = [false, step.hide.blockId, step.hide.ruleId];
+    }
+    if (changes.length > 0 || lockin) this.save();
+    this.emit(this.sampleListeners, { state: classed.state, subjectId: classed.subjectId, ruleId: classed.ruleId, source: open.source }, "sample");
+    if (lockin) this.sendLockin(...lockin);
+    return classed;
+  }
+
+  /**
+   * Dev only: moves the dev clock on `minutes` in 5 s steps, giving the same sample at each (sample()), and ticks whenever 60 s of dev time have passed
+   * since this store's last tick. Returns the classes given.
+   */
+  track(minutes: number, input: Sample): (Classed | null)[] {
+    const out: (Classed | null)[] = [];
+    const steps = Math.max(0, Math.round((minutes * 60_000) / SAMPLE_MS));
+    for (let i = 0; i < steps; i++) {
+      this.skew += SAMPLE_MS;
+      out.push(this.sample(input));
+      if (this.ownId !== null && this.now() - this.lastTickAt >= 60_000) this.tick();
+    }
+    try {
+      this.storage.setItem(SKEW_KEY, String(this.skew));
+    } catch {
+      // The skew holds until the page reloads, nothing more.
+    }
+    return out;
+  }
+
+  // ---- P5 inside ----
+
+  /**
+   * A subject for an inbox session (db_p5.rs inbox_subject): `given` if not deleted ("That subject is gone.") and not archived ("That subject is
+   * archived."); with none given, the session's own if it is live and not archived; else "Pick a subject first.".
+   */
+  private inboxSubject(given: string | null, current: string | null): SubjectRow {
+    if (given !== null) {
+      const subject = this.db.subjects.find((s) => s.id === given && s.deletedAt === null);
+      if (!subject) throw new Error(GONE_SUBJECT);
+      if (subject.archived) throw new Error(ARCHIVED);
+      return subject;
+    }
+    const own = current === null ? undefined : this.db.subjects.find((s) => s.id === current && s.deletedAt === null && !s.archived);
+    if (!own) throw new Error(PICK_SUBJECT);
+    return own;
+  }
+
+  /** The seed rules (assets/seeds.json), inserted once: when the setting rules.seeded is absent, which they then set. */
+  private seedOnce(now: number): void {
+    if (Object.prototype.hasOwnProperty.call(this.db.settings, SEEDED_KEY)) return;
+    for (const seed of seedRules(seedsFile as Parameters<typeof seedRules>[0])) this.db.rules.push({ ...this.row(), ...seed, updatedAt: now });
+    this.db.settings[SEEDED_KEY] = "1";
+  }
+
+  /** Live subjects' ids: not deleted, and with `unarchived`, not archived either (the subjects whose map rules are in force). */
+  private liveSubjectIds(unarchived = false): Set<string> {
+    return new Set(this.live(this.db.subjects).filter((s) => !unarchived || !s.archived).map((s) => s.id));
+  }
+
+  private ruleRow(id: string): RuleRow {
+    const row = this.db.rules.find((r) => r.id === id && r.deletedAt === null);
+    if (!row) throw new Error(GONE_RULE);
+    return row;
+  }
+
+  /** Calls each listener with its own copy, a failing one logged and passed over. */
+  private emit<T extends object>(set: ReadonlySet<(value: T) => void>, value: T, what: string): void {
+    for (const listener of set) {
+      try {
+        listener({ ...value });
+      } catch (e) {
+        console.error(`Tilth dev store: a ${what} listener failed`, e);
+      }
+    }
+  }
+
+  /** Records and returns the goal event for `day` when `reached` and none was sent for it yet (at most once a date). */
+  private goalOnce(day: Day, reached: boolean, row: DayRow, now: number): Goal | undefined {
+    const payload = JSON.stringify({ date: day });
+    if (!reached || this.db.events.some((e) => e.type === "goal" && e.payload === payload)) return undefined;
+    this.db.events.push({ id: this.newId(), at: now, type: "goal", payload });
+    return { date: day, focusedS: row.focusedS, goalS: row.goalS };
+  }
+
+  /** The open session as get_garden shows it: a tracked one this store runs with its engine's live seconds and last class. */
+  private sessionNow(row: SessionRow): Session {
+    const out = sessionOut(row);
+    const e = row.id === this.ownId ? this.engine : null;
+    if (!e) return out;
+    // A session the clock drives shows the clock's time since its last tick too, as commands.rs garden adds it.
+    const peek = row.source === "manual" && this.mode === "clock" ? this.peekClockSecs(this.now()) : 0;
+    return {
+      ...out,
+      subjectId: row.source === "auto" ? autoSubject(e.study) : row.subjectId,
+      focusedS: focusS(e) + peek,
+      idleS: Math.floor(keptIdleMs(e) / 1000),
+      distractedS: Math.floor(keptDistractMs(e) / 1000),
+      state: e.state,
+    };
+  }
+
+  /** Writes the engine's counters to the open session's row, and the open run's end so far (the 60 s save). An auto session's focused time and subject too. */
+  private persist(row: SessionRow): void {
+    const e = this.engine;
+    if (!e || row.id !== this.ownId) return;
+    row.idleS = Math.floor(keptIdleMs(e) / 1000);
+    row.distractedS = Math.floor(keptDistractMs(e) / 1000);
+    row.longestRunS = Math.floor(longestRunMs(e) / 1000);
+    if (row.source === "auto") {
+      row.focusedS = focusS(e);
+      row.subjectId = autoSubject(e.study);
+      row.lastStudyAt = e.lastStudyAt;
+    }
+    for (const r of e.runs) this.writeRun(row, r);
+    this.touch(row);
+  }
+
+  /** Inserts a run's row, or writes its end so far and how it ended. */
+  private writeRun(session: SessionRow, run: Run): void {
+    const kept = this.db.runs.find((r) => r.id === run.id);
+    if (kept) {
+      kept.endedAt = runEndedAt(run);
+      kept.endedBy = run.endedBy;
+    } else this.db.runs.push({ id: run.id, sessionId: session.id, startedAt: run.startedAt, endedAt: runEndedAt(run), endedBy: run.endedBy });
+  }
+
+  /** Every run of a session still going (ended_by null) ends now, `by`, where it was last written. */
+  private endOpenRuns(sessionId: string, by: RunEnd): void {
+    for (const r of this.db.runs) if (r.sessionId === sessionId && r.endedBy === null) r.endedBy = by;
+  }
+
+  /** An appearance with no answer is closed as 'ignored'. */
+  private ignore(blockId: string): void {
+    const block = this.db.blocks.find((b) => b.id === blockId);
+    if (block && block.response === null) block.response = "ignored";
+  }
+
+  private sendLockin(show: boolean, blockId: string, ruleId: string): void {
+    const today = this.localDate(this.now());
+    const row = this.db.daily[today];
+    const goalS = row ? row.goalS : goalSecondsOn(today, goalsFrom(this.db.settings));
+    const label = this.db.rules.find((r) => r.id === ruleId)?.label ?? "";
+    this.emit(this.lockinListeners, { show, blockId, label, goalLeftS: goalLeftS(goalS, row?.focusedS ?? 0) }, "lockin");
+  }
+
+  /** The appearance showing, if any, is hidden as 'ignored' (the session ends). */
+  private hideLockin(): void {
+    const showing = this.lockin.showing;
+    this.lockin = newLockin();
+    if (!showing) return;
+    this.ignore(showing.blockId);
+    this.sendLockin(false, showing.blockId, showing.ruleId);
+  }
+
+  /** Opens an auto session at `at`, owned and ticked by this store. */
+  private openAuto(at: number): SessionRow {
+    const row: SessionRow = {
+      ...this.row(),
+      subjectId: null,
+      source: "auto",
+      startedAt: at,
+      endedAt: null,
+      focusedS: 0,
+      points: 0,
+      status: "open",
+      idleS: 0,
+      distractedS: 0,
+      longestRunS: 0,
+      lastStudyAt: at,
+    };
+    this.db.sessions.push(row);
+    this.engine = newEngine("auto", at);
+    this.mode = "samples";
+    this.lockin = newLockin();
+    this.lastTick = at;
+    this.lastTickAt = at;
+    this.own(row.id);
+    return row;
+  }
+
+  /** An auto session's 60 s save (db_p5.rs save): saved from the engine, or closed once 300 s have passed since its last STUDY sample. No tick event. */
+  private tickAuto(row: SessionRow, now: number): Tick | undefined {
+    const e = this.engine;
+    if (e && dueToClose(e, now)) {
+      this.closeAuto(row, "close", now);
+      return undefined;
+    }
+    this.persist(row);
+    this.save();
+    return undefined;
+  }
+
+  /**
+   * Closes an auto session (spec 2.7): saved from the engine when this store runs it, its run ended `by`, ended at its last STUDY sample (last_study_at as
+   * last saved, after a restart), to the inbox from 10 focused minutes, else discarded. Saves, and sends "tilth://inbox" when the inbox grew.
+   */
+  private closeAuto(row: SessionRow, by: RunEnd, now: number): void {
+    const count = this.inboxRows().length;
+    if (row.id === this.ownId && this.engine) {
+      endRun(this.engine, by);
+      this.persist(row);
+    }
+    this.endOpenRuns(row.id, by);
+    row.endedAt = row.lastStudyAt ?? row.startedAt;
+    row.status = autoStatus(row.focusedS);
+    row.updatedAt = now;
+    if (row.id === this.ownId) this.letGo();
+    this.save();
+    this.inboxChanged(count);
+  }
+
+  /**
+   * Closes a manual session (spec 2.5, 2.7): its run still going ends `by`; an appearance showing is hidden as 'ignored'; a session that never had a run
+   * row gets P3's one run from its start. It ends at the latest of started_at + (focused + idle + distracted) s and its last run's end, or at `now` when
+   * samples drive it (db.rs close_tx), so it never ends before its own runs; planted from 10 focused minutes with the points it was
+   * credited, else discarded; longest_run_s is its longest run. A planted one plants its plant (P4) in the same write; returns it, or null.
+   */
+  private closeManual(row: SessionRow, by: RunEnd, now: number): Planted | null {
+    const sampledUntil = row.id === this.ownId && this.engine && this.mode === "samples" ? now : -Infinity;
+    if (row.id === this.ownId && this.engine) {
+      endRun(this.engine, by);
+      this.persist(row);
+      this.hideLockin();
+    }
+    this.endOpenRuns(row.id, by);
+    for (const b of this.db.blocks) if (b.sessionId === row.id && b.response === null) b.response = "ignored";
+    const runs = this.db.runs.filter((r) => r.sessionId === row.id);
+    if (runs.length === 0) this.db.runs.push({ id: this.newId(), sessionId: row.id, startedAt: row.startedAt, endedAt: row.startedAt + row.focusedS * 1000, endedBy: by });
+    const lastRunEnd = this.db.runs.reduce((top, r) => (r.sessionId === row.id ? Math.max(top, r.endedAt) : top), -Infinity);
+    row.endedAt = Math.max(row.startedAt + (row.focusedS + (row.idleS ?? 0) + (row.distractedS ?? 0)) * 1000, lastRunEnd, sampledUntil);
+    row.status = counts(row.focusedS) ? "planted" : "discarded";
+    row.longestRunS =
+      runs.length === 0 ? row.focusedS : runs.reduce((top, r) => Math.max(top, Math.floor((r.endedAt - r.startedAt) / 1000)), 0);
+    row.updatedAt = now;
+    return row.status === "planted" ? this.plant(row, true) : null;
+  }
+
+  /** Whether samples drive a manual session now: the tracker on and available. */
+  private tracking(): boolean {
+    return this.trackerAvailable && switchOn(this.db.settings, TRACKER_KEY);
+  }
+
+  /**
+   * The whole seconds of wall clock since the last tick, which the last tick then moves on by (growth.rs take_gap, P2): a clock gone back gains nothing
+   * and measures from now; a gap over 120 s (the machine slept) counts 120 s and leaves nothing over. Time the dev clock skipped counts in full.
+   */
+  private clockSecs(now: number): number {
+    const { secs, mark } = this.clockGap(now);
+    this.lastTick = mark;
+    this.skipped = 0;
+    return secs;
+  }
+
+  /** What clockSecs would count at `now`, changing nothing. */
+  private peekClockSecs(now: number): number {
+    return this.clockGap(now).secs;
+  }
+
+  /** The seconds the clock counts at `now` and where its mark then moves (growth.rs take_gap). */
+  private clockGap(now: number): { secs: number; mark: number } {
+    if (now < this.lastTick || this.lastTick === 0) return { secs: 0, mark: now };
+    const gap = now - this.lastTick;
+    const skipped = Math.min(this.skipped, gap);
+    if (gap - skipped > MAX_GAP_S * 1000) return { secs: MAX_GAP_S + Math.floor(skipped / 1000), mark: now };
+    const secs = Math.floor(gap / 1000);
+    return { secs, mark: this.lastTick + secs * 1000 };
+  }
+
+  /**
+   * A manual session the clock drove goes over to samples: as commands.rs sync does, the clock's time so far is ticked (credited, saved, a tick sent),
+   * then the next sample covers 0.
+   */
+  private toSamples(_now: number): void {
+    const e = this.engine;
+    if (!e || this.mode === "samples") return;
+    this.tick();
+    e.lastAt = null;
+    this.mode = "samples";
+  }
+
+  /**
+   * A manual session samples drove goes over to the clock (tracker.on turned off): as commands.rs sync does (Db::save, then to_clock), its samples so far
+   * are saved and credited with a tick sent, then the clock measures from now and an appearance showing is hidden.
+   */
+  private toClock(now: number): void {
+    if (!this.engine || this.mode === "clock") return;
+    this.tick();
+    this.lastTick = now;
+    this.skipped = 0;
+    this.mode = "clock";
+    // Without samples there is no last sample's class (types.ts: null without the tracker).
+    this.engine.state = null;
+    this.hideLockin();
+  }
+
+  private inboxRows(): SessionRow[] {
+    return this.db.sessions.filter((s) => s.status === "inbox" && s.deletedAt === null);
+  }
+
+  private inboxOut(): InboxSession[] {
+    return this.inboxRows()
+      .sort((a, b) => a.startedAt - b.startedAt || cmpText(a.id, b.id))
+      .map((s) => ({
+        id: s.id,
+        subjectId: s.subjectId,
+        startedAt: s.startedAt,
+        endedAt: s.endedAt ?? s.startedAt,
+        focusedS: s.focusedS,
+        idleS: s.idleS ?? 0,
+        distractedS: s.distractedS ?? 0,
+        longestRunS: s.longestRunS ?? 0,
+      }));
+  }
+
+  /** Sends "tilth://inbox" when the inbox's size is no longer `before`. */
+  private inboxChanged(before: number): void {
+    const count = this.inboxRows().length;
+    if (count !== before) this.emit(this.inboxListeners, { count }, "inbox");
+  }
+
+  /**
+   * Plants an inbox session (spec 2.7 "The Review inbox"): its focused minutes credited now on the days they happened (inboxCredit, weighInbox), its
+   * subject's points and the tree's total, its days in `days` and the daily rows (a past day lifted to its goal becomes a streak day; the goal event is
+   * for today only, once), animals unlocked, then its plant, planted now (P4's roll by its longest run, legendaries owed).
+   */
+  private plantInbox(row: SessionRow, subject: SubjectRow, now: number): { planted: Planted | null; goal: Goal | undefined } {
+    // As db_p5.rs plant_inbox_tx: past days take their rows and freezes before anything is added to them.
+    this.applyFreezes(this.localDate(now), now);
+    const runs = runOrder(this.db.runs.filter((r) => r.sessionId === row.id));
+    const fallback = row.endedAt ?? row.startedAt;
+    const minutes = minutesAlong(runs, row.focusedS, fallback).map((m) => ({ day: this.localDate(m.at), runBonus: m.runBonus }));
+    const goals = goalsFrom(this.db.settings);
+    const base = (day: Day): { focusedS: number; goalS: number } => {
+      const kept = this.db.daily[day];
+      return { focusedS: kept?.focusedS ?? 0, goalS: kept ? kept.goalS : goalSecondsOn(day, goals) };
+    };
+    const points = pointsOf(weighInbox(minutes, base));
+    const today = this.localDate(now);
+    let goal: Goal | undefined;
+    const days: Record<Day, number> = { ...(row.days ?? {}) };
+    for (const [day, secs] of secondsByDay(runs, row.focusedS, fallback, this.localDate)) {
+      days[day] = (days[day] ?? 0) + secs;
+      const kept = this.db.daily[day];
+      const next = addToDay(kept, day, secs, kept ? kept.goalS : goalSecondsOn(day, goals));
+      this.db.daily[day] = { ...next.row, updatedAt: now };
+      if (day === today) goal = this.goalOnce(day, next.reached, next.row, now) ?? goal;
+      // The open manual session weighs its minutes against the other sessions' time on each day it holds (db_p5.rs resolve_inbox): this is some.
+      const share = this.shares.get(day);
+      if (share) this.shares.set(day, { ...share, otherS: share.otherS + secs });
+    }
+    row.days = days;
+    row.subjectId = subject.id;
+    row.points = points;
+    row.status = "planted";
+    this.touch(row);
+    if (points > 0) {
+      subject.points += points;
+      this.touch(subject);
+      const tree = this.ensureTree();
+      tree.totalPoints += points;
+      tree.updatedAt = now;
+    }
+    this.unlockAnimals(now);
+    return { planted: this.plant(row, true, now), goal };
+  }
+
+  /** Splits an inbox session at `splitAt` (splitSession): the original keeps the first part and its id, the second is a new session. */
+  private split(row: SessionRow, splitAt: number, now: number): void {
+    const runs = this.db.runs.filter((r) => r.sessionId === row.id);
+    const secondId = this.newId();
+    const cut = splitSession(
+      { startedAt: row.startedAt, endedAt: row.endedAt ?? row.startedAt, focusedS: row.focusedS, idleS: row.idleS ?? 0, distractedS: row.distractedS ?? 0 },
+      runs,
+      splitAt,
+      (from, startedAt) => ({ ...from, id: this.newId(), sessionId: secondId, startedAt }),
+    );
+    for (const r of cut.firstRuns) {
+      if (!r.cut) continue;
+      const kept = this.db.runs.find((x) => x.id === r.id) as RunRow;
+      kept.endedAt = r.endedAt;
+      kept.endedBy = "split";
+    }
+    for (const r of cut.secondRuns) {
+      const kept = this.db.runs.find((x) => x.id === r.id);
+      if (kept) kept.sessionId = secondId;
+      else this.db.runs.push({ id: r.id, sessionId: secondId, startedAt: r.startedAt, endedAt: r.endedAt, endedBy: r.endedBy });
+    }
+    const apply = (target: SessionRow, part: typeof cut.first): void => {
+      target.startedAt = part.startedAt;
+      target.endedAt = part.endedAt;
+      target.focusedS = part.focusedS;
+      target.idleS = part.idleS;
+      target.distractedS = part.distractedS;
+      target.longestRunS = part.longestRunS;
+      target.status = part.status;
+      target.updatedAt = now;
+    };
+    const second: SessionRow = { ...row, id: secondId, updatedAt: now };
+    apply(row, cut.first);
+    apply(second, cut.second);
+    this.db.sessions.push(second);
   }
 
   // ---- rows ----
@@ -761,8 +1494,8 @@ export class DevStore implements Store {
   /** Writes the rows whole, with a new revision mark first. Never throws: a write that fails leaves the store in memory from then on. */
   private save(): void {
     if (!this.stored) return;
-    const { sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks } = this.db;
-    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks };
+    const { sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks } = this.db;
+    const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks };
     try {
       const raw = JSON.stringify(next);
       this.storage.setItem(DB_KEY, raw);
@@ -810,7 +1543,10 @@ export class DevStore implements Store {
   /** Lets the session go: no more ticks, and the timer stops. */
   private letGo(): void {
     this.ownId = null;
+    this.engine = null;
+    this.lockin = newLockin();
     this.lastTick = 0;
+    this.skipped = 0;
     this.milli = 0;
     this.shares = new Map();
     if (this.timer !== undefined) this.clear?.(this.timer);
@@ -857,7 +1593,9 @@ export class DevStore implements Store {
   }
 
   private notRunning(subjectId: string): void {
-    if (this.openRow()?.subjectId === subjectId) throw new Error("Stop the session first.");
+    const open = this.openRow();
+    // P5: only a manual session holds its subject; an auto session's is a guess the inbox settles.
+    if (open?.source !== "auto" && open?.subjectId === subjectId) throw new Error("Stop the session first.");
   }
 
   private ensureTree(legacySeed?: number): TreeRow {
@@ -870,27 +1608,14 @@ export class DevStore implements Store {
   }
 
   /**
-   * Ends a session at started_at + focused_s, keeping the points it earned: planted from 10 focused minutes, else discarded. Its one unbroken run (P3: a
-   * manual session is one run) is written to the runs table, discarded or not (run stats leave out discarded sessions, spec 3.3), and is its longest run.
-   * A planted session plants its plant in the same write (P4), legendaries owed included; returns it, or null when discarded.
-   */
-  private close(row: SessionRow, endedBy: RunRow["endedBy"]): Planted | null {
-    row.endedAt = row.startedAt + row.focusedS * 1000;
-    row.status = counts(row.focusedS) ? "planted" : "discarded";
-    row.longestRunS = row.focusedS;
-    this.touch(row);
-    this.db.runs.push({ id: this.newId(), sessionId: row.id, startedAt: row.startedAt, endedAt: row.endedAt, endedBy });
-    return row.status === "planted" ? this.plant(row, true) : null;
-  }
-
-  /**
    * Plants a planted session's one plant (choosePlant): at its ended_at, in the next slot, the first legendary owed when `legendaries` (not in the pre-P4
    * backfill), else its roll with the epic cap. The first plant of a species writes its unlocks row at planted_at. A session that already has a plant
    * plants nothing more (the Rust half's unique index plant_per_session). Returns the plant with isNew, or null.
    */
-  private plant(row: SessionRow, legendaries: boolean): Planted | null {
+  private plant(row: SessionRow, legendaries: boolean, at?: number): Planted | null {
     if (this.db.plants.some((p) => p.sessionId === row.id)) return null;
-    const plantedAt = row.endedAt ?? row.startedAt + row.focusedS * 1000;
+    // P5: an inbox session is planted when the user plants it (`at`); every other at its ended_at.
+    const plantedAt = at ?? row.endedAt ?? row.startedAt + row.focusedS * 1000;
     const now = this.now();
     const today = this.localDate(now);
     const choice = choosePlant({
@@ -938,7 +1663,9 @@ export class DevStore implements Store {
   private recover(now: number): void {
     for (const row of this.db.sessions) {
       if (row.status !== "open") continue;
-      this.close(row, "restart");
+      // P5: an auto session ends at its last STUDY sample as last saved; a tracked manual one as P2's, its runs as last saved.
+      if (row.source === "auto") this.closeAuto(row, "restart", now);
+      else this.closeManual(row, "restart", now);
       row.updatedAt = now;
     }
   }
@@ -974,6 +1701,7 @@ export class DevStore implements Store {
     for (const s of this.db.sessions) {
       if (s.deletedAt !== null) continue;
       if (s.status !== "planted" && !(s.status === "open" && s.focusedS >= COUNT_FROM_S)) continue;
+      if (s.subjectId === null) continue;
       const days = perDay.get(s.subjectId) ?? new Map<Day, number>();
       perDay.set(s.subjectId, days);
       const own = s.days && Object.keys(s.days).length > 0 ? Object.entries(s.days).map(([day, secs]): [Day, number] => [day, secs * 1000]) : null;
@@ -1005,7 +1733,31 @@ export class DevStore implements Store {
   }
 }
 
+/** The trash's order, as db.rs list_trash: the latest deleted first, then by id. */
+const trashOrder = <T extends { id: string; deletedAt: number | null }>(rows: T[]): T[] =>
+  [...rows].sort((a, b) => (b.deletedAt ?? 0) - (a.deletedAt ?? 0) || cmpText(a.id, b.id));
 const sectionOut = (row: SectionRow): Section => ({ id: row.id, name: row.name, sort: row.sort });
 const plantOut = (row: PlantRow): Plant => ({ id: row.id, sessionId: row.sessionId, species: row.species, rarity: row.rarity, slot: row.slot, plantedAt: row.plantedAt });
 const unlockOrderOut = (rows: readonly UnlockRow[]): Unlock[] => unlockOrder(rows).map((u) => ({ kind: u.kind, ref: u.ref, at: u.at }));
-const sessionOut = (row: SessionRow): Session => ({ id: row.id, subjectId: row.subjectId, startedAt: row.startedAt, focusedS: row.focusedS, points: row.points });
+const sessionOut = (row: SessionRow): Session => ({
+  id: row.id,
+  subjectId: row.subjectId,
+  startedAt: row.startedAt,
+  focusedS: row.focusedS,
+  points: row.points,
+  source: row.source ?? "manual",
+  idleS: row.idleS ?? 0,
+  distractedS: row.distractedS ?? 0,
+  state: null as SampleState | null,
+});
+const ruleOut = (row: RuleRow): Rule => ({
+  id: row.id,
+  kind: row.kind,
+  matchOn: row.matchOn,
+  pattern: row.pattern,
+  label: row.label,
+  subjectId: row.subjectId,
+  enabled: row.enabled,
+  flag: row.flag,
+  sort: row.sort,
+});

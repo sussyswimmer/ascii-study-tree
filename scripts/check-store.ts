@@ -6,7 +6,10 @@
 // goal changes, local midnight, runs rows), and a seeded random history in three zones that must hold together. Then P4: the roll's hashes against the
 // vectors shared with the Rust half (scripts/fixtures/p4-vectors.json), the catalogues, the odds rows and cuts, species weights, the epic cap by local
 // week, legendaries owed by milestones, planting at Stop and at launch, slots, isNew, the pre-P4 backfill, animal unlocks, animals.max, and a seeded
-// random history of plants and unlocks in three zones.
+// random history of plants and unlocks in three zones. Then P5: classify against the vectors shared with classify.rs (scripts/fixtures/p5-classify.json),
+// seeds, rules and their checks, the settings, the engine (cover, runs, the run bonus by run, the auto subject and close, minutes and days along runs), a
+// tracked manual session, the clock fallback, auto sessions, the inbox (plant across midnight, reassign, split, discard), lock-in, and a privacy test that
+// feeds a marker in every app name and title and finds it in no row, key, event or log.
 
 import assert from "node:assert/strict";
 import {
@@ -74,7 +77,41 @@ import {
   speciesOf,
   unlockOrder,
 } from "../src/state/plant-rules.ts";
-import type { Goal, Kind, Planted, Tick } from "../src/state/types.ts";
+import type { Goal, InboxAction, Kind, LockinEvent, Planted, Rule, RuleInput, SampleEvent, Session, Tick } from "../src/state/types.ts";
+import { alternatives, appKey, type Classed, classify, cmpText, inRuleOrder, type MatchOn, patternMatches, type RuleKind, type RuleLike, rulesInForce, type Sample } from "../src/state/classify.ts";
+import {
+  addClock,
+  applySample,
+  autoSubject,
+  checkIdle,
+  checkSwitch,
+  cover,
+  dueToClose,
+  type Engine,
+  endRun,
+  focusS,
+  goalLeftS,
+  idleLimitFrom,
+  keptDistractMs,
+  keptIdleMs,
+  lockinOnSample,
+  lockinRespond,
+  longestRunMs,
+  minutesAlong,
+  minuteWeightOf,
+  newEngine,
+  newLockin,
+  runBonus,
+  runEndedAt,
+  runOrder,
+  type RunSpan,
+  secondsByDay,
+  share,
+  shown,
+  splitSession,
+  switchOn,
+  weighRuns,
+} from "../src/state/engine-rules.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -221,7 +258,16 @@ function open(storage: Fake, localDate: (ms: number) => Day = utcDate): DevStore
   });
 }
 /** Moves the fake clock on and ticks, as the 60 s timer would. */
+/**
+ * Moves the clock on `ms` and ticks. A wait longer than the gap cap (2 minutes, P2: a longer gap between ticks means the machine slept and counts 120 s)
+ * ticks each minute on the way, as the 60 s timer does while the app runs, so the time all counts. Returns the last tick.
+ */
 function after(store: DevStore, ms: number): Tick | undefined {
+  while (ms > 2 * 60_000) {
+    t += 60_000;
+    ms -= 60_000;
+    store.tick();
+  }
   t += ms;
   return store.tick();
 }
@@ -309,8 +355,8 @@ const raw = (storage: Fake): { sections: { deletedAt: number | null }[]; subject
 
   // A short session counts nothing and is discarded.
   await store.startSession(math.id);
-  after(store, 5 * MIN);
-  t += 4 * MIN;
+  for (let m = 0; m < 8; m++) after(store, MIN);
+  t += MIN;
   const short = await store.stopSession();
   assert.equal(short.counted, false);
   assert.equal(short.session.focusedS, 9 * 60);
@@ -319,12 +365,12 @@ const raw = (storage: Fake): { sections: { deletedAt: number | null }[]; subject
   assert.equal(g.totalPoints, 13, "a short session adds nothing");
   assert.equal(g.subjects.find((s) => s.id === math.id)?.minutes7d, 0, "nor counts in the week once discarded");
   assert.equal(g.subjects.find((s) => s.id === math.id)?.lastStudiedAt, null);
-  assert.equal(ticks.length, 13 + 1 + 2, "a stop sends the tick that adds its last bit");
+  assert.equal(ticks.length, 13 + 1 + 9, "a stop sends the tick that adds its last bit");
   stop();
   // The clock going back gains nothing.
   await store.startSession(math.id);
   after(store, MIN);
-  assert.equal(ticks.length, 16, "a listener that stopped hears nothing more");
+  assert.equal(ticks.length, 13 + 1 + 9, "a listener that stopped hears nothing more");
   t -= 10 * MIN;
   assert.equal(store.tick()?.focusedS, 60, "a clock that went back adds nothing");
   after(store, MIN);
@@ -1228,8 +1274,7 @@ function study(store: DevStore, minutes: number): void {
   const reopened = open(disk);
   await reopened.getGarden();
   const short = await reopened.startSession(a.id);
-  t += 3 * MIN;
-  reopened.tick();
+  after(reopened, 3 * MIN);
   open(disk);
   const byId = new Map(p3(disk).runs.map((r) => [r.sessionId, r]));
   assert.deepEqual([byId.get(kept.id)?.endedBy, byId.get(kept.id)?.endedAt], ["restart", kept.startedAt + 12 * 60_000]);
@@ -1282,8 +1327,8 @@ function study(store: DevStore, minutes: number): void {
 
 // ---- P3.9b A subject's week follows the ticks; a goal change never rewrites a day that has passed (both as in db.rs) ----
 {
-  // The week: Monday 22:00 to 22:20, then the machine sleeps and the first tick is at Tuesday 08:00. The dev store counts the whole gap (the app caps
-  // it at 2 minutes), and both put a tick's seconds on the tick's day, so the week agrees with the days instead of laying the session out from its start.
+  // The week: Monday 22:00 to 22:20, then the machine sleeps and the first tick is at Tuesday 08:00. Both halves count 2 minutes of the gap (P2's cap,
+  // growth.rs take_gap), and both put a tick's seconds on the tick's day, so the week agrees with the days instead of laying the session out from its start.
   t = at(2027, 1, 4, 22);
   const disk = new Fake();
   const store = open(disk);
@@ -1296,7 +1341,9 @@ function study(store: DevStore, minutes: number): void {
   study(store, 20);
   await store.stopSession();
   const db = p3(disk);
-  const gap = (at(2027, 1, 5, 8) - at(2027, 1, 4, 22, 20)) / 1000;
+  // A slept gap counts 2 minutes, as the app counts it.
+  const gap = 120;
+  assert.ok(at(2027, 1, 5, 8) - at(2027, 1, 4, 22, 20) > gap * 1000);
   assert.deepEqual([db.daily["2027-01-04"].focusedS, db.daily["2027-01-05"].focusedS], [1200, gap + 1200]);
   assert.deepEqual(db.sessions[0].days, { "2027-01-04": 1200, "2027-01-05": gap + 1200 }, "the session keeps each tick's seconds by day");
   let g = await store.getGarden();
@@ -2144,6 +2191,1057 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
   }
   assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14, `the history reaches what it checks: ${JSON.stringify(seen)}`);
   ok("p4 random history (three zones): one plant per planted session; slots 0..n-1; each plant its roll and cap or a legendary owed; unlocks match first plants and marks");
+}
+
+// ==== P5: rules, classes, the engine, auto sessions, the inbox, lock-in, privacy (spec 2.7 "How P5 detects", decisions 43 and 44) ====
+
+interface RawRule {
+  id: string;
+  kind: string;
+  matchOn: string;
+  pattern: string;
+  label: string;
+  subjectId: string | null;
+  enabled: boolean;
+  flag: string | null;
+  sort: number;
+  deletedAt: number | null;
+}
+interface RawP5Session {
+  id: string;
+  subjectId: string | null;
+  source: string;
+  status: string;
+  startedAt: number;
+  endedAt: number | null;
+  focusedS: number;
+  idleS?: number;
+  distractedS?: number;
+  longestRunS?: number;
+  lastStudyAt?: number | null;
+  points: number;
+  days?: Record<string, number>;
+}
+interface RawRunP5 {
+  id: string;
+  sessionId: string;
+  startedAt: number;
+  endedAt: number;
+  endedBy: string | null;
+}
+interface RawBlock {
+  id: string;
+  sessionId: string;
+  ruleId: string;
+  at: number;
+  response: string | null;
+}
+const p5 = (
+  storage: Fake,
+): {
+  rules: RawRule[];
+  sessions: RawP5Session[];
+  runs: RawRunP5[];
+  blocks: RawBlock[];
+  daily: Record<string, RawDaily>;
+  events: { type: string; payload: string }[];
+  settings: Record<string, string>;
+  subjects: { id: string; points: number }[];
+  tree: { totalPoints: number };
+  plants: RawPlant[];
+} => JSON.parse(storage.getItem(DB_KEY) ?? "{}");
+
+const DOCS: Sample = { app: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", title: "Essay draft - Google Docs - Google Chrome", idleS: 0 };
+const NOTEPAD: Sample = { app: "notepad.exe", title: "Untitled - Notepad", idleS: 0 };
+const AWAY: Sample = { ...DOCS, idleS: 600 };
+const YOUTUBE: Sample = { app: "chrome.exe", title: "Funny cats - YouTube - Google Chrome", idleS: 0 };
+const DISCORD: Sample = { app: "Discord.exe", title: "#general - Discord", idleS: 0 };
+const hsk = (title = "HSK 4 listening - Google Docs"): Sample => ({ app: "chrome.exe", title, idleS: 0 });
+
+/** When the fake 60 s ticker next fires. */
+let nextTick = 0;
+/**
+ * `n` samples 5 s apart: the first at the clock as it is, the clock left 5 s past the last. The fake ticker ticks the store right after any sample at or
+ * past its next 60 s mark, as the Rust ticker thread would. Returns the classes.
+ */
+function feed(store: DevStore, n: number, sample: Sample): (Classed | null)[] {
+  const out: (Classed | null)[] = [];
+  for (let i = 0; i < n; i++) {
+    out.push(store.sample(sample));
+    if (t >= nextTick) {
+      store.tick();
+      nextTick = t + 60_000;
+    }
+    t += 5_000;
+  }
+  return out;
+}
+/** A fresh P5 garden: a store on new storage at `start`, with the events it sends, and the ticker starting now. */
+async function p5Garden(start: number, localDate: (ms: number) => Day = utcDate): Promise<{ store: DevStore; disk: Fake; heard: { kind: string; payload: unknown }[] }> {
+  t = start;
+  nextTick = start + 60_000;
+  const disk = new Fake();
+  const store = open(disk, localDate);
+  const heard: { kind: string; payload: unknown }[] = [];
+  await store.onSample((e) => heard.push({ kind: "sample", payload: e }));
+  await store.onLockin((e) => heard.push({ kind: "lockin", payload: e }));
+  await store.onInbox((e) => heard.push({ kind: "inbox", payload: e }));
+  await store.onPlanted((e) => heard.push({ kind: "planted", payload: e }));
+  await store.onGoal((e) => heard.push({ kind: "goal", payload: e }));
+  await store.onTick((e) => heard.push({ kind: "tick", payload: e }));
+  await store.getGarden();
+  return { store, disk, heard };
+}
+const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unknown[] => heard.filter((h) => h.kind === kind).map((h) => h.payload);
+
+// ---- P5.1 classify against the vectors shared with the Rust half ----
+{
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/p5-classify.json", import.meta.url), "utf8")) as {
+    ruleSets: Record<string, RuleLike[]>;
+    cases: { name: string; rules: string; sample: Sample; idleLimitS: number; manualOpen: boolean; expect: Classed }[];
+    appKeys: [string, string][];
+  };
+  assert.ok(fixture.cases.length >= 40, "the fixture holds the cases");
+  const states = new Set<string>();
+  for (const c of fixture.cases) {
+    const rules = fixture.ruleSets[c.rules];
+    assert.deepEqual(classify(c.sample, rules, c.idleLimitS, c.manualOpen), c.expect, c.name);
+    // Rule order is by sort, then id: the order the rules come in never matters.
+    assert.deepEqual(classify(c.sample, [...rules].reverse(), c.idleLimitS, c.manualOpen), c.expect, `${c.name} (rules reversed)`);
+    states.add(c.expect.state);
+  }
+  assert.deepEqual([...states].sort(), ["distract", "idle", "neutral", "study"], "every class is covered");
+  for (const [app, key] of fixture.appKeys) assert.equal(appKey(app), key, `appKey(${JSON.stringify(app)})`);
+  // The pieces.
+  assert.deepEqual(alternatives(" a |  | B\u00a0|\u2003c d |"), ["a", "b", "c d"], "trimmed of Unicode spaces, lowercased, empty ones dropped");
+  assert.deepEqual(alternatives("||"), [], "a pattern of empty alternatives");
+  assert.equal(patternMatches("||", ""), false, "never matches, not even empty text");
+  assert.ok(cmpText("Z", "z") < 0 && cmpText("f", "é") < 0 && cmpText("\uffff", "\u{1F600}") < 0, "ids compare by code point (UTF-8 byte order), not UTF-16");
+  // Rules in force: deleted rules and map rules of deleted or archived subjects drop out; allow and block rules never for a subject.
+  const r = (id: string, kind: RuleLike["kind"], subjectId: string | null, deletedAt: number | null = null): RuleLike & { deletedAt: number | null } => ({
+    id,
+    kind,
+    matchOn: "title",
+    pattern: "x",
+    enabled: true,
+    flag: null,
+    subjectId,
+    sort: 0,
+    deletedAt,
+  });
+  const inForce = rulesInForce([r("a", "allow", null), r("b", "block", "gone"), r("m1", "map", "live"), r("m2", "map", "archived"), r("m3", "map", null), r("d", "allow", null, 5)], new Set(["live"]));
+  assert.deepEqual(inForce.map((x) => x.id), ["a", "b", "m1"]);
+  ok("p5 classify: every case of scripts/fixtures/p5-classify.json, in any rule order; app names; patterns; rules in force");
+}
+
+// ---- P5.2 Seeds: inserted once, in file order; a deleted seed stays deleted ----
+{
+  const { store, disk } = await p5Garden(at(2027, 1, 4, 9));
+  const rules = await store.listRules();
+  const seeds = JSON.parse(readFileSync(new URL("../assets/seeds.json", import.meta.url), "utf8")) as { allowlist: { label: string; match: string; pattern: string; flag?: string }[]; blocklist: typeof seeds.allowlist };
+  const want = [...seeds.allowlist.map((e) => ({ ...e, kind: "allow" })), ...seeds.blocklist.map((e) => ({ ...e, kind: "block" }))];
+  assert.deepEqual(
+    rules.map((x) => [x.kind, x.matchOn, x.pattern, x.label, x.flag, x.subjectId, x.enabled, x.sort]),
+    want.map((e, i) => [e.kind, e.match, e.pattern, e.label, e.flag ?? null, null, true, i]),
+    "every seed, allowlist then blocklist, sort 0..n-1, enabled",
+  );
+  assert.ok(rules.every((x) => UUID7.test(x.id)));
+  assert.equal(p5(disk).settings["rules.seeded"], "1");
+  const youtube = rules.find((x) => x.label === "YouTube") as Rule;
+  await store.deleteRule(youtube.id);
+  // Opened again (the next launch): nothing is inserted again, and the deleted seed stays deleted, in the trash.
+  const again = open(disk);
+  assert.deepEqual((await again.listRules()).map((x) => x.label), rules.map((x) => x.label).filter((l) => l !== "YouTube"));
+  assert.deepEqual((await again.listTrash()).rules.map((x) => x.label), ["YouTube"]);
+  assert.equal(p5(disk).rules.length, want.length, "no seed inserted twice");
+  // A garden from before P5 gets the seeds at its first open under P5.
+  const old = new Fake();
+  craft(old, { sessions: [] });
+  assert.equal((await open(old).listRules()).length, want.length);
+  ok("p5 seeds: inserted once (rules.seeded), allowlist then blocklist in file order; a deleted seed never comes back");
+}
+
+// ---- P5.3 Rules: create, update, delete, restore, reorder, and how they fail ----
+{
+  const { store } = await p5Garden(at(2027, 1, 4, 9));
+  const subject = await store.createSubject("Chinese B", null);
+  const other = await store.createSubject("Maths", null);
+  const map = await store.createRule({ kind: "map", matchOn: "title", pattern: "  Mandarin|HSK ", label: " Chinese ", subjectId: subject.id });
+  assert.deepEqual([map.pattern, map.label, map.subjectId, map.enabled, map.flag, map.sort], ["Mandarin|HSK", "Chinese", subject.id, true, null, 12], "trimmed, last in rule order");
+  const allow = await store.createRule({ kind: "allow", matchOn: "app", pattern: "anki", label: "Anki", subjectId: subject.id, flag: "manual", enabled: false });
+  assert.deepEqual([allow.subjectId, allow.flag, allow.enabled], [null, "manual", false], "an allow rule keeps no subject");
+  // The order things are checked in, and the words.
+  const bad: [RuleInput, string][] = [
+    [{ kind: "map", matchOn: "title", pattern: "x", label: "  ", subjectId: subject.id }, "A rule needs a label and a pattern."],
+    [{ kind: "map", matchOn: "title", pattern: "", label: "x" }, "A rule needs a label and a pattern."],
+    [{ kind: "nope" as RuleKind, matchOn: "title", pattern: "", label: "" }, "Not a valid rule."],
+    [{ kind: "block", matchOn: "title", pattern: "", label: "", flag: "manual" }, "Not a valid rule."],
+    [{ kind: "allow", matchOn: "title", pattern: "x".repeat(81), label: "x" }, "A rule needs a label and a pattern."],
+    [{ kind: "allow", matchOn: "title", pattern: "a\u0007b", label: "x" }, "A rule needs a label and a pattern."],
+    [{ kind: "nope" as RuleKind, matchOn: "title", pattern: "x", label: "x" }, "Not a valid rule."],
+    [{ kind: "allow", matchOn: "url" as MatchOn, pattern: "x", label: "x" }, "Not a valid rule."],
+    [{ kind: "allow", matchOn: "title", pattern: "x", label: "x", flag: "mapped" }, "Not a valid rule."],
+    [{ kind: "block", matchOn: "title", pattern: "x", label: "x", flag: "manual" }, "Not a valid rule."],
+    [{ kind: "map", matchOn: "title", pattern: "x", label: "x", flag: "manual", subjectId: subject.id }, "Not a valid rule."],
+    [{ kind: "map", matchOn: "title", pattern: "x", label: "x" }, "Pick a subject for this rule."],
+    [{ kind: "map", matchOn: "title", pattern: "x", label: "x", subjectId: "nobody" }, "Pick a subject for this rule."],
+  ];
+  for (const [input, message] of bad) await rejects(store.createRule(input), new RegExp(`^${message.replace(".", "\\.")}$`), message);
+  assert.equal((await store.createRule({ kind: "allow", matchOn: "title", pattern: "x".repeat(80), label: "\u{1F600}".repeat(80) })).label.length, 160, "80 scalar values");
+  // Update: the patch laid over the rule, then checked whole.
+  const updated = await store.updateRule(map.id, { subjectId: other.id, pattern: "calculus" });
+  assert.deepEqual([updated.subjectId, updated.pattern, updated.label, updated.sort], [other.id, "calculus", "Chinese", 12]);
+  const toAllow = await store.updateRule(map.id, { kind: "allow" });
+  assert.equal(toAllow.subjectId, null, "an allow rule drops its subject");
+  await rejects(store.updateRule(map.id, { kind: "map" }), /^Pick a subject for this rule\.$/, "back to map needs a subject");
+  await rejects(store.updateRule(map.id, { flag: "mapped" }), /^Not a valid rule\.$/, "mapped on an allow rule");
+  assert.equal((await store.updateRule(allow.id, { flag: null })).flag, null, "null clears the flag");
+  await rejects(store.updateRule("nope", { label: "x" }), /^That rule is gone\.$/, "unknown rule");
+  // A map rule's subject must be live: a deleted subject cannot be picked; an archived one can (its rule then matches nothing until it comes back).
+  await store.archiveSubject(other.id, true);
+  assert.equal((await store.updateRule(map.id, { kind: "map", subjectId: other.id })).subjectId, other.id);
+  await store.deleteSubject(subject.id);
+  await rejects(store.updateRule(map.id, { subjectId: subject.id }), /^Pick a subject for this rule\.$/, "a deleted subject");
+  // Delete, trash, restore (last in rule order).
+  await store.deleteRule(map.id);
+  await rejects(store.deleteRule(map.id), /^That rule is gone\.$/, "deleted twice");
+  assert.ok(!(await store.listRules()).some((x) => x.id === map.id));
+  await store.restore("rules", map.id);
+  const listed = await store.listRules();
+  assert.equal(listed[listed.length - 1].id, map.id, "restored last");
+  // Reorder: the ids given first, the rest after in their order; a bad list changes nothing.
+  const before = listed.map((x) => x.id);
+  await store.reorderRules([before[3], before[0]]);
+  assert.deepEqual((await store.listRules()).map((x) => x.id), [before[3], before[0], ...before.filter((_, i) => i !== 0 && i !== 3)]);
+  assert.deepEqual((await store.listRules()).map((x) => x.sort), before.map((_, i) => i), "numbered 0..n-1");
+  const now = (await store.listRules()).map((x) => x.id);
+  await rejects(store.reorderRules([now[0], now[0]]), /^The list repeats an item\.$/, "repeated");
+  await rejects(store.reorderRules([now[0], "nope"]), /^That rule is gone\.$/, "unknown");
+  assert.deepEqual((await store.listRules()).map((x) => x.id), now, "a failed reorder changes nothing");
+  // Rule order breaks ties by id.
+  assert.deepEqual(inRuleOrder([{ id: "b", sort: 1 }, { id: "a", sort: 1 }, { id: "c", sort: 0 }]).map((x) => x.id), ["c", "a", "b"]);
+  ok("p5 rules: checked kind, match, flag, pattern, label, subject in that order (as db_p5.rs); update lays a patch over; soft delete, trash, restore; reorder");
+}
+
+// ---- P5.4 Settings: tracker.on, lockin.on, idle.s ----
+{
+  const { store } = await p5Garden(at(2027, 1, 4, 9));
+  for (const key of ["tracker.on", "lockin.on"]) {
+    for (const v of ["1", "0"]) await store.setSetting(key, v);
+    for (const v of ["", "2", "true", " 1", "01", "on"]) await rejects(store.setSetting(key, v), /^Use 1 or 0\.$/, `${key} = ${JSON.stringify(v)}`);
+  }
+  for (const [v, kept] of [["30", "30"], ["1800", "1800"], ["0120", "120"]]) {
+    await store.setSetting("idle.s", v);
+    assert.equal((await store.getSettings())["idle.s"], kept);
+  }
+  for (const v of ["29", "1801", "-5", "60.5", " 60", "", "abc"]) await rejects(store.setSetting("idle.s", v), /^The idle limit is 30 to 1800 seconds\.$/, `idle.s = ${v}`);
+  assert.equal(idleLimitFrom({}), 120);
+  assert.equal(idleLimitFrom({ "idle.s": "45" }), 45);
+  assert.equal(idleLimitFrom({ "idle.s": "9999" }), 120, "a broken value falls back to the default");
+  assert.equal(switchOn({}, "tracker.on"), true);
+  assert.equal(switchOn({ "tracker.on": "0" }, "tracker.on"), false);
+  assert.equal(checkSwitch("1"), "1");
+  assert.equal(checkIdle("0045"), 45);
+  ok("p5 settings: tracker.on and lockin.on are 1 or 0; idle.s 30 to 1800 as digits (kept plain); defaults on, on, 120");
+}
+
+// ---- P5.5 The engine (pure): the same cases as engine.rs's tests ----
+{
+  const T = 1_800_000_000_000;
+  let ids = 0;
+  const id = (): string => `run-${ids++}`;
+  const cls = (state: Classed["state"], subjectId: string | null = null): Classed => ({ state, subjectId, ruleId: null });
+  const feedE = (e: Engine, state: Classed["state"], from: number, n: number): number => {
+    for (let i = 1; i <= n; i++) applySample(e, cls(state), from + i * 5000, id);
+    return from + n * 5000;
+  };
+  // Coverage: capped at 10 s; 30 s exactly is no sleep; past it is; a clock set back covers nothing.
+  const e0 = newEngine("manual", T);
+  assert.deepEqual(cover(e0, T), { d: 0, slept: false }, "the first sample covers nothing");
+  assert.deepEqual(cover(e0, T + 5_000), { d: 5_000, slept: false });
+  assert.deepEqual(cover(e0, T + 15_000), { d: 10_000, slept: false });
+  assert.deepEqual(cover(e0, T + 45_000), { d: 10_000, slept: false }, "30 s exactly is no sleep");
+  assert.deepEqual(cover(e0, T + 75_001), { d: 0, slept: true }, "past 30 s is a sleep");
+  assert.deepEqual(cover(e0, T + 70_000), { d: 0, slept: false }, "a clock set back covers nothing");
+  assert.deepEqual(cover(e0, T + 72_500), { d: 2_500, slept: false });
+  // Manual: study and neutral focus; idle and distract do not, and end the run.
+  const m = newEngine("manual", T);
+  assert.deepEqual(applySample(m, cls("study"), T, id), [{ started: 0 }], "the first sample covers nothing but starts the run");
+  let now = feedE(m, "study", T, 12);
+  now = feedE(m, "neutral", now, 2);
+  assert.equal(m.focusMs, 70_000);
+  assert.equal(m.runs.length, 1);
+  now = feedE(m, "idle", now, 3);
+  now = feedE(m, "distract", now, 4);
+  assert.deepEqual([m.idleMs, m.distractMs, m.runs[0].endedBy], [15_000, 20_000, "idle"]);
+  feedE(m, "study", now, 2);
+  assert.equal(m.runs.length, 2);
+  assert.equal(m.runs[1].startedAt, now, "a run starts where its first sample's cover starts");
+  assert.deepEqual([m.runs[1].axisMs, m.runs[1].focusMs, focusS(m), m.state], [70_000, 10_000, 80, "study"]);
+  // A distract sample ends the run, and so does a sleep; the sample after a sleep starts a new run at 0.
+  const d = newEngine("manual", T);
+  now = feedE(d, "study", T, 3);
+  assert.deepEqual(applySample(d, cls("distract"), now + 5_000, id), [{ ended: 0 }]);
+  assert.deepEqual(applySample(d, cls("study"), now + 10_000, id), [{ started: 1 }]);
+  assert.deepEqual(applySample(d, cls("study"), now + 50_000, id), [{ ended: 1 }, { started: 2 }]);
+  assert.deepEqual([d.runs[1].endedBy, d.runs[2].startedAt, d.runs[2].focusMs], ["sleep", now + 50_000, 0]);
+  // Auto: neutral counts nowhere and ends the run; idle and distracted kept as they stood at the last study sample.
+  const a = newEngine("auto", T);
+  applySample(a, cls("study", "econ"), T, id);
+  now = feedE(a, "study", T, 4);
+  assert.deepEqual(applySample(a, cls("neutral"), now + 5_000, id), [{ ended: 0 }]);
+  assert.deepEqual([a.runs[0].endedBy, a.focusMs, a.idleMs, a.distractMs, a.lastStudyAt], ["neutral", 20_000, 0, 0, now]);
+  const k = newEngine("auto", T);
+  applySample(k, cls("study"), T, id);
+  now = feedE(k, "idle", T, 2);
+  now = feedE(k, "study", now, 1);
+  feedE(k, "distract", now, 3);
+  assert.deepEqual([k.idleMs, k.distractMs, keptIdleMs(k), keptDistractMs(k)], [10_000, 15_000, 10_000, 0]);
+  // The auto subject: the most studied, a tie to the first seen, a subject seen at 0 ms counts; none when nothing mapped.
+  const s = newEngine("auto", T);
+  applySample(s, cls("study", "a"), T, id);
+  assert.equal(autoSubject(s.study), "a", "seen at 0 ms");
+  applySample(s, cls("study", "b"), T + 5_000, id);
+  assert.equal(autoSubject(s.study), "b");
+  applySample(s, cls("study", "a"), T + 10_000, id);
+  assert.equal(autoSubject(s.study), "a", "a tie: the first seen");
+  applySample(s, cls("study"), T + 15_000, id);
+  applySample(s, cls("distract", "b"), T + 20_000, id);
+  assert.equal(autoSubject(s.study), "a", "unmapped and non-study time adds to none");
+  assert.equal(autoSubject(newEngine("auto", T).study), null);
+  // Due to close 300 s after the last study sample; a manual session never.
+  const c = newEngine("auto", T);
+  applySample(c, cls("study"), T, id);
+  applySample(c, cls("neutral"), T + 5_000, id);
+  assert.deepEqual([dueToClose(c, T + 299_999), dueToClose(c, T + 300_000)], [false, true]);
+  const mc = newEngine("manual", T);
+  applySample(mc, cls("study"), T, id);
+  assert.equal(dueToClose(mc, T + 10_000_000), false);
+  // The run bonus is by the run, not the session.
+  const one = newEngine("manual", T);
+  addClock(one, 3_600_000, T + 3_600_000, id);
+  assert.deepEqual([runBonus(one, 25), runBonus(one, 26)], [false, true], "one run from the start: from minute 26, as in P3");
+  const two = newEngine("manual", T);
+  addClock(two, 20 * MIN, T + 20 * MIN, id);
+  endRun(two, "idle");
+  addClock(two, 40 * MIN, T + 70 * MIN, id);
+  assert.deepEqual([runBonus(two, 26), runBonus(two, 45), runBonus(two, 46)], [false, false, true], "a second run gets it 25 minutes into it");
+  const straddle = newEngine("manual", T);
+  addClock(straddle, 1_530_000, T, id);
+  endRun(straddle, "idle");
+  addClock(straddle, 60_000, T, id);
+  assert.deepEqual([runBonus(straddle, 25), runBonus(straddle, 26), longestRunMs(straddle)], [false, false, 1_530_000], "a minute goes by the run its last ms lies in");
+  // The clock's first run starts at the session's start (P3).
+  const ck = newEngine("manual", T);
+  assert.deepEqual(addClock(ck, 0, T + 1_000, id), []);
+  assert.deepEqual(addClock(ck, 120_000, T + 3_600_000, id), [{ started: 0 }]);
+  assert.equal(ck.runs[0].startedAt, T);
+  assert.deepEqual(addClock(ck, 60_000, T + 3_660_000, id), []);
+  assert.equal(runEndedAt(ck.runs[0]), T + 180_000);
+  // weighRuns with one run from the start is P3's weigh, tick by tick.
+  for (const [prev, next, goal] of [[0, 600, 0], [540, 2700, 0], [600, 3600, 1800], [1500, 1620, 600]]) {
+    assert.deepEqual(weighRuns(prev, next, 0, { otherS: 0, minutes: 0 }, goal, (k2) => k2 >= 26), weigh(prev, next, 0, { otherS: 0, minutes: 0 }, goal));
+  }
+  assert.equal(weighRuns(540, 45 * 60, 0, { otherS: 0, minutes: 0 }, 0, (k2) => k2 >= 40).milli, 39 * 1000 + 6 * 1250);
+  assert.deepEqual([minuteWeightOf(false, false), minuteWeightOf(true, false), minuteWeightOf(false, true), minuteWeightOf(true, true)], [1000, 1250, 1100, 1375]);
+  // Minutes and seconds laid along the runs.
+  const span = (x: number, y: number): RunSpan => ({ id: `${x}`, startedAt: x, endedAt: y });
+  const mins = minutesAlong([span(T, T + 90_000), span(T + 600_000, T + 600_000 + 1_620_000)], 1_710, T);
+  assert.equal(mins.length, 28);
+  assert.deepEqual([mins[0].at, mins[1].at, mins[25].runBonus, mins[26].runBonus], [T + 60_000, T + 630_000, false, true]);
+  assert.deepEqual(minutesAlong([span(T, T + 60_000)], 180, T).map((x) => x.at), [T + 60_000, T + 60_000, T + 60_000], "past the runs: at the last run's end");
+  assert.deepEqual(minutesAlong([], 120, T + 5), [{ at: T + 5, runBonus: false }, { at: T + 5, runBonus: false }], "no runs: at the fallback");
+  const midnight = 1_800_057_600_000;
+  const by = secondsByDay([span(midnight - 300_500, midnight + 200_250), span(midnight + 400_000, midnight + 401_000)], 501, midnight, utcDate);
+  assert.deepEqual(by, [[utcDate(midnight - 1), 300], [utcDate(midnight), 201]]);
+  assert.deepEqual(secondsByDay([span(midnight - 10_000, midnight - 5_000)], 30, 0, utcDate), [[utcDate(midnight - 1), 30]], "past the runs: the last run's day");
+  assert.deepEqual([share(100, 1, 3), share(7, 0, 10), share(7, 10, 10), share(7, 5, 0), share(7, 15, 10)], [[33, 67], [0, 7], [7, 0], [0, 7], [7, 0]]);
+  assert.deepEqual(runOrder([span(5, 6), { id: "b", startedAt: 1, endedAt: 2 }, { id: "a", startedAt: 1, endedAt: 3 }]).map((x) => x.id), ["a", "b", "5"]);
+  ok("p5 engine: cover (10 s cap, 30 s sleep, clock back), runs on the focus axis, manual and auto classes, kept idle, the auto subject, closing, the run bonus by run, minutes and days along runs, shares");
+}
+
+// ---- P5.6 A tracked manual session: idle and distract gaps, runs, the bonus by run, the end ----
+{
+  // 2027-01-04 is a Monday: a 120-minute goal, so no goal bonus here.
+  const start = at(2027, 1, 4, 9);
+  const { store, disk, heard } = await p5Garden(start);
+  const subject = await store.createSubject("Econ", null);
+  feed(store, 1, NOTEPAD); // the tracker is available from its first sample
+  assert.deepEqual((await store.getGarden()).tracker, { on: true, available: true });
+  const s0 = t;
+  const session = await store.startSession(subject.id);
+  assert.deepEqual([session.source, session.idleS, session.distractedS, session.state], ["manual", 0, 0, null]);
+  nextTick = t + 60_000;
+  feed(store, 240, DOCS); // 20 minutes: the first sample covers nothing, so 1195 s
+  feed(store, 36, AWAY); // 3 minutes idle
+  feed(store, 24, YOUTUBE); // 2 minutes distracted (no map rule: YouTube is DISTRACT)
+  const run2 = t - 5_000;
+  feed(store, 360, DOCS); // 30 minutes: a new run of 1800 s
+  const g = await store.getGarden();
+  assert.deepEqual([g.openSession?.focusedS, g.openSession?.idleS, g.openSession?.distractedS, g.openSession?.state], [2995, 180, 120, "study"], "get_garden shows the live seconds");
+  const stopAt = t;
+  const stopped = await store.stopSession();
+  // 49 minutes. Run 1 holds session ms 0..1,195,000; run 2 from there: minute m gets the bonus when 60000 m - 1,195,000 > 1,500,000, so m >= 45.
+  assert.equal(stopped.session.focusedS, 2995);
+  assert.equal(stopped.session.points, Math.floor((44 * 1000 + 5 * 1250) / 1000), "the bonus by the run, not the session (a single run would give 55)");
+  const db = p5(disk);
+  const row = db.sessions.find((x) => x.id === session.id) as RawP5Session;
+  assert.deepEqual([row.status, row.focusedS, row.idleS, row.distractedS, row.longestRunS, row.points], ["planted", 2995, 180, 120, 1800, 50]);
+  assert.equal(row.endedAt, stopAt, "a manual session samples drive ends at its Stop (db.rs close_tx)");
+  assert.ok((row.endedAt as number) >= s0 + (2995 + 180 + 120) * 1000);
+  const runs = db.runs.filter((r) => r.sessionId === session.id);
+  assert.deepEqual(runs.map((r) => [r.startedAt, r.endedAt, r.endedBy]), [[s0, s0 + 1_195_000, "idle"], [run2, run2 + 1_800_000, "stop"]]);
+  assert.equal(db.subjects.find((x) => x.id === subject.id)?.points, 50);
+  assert.equal(db.daily["2027-01-04"].focusedS, 2995);
+  // Each sample sent its class (never its title), with the session's source.
+  const samples = kinds(heard, "sample") as SampleEvent[];
+  assert.equal(samples.length, 660, "one event a sample while the session is open");
+  assert.deepEqual(Object.keys(samples[0]).sort(), ["ruleId", "source", "state", "subjectId"]);
+  assert.deepEqual(new Set(samples.map((x) => x.state)), new Set(["study", "idle", "distract"]));
+  assert.ok(samples.every((x) => x.source === "manual"));
+  ok("p5 manual: samples drive it; idle and distract end runs; the bonus by run; ends at its Stop, never before its runs; runs written with how they ended");
+}
+
+// ---- P5.7 Without the tracker a manual session ticks by the clock, as in P2 and P3; it moves between the two ----
+{
+  const start = at(2027, 1, 4, 9);
+  // Never sampled: the clock drives it, as before P5.
+  const { store, disk } = await p5Garden(start);
+  const subject = await store.createSubject("Econ", null);
+  await store.startSession(subject.id);
+  for (let i = 0; i < 40; i++) after(store, TICK_MS);
+  const clock = await store.stopSession();
+  assert.deepEqual([clock.session.focusedS, clock.session.points], [2400, 25 + 15 * 1.25 - 0.75]);
+  const runs = p5(disk).runs;
+  assert.deepEqual(runs.map((r) => [r.startedAt, r.endedAt, r.endedBy]), [[start, start + 2_400_000, "stop"]], "P3's one run from the start");
+  // tracker.on "0": samples are not taken at all.
+  await store.setSetting("tracker.on", "0");
+  assert.equal(store.sample(DOCS), null);
+  assert.deepEqual((await store.getGarden()).tracker, { on: false, available: false });
+  await store.startSession(subject.id);
+  for (let i = 0; i < 12; i++) after(store, TICK_MS);
+  assert.equal((await store.stopSession()).session.focusedS, 720);
+  // Moving between the two: 5 minutes by the clock, then samples (the clock brought up to date first), then the clock again.
+  await store.setSetting("tracker.on", "1");
+  const s0 = t;
+  await store.startSession(subject.id);
+  after(store, 5 * MIN);
+  nextTick = t + 60_000;
+  feed(store, 13, DOCS); // to samples: the clock's 300 s, then 12 samples of 5 s (the first covers 0)
+  assert.equal((await store.getGarden()).openSession?.focusedS, 360);
+  await store.setSetting("tracker.on", "0");
+  t += 2 * MIN;
+  store.tick();
+  const moved = await store.stopSession();
+  assert.equal(moved.session.focusedS, 480);
+  const movedRuns = p5(disk).runs.filter((r) => r.sessionId === moved.session.id);
+  assert.deepEqual(movedRuns.map((r) => [r.startedAt - s0, r.endedAt - s0, r.endedBy]), [[0, 480_000, "stop"]], "one unbroken run throughout");
+  ok("p5 tracker off: the clock drives a manual session as in P2 and P3; tracker.on 0 takes no samples; a session moves between clock and samples");
+}
+
+// ---- P5.8 Auto sessions: open, continue, close at 5 minutes, the subject, a manual start, the launch close ----
+{
+  const start = at(2027, 1, 4, 9);
+  const { store, disk, heard } = await p5Garden(start);
+  const chinese = await store.createSubject("Chinese B", null);
+  const maths = await store.createSubject("Maths", null);
+  await store.createRule({ kind: "map", matchOn: "title", pattern: "HSK", label: "HSK", subjectId: chinese.id });
+  await store.createRule({ kind: "map", matchOn: "title", pattern: "calculus", label: "Calculus", subjectId: maths.id });
+  // Neutral, idle and distract samples open nothing, and send no sample event.
+  feed(store, 3, NOTEPAD);
+  feed(store, 3, AWAY);
+  feed(store, 3, YOUTUBE);
+  assert.equal((await store.getGarden()).openSession, null);
+  assert.equal(kinds(heard, "sample").length, 0);
+  // A STUDY sample opens one, at its time.
+  const opened = t;
+  feed(store, 1, hsk());
+  let g = await store.getGarden();
+  assert.deepEqual([g.openSession?.source, g.openSession?.startedAt, g.openSession?.subjectId, g.openSession?.points], ["auto", opened, chinese.id, 0]);
+  const docsRule = (await store.listRules()).find((r) => r.label === "Google Docs")?.id;
+  assert.deepEqual(kinds(heard, "sample"), [{ state: "study", subjectId: chinese.id, ruleId: docsRule, source: "auto" }]);
+  feed(store, 59, hsk()); // 5 minutes of Chinese: 295 s
+  feed(store, 60, hsk("calculus notes - Google Docs")); // 5 minutes of maths: 300 s
+  g = await store.getGarden();
+  assert.equal(g.openSession?.subjectId, maths.id, "the subject with the most STUDY seconds");
+  feed(store, 2, NOTEPAD); // neutral: counts nowhere
+  feed(store, 4, YOUTUBE); // distracted 20 s
+  const lastStudy = t;
+  feed(store, 1, hsk()); // 5 s more Chinese: a tie at 300 s, and the first seen wins
+  g = await store.getGarden();
+  assert.deepEqual([g.openSession?.subjectId, g.openSession?.focusedS, g.openSession?.distractedS], [chinese.id, 600, 20]);
+  assert.equal(kinds(heard, "lockin").length, 0, "an auto session never shows the overlay");
+  // 300 s with no STUDY sample closes it at its last one: a sample 299 s after leaves it open, one at 300 s closes it.
+  feed(store, 59, AWAY); // idle after the last study: not kept
+  assert.equal((await store.getGarden()).openSession?.source, "auto", "295 s on: still open");
+  feed(store, 1, AWAY);
+  g = await store.getGarden();
+  assert.equal(g.openSession, null, "300 s on: closed");
+  assert.equal(g.inboxCount, 1);
+  const inbox = await store.listInbox();
+  assert.deepEqual(inbox.map((x) => [x.subjectId, x.startedAt, x.endedAt, x.focusedS, x.idleS, x.distractedS, x.longestRunS]), [[chinese.id, opened, lastStudy, 600, 0, 20, 595]]);
+  assert.deepEqual(kinds(heard, "inbox"), [{ count: 1 }]);
+  const db = p5(disk);
+  assert.deepEqual(db.runs.map((r) => r.endedBy), ["neutral", "idle"], "the run before the neutral samples, and the one the idle samples ended");
+  // It credited nothing: no points, no days.
+  assert.deepEqual([db.tree.totalPoints, Object.keys(db.daily).length, db.sessions.find((x) => x.id === inbox[0].id)?.points], [0, 0, 0]);
+  // Under 10 minutes it is discarded; a manual Start closes an open one at once, at its last STUDY sample.
+  feed(store, 1, hsk());
+  const short = (await store.getGarden()).openSession as Session;
+  feed(store, 10, hsk());
+  const shortLast = t - 5_000;
+  feed(store, 3, NOTEPAD);
+  await store.startSession(maths.id);
+  const closed = p5(disk).sessions.find((x) => x.id === short.id) as RawP5Session;
+  assert.deepEqual([closed.status, closed.endedAt, closed.focusedS], ["discarded", shortLast, 50]);
+  assert.equal(p5(disk).runs.filter((r) => r.sessionId === short.id).at(-1)?.endedBy, "neutral");
+  await store.stopSession();
+  // Unmapped study: "Unsorted" (no subject). Left open by a quit: the next launch closes it at last_study_at as last saved, ended 'restart'.
+  nextTick = t + 60_000;
+  feed(store, 160, DOCS); // 795 s; the ticks saved it up to the last one
+  const left = (await store.getGarden()).openSession as Session;
+  assert.equal(left.subjectId, null);
+  const saved = p5(disk).sessions.find((x) => x.id === left.id) as RawP5Session;
+  const reopened = open(disk);
+  const after2 = p5(disk).sessions.find((x) => x.id === left.id) as RawP5Session;
+  assert.deepEqual([after2.status, after2.endedAt, after2.focusedS], [saved.focusedS >= 600 ? "inbox" : "discarded", saved.lastStudyAt, saved.focusedS]);
+  assert.ok(saved.focusedS >= 600 && saved.focusedS < 795, "what the last tick saved");
+  assert.equal(p5(disk).runs.filter((r) => r.sessionId === left.id).at(-1)?.endedBy, "restart");
+  assert.equal((await reopened.getGarden()).inboxCount, 2);
+  // Plant with no subject given: the session's own, when it is live and not archived.
+  const own = await reopened.resolveInbox(inbox[0].id, "plant");
+  assert.ok(own.planted);
+  assert.deepEqual([p5(disk).sessions.find((x) => x.id === inbox[0].id)?.subjectId, own.sessions.length], [chinese.id, 1]);
+  // Archiving or deleting an auto session's subject is not held up by it.
+  const { store: other } = await p5Garden(start);
+  const sub = await other.createSubject("Chinese B", null);
+  await other.createRule({ kind: "map", matchOn: "title", pattern: "HSK", label: "HSK", subjectId: sub.id });
+  feed(other, 3, hsk());
+  await other.archiveSubject(sub.id, true);
+  feed(other, 1, hsk()); // the archived subject's map rule is not in force: Docs alone, unmapped
+  assert.equal((await other.getGarden()).openSession?.source, "auto");
+  // A tick 300 s after the last STUDY sample closes it too, with no sample.
+  t += 300_000;
+  other.tick();
+  assert.equal((await other.getGarden()).openSession, null);
+  ok("p5 auto: a STUDY sample opens one; 5 minutes after its last STUDY sample it closes there; most-studied subject, first seen on a tie; inbox from 10 minutes; Start and launch close it");
+}
+
+// ---- P5.9 The inbox: plant (days, bonuses, a past day's streak, today's goal event, the plant, legendaries) ----
+{
+  // Monday 2027-01-04 23:50 UTC to Tuesday 00:19:55: 1795 s, 600 s on Monday, 1195 s on Tuesday.
+  const start = at(2027, 1, 4, 23, 50);
+  const { store, disk, heard } = await p5Garden(start);
+  const econ = await store.createSubject("Econ", null);
+  await store.setSetting("goal.1", "5");
+  await store.setSetting("goal.2", "10");
+  feed(store, 360, DOCS);
+  feed(store, 61, NOTEPAD);
+  const [waiting] = await store.listInbox();
+  assert.deepEqual([waiting.focusedS, waiting.subjectId], [1795, null]);
+  await rejects(store.resolveInbox(waiting.id, "plant"), /^Pick a subject first\.$/, "an unsorted session needs a subject");
+  await rejects(store.resolveInbox(waiting.id, "plant", "nobody"), /^That subject is gone\.$/, "an unknown subject");
+  await store.archiveSubject(econ.id, true);
+  await rejects(store.resolveInbox(waiting.id, "plant", econ.id), /^That subject is archived\.$/, "an archived subject");
+  await store.archiveSubject(econ.id, false);
+  await rejects(store.resolveInbox(waiting.id, "water" as InboxAction), /^Unknown action\.$/, "an unknown action");
+  await rejects(store.resolveInbox("nope", "water" as InboxAction), /^Unknown action\.$/, "the action is checked first");
+  const now = t;
+  const done = await store.resolveInbox(waiting.id, "plant", econ.id);
+  // Minutes 1..9 on Monday (goal 5: minutes 6..9 x1.1), 10..29 on Tuesday (goal 10: its 11th minute on, session minute 20, x1.1), run bonus from 26.
+  const milli = 5 * 1000 + 4 * 1100 + 10 * 1000 + 6 * 1100 + 4 * 1375;
+  const db = p5(disk);
+  const row = db.sessions.find((x) => x.id === waiting.id) as RawP5Session;
+  assert.deepEqual([row.status, row.subjectId, row.points], ["planted", econ.id, Math.floor(milli / 1000)]);
+  assert.deepEqual(row.days, { "2027-01-04": 600, "2027-01-05": 1195 }, "each second on the day it happened");
+  assert.deepEqual(rowOf(db.daily["2027-01-04"]), [600, 300, true, false], "a past day lifted to its goal becomes a streak day");
+  assert.deepEqual(rowOf(db.daily["2027-01-05"]), [1195, 600, true, false]);
+  assert.deepEqual([db.tree.totalPoints, db.subjects.find((x) => x.id === econ.id)?.points], [31, 31]);
+  assert.deepEqual(kinds(heard, "goal"), [{ date: "2027-01-05", focusedS: 1195, goalS: 600 }], "the goal event is for today only");
+  assert.ok(done.planted && done.planted.plantedAt === now && done.planted.isNew && done.planted.slot === 0, "planted now, in slot 0, a new species");
+  assert.deepEqual(done.planted, rollPlantOf(done.planted, waiting.id, 1795), "P4's roll by its longest run");
+  assert.deepEqual(kinds(heard, "planted"), [done.planted]);
+  assert.deepEqual(done.sessions, []);
+  assert.deepEqual(kinds(heard, "inbox").at(-1), { count: 0 });
+  await rejects(store.resolveInbox(waiting.id, "discard"), /^That session is not in the inbox\.$/, "planted already");
+  await rejects(store.resolveInbox("nope", "discard"), /^That session is not in the inbox\.$/, "unknown");
+  // Planting a second session today that meets today's goal again sends no second goal event (once a date).
+  feed(store, 130, DOCS);
+  feed(store, 61, NOTEPAD);
+  const [second] = await store.listInbox();
+  await store.resolveInbox(second.id, "plant", econ.id);
+  assert.equal(kinds(heard, "goal").length, 1);
+  // A legendary owed takes the roll's place: 99 h 59 min counted, then 20 minutes planted from the inbox reach 100 hours.
+  const legend = new Fake();
+  craft(legend, { sessions: [], daily: [{ date: "2026-12-01", focusedS: 359_940, goalS: 0, streakDay: false, freezeUsed: false, updatedAt: 0 }] });
+  t = at(2027, 1, 4, 9);
+  nextTick = t + 60_000;
+  const lstore = open(legend);
+  feed(lstore, 241, DOCS);
+  feed(lstore, 61, NOTEPAD);
+  const [big] = await lstore.listInbox();
+  const grown = await lstore.resolveInbox(big.id, "plant", "subject-1");
+  assert.deepEqual([grown.planted?.species, grown.planted?.rarity], ["glasswing-sapling", "legendary"]);
+  ok("p5 inbox plant: minutes on the days they happened, by run and goal; a past day's streak; today's goal event once; planted now by P4's rules, legendaries owed");
+}
+
+/** What P4's roll plants for a session planted alone in a fresh garden (no epics yet, no legendaries owed). */
+function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): Planted {
+  return { ...planted, ...rollPlant(sessionId, longestRunS, 0) };
+}
+
+// ---- P5.10 The inbox: reassign, split, discard ----
+{
+  const start = at(2027, 1, 4, 9);
+  const { store, disk, heard } = await p5Garden(start);
+  const econ = await store.createSubject("Econ", null);
+  // 15 minutes of study (895 s), 2 minutes idle, 15 more (900 s), then 5 minutes elsewhere.
+  const s0 = t;
+  feed(store, 180, DOCS);
+  feed(store, 24, AWAY);
+  const run2 = t - 5_000;
+  feed(store, 180, DOCS);
+  const end = t - 5_000;
+  feed(store, 61, NOTEPAD);
+  const [one] = await store.listInbox();
+  assert.deepEqual([one.startedAt, one.endedAt, one.focusedS, one.idleS, one.longestRunS], [s0, end, 1795, 120, 900]);
+  // Reassign: a live subject; it stays in the inbox.
+  await rejects(store.resolveInbox(one.id, "reassign"), /^Pick a subject first\.$/, "no subject");
+  await rejects(store.resolveInbox(one.id, "reassign", "nobody"), /^That subject is gone\.$/, "unknown subject");
+  const re = await store.resolveInbox(one.id, "reassign", econ.id);
+  assert.deepEqual([re.planted, re.sessions.map((x) => [x.id, x.subjectId])], [null, [[one.id, econ.id]]]);
+  // Split: strictly inside, a whole ms.
+  for (const bad of [s0, end, s0 - 1, end + 1, s0 + 0.5, NaN]) await rejects(store.resolveInbox(one.id, "split", null, bad), /^Pick a time inside the session\.$/, `split at ${bad}`);
+  await rejects(store.resolveInbox(one.id, "split"), /^Pick a time inside the session\.$/, "split with no time");
+  // Between the runs (in the idle gap): two parts of 895 s and 900 s, both to the inbox, no run cut; idle shared by wall time.
+  const gap = s0 + 1_000_000;
+  const split = await store.resolveInbox(one.id, "split", null, gap);
+  const wall = end - s0;
+  const idle1 = Math.floor((120 * (gap - s0)) / wall);
+  assert.deepEqual(
+    split.sessions.map((x) => [x.id === one.id, x.subjectId, x.startedAt, x.endedAt, x.focusedS, x.idleS, x.longestRunS]),
+    [
+      [true, econ.id, s0, gap, 895, idle1, 895],
+      [false, econ.id, gap, end, 900, 120 - idle1, 900],
+    ],
+  );
+  const secondId = split.sessions[1].id;
+  assert.ok(UUID7.test(secondId));
+  let runs = p5(disk).runs;
+  assert.deepEqual(runs.map((r) => [r.sessionId === one.id ? 1 : 2, r.startedAt, r.endedAt, r.endedBy]), [[1, s0, s0 + 895_000, "idle"], [2, run2, run2 + 900_000, "neutral"]]);
+  // Across a run: the run is cut there; a part under 10 minutes is discarded.
+  const cut = run2 + 400_000;
+  const again = await store.resolveInbox(secondId, "split", null, cut);
+  assert.deepEqual(again.sessions.map((x) => x.id), [one.id], "the 400 s part is discarded, the 500 s part too");
+  const db = p5(disk);
+  const parts = db.sessions.filter((x) => x.id === secondId || (x.startedAt === cut && x.source === "auto"));
+  assert.deepEqual(parts.map((x) => [x.startedAt, x.endedAt, x.focusedS, x.status, x.longestRunS]), [[gap, cut, 400, "discarded", 400], [cut, end, 500, "discarded", 500]]);
+  runs = db.runs.filter((r) => r.sessionId !== one.id);
+  assert.deepEqual(runs.map((r) => [r.sessionId === secondId, r.startedAt, r.endedAt, r.endedBy]), [[true, run2, cut, "split"], [false, cut, run2 + 900_000, "neutral"]], "the second half keeps how the run ended");
+  // Discard.
+  const gone = await store.resolveInbox(one.id, "discard");
+  assert.deepEqual(gone.sessions, []);
+  assert.equal(p5(disk).sessions.find((x) => x.id === one.id)?.status, "discarded");
+  assert.deepEqual(kinds(heard, "inbox"), [{ count: 1 }, { count: 2 }, { count: 1 }, { count: 0 }]);
+  assert.equal(p5(disk).tree.totalPoints, 0, "none of it credited anything");
+  // The pure split, its shares and runs, on its own.
+  const pure = splitSession({ startedAt: 0, endedAt: 3_000_000, focusedS: 1500, idleS: 7, distractedS: 3 }, [{ id: "r", startedAt: 0, endedAt: 1_500_000 }], 1_000_500, (from, s) => ({ ...from, id: "r2", startedAt: s }));
+  assert.deepEqual([pure.first.focusedS, pure.second.focusedS, pure.first.idleS, pure.second.idleS, pure.first.distractedS, pure.second.distractedS], [1000, 500, 2, 5, 1, 2]);
+  assert.deepEqual([pure.first.status, pure.second.status, pure.first.longestRunS, pure.second.longestRunS], ["inbox", "discarded", 1000, 499]);
+  ok("p5 inbox: reassign keeps it waiting; split cuts runs at the time, shares idle and distracted by wall time, discards parts under 10 minutes; discard");
+}
+
+// ---- P5.11 Lock-in: appearances, Back to work (10 s), Allow 5 min (300 s), ignored, lockin.on, never in an auto session ----
+{
+  const start = at(2027, 1, 4, 9);
+  const { store, disk, heard } = await p5Garden(start);
+  const econ = await store.createSubject("Econ", null);
+  feed(store, 1, NOTEPAD);
+  const session = await store.startSession(econ.id);
+  const rules = await store.listRules();
+  const yt = (rules.find((r) => r.label === "YouTube") as Rule).id;
+  const discord = (rules.find((r) => r.label === "Discord") as Rule).id;
+  feed(store, 12, DOCS);
+  const shownAt = t;
+  feed(store, 3, YOUTUBE); // one appearance: nothing new while it shows
+  feed(store, 2, DISCORD); // another rule, still showing: nothing new
+  let lockins = kinds(heard, "lockin") as LockinEvent[];
+  let blocks = p5(disk).blocks;
+  assert.equal(lockins.length, 1);
+  assert.deepEqual(blocks.map((b) => [b.sessionId, b.ruleId, b.at, b.response]), [[session.id, yt, shownAt, null]]);
+  assert.deepEqual(lockins[0], { show: true, blockId: blocks[0].id, label: "YouTube", goalLeftS: 7200 }, "today's goal left: nothing counted yet");
+  // Back to work: hidden; the same rule cannot show again for 10 s.
+  await store.lockinRespond("back");
+  feed(store, 2, YOUTUBE); // +0 s and +5 s: quiet
+  assert.equal(p5(disk).blocks.length, 1);
+  feed(store, 1, YOUTUBE); // +10 s: a new appearance
+  blocks = p5(disk).blocks;
+  assert.deepEqual(blocks.map((b) => b.response), ["back", null]);
+  // Allow 5 min: that rule cannot show for 300 s; another rule can.
+  await store.lockinRespond("allow5");
+  const allowed = t;
+  feed(store, 59, YOUTUBE); // up to +295 s
+  assert.equal(p5(disk).blocks.length, 2);
+  feed(store, 1, DISCORD);
+  assert.deepEqual([p5(disk).blocks.length, p5(disk).blocks[2].ruleId], [3, discord], "Discord is not quieted");
+  feed(store, 1, DOCS); // hidden as ignored when the blocked app leaves the front
+  assert.equal(p5(disk).blocks[2].response, "ignored");
+  assert.equal(t, allowed + 305_000);
+  feed(store, 1, YOUTUBE); // past 300 s after Allow 5 min: shows again
+  assert.equal(p5(disk).blocks.length, 4);
+  // The session ending while it shows: ignored, hidden.
+  await store.stopSession();
+  blocks = p5(disk).blocks;
+  assert.deepEqual(blocks.map((b) => b.response), ["back", "allow5", "ignored", "ignored"]);
+  lockins = kinds(heard, "lockin") as LockinEvent[];
+  assert.deepEqual(lockins.map((l) => [l.show, l.blockId]), blocks.flatMap((b) => [[true, b.id], [false, b.id]]), "each appearance shows once and hides once");
+  // Nothing showing: an answer fails. An answer that is not one fails first.
+  await rejects(store.lockinRespond("back"), /^The overlay is not showing\.$/, "nothing showing");
+  await rejects(store.lockinRespond("later" as "back"), /^Unknown action\.$/, "unknown answer");
+  // lockin.on "0": distraction still counts as distracted, but nothing shows; turning it off hides one showing.
+  await store.startSession(econ.id);
+  feed(store, 2, YOUTUBE);
+  assert.equal(p5(disk).blocks.length, 5);
+  await store.setSetting("lockin.on", "0");
+  feed(store, 3, YOUTUBE);
+  assert.deepEqual([p5(disk).blocks.length, p5(disk).blocks[4].response], [5, "ignored"]);
+  const off = await store.stopSession();
+  assert.equal(off.session.distractedS, 20);
+  // Auto sessions never show it.
+  await store.setSetting("lockin.on", "1");
+  feed(store, 5, DOCS);
+  feed(store, 5, YOUTUBE);
+  assert.equal((await store.getGarden()).openSession?.source, "auto");
+  assert.equal(p5(disk).blocks.length, 5);
+  // The pure rule.
+  const l = newLockin();
+  const distract = (ruleId: string): Classed => ({ state: "distract", subjectId: null, ruleId });
+  assert.deepEqual(lockinOnSample(l, distract("a"), 0, true), { show: { ruleId: "a" } });
+  shown(l, "b1", "a");
+  assert.equal(lockinOnSample(l, distract("b"), 5_000, true), null);
+  assert.deepEqual(lockinRespond(l, "back", 6_000), { blockId: "b1", ruleId: "a" });
+  assert.deepEqual([lockinOnSample(l, distract("a"), 15_999, true), lockinOnSample(l, distract("a"), 16_000, true)], [null, { show: { ruleId: "a" } }]);
+  assert.equal(lockinOnSample(l, distract("a"), 16_000, false), null, "inactive: nothing");
+  shown(l, "b2", "a");
+  assert.deepEqual(lockinOnSample(l, { state: "study", subjectId: null, ruleId: "x" }, 17_000, true), { hide: { blockId: "b2", ruleId: "a" } }, "hidden when it leaves the front");
+  assert.equal(lockinRespond(l, "back", 17_500), null, "nothing showing: no answer");
+  shown(l, "b3", "a");
+  assert.deepEqual(lockinRespond(l, "allow5", 20_000), { blockId: "b3", ruleId: "a" });
+  assert.deepEqual([lockinOnSample(l, distract("a"), 319_999, true), lockinOnSample(l, distract("a"), 320_000, true)], [null, { show: { ruleId: "a" } }]);
+  assert.equal(lockinRespond(newLockin(), "allow5", 0), null);
+  assert.equal(goalLeftS(600, 900), 0);
+  ok("p5 lock-in: one appearance at a time with its blocks row; back quiets the rule 10 s, allow5 300 s; ignored when it leaves or the session ends; lockin.on; never auto");
+}
+
+// ---- P5.12 get_garden and track() ----
+{
+  const start = at(2027, 1, 4, 9);
+  const { store, disk } = await p5Garden(start);
+  let g = await store.getGarden();
+  assert.deepEqual([g.inboxCount, g.tracker], [0, { on: true, available: false }]);
+  // track(): 5 s samples on the dev clock, a tick each 60 s of it.
+  const ticks: Tick[] = [];
+  await store.onTick((x) => ticks.push(x));
+  const classes = store.track(12, DOCS);
+  assert.equal(classes.length, 144);
+  assert.ok(classes.every((c) => c?.state === "study"));
+  g = await store.getGarden();
+  assert.deepEqual([g.openSession?.source, g.openSession?.focusedS], ["auto", 715]);
+  assert.equal(ticks.length, 0, "an auto session's 60 s saves send no tick");
+  assert.equal(Number(disk.getItem(SKEW_KEY)), 12 * MIN, "the dev clock moved on");
+  store.track(6, NOTEPAD);
+  g = await store.getGarden();
+  assert.deepEqual([g.openSession, g.inboxCount], [null, 1]);
+  // Stop on an auto session closes it at its last STUDY sample, ended 'stop': counted when it went to the inbox, with one tick crediting nothing.
+  store.track(11, DOCS);
+  const last = t + Number(disk.getItem(SKEW_KEY));
+  const stopped = await store.stopSession();
+  assert.deepEqual([stopped.counted, stopped.planted, stopped.session.focusedS, stopped.session.source], [true, null, 655, "auto"]);
+  const closedRow = p5(disk).sessions.find((x) => x.id === stopped.session.id) as RawP5Session;
+  assert.deepEqual([closedRow.status, closedRow.endedAt], ["inbox", last]);
+  assert.deepEqual(ticks, [{ subjectId: "", pointsDelta: 0, totalPoints: 0, focusedS: 655 }]);
+  assert.equal(p5(disk).runs.at(-1)?.endedBy, "stop");
+    ok("p5 get_garden: inboxCount, tracker on and available; track() moves the dev clock in 5 s samples and ticks every 60 s");
+}
+
+// ---- P5.13 Privacy: a marker in every app name and title is found nowhere afterwards ----
+{
+  const MARKER = "SECRET-7f3a9c-TITLE";
+  const start = at(2027, 1, 4, 9);
+  const { store, disk, heard } = await p5Garden(start);
+  const logged: string[] = [];
+  const keep = { log: console.log, warn: console.warn, error: console.error };
+  const spy = (...args: unknown[]): void => void logged.push(args.map((a) => (a instanceof Error ? `${a.message}\n${a.stack}` : String(a))).join(" "));
+  console.warn = spy;
+  console.error = spy;
+  try {
+    const econ = await store.createSubject("Econ", null);
+    await store.createRule({ kind: "map", matchOn: "title", pattern: "lecture", label: "Lectures", subjectId: econ.id });
+    const mark = (s: Sample): Sample => ({ app: `C:\\${MARKER}\\${s.app}`, title: `${MARKER} ${s.title} ${MARKER}`, idleS: s.idleS });
+    const classes: Sample[] = [DOCS, NOTEPAD, AWAY, YOUTUBE, DISCORD, { app: "chrome.exe", title: "Econ lecture 4 - YouTube", idleS: 0 }].map(mark);
+    let fed = 0;
+    // Half in manual sessions (lock-in on), half with auto sessions opening and closing.
+    for (let round = 0; fed < 12_000; round++) {
+      if (round % 2 === 0) await store.startSession(econ.id);
+      for (let block = 0; block < 12; block++) {
+        // Manual rounds go through every class; auto rounds study two blocks in three, so their sessions reach the inbox.
+        const s = round % 2 === 0 ? classes[(round + block) % classes.length] : block % 3 === 2 ? classes[1 + ((round + block) % 4)] : classes[block % 2 === 0 ? 0 : 5];
+        feed(store, 25, s);
+        fed += 25;
+        if (block === 4 && round % 2 === 0) await store.lockinRespond(round % 4 === 0 ? "back" : "allow5").catch((e: Error) => assert.equal(e.message, "The overlay is not showing."));
+      }
+      if (round % 2 === 0) await store.stopSession();
+      else feed(store, 61, mark(NOTEPAD));
+    }
+    // Inbox actions on what waits.
+    let inbox = await store.listInbox();
+    assert.ok(inbox.length >= 4, `the history left sessions in the inbox (${inbox.length})`);
+    await store.resolveInbox(inbox[0].id, "plant", econ.id);
+    await store.resolveInbox(inbox[1].id, "reassign", econ.id);
+    await store.resolveInbox(inbox[1].id, "split", null, Math.floor((inbox[1].startedAt + inbox[1].endedAt) / 2));
+    inbox = await store.listInbox();
+    await store.resolveInbox(inbox[inbox.length - 1].id, "discard");
+    await store.getGarden();
+    open(disk); // and a launch over it
+  } finally {
+    console.warn = keep.warn;
+    console.error = keep.error;
+  }
+  // Every byte the dev store keeps (its rows, the dev clock, anything set aside), every event it sent, every log line: no marker.
+  for (const [key, value] of disk.map) assert.ok(!key.includes(MARKER) && !value.includes(MARKER), `storage key ${key} holds no title`);
+  assert.ok(!JSON.stringify(heard).includes(MARKER), "no event carries a title");
+  assert.ok(!logged.some((line) => line.includes(MARKER)), "nothing logged a title");
+  // Every text cell of every table.
+  const db = JSON.parse(disk.getItem(DB_KEY) as string) as Record<string, unknown>;
+  let cells = 0;
+  const walk = (v: unknown): void => {
+    if (typeof v === "string") {
+      cells++;
+      assert.ok(!v.includes(MARKER), "a text cell holds the title");
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") Object.values(v).forEach(walk);
+  };
+  walk(db);
+  const p = p5(disk);
+  assert.ok(cells > 1000 && p.blocks.length > 20 && p.runs.length > 50 && p.sessions.some((s) => s.source === "auto" && s.status === "planted"), "the history reached every table");
+  assert.ok(kinds(heard, "sample").length >= 12_000 - 61 * 20);
+  ok("p5 privacy: 12,000 samples of every class with a marker in app and title, manual and auto, inbox actions and a launch: the marker is in no row, key, event or log");
+}
+
+// ---- P5.R Review fixes, each the same in db.rs (cargo test has its twin) ----
+{
+  // The first sample of a session covers 0, however late after Start it comes (engine.rs the_first_sample_covers_nothing_however_late_it_comes).
+  {
+    const start = at(2027, 1, 4, 9);
+    const { store } = await p5Garden(start);
+    const subject = await store.createSubject("Econ", null);
+    feed(store, 1, NOTEPAD);
+    t = start + 14_094_400;
+    const t0 = t;
+    await store.startSession(subject.id);
+    for (const d of [4_700, 9_700, 14_700, 20_300, 25_300, 30_300, 60_301]) {
+      t = t0 + d;
+      store.sample(DOCS);
+    }
+    store.tick();
+    assert.equal((await store.getGarden()).openSession?.focusedS, 25, "the first sample covers 0, the last one a sleep");
+    await store.stopSession();
+  }
+  // A refused Start (a deleted or archived subject) leaves the open auto session as it was.
+  {
+    const { store } = await p5Garden(at(2027, 1, 4, 9));
+    const econ = await store.createSubject("Econ", null);
+    const gone = await store.createSubject("Gone", null);
+    const resting = await store.createSubject("Resting", null);
+    await store.deleteSubject(gone.id);
+    await store.archiveSubject(resting.id, true);
+    feed(store, 57, DOCS);
+    const id = (await store.getGarden()).openSession?.id;
+    await rejects(store.startSession(gone.id), /That subject is gone/, "a deleted subject");
+    await rejects(store.startSession(resting.id), /archived/, "an archived subject");
+    feed(store, 1, DOCS);
+    const open = (await store.getGarden()).openSession;
+    assert.deepEqual([open?.id, open?.source, open?.focusedS], [id, "auto", 57 * 5], "the auto session goes on, its time kept");
+    await store.stopSession();
+    void econ;
+  }
+  // Lock-in: any sample that is not DISTRACT (IDLE too) hides the appearance; while it shows, another rule's DISTRACT sample starts nothing.
+  {
+    const { store, disk, heard } = await p5Garden(at(2027, 1, 4, 9));
+    const subject = await store.createSubject("Econ", null);
+    feed(store, 1, NOTEPAD);
+    await store.startSession(subject.id);
+    feed(store, 2, DOCS);
+    feed(store, 1, DISCORD);
+    feed(store, 2, YOUTUBE);
+    assert.equal(p5(disk).blocks.length, 1, "one appearance, whatever the rule");
+    feed(store, 1, AWAY);
+    assert.deepEqual(
+      p5(disk).blocks.map((b) => b.response),
+      ["ignored"],
+      "an IDLE sample hides it",
+    );
+    const lockins = kinds(heard, "lockin") as { show: boolean; label: string }[];
+    assert.deepEqual(
+      lockins.map((x) => [x.show, x.label]),
+      [
+        [true, "Discord"],
+        [false, "Discord"],
+      ],
+    );
+    // A launch close while an appearance shows answers it 'ignored' too.
+    feed(store, 1, DISCORD);
+    assert.equal(p5(disk).blocks[1].response, null);
+    open(disk);
+    assert.deepEqual(
+      p5(disk).blocks.map((b) => b.response),
+      ["ignored", "ignored"],
+      "the launch close ends the appearance with its session",
+    );
+  }
+  // The handovers between the clock and samples tick and save at once, as commands.rs sync does; with Tracking off the state word is null.
+  {
+    const start = at(2027, 1, 4, 9);
+    const { store, disk, heard } = await p5Garden(start);
+    const subject = await store.createSubject("Econ", null);
+    const s = await store.startSession(subject.id); // no sample yet: the clock drives it
+    t += 15_000;
+    nextTick = t + 60_000;
+    feed(store, 1, DOCS); // the tracker is found: the clock's 15 s are ticked and saved, and this sample covers 0
+    const row = (): RawP5Session => p5(disk).sessions.find((x) => x.id === s.id) as RawP5Session;
+    assert.deepEqual([row().focusedS, row().longestRunS], [15, 15], "saved at the handover");
+    assert.equal((kinds(heard, "tick").at(-1) as Tick).focusedS, 15, "and a tick sent");
+    feed(store, 6, DOCS);
+    feed(store, 4, YOUTUBE);
+    const ticks = kinds(heard, "tick").length;
+    await store.setSetting("tracker.on", "0");
+    assert.equal(kinds(heard, "tick").length, ticks + 1, "turning Tracking off ticks the samples so far");
+    assert.deepEqual([row().focusedS, row().distractedS], [15 + 30, 20], "and saves them");
+    assert.equal((await store.getGarden()).openSession?.state, null, "no state word once the clock drives it");
+    await store.stopSession();
+  }
+  // Planting runs the freezes first (db_p5.rs plant_inbox_tx); a planted past day gives back a freeze spent on it; today's planted time counts for the
+  // open manual session's goal bonus.
+  {
+    const { store, disk } = await p5Garden(at(2027, 1, 10, 9)); // a Sunday
+    const econ = await store.createSubject("Econ", null);
+    for (let d = 1; d <= 7; d++) await store.setSetting(`goal.${d}`, "5");
+    const auto = async (when: number): Promise<string> => {
+      t = when;
+      nextTick = t + 60_000;
+      feed(store, 121, DOCS);
+      const id = (await store.getGarden()).openSession?.id as string;
+      await store.stopSession();
+      return id;
+    };
+    const sun = await auto(at(2027, 1, 10, 9));
+    await store.resolveInbox(sun, "plant", econ.id);
+    // Monday is the first missed day of a new week; a plant on Thursday writes its freeze at once, with no read of the garden between.
+    t = at(2027, 1, 14, 9);
+    nextTick = t + 60_000;
+    feed(store, 121, DOCS);
+    const thuId = p5(disk).sessions.find((x) => x.status === "open")?.id as string;
+    store.tick();
+    await store.stopSession();
+    await store.resolveInbox(thuId, "plant", econ.id);
+    assert.equal(p5(disk).daily["2027-01-11"]?.freezeUsed, true, "the plant wrote Monday's freeze");
+  }
+  {
+    const { store, disk } = await p5Garden(at(2027, 1, 11, 9)); // a Monday
+    const econ = await store.createSubject("Econ", null);
+    for (let d = 1; d <= 7; d++) await store.setSetting(`goal.${d}`, "5");
+    const auto = async (when: number): Promise<string> => {
+      t = when;
+      nextTick = t + 60_000;
+      feed(store, 121, DOCS);
+      const id = (await store.getGarden()).openSession?.id as string;
+      await store.stopSession();
+      return id;
+    };
+    const mon = await auto(at(2027, 1, 11, 9));
+    await store.resolveInbox(mon, "plant", econ.id);
+    const tue = await auto(at(2027, 1, 12, 9));
+    const wed = await auto(at(2027, 1, 13, 9));
+    t = at(2027, 1, 13, 11);
+    await store.resolveInbox(tue, "plant", econ.id);
+    await store.resolveInbox(wed, "plant", econ.id);
+    assert.deepEqual([p5(disk).daily["2027-01-12"].focusedS, p5(disk).daily["2027-01-12"].streakDay, p5(disk).daily["2027-01-12"].freezeUsed], [600, true, false], "a streak day keeps no freeze");
+    t = at(2027, 1, 15, 9); // Friday; Thursday missed
+    const g = await store.getGarden();
+    assert.deepEqual([g.streak.current, g.streak.freezeLeft], [3, 0], "Mon, Tue, Wed, with the week's freeze on Thursday");
+  }
+  {
+    const start = at(2027, 1, 15, 8); // a Friday
+    const { store } = await p5Garden(start);
+    const econ = await store.createSubject("Econ", null);
+    await store.setSetting("lockin.on", "0");
+    await store.setSetting("goal.5", "30");
+    feed(store, 361, DOCS); // 30 minutes, today
+    const inbox = (await store.getGarden()).openSession?.id as string;
+    await store.stopSession();
+    t = start + 3_600_000;
+    nextTick = t + 600_000;
+    const s = await store.startSession(econ.id);
+    feed(store, 121, DOCS);
+    t -= 5_000;
+    store.tick();
+    t += 5_000;
+    assert.equal((await store.getGarden()).openSession?.points, 10);
+    await store.resolveInbox(inbox, "plant", econ.id);
+    nextTick = t;
+    feed(store, 120, DOCS);
+    const stopped = await store.stopSession();
+    assert.deepEqual([stopped.session.id, stopped.session.focusedS, stopped.session.points], [s.id, 1200, 21], "minutes 11 to 20 start with the goal met: x1.1");
+  }
+  // A manual session never ends before its own runs: at its Stop when samples drive it, at its last run's saved end at a launch close.
+  {
+    const { store, disk } = await p5Garden(at(2027, 1, 4, 9));
+    const subject = await store.createSubject("Econ", null);
+    feed(store, 1, NOTEPAD);
+    const s = await store.startSession(subject.id);
+    feed(store, 133, DOCS);
+    t += 20 * MIN;
+    nextTick = t;
+    feed(store, 24, DOCS);
+    store.tick();
+    open(disk);
+    const row = p5(disk).sessions.find((x) => x.id === s.id) as RawP5Session;
+    const lastRunEnd = Math.max(...p5(disk).runs.filter((r) => r.sessionId === s.id).map((r) => r.endedAt));
+    assert.equal(row.endedAt, lastRunEnd, "a launch close ends it at its last run's end");
+  }
+  // The clock path keeps P2's gap cap: a gap over 2 minutes counts 120 s; a clock set back counts nothing. A skip of the dev clock counts in full.
+  {
+    const { store } = await p5Garden(at(2027, 1, 4, 9));
+    await store.setSetting("tracker.on", "0");
+    const subject = await store.createSubject("Econ", null);
+    await store.startSession(subject.id);
+    after(store, MIN);
+    t += 1_182_000;
+    assert.equal(store.tick()?.focusedS, 60 + 120, "the machine slept: 2 minutes count");
+    // get_garden shows the clock's time since the last tick, as commands.rs garden does.
+    t += 40_000;
+    assert.equal((await store.getGarden()).openSession?.focusedS, 60 + 120 + 40);
+    assert.equal(store.skip(10 * MIN)?.focusedS, 60 + 120 + 40 + 600, "a dev skip is study, counted in full");
+    await store.stopSession();
+  }
+  // Settings: rules.seeded cannot be set (any case); idle.s takes any number of leading zeros, as db_p5.rs parse_idle does.
+  {
+    const { store } = await p5Garden(at(2027, 1, 4, 9));
+    for (const key of ["rules.seeded", "Rules.Seeded", " rules.seeded "]) await rejects(store.setSetting(key, "0"), /cannot be changed/, key);
+    await store.setSetting("idle.s", "000000120");
+    assert.equal((await store.getSettings())["idle.s"], "120");
+    await rejects(store.setSetting("idle.s", "0000018000"), /idle limit/, "past 1800 with zeros in front");
+    // The trash lists rules latest deleted first, then by id, as db.rs list_trash.
+    const rules = await store.listRules();
+    await store.deleteRule(rules[0].id);
+    t += 1000;
+    await store.deleteRule(rules[1].id);
+    assert.deepEqual(
+      (await store.listTrash()).rules.map((r) => r.id),
+      [rules[1].id, rules[0].id],
+    );
+  }
+  ok("p5 review fixes: the first sample covers 0; a refused Start keeps the auto session; IDLE hides the overlay and another rule starts nothing while it shows; a launch close answers it; handovers tick and save; plants run the freezes and give a freeze back; planted time counts for the open session's goal; a session never ends before its runs; the gap cap and the clock peek; settings and the trash order");
 }
 
 console.log("check:store passed");

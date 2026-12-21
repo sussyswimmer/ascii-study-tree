@@ -1,6 +1,9 @@
-// The app's store: a typed client for the P2, P3 and P4 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// The app's store: a typed client for the P2 to P5 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
 // commands.rs), ticks come as the "tilth://tick" event, a reached goal as "tilth://goal" and the plant Stop plants as "tilth://planted". In a plain browser (the Vite dev server, where the renderer
 // is checked in Chromium) the dev store (dev-store.ts) keeps the same contract in localStorage.
+// P5 adds the rules, the Review inbox and lock-in, and the events "tilth://sample", "tilth://lockin" and "tilth://inbox". In the dev store a simulated
+// tracker stands in for the Rust one: with ?dev, window.__tilth.sample({app, title, idleS}) gives it one sample at the dev clock, and
+// window.__tilth.track(minutes, {app, title, idleS}) moves the dev clock on in 5 s samples.
 //
 // IPC: commands are snake_case; their arguments and results are camelCase on the wire (serde rename_all = "camelCase", and Tauri's own camelCase
 // argument names), so the keys below match the Rust parameter names (legacy_seed is legacySeed). Errors cross IPC as plain strings and are rethrown here
@@ -10,7 +13,30 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DB_KEY, DevStore, type KeyValue } from "./dev-store";
 import { ANIMALS_MAX_KEY } from "./plant-rules";
-import type { Garden, Goal, Kind, Planted, Section, Session, Stopped, Store, Subject, SubjectPatch, Tick, Trash } from "./types";
+import type {
+  Garden,
+  Goal,
+  InboxAction,
+  InboxEvent,
+  InboxSession,
+  Kind,
+  LockinEvent,
+  Planted,
+  Resolved,
+  Rule,
+  RuleInput,
+  RulePatch,
+  SampleEvent,
+  Section,
+  Session,
+  Stopped,
+  Store,
+  Subject,
+  SubjectPatch,
+  Tick,
+  Trash,
+} from "./types";
+import type { Classed, Sample } from "./classify";
 
 export type * from "./types";
 
@@ -19,6 +45,12 @@ export const TICK_EVENT = "tilth://tick";
 export const GOAL_EVENT = "tilth://goal";
 /** Sent with the plant a Stop plants (spec 2.3). */
 export const PLANTED_EVENT = "tilth://planted";
+/** P5: each tracker sample while a session is open, or when one opens (spec 2.7). */
+export const SAMPLE_EVENT = "tilth://sample";
+/** P5: the lock-in overlay shows or hides. */
+export const LOCKIN_EVENT = "tilth://lockin";
+/** P5: the Review inbox's size changed. */
+export const INBOX_EVENT = "tilth://inbox";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -89,6 +121,39 @@ class TauriStore implements Store {
   }
   async onPlanted(handler: (planted: Planted) => void): Promise<() => void> {
     return listen<Planted>(PLANTED_EVENT, (event) => handler(event.payload));
+  }
+  listRules(): Promise<Rule[]> {
+    return call("list_rules");
+  }
+  createRule(input: RuleInput): Promise<Rule> {
+    return call("create_rule", { input });
+  }
+  updateRule(id: string, patch: RulePatch): Promise<Rule> {
+    return call("update_rule", { id, patch });
+  }
+  deleteRule(id: string): Promise<void> {
+    return call("delete_rule", { id });
+  }
+  reorderRules(ids: string[]): Promise<void> {
+    return call("reorder_rules", { ids });
+  }
+  listInbox(): Promise<InboxSession[]> {
+    return call("list_inbox");
+  }
+  resolveInbox(id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null): Promise<Resolved> {
+    return call("resolve_inbox", { id, action, subjectId: subjectId ?? null, splitAt: splitAt ?? null });
+  }
+  lockinRespond(action: "back" | "allow5"): Promise<void> {
+    return call("lockin_respond", { action });
+  }
+  async onSample(handler: (sample: SampleEvent) => void): Promise<() => void> {
+    return listen<SampleEvent>(SAMPLE_EVENT, (event) => handler(event.payload));
+  }
+  async onLockin(handler: (lockin: LockinEvent) => void): Promise<() => void> {
+    return listen<LockinEvent>(LOCKIN_EVENT, (event) => handler(event.payload));
+  }
+  async onInbox(handler: (inbox: InboxEvent) => void): Promise<() => void> {
+    return listen<InboxEvent>(INBOX_EVENT, (event) => handler(event.payload));
   }
 }
 
@@ -188,6 +253,18 @@ export const store: Client = {
   onTick: (handler) => backend.onTick(handler),
   onGoal: (handler) => backend.onGoal(handler),
   onPlanted: (handler) => backend.onPlanted(handler),
+  listRules: () => backend.listRules(),
+  createRule: (input) => backend.createRule(input),
+  updateRule: (id, patch) => backend.updateRule(id, patch),
+  deleteRule: (id) => backend.deleteRule(id),
+  reorderRules: (ids) => backend.reorderRules(ids),
+  listInbox: () => backend.listInbox(),
+  // Planting credits points and plants a plant, and every action can change the inbox's count: the garden reads again.
+  resolveInbox: after((id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null) => backend.resolveInbox(id, action, subjectId, splitAt)),
+  lockinRespond: (action) => backend.lockinRespond(action),
+  onSample: (handler) => backend.onSample(handler),
+  onLockin: (handler) => backend.onLockin(handler),
+  onInbox: (handler) => backend.onInbox(handler),
   now: () => (devStore ? devStore.now() : Date.now()),
   notify() {
     for (const listener of changed) listener();
@@ -199,3 +276,30 @@ export const store: Client = {
     };
   },
 };
+
+// Dev only, with ?dev: the simulated tracker on window.__tilth, beside what main.ts puts there (it assigns the object; this adds to it whenever it is
+// set, so the order the modules run in does not matter). sample() gives one sample at the dev clock; track() moves the clock on in 5 s samples. Both
+// tell the garden to read again.
+if (devStore && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("dev")) {
+  const dev = devStore;
+  const tracker = {
+    sample: (input: Sample): Classed | null => {
+      const classed = dev.sample(input);
+      store.notify();
+      return classed;
+    },
+    track: (minutes: number, input: Sample): (Classed | null)[] => {
+      const classes = dev.track(minutes, input);
+      store.notify();
+      return classes;
+    },
+  };
+  let held: object = { ...tracker };
+  Object.defineProperty(window, "__tilth", {
+    configurable: true,
+    get: () => held,
+    set: (value: unknown) => {
+      held = Object.assign(value !== null && typeof value === "object" ? value : {}, tracker);
+    },
+  });
+}

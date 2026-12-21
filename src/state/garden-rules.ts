@@ -309,13 +309,15 @@ export const isStreakDay = (focusedS: number, goalS: number): boolean => goalS >
 
 /**
  * A day's row once a tick adds `addS` counted seconds to it. A new row takes `goalS` (the goal set now for its weekday); a kept row keeps its own.
- * `reached` is whether this turned the day into a streak day: the one moment tilth://goal is sent.
+ * `reached` is whether this turned the day into a streak day: the one moment tilth://goal is sent. A streak day keeps no freeze (db.rs add_to_day).
  */
 export function addToDay(row: DayRow | undefined, date: Day, addS: number, goalS: number): { row: DayRow; reached: boolean } {
   const base: DayRow = row ?? { date, focusedS: 0, goalS, streakDay: false, freezeUsed: false };
   const focusedS = base.focusedS + Math.max(0, addS);
   const streakDay = isStreakDay(focusedS, base.goalS);
-  return { row: { ...base, focusedS, streakDay }, reached: streakDay && !base.streakDay };
+  // A day a freeze covered that is now a streak day (an inbox session planted later) gives the freeze back, so the week's freeze can cover another day.
+  const freezeUsed = streakDay ? false : base.freezeUsed;
+  return { row: { ...base, focusedS, streakDay, freezeUsed }, reached: streakDay && !base.streakDay };
 }
 
 /**
@@ -336,7 +338,8 @@ export interface Streak {
 /**
  * The streak on `today`, from the daily rows and the goals set now (minutes, Monday first) for the days with no row. Also the past days a freeze covers
  * from now on (`freezes`, oldest first): the caller marks each one's row freeze_used, making a row with 0 seconds and the goal set now for its weekday
- * when it has none. Once written a freeze is never undone, so applying them is lazy and the result is the same whenever it is worked out.
+ * when it has none. Once written a freeze is undone only when its day becomes a streak day after all (addToDay: an inbox session planted later), which
+ * hands the week's freeze back; otherwise applying them is lazy and the result is the same whenever it is worked out.
  *
  * Walking forward from the first day that ever had counted time (days before it never count and never break):
  * - a streak day adds 1; a rest day (goal 0: its row's, or the one set now for a day with no row) neither adds nor breaks;
