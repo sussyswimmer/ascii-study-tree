@@ -1,5 +1,37 @@
 # Changelog
 
+## P3: goals, streaks and multipliers (2026-12-21)
+
+P3's rules are built to the `[DEFAULT]`s in spec 2.5, in Rust and identically in the dev store:
+- Goals per weekday, set in Settings: 2:00 Monday to Friday and 1:00 at the weekend by default, typed or stepped by 15 minutes, with 0 making a rest day.
+- A streak day once the goal is met, and a streak with one freeze a week.
+- x1.25 from minute 26 of a session, and x1.1 on minutes after the day's goal is met, worked in thousandths.
+- Leaves from each subject's real minutes over the last 7 days, kept per session and day in `session_days` (migration 003), so the week agrees with `daily` even after a capped gap.
+- `tilth://goal` once a day, which starts the goal rain, with a note: "Goal met for today."
+- A quiet top line at the top right: "streak 1  0:22 / 0:30", or "goal met", or "rest day".
+
+Demo: set today's goal to 0:15 in Settings, start a session and study 15 minutes. At minute 15 the rain falls, the note shows and the top line reads "streak 1  goal met". Reopen the app the next day: the streak is still 1 until that day's goal is met.
+
+Checked:
+- `cargo test`, 77 tests, and `check:store` cover every rule: the 10-minute minutes weighed one by one, the bonus at minute 26, the goal bonus starting exactly at the goal, both bonuses (x1.375), a session across local midnight in a fixed zone, goal changes that never rewrite a past day, rest days, today not yet met, freezes kept without adding a day, two misses in a week, best streak, and the goal event once a day, from Stop too.
+- A reviewer ran 670 random histories, about 716,000 steps, through the Rust store and the dev store and compared every field after every step: zero differences.
+- In the real Tauri window, with all goals set to 2 minutes: at minute 10 the daily row became a streak day, one goal event was recorded, the rain fell and the note showed. The points went 10, 11, 13, 14, 15, 16 over minutes 10 to 15, which only fits with the x1.1 bonus. Stop wrote the runs row. After a relaunch the streak was 1 with 1 freeze left, and the goal did not fire again.
+
+Fixed after review:
+- A week laid out from a session's start disagreed with `daily` after a capped gap, which is why `session_days` exists.
+- Changing a goal could judge past days by the new goal. Past days now get their row, with the goal they had, before a goal changes.
+- The top line went stale when the day turned over with the window open.
+- Focus was lost at a goal stepper's limit.
+
+Known limits:
+- Two readings of the spec were chosen and written into 2.5:
+  - The x1.1 "streak day" bonus applies after the day's goal is met, not for carrying a streak in from yesterday.
+  - A day's time before a minute includes the session's own earlier minutes, so with a 2-minute goal, minutes 3 to 10 of the first session get x1.1.
+- A discarded session still writes a `runs` row. P6's stats must leave out discarded sessions.
+- `session_days` has no `deleted_at`, like `runs` and `daily`. P9 sync will need a rule for it.
+- Not run in the real window: midnight passing and a freeze being used. Both are covered by the tests and the fuzz.
+- On this cloud machine `check:world`'s 5 ms speed gate fails about half the time, at a median of 5.5 to 5.9 ms. It fails the same way on the code before P3, which does not touch the world. Every other stage passes.
+
 ## P2 closed (2026-12-21)
 
 The owner closed P2 on the evidence of the run in the real Tauri window (below), so P3 starts. Still owed and carried into P3: a run on the Windows PC, and the Fable design pass on the shell once Fable is back on Dec 23.

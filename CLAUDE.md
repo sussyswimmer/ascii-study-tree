@@ -103,16 +103,16 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - Names of sections and subjects are trimmed and hold 1 to 40 characters (Unicode scalar values) in any script. Control characters are refused, and so is a name with nothing visible in it.
   - A new subject takes the pigment that the fewest live subjects use.
 - How P3 adds multipliers, goals and streaks `[DEFAULT, 2026-12-21]`:
-  - **Days** are local calendar dates (`YYYY-MM-DD`). A credited minute belongs to the day on which it is credited. The 10 minutes a session is credited at once at minute 10 belong to that day too. The `daily` row for a day keeps its focused seconds (from counted sessions only, so an open session adds nothing to the day before its minute 10), the goal it had and whether it is a streak day.
+  - **Days** are local calendar dates (`YYYY-MM-DD`). A credited minute belongs to the day on which it is credited. The 10 minutes a session is credited at once at minute 10 belong to that day too. The `daily` row for a day keeps its focused seconds (from counted sessions only, so an open session adds nothing to the day before its minute 10), the goal it had and whether it is a streak day. Every past day from the first day with counted time gets a row as soon as the app sees it has passed (and before any goal is changed), so it keeps the goal it had.
   - **Goals**: settings `goal.1` (Monday) to `goal.7` (Sunday), in whole minutes from 0 to 1440. The defaults are 120 Monday to Friday and 60 on Saturday and Sunday. A day's row keeps the goal it had, so changing a goal changes today and later days and never rewrites the past. A goal of 0 makes a rest day.
   - **A streak day** is a day whose focused time reaches its goal (above 0). Reaching it sends `tilth://goal` once that day, and the goal rain falls (none while motion is paused).
   - **The streak** counts streak days back from today. Today counts once it is a streak day, and until then it does not break the streak. A rest day neither counts nor breaks it. A missed past day breaks it, unless a freeze covers it: one a week (Monday to Sunday). A freeze is used up automatically on the first missed day of that week when there is a streak of at least 1 to save, and it keeps the streak without adding to it. The best streak is the longest such run in the history.
   - **Multipliers**, for each credited minute of a session:
     - x1.25 from the 26th minute of an unbroken run. Until the tracker (P5) can see idle time, a manual session is one unbroken run.
-    - x1.1 once that day's goal is already met before the minute starts.
+    - x1.1 once that day's goal is already met before the minute starts. The day's time before a minute counts other sessions and this session's own earlier minutes on that day, the ones in the 10 credited at once included: with a 2-minute goal on a fresh day, minutes 3 to 10 of the first session get x1.1.
     - Combined they never pass x1.5.
     - Points are worked out in thousandths, and a session's points are the whole part of its sum, so nothing rounds twice. The 10 minutes credited at once at minute 10 are weighed one by one, in order.
-  - **Leaves** use each subject's real minutes for each of the last 7 days (the `leafDensity` rule of 2.2).
+  - **Leaves** use each subject's real minutes for each of the last 7 days (the `leafDensity` rule of 2.2), each minute on the day it was credited, as in `daily` (kept per session and day in `session_days`, migration 003).
 - Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
 - **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
 - Milestones at every 10 total hours unlock a decoration (bench, pond, lantern, fence) or an animal.
@@ -287,7 +287,7 @@ Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta 
 When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
 
 ### 3.2 IPC commands
-Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop.
+Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached.
 
 Still to come, from the original plan:
 `start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
@@ -314,7 +314,7 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, subject_id TEXT REFERENCES subjects(
   status TEXT CHECK(status IN ('open','inbox','planted','discarded')) NOT NULL,
   updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
 CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
-  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs, of every closed session, discarded ones too (stats join sessions and leave out status 'discarded')
 CREATE TABLE blocks (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
   rule_id TEXT NOT NULL REFERENCES rules(id), at INTEGER NOT NULL,
   response TEXT CHECK(response IN ('back','allow5','ignored')), device_id TEXT NOT NULL);
@@ -329,6 +329,10 @@ CREATE TABLE daily (date TEXT PRIMARY KEY, focused_s INTEGER NOT NULL, goal_s IN
   streak_day INTEGER NOT NULL, freeze_used INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);
 CREATE TABLE events (id TEXT PRIMARY KEY, at INTEGER NOT NULL, type TEXT NOT NULL, payload TEXT);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+-- migration 003 (P3): the counted seconds each session put on each local day, for a subject's week
+CREATE TABLE session_days (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  date TEXT NOT NULL, focused_s INTEGER NOT NULL, updated_at INTEGER NOT NULL, device_id TEXT NOT NULL);
+CREATE UNIQUE INDEX session_day ON session_days(session_id, date);
 ```
 No column ever holds a raw window title or URL. A rule's `label` is the user's own name for it ("YouTube").
 
