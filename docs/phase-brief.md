@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P1 (renderer), done on the Mac and waiting for the owner to close it.** What is left needs him: a look at the flower rework, the click decision and a run on the Windows PC. The Mac work is on `main` (commits `9e3600b` to `8142be3`, pushed 2026-12-14). P2 has not started. The spec says no phase starts before the one before it meets its done-when.
+- Current phase: **P2 (data and manual sessions), started 2026-12-21.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
+- Earlier: P1 was done on the Mac (commits `9e3600b` to `8142be3`, pushed 2026-12-14) and audited on 2026-12-20.
 - Passing on `main`: `npm run typecheck`, `check:sprites`, `check:world`, `check:camera`, `npm run build`. `dist/index.html` has no inline style or script.
 - The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.
 - The owner approved the look on 2026-12-13 in the running app: he picked 6x12 px glyph cells with the glow at 0.35 ("this level is the best"), then asked for more kinds of flower at about equal sizes. That rework (eleven species) is built and reviewed; he has not yet said whether it is what he wanted. He has not looked at the shell prototype. Most screenshots in `docs/shots/` are older than both changes; `p1-6x12-*` show the current look.

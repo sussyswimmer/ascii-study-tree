@@ -1,5 +1,9 @@
 # Changelog
 
+## P1 closed (2026-12-21)
+
+The owner closed P1 on the evidence of the acceptance audit below, so P2 starts. The glyph ramp's change on Retina and 200% displays (faintest steps `` `'~ `` in place of `_.:`) stands, since he did not ask for the old steps back. Still owed and carried into P2: a run on the Windows PC.
+
 ## P1 acceptance audit (2026-12-20)
 
 Every clause of P1's "done when" was checked again with evidence, by eight agents in parallel (look and sky, motion, frames, world, travel, memory, the Tauri window, and every number the spec states), each reported defect then reproduced by a second agent before it counted. No blocker was found. Sixteen defects were confirmed, all minor or nits. The fixes were then measured again by two more rounds of agents against the same repros, and what those rounds found in the fixes themselves (a resize never applied while motion ran, frames not restarting after a hidden spell, right-to-left names reversed, panning slowed while paused) was fixed before anything was committed.
