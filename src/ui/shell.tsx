@@ -13,18 +13,23 @@ import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
 import { RulesPanel } from "./rules";
 import { GOAL_MET_TEXT, newAnimals, type Note, plantNote, queueAnimals, queueNote, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
+import { StatsPanel } from "./stats";
 
 /** The panel showing beside the garden, if any: one at a time. */
-export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" } | { kind: "inbox" } | { kind: "rules" };
+export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" } | { kind: "inbox" } | { kind: "stats" } | { kind: "rules" };
+
+/** How far left the top line moves to clear the panel. */
+const besideOf = (panel: Panel | null): false | "panel" | "wide" | "stats" =>
+  panel === null ? false : panel.kind === "stats" ? "stats" : panel.kind === "inbox" || panel.kind === "rules" ? "wide" : "panel";
 
 /** How long a stopped session's result, or a note (the goal met, a plant, an animal), shows before it fades away. */
 const RESULT_MS = 4500;
 
 /** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. */
-function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "panel" | "wide"; note: Note | undefined }) {
+function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "panel" | "wide" | "stats"; note: Note | undefined }) {
   const line = topLine(garden.today, garden.streak);
   return (
-    <div class={beside === "wide" ? "topline beside wide" : beside ? "topline beside" : "topline"}>
+    <div class={beside === "wide" || beside === "stats" ? `topline beside ${beside}` : beside ? "topline beside" : "topline"}>
       <p class="top-text">
         <span title={line.best}>
           {line.streak}
@@ -264,11 +269,12 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
         openSettings={() => setPanel((p) => (p?.kind === "settings" ? null : { kind: "settings" }))}
         openCollection={() => setPanel((p) => (p?.kind === "collection" ? null : { kind: "collection" }))}
         openInbox={() => setPanel((p) => (p?.kind === "inbox" ? null : { kind: "inbox" }))}
+        openStats={() => setPanel((p) => (p?.kind === "stats" ? null : { kind: "stats" }))}
         openRules={() => setPanel((p) => (p?.kind === "rules" ? null : { kind: "rules" }))}
         home={() => host.home()}
         say={setSaid}
       />
-      {garden.subjects.length > 0 && <TopLine garden={garden} beside={panel === null ? false : panel.kind === "inbox" || panel.kind === "rules" ? "wide" : "panel"} note={head} />}
+      {garden.subjects.length > 0 && <TopLine garden={garden} beside={besideOf(panel)} note={head} />}
       <Composer garden={garden} onStopped={onStopped} />
       {result && (
         <p class="result" key={result.n}>
@@ -279,6 +285,7 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
       {panel?.kind === "settings" && <SettingsPanel motion={motion} host={host} garden={garden} onClose={closePanel} />}
       {panel?.kind === "collection" && <CollectionPanel garden={garden} onClose={closePanel} />}
       {panel?.kind === "inbox" && <InboxPanel garden={garden} onClose={closePanel} onPlanted={announcePlant} />}
+      {panel?.kind === "stats" && <StatsPanel garden={garden} onClose={closePanel} />}
       {panel?.kind === "rules" && <RulesPanel garden={garden} onClose={closePanel} />}
       <p class="unseen" aria-live="polite">
         {said}

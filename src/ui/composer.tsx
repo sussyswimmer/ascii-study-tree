@@ -18,6 +18,7 @@ import {
   COUNTS_FROM_S,
   exactSubject,
   findSubjects,
+  lastTickAt,
   liveSeconds,
   mostRecent,
   stateWord,
@@ -257,9 +258,10 @@ function Running({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const bar = useColor<HTMLSpanElement>(subject?.color);
-  // A sample-driven session: when its focused seconds were last seen to change, so the timer runs on from there between samples.
-  const seen = useRef({ focusedS: session.focusedS, at: store.now() });
-  if (seen.current.focusedS !== session.focusedS) seen.current = { focusedS: session.focusedS, at: store.now() };
+  // When its focused seconds were last seen to change, so the timer runs on from there between samples, or between the clock's ticks (`tick`: at first
+  // sight, when the last one came as near as the session can tell).
+  const seen = useRef({ focusedS: session.focusedS, at: store.now(), tick: lastTickAt(session, store.now()) });
+  if (seen.current.focusedS !== session.focusedS) seen.current = { focusedS: session.focusedS, at: store.now(), tick: store.now() };
   useEffect(() => {
     setNow(store.now());
     const id = setInterval(() => setNow(store.now()), 1000);
@@ -267,8 +269,12 @@ function Running({
   }, [session.id, session.focusedS]);
   // With Tracking off (or no tracker) the clock drives the session, whatever class a last sample had: no state word, and the clock's timer.
   const word = tracking ? stateWord(session.state) : null;
+  // Handed to the clock mid-session: the timer runs on from here, not from a last focused sample that may be long past.
+  const clocked = useRef(word === null);
+  if (word === null && !clocked.current) seen.current.tick = store.now();
+  clocked.current = word === null;
   // Without samples (the clock drives it, P2's rule) the timer runs on from the last tick; with them, from the last sample, and only while focused.
-  const secs = word === null ? liveSeconds(session, now) : trackedSeconds(session.focusedS, seen.current.at, now, word === "Focused");
+  const secs = word === null ? liveSeconds(session.focusedS, seen.current.tick, now) : trackedSeconds(session.focusedS, seen.current.at, now, word === "Focused");
   const mins = Math.floor(secs / 60);
   const name = subject?.name ?? "Your subject";
   const counting = secs >= COUNTS_FROM_S;

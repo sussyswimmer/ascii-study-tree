@@ -185,6 +185,10 @@ interface Motion {
 export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motion; host: GardenHost; garden: Garden; onClose(): void }) {
   const [trash, setTrash] = useState<Trash | undefined>(undefined);
   const [error, setError] = useState("");
+  const list = useRef<HTMLUListElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  // The row just restored, and the rows to go to when it goes: those after it, then those before it, nearest first.
+  const restored = useRef<{ id: string; next: string[] } | null>(null);
   // Read again whenever the garden changes: a delete elsewhere shows here at once.
   useEffect(() => {
     let alive = true;
@@ -210,6 +214,15 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
         })),
       ].sort((a, b) => b.at - a.at)
     : [];
+  // A restored row takes its button away: focus goes to the row that takes its place, or to the heading when none is left.
+  useLayoutEffect(() => {
+    const last = restored.current;
+    if (!last || removed.some((r) => r.id === last.id)) return;
+    restored.current = null;
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const row = last.next.map((id) => list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"] button`)).find((b) => b);
+    (row ?? heading.current)?.focus();
+  }, [trash]);
 
   return (
     <Card label="Settings" class="settings-panel" rail="settings" onClose={onClose} title={<h2 class="panel-title">Settings</h2>}>
@@ -234,26 +247,31 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
       </section>
 
       <section class="panel-block" aria-labelledby="set-trash">
-        <h3 id="set-trash">Recently removed</h3>
+        <h3 id="set-trash" ref={heading} tabIndex={-1}>
+          Recently removed
+        </h3>
         {trash && removed.length === 0 && <p class="panel-note">Nothing here.</p>}
-        <ul class="trash">
-          {removed.map((r) => (
-            <li key={r.id}>
+        <ul class="trash" ref={list}>
+          {removed.map((r, i) => (
+            <li key={r.id} data-row={r.id}>
               {r.color ? <Dot color={r.color} /> : <span class="dot ring" aria-hidden="true" />}
-              <span class="trash-name">
-                {r.name}
+              <span class="trash-name" title={`${r.name}${r.text.kind}${r.text.words}`}>
+                <span class="trash-label">{r.name}</span>
                 <span class="trash-kind">{r.text.kind}</span>
-                {r.text.words}
+                <span class="trash-words">{r.text.words}</span>
               </span>
               <button
                 type="button"
                 class="btn small"
                 aria-label={r.text.restore}
-                onClick={() =>
+                onClick={() => {
+                  const ids = removed.map((x) => x.id);
+                  restored.current = { id: r.id, next: [...ids.slice(i + 1), ...ids.slice(0, i).reverse()] };
                   void attempt(() => store.restore(r.kind, r.id), setError).then((ok) => {
                     if (ok) setError("");
-                  })
-                }
+                    else restored.current = null;
+                  });
+                }}
               >
                 Restore
               </button>

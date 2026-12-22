@@ -1312,15 +1312,31 @@
   min-height: 36px;
 }
 
+/* A long name is cut before the word that says what it is; a keyword rule's words give way first. */
 .trash-name {
   flex: 1 1 auto;
   min-width: 0;
+  display: flex;
+  white-space: pre;
+}
+
+.trash-label,
+.trash-words {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.trash-label {
+  flex: 0 1 auto;
+}
+
+.trash-words {
+  flex: 0 1000 auto;
 }
 
 .trash-kind {
+  flex: none;
   color: var(--ink-3);
 }
 
@@ -1626,6 +1642,18 @@
 
 .field::placeholder {
   color: var(--ink-3);
+}
+
+/* Drawn here, since each system draws its own select (GTK's is a grey box). The arrow is a data image, which the CSP allows. */
+select.field,
+.onboard select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 24px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23b1b6ae' stroke-width='1.4'%3E%3Cpath d='M1 .8 5 4.8 9 .8'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  text-overflow: ellipsis;
 }
 
 .check {
@@ -2169,6 +2197,15 @@
   max-width: 200px;
 }
 
+/* Close together, so the legend's last word shows whole beside a long name. */
+.composer.running .composer-box {
+  gap: 8px;
+}
+
+.composer.running .run-bar {
+  gap: 6px;
+}
+
 .bar-d {
   color: #e08a6a;
 }
@@ -2209,4 +2246,338 @@
   font-size: 14px;
   font-weight: 400;
   color: var(--ink);
+}
+
+/* ---------- P6: Stats (spec 2.10) ---------- */
+
+/* Wide, over the garden: the filters and tabs stay put and the view scrolls under them. Solid black, the charts' own ground. */
+.stats-panel {
+  width: min(840px, calc(100vw - var(--rail) - 32px));
+  max-width: none;
+  max-height: calc(100vh - 32px - 72px);
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0 0 16px;
+  overflow: hidden;
+  background: #000000;
+}
+
+/* Beside the pinned sidebar it narrows rather than go under it. */
+:root[data-side-pinned] .stats-panel {
+  width: min(840px, calc(100vw - var(--side) - 32px));
+}
+
+/* Room for the quiet "Tracking" line over the composer. */
+#shell:has(.tracking) .stats-panel {
+  max-height: calc(100vh - 32px - 92px);
+}
+
+/* The panel reaches over the composer's middle: its list of subjects, and what a session came to, show over the panel. */
+#shell:has(.stats-panel) :is(.composer:has(.picker), .result) {
+  z-index: 26;
+}
+
+.stats-panel > .panel-head {
+  flex: none;
+  margin-right: 8px;
+}
+
+.stats-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.filters {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 16px 10px 0;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.ranges {
+  display: flex;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+}
+
+.range {
+  position: relative;
+  padding: 4px 11px;
+  border-radius: 6px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.range:hover {
+  background: var(--hover);
+}
+
+.range.on {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.range:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.range-days {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+
+.date-box {
+  position: relative;
+}
+
+/* An empty date field says so until it is entered; its own text is the format there, or in WebKitGTK today's date. */
+.date-box.unset:not(:focus-within) .field::-webkit-datetime-edit {
+  opacity: 0;
+}
+
+.date-box.unset:not(:focus-within)::after {
+  position: absolute;
+  top: 50%;
+  left: 9px;
+  color: var(--ink-3);
+  content: "Not set";
+  content: "Not set" / "";
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.filter-error {
+  color: var(--ink);
+}
+
+.selects .field {
+  flex: 0 1 180px;
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
+.tabs {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  margin-right: 16px;
+  border-bottom: 1px solid var(--line-2);
+}
+
+.tab {
+  height: 32px;
+  padding: 0 10px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--ink-3);
+}
+
+.tab:hover {
+  color: var(--ink);
+}
+
+.tab.on {
+  border-bottom-color: var(--ink);
+  color: var(--ink);
+}
+
+:where(#shell) .tab:focus-visible {
+  outline-offset: -3px;
+}
+
+.stats-body {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin-left: -6px;
+  padding: 14px 8px 0 6px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+:where(#shell) .stats-body:focus-visible {
+  outline-offset: -2px;
+}
+
+.stats-empty {
+  padding: 6px 0 14px;
+  color: var(--ink-2);
+}
+
+.stats-foot {
+  flex: none;
+}
+
+.stats-foot:not(:empty) {
+  margin-right: 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line-2);
+}
+
+.stats-foot > p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* One chart: its name and CSV button, the canvas, and the line that reads a mark out. */
+.chart {
+  position: relative;
+  padding-bottom: 22px;
+}
+
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.chart-head h3 {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink);
+}
+
+.chart-note {
+  margin-bottom: 10px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* The space round it is where its focus ring shows whole. */
+.chart-box {
+  margin: 3px 3px 3px -3px;
+  padding-left: 3px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+#shell .chart-box:focus-visible {
+  outline-offset: 0;
+}
+
+.chart-canvas {
+  position: static;
+}
+
+/* Its line is kept when it is empty, so nothing jumps. */
+.chart-read {
+  min-height: 28px;
+  padding: 8px 0 3px;
+  color: var(--ink-3);
+}
+
+/* While it reads a mark out it stays in sight at the bottom of a chart taller than the panel. */
+.chart-read.on {
+  position: sticky;
+  bottom: 0;
+  background: #000000;
+  color: var(--ink);
+  /* It may lie over the mark it reads: the pointer goes through it, so it never takes its own mark away. */
+  pointer-events: none;
+}
+
+.stat-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  padding-bottom: 18px;
+}
+
+.stat-facts dt {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+.stat-facts dd {
+  color: var(--ink);
+}
+
+.fact-note {
+  color: var(--ink-3);
+}
+
+.stat-animals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+
+.stat-animals li {
+  display: flex;
+  gap: 8px;
+  color: var(--ink-3);
+}
+
+.stat-animals .here {
+  color: var(--ink);
+}
+
+.topline.beside.stats {
+  right: calc(16px + 840px + 14px);
+}
+
+/* No room beside the panel: the top line keeps its own strip above it, a note to its left. */
+@media (max-width: 1200px) {
+  .topline.beside.stats {
+    right: 14px;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .stats-panel {
+    top: 42px;
+    bottom: auto;
+    max-height: calc(100vh - 42px - 84px);
+  }
+
+  #shell:has(.tracking) .stats-panel {
+    max-height: calc(100vh - 42px - 104px);
+  }
+}
+
+/* The pinned sidebar takes the top line's room beside the panel sooner. */
+@media (max-width: 1360px) {
+  :root[data-side-pinned] .topline.beside.stats {
+    right: 14px;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 10px;
+  }
+
+  :root[data-side-pinned] .stats-panel {
+    top: 42px;
+    bottom: auto;
+    max-height: calc(100vh - 42px - 84px);
+  }
+
+  :root[data-side-pinned] #shell:has(.tracking) .stats-panel {
+    max-height: calc(100vh - 42px - 104px);
+  }
 }

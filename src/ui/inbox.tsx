@@ -5,7 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Garden, InboxSession, Planted, Resolved, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Card, Dot } from "./bits";
-import { inboxAside, inboxWhen, lists, minText, splitMiddle, splitPreview, splitRange, splitText, timeText } from "./shell-rules";
+import { inboxAside, inboxWhen, lists, minText, splitCut, splitMiddle, splitPreview, splitRange, splitText, timeText } from "./shell-rules";
 
 export function InboxPanel({ garden, onClose, onPlanted }: { garden: Garden; onClose(): void; onPlanted(p: Planted): void }) {
   const [list, setList] = useState<InboxSession[] | undefined>(undefined);
@@ -97,6 +97,8 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
   const pick = live.some((x) => x.id === picked) ? picked : plantable ? (subject as Subject).id : (live[0]?.id ?? "");
   const range = splitRange(s);
   const [at, setAt] = useState<number>(() => splitMiddle(s) ?? s.startedAt);
+  // Kept inside at each render: right after a split the first part is drawn once more with the old time, which is now its end, before the effect below runs.
+  const cut = splitCut(s, at);
   // A session cut shorter by a split starts again from its own middle.
   useEffect(() => setAt(splitMiddle(s) ?? s.startedAt), [s.startedAt, s.endedAt]);
   const root = useRef<HTMLLIElement>(null);
@@ -154,7 +156,7 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
     </button>
   );
 
-  const preview = range ? splitPreview(s, at) : undefined;
+  const preview = mode === "split" && cut !== undefined ? splitPreview(s, cut) : undefined;
   return (
     <li
       ref={root}
@@ -245,18 +247,18 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
         </form>
       )}
 
-      {mode === "split" && range && preview && (
+      {range && cut !== undefined && preview && (
         <form
           class="inbox-more"
           onSubmit={(e) => {
             e.preventDefault();
-            void act("split", `Split at ${timeText(at)}.`, null, at);
+            void act("split", `Split at ${timeText(cut)}.`, null, cut);
           }}
         >
           <label class="form-row split-row" for={`${head}-at`}>
             <span>Split at</span>
             <output class="split-time" for={`${head}-at`}>
-              {timeText(at)}
+              {timeText(cut)}
             </output>
           </label>
           <input
@@ -266,8 +268,8 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
             min={range.min}
             max={range.max}
             step={range.step}
-            value={at}
-            aria-valuetext={`${timeText(at)}. ${splitText(preview)}`}
+            value={cut}
+            aria-valuetext={`${timeText(cut)}. ${splitText(preview)}`}
             aria-describedby={`${head}-preview`}
             onInput={(e) => setAt(Number(e.currentTarget.value))}
           />
@@ -278,7 +280,7 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
           <p class="split-preview" id={`${head}-preview`}>
             {splitText(preview)}
           </p>
-          <p class="panel-note">A part under 10 focused minutes is discarded. The minutes are estimated from the time on each side.</p>
+          <p class="panel-note">A part under 10 focused minutes is discarded.</p>
           <div class="form-actions">
             <button type="submit" class="btn small primary" disabled={busy}>
               Split

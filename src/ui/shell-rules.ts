@@ -1,13 +1,15 @@
 // The app shell's pure rules (decision 40, spec 2.11): finding a subject as you type, where a dragged row lands and the ids sent to store.reorder, the
 // sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, the daily goal's text, typed values and steppers (P3), and the
-// Collection, the notes for plants and animals and the animal limit's steppers (P4), and the rules, the Review inbox and the focus bar (P5). No DOM, no
-// clock of its own, no randomness: checked in Node by `npm run check:shell` (scripts/check-shell.ts).
+// Collection, the notes for plants and animals and the animal limit's steppers (P4), and the rules, the Review inbox and the focus bar (P5), and the Stats panel's
+// words, tabs, dates and arrow keys (P6). No DOM, no clock of its own, no randomness: checked in Node by `npm run check:shell` (scripts/check-shell.ts).
 
+import { cellsOf, type Chart, LOOK, statTiles, type Tile } from "../render/charts.ts";
 import { subjectGlow } from "../render/garden.ts";
-import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder } from "../state/garden-rules.ts";
+import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder, weekdayOf } from "../state/garden-rules.ts";
 import { ANIMAL_CATALOG, type AnimalCatalog, RARITIES, SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
 import { classify, inRuleOrder, type MatchOn, type RuleFlag, type RuleKind, rulesInForce, type SampleState } from "../state/classify.ts";
-import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../state/engine-rules.ts";
+import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S, splitSession } from "../state/engine-rules.ts";
+import type { StatsQuery } from "../state/stats-rules.ts";
 import type { InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
 
 // ---- finding a subject ----
@@ -303,15 +305,22 @@ export function agoText(then: number | null, now: number): string {
 export const RUN_ON_S = 60;
 
 /**
- * The seconds a running timer shows: the focused seconds of the last tick, plus the time since that tick by the store's clock, up to a minute. A tick is
- * taken to have come when the session's focused time reached it (wall-clock time counts as focused in P2), so a timer read mid-minute, after a reload,
- * shows the right time at once; a sleep or a late tick never runs it on by more than a minute.
+ * The seconds a clock-driven timer shows: the focused seconds of the last tick, plus the time since they were seen, up to a minute. The session's times do
+ * not say when that tick came (a sleep counts nowhere), so the caller keeps when it first saw them: a sleep or a late tick never runs it on by more than
+ * a minute, and it never starts ahead of the store.
  */
-export function liveSeconds(session: { startedAt: number; focusedS: number; idleS?: number; distractedS?: number }, now: number): number {
-  // P5: idle and distracted time are part of the session's wall time too, so the last tick came when all three together reached it.
-  const accounted = session.focusedS + (session.idleS ?? 0) + (session.distractedS ?? 0);
-  const since = Math.floor((now - (session.startedAt + accounted * 1000)) / 1000);
-  return session.focusedS + Math.min(RUN_ON_S, Math.max(0, since));
+export function liveSeconds(focusedS: number, seenAt: number, now: number): number {
+  return focusedS + Math.min(RUN_ON_S, Math.max(0, Math.floor((now - seenAt) / 1000)));
+}
+
+/**
+ * When a clock-driven session's last tick came, as near as its first sight at `now` can tell (after a reload, mid-minute): when its focused, idle and
+ * distracted time together reached what they hold, if that is within the last minute. Later than that a sleep lies somewhere in between, which counts
+ * nowhere, so the tick is taken to come now.
+ */
+export function lastTickAt(session: { startedAt: number; focusedS: number; idleS: number; distractedS: number }, now: number): number {
+  const reached = session.startedAt + (session.focusedS + session.idleS + session.distractedS) * 1000;
+  return reached <= now && now - reached <= RUN_ON_S * 1000 ? reached : now;
 }
 
 /** A session counts from this many focused seconds (decision 4). */
@@ -795,6 +804,16 @@ export function keywordPattern(text: string, known: readonly string[] = []): str
   return out.join("|");
 }
 
+/** Why typed words that a subject's rules already hold add nothing, and, when a rule holding one is turned off, what to do about it. */
+export function knownText(text: string, rules: readonly { pattern: string; enabled: boolean }[]): string {
+  const typed = patternWords(keywordPattern(text)).map((w) => w.toLowerCase());
+  const live = new Set(rules.filter((r) => r.enabled).flatMap((r) => patternWords(r.pattern).map((w) => w.toLowerCase())));
+  const one = typed.length === 1;
+  const said = one ? "That word is already here." : "Those words are already here.";
+  if (typed.every((w) => live.has(w))) return said;
+  return `${said} ${one ? "Turn its rule on to use it." : "Turn their rules on to use them all."}`;
+}
+
 /**
  * How a row of the trash reads (Settings, "Recently removed"), so two deleted keyword rules of one subject, or a rule and a subject of one name, can be
  * told apart: "Economics rule: macro, micro" (a map rule, with its words), "YouTube rule", "IB section", "Economics". `restore` is the Restore button's
@@ -1032,21 +1051,27 @@ export function splitMiddle(s: { startedAt: number; endedAt: number }): number |
 }
 
 /**
- * Both parts' focused minutes if the session were split at `at`, as near as the inbox can tell: its focused time shared in proportion to each part's
- * wall time (the inbox does not carry its runs, so the store's own split, by its runs, may differ by a little). `kept` says whether each part reaches 10.
+ * The cut in force: `at` kept inside what the session can be cut at now. A split gives its first part the session's own id and the cut as its new end, so
+ * the time picked before it is no longer inside. Undefined when nothing can be cut.
  */
-export function splitPreview(s: Pick<InboxSession, "startedAt" | "endedAt" | "focusedS">, at: number): { first: number; second: number; kept: [boolean, boolean] } {
-  const whole = Math.max(1, s.endedAt - s.startedAt);
-  const part = Math.min(whole, Math.max(0, at - s.startedAt));
-  const firstS = Math.floor((s.focusedS * part) / whole);
-  const first = Math.floor(firstS / 60);
-  const second = Math.floor((s.focusedS - firstS) / 60);
-  return { first, second, kept: [first >= SPLIT_KEEP_MIN, second >= SPLIT_KEEP_MIN] };
+export function splitCut(s: { startedAt: number; endedAt: number }, at: number): number | undefined {
+  const r = splitRange(s);
+  return r && Math.min(r.max, Math.max(r.min, at));
 }
 
-/** Split's preview in words. */
+/**
+ * Both parts' focused minutes if the session were split at `at` (strictly inside it): the store's own cut, by its runs (splitSession), so what this says is
+ * what Split does. `kept` says whether each part reaches 10 minutes; the other is discarded.
+ */
+export function splitPreview(s: Pick<InboxSession, "startedAt" | "endedAt" | "focusedS" | "runs">, at: number): { first: number; second: number; kept: [boolean, boolean] } {
+  const runs = s.runs.map(([startedAt, endedAt], i) => ({ id: String(i), startedAt, endedAt }));
+  const { first, second } = splitSession({ ...s, idleS: 0, distractedS: 0 }, runs, at, (from, startedAt) => ({ ...from, startedAt }));
+  return { first: Math.floor(first.focusedS / 60), second: Math.floor(second.focusedS / 60), kept: [first.status === "inbox", second.status === "inbox"] };
+}
+
+/** Split's preview in words: "Before: 20 min. After: 8 min, discarded." */
 export function splitText(p: { first: number; second: number; kept: [boolean, boolean] }): string {
-  const one = (n: number, keep: boolean): string => `about ${n} min${keep ? "" : ", discarded"}`;
+  const one = (n: number, keep: boolean): string => `${n} min${keep ? "" : ", discarded"}`;
   return `Before: ${one(p.first, p.kept[0])}. After: ${one(p.second, p.kept[1])}.`;
 }
 
@@ -1063,4 +1088,187 @@ export function choiceChanges(rules: readonly { id: string; enabled: boolean }[]
     const want = checked.get(r.id);
     return want === undefined || want === r.enabled ? [] : [{ id: r.id, enabled: want }];
   });
+}
+
+// ---- P6: the Stats panel ----
+
+/** The ranges, in the order the panel offers them. */
+export const STATS_RANGES: readonly { id: StatsQuery["range"]; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "7d", label: "7 days" },
+  { id: "30d", label: "30 days" },
+  { id: "term", label: "Term" },
+  { id: "all", label: "All" },
+  { id: "custom", label: "Custom" },
+];
+
+export type StatsTab = "overview" | "subjects" | "trend" | "lockin" | "blocked" | "rhythm" | "distraction" | "garden" | "records";
+
+/** The nine views, in the order of their tabs. */
+export const STATS_TABS: readonly { id: StatsTab; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "subjects", label: "Subjects" },
+  { id: "trend", label: "Trend" },
+  { id: "lockin", label: "Lock-in" },
+  { id: "blocked", label: "Blocked" },
+  { id: "rhythm", label: "Rhythm" },
+  { id: "distraction", label: "Distraction" },
+  { id: "garden", label: "Garden" },
+  { id: "records", label: "Records" },
+];
+
+/** The tab a key moves to from tab `i` of `n`: Left and Right go round, Home and End to the ends. Undefined for any other key. */
+export function stepTab(i: number, n: number, key: string): number | undefined {
+  if (key === "ArrowRight") return (i + 1) % n;
+  if (key === "ArrowLeft") return (i - 1 + n) % n;
+  if (key === "Home") return 0;
+  if (key === "End") return n - 1;
+  return undefined;
+}
+
+/** How a chart's marks lie: in a row, on a calendar (a week a column, Monday on top), or on a weekday by hour grid. */
+export type MarkLayout = "row" | "weeks" | "hours";
+
+/**
+ * The mark an arrow key picks next in a chart of `n`, from the one picked. Up and Down move in a row as Left and Right do; on a calendar Left and Right
+ * move a week; on the hour grid Up and Down move a weekday, and Left and Right stay in it. With nothing picked, a key picks the first mark, or the last
+ * one with Left, Up or End. At an edge it stays. Undefined for any other key, or no marks.
+ */
+export function stepMark(layout: MarkLayout, picked: number | undefined, n: number, key: string): number | undefined {
+  const by: Record<MarkLayout, Record<string, number>> = {
+    row: { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 },
+    weeks: { ArrowLeft: -7, ArrowRight: 7, ArrowUp: -1, ArrowDown: 1 },
+    hours: { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -24, ArrowDown: 24 },
+  };
+  if (n <= 0) return undefined;
+  if (key === "Home") return 0;
+  if (key === "End") return n - 1;
+  const step = by[layout][key];
+  if (step === undefined) return undefined;
+  if (picked === undefined || picked >= n) return step < 0 ? n - 1 : 0;
+  const next = picked + step;
+  if (next < 0 || next >= n) return picked;
+  if (layout === "hours" && Math.abs(step) === 1 && Math.floor(next / 24) !== Math.floor(picked / 24)) return picked;
+  return next;
+}
+
+/** A local date with its weekday: "Mon 21 Dec 2026". */
+export const dayWords = (day: string): string => `${WEEKDAYS[weekdayOf(day) - 1].short} ${dayText(day)}`;
+
+/** Two local dates, ends included, saying each month and year once: "14 to 20 Dec 2026", "30 Nov to 6 Dec 2026", "28 Dec 2026 to 3 Jan 2027". */
+export function spanText(from: string, to: string): string {
+  if (from === to) return dayText(to);
+  const [d, month, year] = dayText(from).split(" ");
+  const same = from.slice(0, 7) === to.slice(0, 7) ? d : from.slice(0, 4) === to.slice(0, 4) ? `${d} ${month}` : `${d} ${month} ${year}`;
+  return `${same} to ${dayText(to)}`;
+}
+
+/** A day's or a week's name in a readout. */
+export const bucketText = (b: { from: string; to: string }, unit: "day" | "week"): string => (unit === "day" ? dayWords(b.from) : spanText(b.from, b.to));
+
+/**
+ * What stands under a chart along time, one for each point, undefined where nothing does. Up to 10 days: every day, "Mon 21". More days: the Mondays,
+ * "14 Dec". Weeks: the ones a month starts in, January by its year; past 60 weeks only a quarter's months, and past 4 years only the years.
+ */
+export function timeTicks(points: readonly { from: string; to: string }[], unit: "day" | "week"): (string | undefined)[] {
+  const short = (day: string): string => dayText(day).split(" ").slice(0, 2).join(" ");
+  if (unit === "day") {
+    const few = points.length <= 10;
+    return points.map((p) => (few ? `${WEEKDAYS[weekdayOf(p.from) - 1].short} ${Number(p.from.slice(8))}` : weekdayOf(p.from) === 1 ? short(p.from) : undefined));
+  }
+  const every = points.length > 208 ? 12 : points.length > 60 ? 3 : 1;
+  return points.map((p) => {
+    const starts = p.from.slice(8) === "01" || p.from.slice(0, 7) !== p.to.slice(0, 7);
+    const month = Number(p.to.slice(5, 7)) - 1;
+    if (!starts || month % every !== 0) return undefined;
+    return month === 0 ? p.to.slice(0, 4) : MONTHS[month];
+  });
+}
+
+/** The earliest date the panel takes: a year still being typed ("0202") is before it, and is not asked for or saved. */
+const EARLIEST_TYPED = "1970-01-01";
+
+/** Whether a date field's value is a whole date the user can mean: not empty, not a year half typed, not after today. */
+export const typedDay = (value: string, today: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(value) && value >= EARLIEST_TYPED && value <= today;
+
+/** What to do with the term's date: save it (an emptied field clears it), refuse a day after today, or go back to the saved one (half typed, or the same). */
+function termStep(value: string, saved: string, today: string, partial: boolean): "save" | "refuse" | "back" {
+  if (value === saved || (value === "" && partial)) return "back";
+  if (value === "" || typedDay(value, today)) return "save";
+  return value > today ? "refuse" : "back";
+}
+
+/**
+ * An edit of the term's date. A typed date is a date after every key, so it is settled only on Enter or on leaving the field; one from the calendar is
+ * settled at once. GTK's calendar gives a date for every month passed on the way, so `before` keeps what stood before the edit, and `sent` what was last saved.
+ */
+export interface TermEdit {
+  typing: boolean;
+  before: string;
+  sent: string;
+}
+
+/** The field was pressed: a new edit of what is saved now. */
+export const termOpened = (saved: string): TermEdit => ({ typing: false, before: saved, sent: saved });
+
+/** A key was pressed in the field: from here on it is typed, and what the calendar saved before that stands. */
+export const termTyped = (edit: TermEdit): TermEdit => (edit.typing ? edit : { typing: true, before: edit.sent, sent: edit.sent });
+
+/**
+ * The date in the field, settled: what to save, if anything (a refused date brings back the one from before the edit when the calendar saved others on the
+ * way), and the edit from here on. `partial` is the field saying some of its parts are filled in and some are not.
+ */
+export function termSettle(edit: TermEdit, value: string, saved: string, today: string, partial: boolean): { step: "save" | "refuse" | "back"; save?: string; edit: TermEdit } {
+  const step = termStep(value, saved, today, partial);
+  if (step === "save") return { step, save: value, edit: { ...edit, sent: value, before: edit.typing ? value : edit.before } };
+  if (step === "refuse" && edit.sent !== edit.before) return { step, save: edit.before, edit: { ...edit, sent: edit.before } };
+  return { step, edit };
+}
+
+/** Whether a custom range has a year still being typed: no range yet, rather than two thousand years. */
+export const halfTyped = (query: StatsQuery): boolean => query.range === "custom" && ((query.from ?? "") < EARLIEST_TYPED || (query.to ?? "") < EARLIEST_TYPED);
+
+/** What the panel asks for while the range is not known yet. */
+export function rangeAsk(query: StatsQuery, today: string): string {
+  if (query.range === "term") return "Pick the day your term started.";
+  const from = query.from ?? "";
+  const to = query.to ?? "";
+  if (/^\d{4}/.test(from) && from > today) return "That starts after today. Pick an earlier day.";
+  return from >= EARLIEST_TYPED && to >= EARLIEST_TYPED && from > to ? "The first day is after the last. Swap them." : "Pick the first and the last day.";
+}
+
+/**
+ * The query without a section or subject the filters no longer offer (merged away, or deleted with no time), and without a subject that is not in the
+ * section picked any more (moved to another since, as pickSection clears one). `offer` gives what the filters offer a query (filterChoices). The same
+ * object when nothing changes.
+ */
+export function keepOffered(query: StatsQuery, offer: (query: StatsQuery) => { sections: readonly { id: string }[]; subjects: readonly { id: string }[] }): StatsQuery {
+  const lost = (id: string | null | undefined, list: readonly { id: string }[]): boolean => id !== null && id !== undefined && !list.some((x) => x.id === id);
+  const kept = lost(query.sectionId, offer(query).sections) ? { ...query, sectionId: null } : query;
+  return lost(kept.subjectId, offer(kept).subjects) ? { ...kept, subjectId: null } : kept;
+}
+
+/** Where an export went: a full path, or in a browser only the name it was offered under. */
+export const savedText = (where: string): string => (/[\\/]/.test(where) ? `Saved to ${where}` : `Saved as ${where}`);
+
+/** One of something, or several: "1 session", "12 sessions". */
+export const countText = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * Stat tiles laid out in even rows (six as 6, 3, 2 or 1 across, never 4 and 2), each wide enough for its note where the width allows: the widest grid no
+ * wider than `cols` that does it. Tiles never stand in one column to make room for a note while two fit side by side: the note is cut then, and the
+ * readout has it whole.
+ */
+export function evenTiles(cols: number, tiles: readonly Tile[]): Chart {
+  const want = Math.max(0, ...tiles.map((t) => (t.note ? cellsOf(t.note) : 0))) + 2;
+  let even: Chart | undefined;
+  for (let c = cols; c >= 36; c--) {
+    const chart = statTiles({ cols: c, tiles });
+    const across = chart.hits.filter((h) => h.row === 0).length;
+    if (across === 0 || tiles.length % across !== 0) continue;
+    if (even && across === 1) break;
+    if (chart.hits[0].w >= Math.min(LOOK.tile.max, want)) return chart;
+    even ??= chart;
+  }
+  return even ?? statTiles({ cols, tiles });
 }

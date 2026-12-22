@@ -18,6 +18,7 @@ import {
   idleText,
   keywordPattern,
   keywordText,
+  knownText,
   MATCH_TEXT,
   parseIdle,
   patternWords,
@@ -645,20 +646,42 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [said, setSaid] = useState("");
+  const [note, setNote] = useState("");
+  const block = useRef<HTMLElement>(null);
+  // Focus follows a rule that was edited, and goes to the one beside a deleted rule (or the field to add one), once the list is drawn without what held it.
+  const [focusOn, setFocusOn] = useState<{ gone?: string; to: string[] } | null>(null);
+  useLayoutEffect(() => {
+    if (!focusOn || mine.some((r) => r.id === focusOn.gone)) return;
+    setFocusOn(null);
+    if (document.activeElement !== null && document.activeElement !== document.body) return;
+    const target = [...focusOn.to, ".kw-add input"].map((to) => block.current?.querySelector<HTMLElement>(to)).find((el) => el);
+    target?.focus();
+  }, [rules, editing, focusOn]);
+  const rowOf = (id: string, on: string): string => `[data-kw="${CSS.escape(id)}"] ${on}`;
   const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     setError("");
+    setNote("");
     const ok = await attempt(fn, setError);
     await reload();
     return ok;
+  };
+  const doneEditing = (id: string): void => {
+    setEditing(null);
+    setFocusOn({ to: [rowOf(id, ".kw-edit")] });
+  };
+  const remove = async (id: string): Promise<void> => {
+    const ids = mine.map((r) => r.id);
+    const at = ids.indexOf(id);
+    if (!(await run(() => store.deleteRule(id)))) return;
+    setSaid("Deleted. You can restore it from Settings.");
+    setFocusOn({ gone: id, to: [...ids.slice(at + 1), ...ids.slice(0, at).reverse()].map((x) => rowOf(x, ".kw-on")) });
   };
   const add = async (): Promise<void> => {
     // Words this subject's rules already have are not added again; with none new, nothing is made.
     const pattern = keywordPattern(text, mine.flatMap((r) => patternWords(r.pattern)));
     if (pattern === "") {
-      if (keywordPattern(text) !== "") {
-        setText("");
-        setSaid("Those words are already here.");
-      }
+      // What was typed stays, to change or clear.
+      if (keywordPattern(text) !== "") setNote(knownText(text, mine));
       return;
     }
     if (await run(() => store.createRule({ kind: "map", matchOn: "title", pattern, label: subject.name, subjectId: subject.id }))) {
@@ -668,7 +691,7 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
   };
   const head = `kw-${subject.id}`;
   return (
-    <section class="panel-block" aria-labelledby={head}>
+    <section class="panel-block" aria-labelledby={head} ref={block}>
       <h3 id={head}>Keyword rules</h3>
       <p class="panel-note top">Titles with any of these words count for this subject.</p>
       {subject.archived && mine.length > 0 && <p class="panel-note">Resting while the subject is archived.</p>}
@@ -683,14 +706,14 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
                   const pattern = keywordPattern(value);
                   if (pattern === "") throw new Error("Type at least one word.");
                   await store.updateRule(r.id, { pattern });
-                  setEditing(null);
+                  doneEditing(r.id);
                   await reload();
                 }}
-                onCancel={() => setEditing(null)}
+                onCancel={() => doneEditing(r.id)}
               />
             </li>
           ) : (
-            <li key={r.id} class={r.enabled ? "kw" : "kw off"}>
+            <li key={r.id} data-kw={r.id} class={r.enabled ? "kw" : "kw off"}>
               <input
                 type="checkbox"
                 class="kw-on"
@@ -709,7 +732,7 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
                 ))}
                 {r.matchOn === "app" && <span class="tag">App</span>}
               </span>
-              <button type="button" class="btn small quiet" aria-label={`Edit ${patternWords(r.pattern).join(", ")}`} onClick={() => setEditing(r.id)}>
+              <button type="button" class="btn small quiet kw-edit" aria-label={`Edit ${patternWords(r.pattern).join(", ")}`} onClick={() => setEditing(r.id)}>
                 Edit
               </button>
               <button
@@ -717,7 +740,7 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
                 class="icon-btn"
                 aria-label={`Delete ${patternWords(r.pattern).join(", ")}`}
                 title="Delete"
-                onClick={() => void run(() => store.deleteRule(r.id)).then((ok) => ok && setSaid("Deleted. You can restore it from Settings."))}
+                onClick={() => void remove(r.id)}
               >
                 <Icon name="close" />
               </button>
@@ -744,12 +767,18 @@ export function KeywordRules({ garden, subject }: { garden: Garden; subject: Sub
           onInput={(e) => {
             setText(e.currentTarget.value);
             setError("");
+            setNote("");
           }}
         />
         <button type="submit" class="btn small" disabled={keywordPattern(text) === ""}>
           Add
         </button>
       </form>
+      {note && (
+        <p class="panel-note" role="status">
+          {note}
+        </p>
+      )}
       {error && (
         <p class="panel-error" role="alert">
           {error}

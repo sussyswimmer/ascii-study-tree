@@ -45,6 +45,7 @@ interface SideProps {
   openSettings(): void;
   openCollection(): void;
   openInbox(): void;
+  openStats(): void;
   openRules(): void;
   home(): void;
   say(text: string): void;
@@ -84,7 +85,7 @@ interface FocusAfter {
 }
 
 /** What a rail button does, by its data-rail. */
-type RailAction = "opener" | "home" | "settings" | "collection" | "inbox" | "rules" | `subject:${string}`;
+type RailAction = "opener" | "home" | "settings" | "collection" | "inbox" | "stats" | "rules" | `subject:${string}`;
 
 export function Side(p: SideProps) {
   const { garden } = p;
@@ -175,7 +176,17 @@ export function Side(p: SideProps) {
   useEffect(() => {
     document.documentElement.toggleAttribute("data-side-open", open);
   }, [open]);
-  useEffect(() => () => document.documentElement.removeAttribute("data-side-open"), []);
+  // Pinned, it stays: the Stats panel makes room for it (a passing hover does not lay its charts out again).
+  useEffect(() => {
+    document.documentElement.toggleAttribute("data-side-pinned", pinned);
+  }, [pinned]);
+  useEffect(
+    () => () => {
+      document.documentElement.removeAttribute("data-side-open");
+      document.documentElement.removeAttribute("data-side-pinned");
+    },
+    [],
+  );
 
   // A press outside the sidebar and its menus hands a keyboard-opened sidebar back to the hover rules: with the pointer away, the grace starts.
   useEffect(() => {
@@ -257,6 +268,7 @@ export function Side(p: SideProps) {
     else if (action === "settings") p.openSettings();
     else if (action === "collection") p.openCollection();
     else if (action === "inbox") p.openInbox();
+    else if (action === "stats") p.openStats();
     else if (action === "rules") p.openRules();
     else if (action.startsWith("subject:")) p.openSubject(action.slice(8));
     // The opener: the sidebar it opens is already out.
@@ -703,6 +715,12 @@ export function Side(p: SideProps) {
             {inboxLabel}
           </span>
         </button>
+        <button type="button" class={p.panel?.kind === "stats" ? "rail-btn current" : "rail-btn"} aria-label="Stats" data-rail="stats" onClick={p.openStats}>
+          <Icon name="stats" />
+          <span class="tip" aria-hidden="true">
+            Stats
+          </span>
+        </button>
         <button
           type="button"
           class={p.panel?.kind === "collection" ? "rail-btn current" : "rail-btn"}
@@ -834,6 +852,12 @@ export function Side(p: SideProps) {
                     {garden.inboxCount}
                   </span>
                 )}
+              </button>
+            </li>
+            <li>
+              <button type="button" class={p.panel?.kind === "stats" ? "row-main nav-row current" : "row-main nav-row"} onClick={p.openStats}>
+                <Icon name="stats" />
+                <span class="row-label">Stats</span>
               </button>
             </li>
             <li>

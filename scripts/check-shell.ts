@@ -3,7 +3,8 @@
 // (a crossing pointer leaves it shut, a resting one opens it, the grace before it closes, held open by a menu, input or drag), the timer and minutes as
 // text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
 // Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
-// order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5).
+// order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
+// keys, dates, ticks, typed ranges, filters let go and tile rows (P6).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -43,6 +44,8 @@ import {
   intentOpen,
   intentStep,
   lists,
+  knownText,
+  lastTickAt,
   liveSeconds,
   matchRank,
   minutesText,
@@ -61,6 +64,28 @@ import {
   uiColor,
   stepPress,
 } from "../src/ui/shell-rules.ts";
+import {
+  bucketText,
+  countText,
+  dayWords,
+  evenTiles,
+  halfTyped,
+  keepOffered,
+  rangeAsk,
+  savedText,
+  spanText,
+  STATS_RANGES,
+  STATS_TABS,
+  stepMark,
+  stepTab,
+  timeTicks,
+  termOpened,
+  termSettle,
+  termTyped,
+  typedDay,
+} from "../src/ui/shell-rules.ts";
+import type { StatsQuery } from "../src/state/stats-rules.ts";
+import { statTiles, type Tile } from "../src/render/charts.ts";
 import {
   ANIMALS_LIMIT,
   animalNote,
@@ -107,6 +132,7 @@ import {
   parseIdle,
   patternWords,
   rulesOf,
+  splitCut,
   splitMiddle,
   splitPreview,
   splitRange,
@@ -123,7 +149,7 @@ import {
 } from "../src/ui/shell-rules.ts";
 import { alternatives } from "../src/state/classify.ts";
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
-import { checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
+import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
 import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
 
@@ -373,12 +399,21 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   ok("agoText");
 
   const startedAt = 1_000_000;
-  assert.equal(liveSeconds({ startedAt, focusedS: 0 }, startedAt), 0);
-  assert.equal(liveSeconds({ startedAt, focusedS: 0 }, startedAt + 42_500), 42, "runs on by the clock between ticks");
-  assert.equal(liveSeconds({ startedAt, focusedS: 120 }, startedAt + 150_000), 150, "from the last tick");
-  assert.equal(liveSeconds({ startedAt, focusedS: 120 }, startedAt + 3_600_000), 120 + RUN_ON_S, "never more than a minute past it");
-  assert.equal(liveSeconds({ startedAt, focusedS: 120 }, startedAt + 60_000), 120, "a clock behind the tick never runs it back");
-  ok("liveSeconds: the last tick plus the clock, at most a minute on");
+  assert.equal(liveSeconds(0, startedAt, startedAt), 0);
+  assert.equal(liveSeconds(0, startedAt, startedAt + 42_500), 42, "runs on by the clock between ticks");
+  assert.equal(liveSeconds(120, startedAt + 120_000, startedAt + 150_000), 150, "from the last tick");
+  assert.equal(liveSeconds(120, startedAt + 120_000, startedAt + 3_600_000), 120 + RUN_ON_S, "never more than a minute past it");
+  assert.equal(liveSeconds(120, startedAt + 120_000, startedAt + 60_000), 120, "a clock behind the tick never runs it back");
+  const plain = { startedAt, focusedS: 120, idleS: 60, distractedS: 30 };
+  const reached = startedAt + 210_000;
+  assert.equal(lastTickAt(plain, reached + 20_000), reached, "a reload mid-minute picks the timer up where it was");
+  assert.equal(liveSeconds(120, lastTickAt(plain, reached + 20_000), reached + 20_000), 140);
+  // An hour's sleep, in none of the three: the tick that shows the session is the one just seen.
+  const woke = reached + 3_600_000;
+  assert.equal(lastTickAt(plain, woke), woke, "after a sleep the time slept is not taken for time since the tick");
+  assert.deepEqual([0, 1000, 45_000, 60_000, 600_000].map((on) => liveSeconds(120, lastTickAt(plain, woke), woke + on)), [120, 121, 165, 180, 180], "no jump, then it runs on");
+  assert.equal(lastTickAt(plain, reached - 5000), reached - 5000, "a clock behind the session starts from now");
+  ok("liveSeconds: the last tick plus the clock, at most a minute on, and no jump after a sleep");
 
   assert.equal(COUNTS_FROM_S, 600);
   assert.equal(stopText("Econ", { session: { focusedS: 12 * 60 + 40 }, counted: true }), "Econ: 12 min. Counted.");
@@ -944,9 +979,17 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(trackedSeconds(300, 5000, 1000, true), 300, "a clock behind never runs it back");
   assert.equal(trackingText("Econ", 754), "Tracking Econ  12 min");
   assert.equal(trackingText(undefined, 59), "Tracking Unsorted  0 min");
-  // P2's clock timer, with P5's idle and distracted time in the wall time.
-  assert.equal(liveSeconds({ startedAt: 0, focusedS: 120, idleS: 60, distractedS: 30 }, 230_000), 140, "from where all three reached");
   ok("the focus bar: state words, cells in proportion, the legend, the timer between samples, the tracking line");
+}
+
+// ---- 15b. Keywords a subject already has ----
+{
+  const rules = [{ pattern: "macro|micro", enabled: true }, { pattern: "Elasticity", enabled: false }];
+  assert.equal(knownText("Macro", rules), "That word is already here.");
+  assert.equal(knownText("macro, MICRO", rules), "Those words are already here.");
+  assert.equal(knownText("elasticity", rules), "That word is already here. Turn its rule on to use it.");
+  assert.equal(knownText("macro, elasticity", rules), "Those words are already here. Turn their rules on to use them all.");
+  ok("words a subject already has: said in words, and that a rule is off");
 }
 
 // ---- 16. The Review inbox (P5) ----
@@ -957,7 +1000,9 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   const day = new Date(2026, 11, 21, 14, 5).getTime();
   assert.equal(timeText(day), "14:05");
   assert.equal(timeText(new Date(2026, 11, 21, 9, 0).getTime()), "09:00");
-  const s = { startedAt: day, endedAt: day + 65 * MIN, focusedS: 50 * 60 };
+  // Focused for the first 5 minutes, then for the last 45: 50 minutes, most of them late.
+  const runs: [number, number][] = [[day, day + 5 * MIN], [day + 20 * MIN, day + 65 * MIN]];
+  const s = { startedAt: day, endedAt: day + 65 * MIN, focusedS: 50 * 60, runs };
   assert.equal(inboxWhen(s, day + 70 * MIN), "Today 14:05 to 15:10");
   assert.equal(inboxWhen(s, new Date(2026, 11, 22, 9, 0).getTime()), "Yesterday 14:05 to 15:10");
   assert.equal(inboxWhen(s, new Date(2026, 11, 24, 9, 0).getTime()), "Mon 21 Dec 14:05 to 15:10");
@@ -973,13 +1018,23 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   const mid = splitMiddle(s) as number;
   assert.ok(mid > s.startedAt && mid < s.endedAt && mid % MIN === 0);
   const half = splitPreview(s, day + 26 * MIN);
-  assert.deepEqual(half, { first: 20, second: 30, kept: [true, true] }, "focused time shared by wall time");
-  const early = splitPreview(s, day + 5 * MIN);
-  assert.equal(early.kept[0], false, "a part under 10 minutes is discarded");
-  assert.equal(early.first + early.second <= 50 && early.first + early.second >= 49, true, "the parts add up to the whole, give or take a minute");
-  assert.equal(splitText(half), "Before: about 20 min. After: about 30 min.");
-  assert.equal(splitText(early), `Before: about ${early.first} min, discarded. After: about ${early.second} min.`);
-  ok("the inbox: badge, times, whole minutes, the split range and its preview");
+  assert.deepEqual(half, { first: 11, second: 39, kept: [true, true] }, "cut by the runs, as the store cuts them");
+  assert.deepEqual(splitPreview(s, day + 20 * MIN), { first: 5, second: 45, kept: [false, true] }, "a third of the wall time, but only 5 minutes of focus: discarded, and said so");
+  assert.deepEqual(splitPreview(s, day + 25 * MIN), { first: 10, second: 40, kept: [true, true] }, "ten minutes exactly are kept");
+  assert.deepEqual(splitPreview(s, day + 25 * MIN - 1000).kept, [false, true], "a second less is not");
+  assert.equal(splitText(half), "Before: 11 min. After: 39 min.");
+  assert.equal(splitText(splitPreview(s, day + 20 * MIN)), "Before: 5 min, discarded. After: 45 min.");
+  // Right after a split the first part is drawn once with the time it was cut at, which is now its own end: that time is brought back inside, not refused.
+  const cut = day + 26 * MIN;
+  const part = { ...s, endedAt: cut, focusedS: 11 * 60, runs: [runs[0], [day + 20 * MIN, cut]] as [number, number][] };
+  assert.throws(() => splitPreview(part, cut), /inside the session/, "the store's own rule refuses the end");
+  assert.equal(splitCut(part, cut), day + 25 * MIN, "the last minute inside");
+  assert.deepEqual(splitPreview(part, splitCut(part, cut) as number), { first: 10, second: 1, kept: [true, false] });
+  assert.equal(splitCut(s, cut), cut, "a time inside stays");
+  assert.equal(splitCut(s, day - 5 * MIN), day + MIN);
+  assert.equal(splitCut({ startedAt: day + 10_000, endedAt: day + 50_000 }, day + 30_000), undefined, "nothing to cut");
+  for (const at of [day - MIN, day, day + 1, day + 65 * MIN, day + 90 * MIN]) splitPreview(s, splitCut(s, at) as number);
+  ok("the inbox: badge, times, whole minutes, the split range, its preview, and a time a split left outside");
 }
 
 // ---- 17. Onboarding's apps (P5) ----
@@ -1039,6 +1094,147 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.notEqual(a, b, "two keyword rules of one subject read apart");
   assert.equal(patternWords(" | ").length, 0, "a pattern of bars alone has no words (the rule form refuses it)");
   ok("inbox aside shows only minutes that are there; keyword rules skip words already there; trash rows and Restore names tell rules apart");
+}
+
+// ---- P6: the Stats panel ----
+{
+  assert.deepEqual(
+    STATS_RANGES.map((r) => r.id),
+    ["today", "7d", "30d", "term", "all", "custom"],
+  );
+  assert.equal(STATS_TABS.length, 9);
+  assert.equal(new Set(STATS_TABS.map((t) => t.id)).size, 9);
+  assert.equal(stepTab(0, 9, "ArrowRight"), 1);
+  assert.equal(stepTab(8, 9, "ArrowRight"), 0, "goes round");
+  assert.equal(stepTab(0, 9, "ArrowLeft"), 8);
+  assert.equal(stepTab(4, 9, "Home"), 0);
+  assert.equal(stepTab(4, 9, "End"), 8);
+  for (const key of ["ArrowUp", "ArrowDown", "Enter", "a"]) assert.equal(stepTab(4, 9, key), undefined, `${key} is left alone`);
+  ok("Stats tabs: nine, Left and Right go round, Home and End to the ends, other keys left alone");
+
+  assert.equal(stepMark("row", undefined, 5, "ArrowRight"), 0, "nothing picked: from the start");
+  assert.equal(stepMark("row", undefined, 5, "ArrowLeft"), 4, "or from the end");
+  assert.equal(stepMark("row", 9, 5, "ArrowDown"), 0, "a pick past the end counts as none");
+  assert.equal(stepMark("row", 4, 5, "ArrowRight"), 4, "stays at the edge");
+  assert.equal(stepMark("row", 0, 5, "ArrowUp"), 0);
+  assert.equal(stepMark("row", 2, 5, "ArrowDown"), 3);
+  assert.equal(stepMark("weeks", 10, 30, "ArrowRight"), 17, "a calendar moves a week");
+  assert.equal(stepMark("weeks", 10, 30, "ArrowDown"), 11);
+  assert.equal(stepMark("weeks", 28, 30, "ArrowRight"), 28);
+  assert.equal(stepMark("hours", 23, 168, "ArrowRight"), 23, "an hour stays in its weekday");
+  assert.equal(stepMark("hours", 24, 168, "ArrowLeft"), 24);
+  assert.equal(stepMark("hours", 23, 168, "ArrowDown"), 47);
+  assert.equal(stepMark("hours", 5, 168, "ArrowUp"), 5);
+  assert.equal(stepMark("hours", 5, 168, "End"), 167);
+  assert.equal(stepMark("row", 1, 5, "Tab"), undefined);
+  assert.equal(stepMark("row", undefined, 0, "Home"), undefined, "no marks: nothing to pick");
+  ok("chart keys: a row, a calendar and the hour grid move as they are drawn, and stop at the edges");
+
+  assert.equal(dayWords("2026-12-21"), "Mon 21 Dec 2026");
+  assert.equal(spanText("2026-12-21", "2026-12-21"), "21 Dec 2026");
+  assert.equal(spanText("2026-12-14", "2026-12-20"), "14 to 20 Dec 2026");
+  assert.equal(spanText("2026-11-30", "2026-12-06"), "30 Nov to 6 Dec 2026");
+  assert.equal(spanText("2026-12-28", "2027-01-03"), "28 Dec 2026 to 3 Jan 2027");
+  assert.equal(spanText("2025-12-01", "2026-12-20"), "1 Dec 2025 to 20 Dec 2026", "the same month of two years");
+  assert.equal(bucketText({ from: "2026-12-21", to: "2026-12-21" }, "day"), "Mon 21 Dec 2026");
+  assert.equal(bucketText({ from: "2026-12-14", to: "2026-12-20" }, "week"), "14 to 20 Dec 2026");
+  const days = (n: number, from: string) => Array.from({ length: n }, (_, i) => ({ from: addDays(from, i), to: addDays(from, i) }));
+  const weeks = (n: number, from: string) => Array.from({ length: n }, (_, i) => ({ from: addDays(from, 7 * i), to: addDays(from, 7 * i + 6) }));
+  const said = (ticks: (string | undefined)[]) => ticks.filter((t) => t !== undefined);
+  assert.deepEqual(timeTicks(days(3, "2026-12-19"), "day"), ["Sat 19", "Sun 20", "Mon 21"]);
+  assert.deepEqual(said(timeTicks(days(30, "2026-11-22"), "day")), ["23 Nov", "30 Nov", "7 Dec", "14 Dec", "21 Dec"]);
+  assert.deepEqual(said(timeTicks(weeks(12, "2026-11-02"), "week")), ["Dec", "2027"], "a week in a new month names it, January by its year");
+  assert.deepEqual(said(timeTicks([{ from: "2026-06-01", to: "2026-06-07" }], "week")), ["Jun"], "a week that opens a month");
+  const quarters = said(timeTicks(weeks(80, "2025-01-06"), "week"));
+  assert.ok(quarters.includes("Apr") && quarters.includes("2026") && !quarters.includes("May"), "past 60 weeks only the quarters");
+  assert.ok(
+    said(timeTicks(weeks(260, "2022-01-03"), "week")).every((t) => /^\d{4}$/.test(t ?? "")),
+    "past 4 years only the years",
+  );
+  ok("dates in words: spans say each month and year once, ticks thin out from days to years");
+
+  const today = "2026-12-21";
+  assert.ok(typedDay("2026-09-01", today) && typedDay(today, today));
+  for (const bad of ["", "0202-09-01", "2026-12-22", "2026-09", "soon"]) assert.ok(!typedDay(bad, today), `"${bad}" is not a day to save`);
+  // The term's date is settled when it is typed, never key by key.
+  const term = "2026-12-01";
+  const typed = termTyped(termOpened(term));
+  const settle = (value: string, partial = false) => {
+    const { step, save } = termSettle(typed, value, term, today, partial);
+    return [step, save];
+  };
+  assert.deepEqual(settle("2026-12-02"), ["save", "2026-12-02"]);
+  assert.deepEqual(settle(today), ["save", today], "today is a day a term can start");
+  assert.deepEqual(settle("2026-12-29"), ["refuse", undefined], "a day after today leaves the saved one alone");
+  assert.deepEqual(settle(""), ["save", ""], "an emptied field clears it");
+  assert.deepEqual(settle("", true), ["back", undefined], "half filled in");
+  assert.deepEqual(settle("0202-09-01"), ["back", undefined], "a year half typed");
+  assert.deepEqual(settle(term), ["back", undefined], "nothing changed");
+  // The calendar saves each month passed on the way; a refused day at the end brings back the date from before, once.
+  const passed = termSettle(termOpened("2026-10-29"), "2026-11-29", "2026-10-29", today, false);
+  const refused = termSettle(passed.edit, "2026-12-29", "2026-11-29", today, false);
+  assert.deepEqual([passed.save, refused.step, refused.save], ["2026-11-29", "refuse", "2026-10-29"]);
+  assert.equal(termSettle(refused.edit, "2026-12-29", "2026-10-29", today, false).save, undefined);
+  // What was picked, or typed and entered, before a refused typed date stands, however the edit began.
+  assert.equal(termSettle(termTyped(passed.edit), "2026-12-29", "2026-11-29", today, false).save, undefined);
+  for (const start of ["", term]) {
+    const entered = termSettle(termTyped(termOpened(start)), "2026-12-05", start, today, false);
+    assert.equal(entered.save, "2026-12-05");
+    assert.equal(termSettle(termTyped(entered.edit), "2026-12-29", "2026-12-05", today, false).save, undefined);
+  }
+  const custom = (from?: string, to?: string): StatsQuery => ({ range: "custom", from, to });
+  assert.ok(halfTyped(custom()) && halfTyped(custom("0020-10-01", today)) && halfTyped(custom("2026-10-01", "")));
+  assert.ok(!halfTyped(custom("2026-10-01", today)));
+  assert.ok(!halfTyped({ range: "7d" }), "only a custom range is typed");
+  assert.equal(rangeAsk({ range: "term" }, today), "Pick the day your term started.");
+  assert.equal(rangeAsk(custom("2026-10-01", ""), today), "Pick the first and the last day.");
+  assert.equal(rangeAsk(custom("0002-10-01", "0001-10-01"), today), "Pick the first and the last day.", "a half typed year is not called out of order");
+  assert.equal(rangeAsk(custom("2026-10-01", "2026-09-01"), today), "The first day is after the last. Swap them.");
+  assert.equal(rangeAsk(custom("2027-01-01", "2027-02-01"), today), "That starts after today. Pick an earlier day.");
+  ok("typed ranges: a half typed year is neither saved nor drawn, and the panel says what it needs");
+
+  const offered = () => ({ sections: [{ id: "s1" }], subjects: [{ id: "a" }] });
+  const kept: StatsQuery = { range: "7d", sectionId: "s1", subjectId: "a", source: "auto" };
+  assert.equal(keepOffered(kept, offered), kept, "the same object while everything is offered");
+  assert.deepEqual(keepOffered({ ...kept, subjectId: "gone" }, offered), { ...kept, subjectId: null });
+  assert.deepEqual(keepOffered({ ...kept, sectionId: "gone" }, offered), { ...kept, sectionId: null });
+  const open: StatsQuery = { range: "all" };
+  assert.equal(keepOffered(open, offered), open);
+  // "a" was moved from s1 to s2 with both picked: the section stays and the subject goes, and a query of the subject alone keeps it.
+  const moved = (q: StatsQuery) => ({ sections: [{ id: "s1" }, { id: "s2" }], subjects: [{ id: "a", in: "s2" }, { id: "b", in: "s1" }].filter((x) => !q.sectionId || x.in === q.sectionId) });
+  assert.deepEqual(keepOffered(kept, moved), { ...kept, subjectId: null }, "a subject outside the section picked is let go");
+  assert.deepEqual(keepOffered({ ...kept, sectionId: null }, moved), { ...kept, sectionId: null });
+  assert.deepEqual(keepOffered({ ...kept, sectionId: "gone" }, moved), { ...kept, sectionId: null }, "with the section gone the subject stays, wherever it is");
+  assert.equal(savedText("tilth-export.json"), "Saved as tilth-export.json", "a browser gives only a name");
+  assert.equal(savedText("C:\\Users\\me\\Downloads\\a.csv"), "Saved to C:\\Users\\me\\Downloads\\a.csv");
+  assert.equal(savedText("/home/me/a.csv"), "Saved to /home/me/a.csv");
+  assert.equal(countText(1, "session"), "1 session");
+  assert.equal(countText(0, "session"), "0 sessions");
+  assert.equal(countText(2, "species", "species"), "2 species");
+  ok("filters let go of what is gone; where a file went and counts read right");
+
+  const tiles: Tile[] = Array.from({ length: 6 }, (_, i) => ({ label: `Tile ${i}`, value: "12", note: "of session time" }));
+  for (let cols = 36; cols <= 160; cols++) {
+    const chart = evenTiles(cols, tiles);
+    const across = chart.hits.filter((h) => h.row === 0).length;
+    assert.ok(chart.cols <= cols, `${cols}: ${chart.cols} columns fit`);
+    assert.equal(6 % across, 0, `${cols}: ${across} across leaves no short row`);
+    assert.equal(chart.marks.length, 6);
+  }
+  // A 40 letter subject in a note: the tiles stay side by side and the readout has the note whole.
+  const long = "A subject with a name of forty letters ok";
+  for (const n of [4, 6]) {
+    const noted = tiles.slice(0, n).map((t, i) => ({ ...t, value: "21h 40m", note: i === 0 ? `21 December 2026, ${long}` : "14 to 20 Dec 2026" }));
+    for (let cols = 36; cols <= 160; cols++) {
+      const chart = evenTiles(cols, noted);
+      const across = chart.hits.filter((h) => h.row === 0).length;
+      assert.ok(chart.cols <= cols);
+      assert.equal(n % across, 0, `${n} tiles in ${cols}: ${across} across`);
+      if (statTiles({ cols, tiles: noted }).hits.filter((h) => h.row === 0).length >= 2) assert.ok(across >= 2, `${n} tiles in ${cols} columns are not one narrow column`);
+      assert.ok(chart.marks[0].includes(long), "the readout has the whole name");
+    }
+  }
+  ok("stat tiles stand in even rows at every width from 36 to 160 columns, a long note or not");
 }
 
 console.log("check:shell passed");

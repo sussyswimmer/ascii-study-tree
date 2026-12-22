@@ -35,6 +35,7 @@ const PATHS = {
   chev: "M9 6l6 6-6 6",
   side: "M4 5h16v14H4zM9 5v14",
   inbox: "M4 13l2.5-8h11L20 13v6H4zM4 13h5l1.5 2.5h3L15 13h5",
+  stats: "M4 20h16M7 20v-6M12 20V5M17 20v-9",
   rules: "M12 3l7 3v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6zM9 12l2 2 4-4",
   grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
 } as const;
