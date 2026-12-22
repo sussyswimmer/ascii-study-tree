@@ -1,5 +1,9 @@
 # Changelog
 
+## P5 closed, P6 started (2026-12-22)
+
+The owner closed P5. P6 (Stats) starts with its rules as `[DEFAULT]`s in spec 2.10: what counts, ranges and filters, how each number is worked out, and how the charts look and export. The chart look is Opus's first pass, for the Fable pass after Dec 23 with the shell, plants and animals.
+
 ## P5: detection and lock-in (2026-12-21)
 
 Tilth now watches which window is in front, every 5 seconds, and decides whether you are studying. The rules are `[DEFAULT]`s in spec 2.7, with decisions 43 and 44.
@@ -14,12 +18,12 @@ Demo: put a Google Docs window in front for 11 minutes with no session running, 
 
 Checked:
 - **Tests**: 163 Rust tests, plus `check:store` and `check:shell`. The classifier's cases are shared by Rust and the dev store (`scripts/fixtures/p5-classify.json`).
-- **The two stores agree**: a reviewer ran about 235 random histories through both, about 1.2 million steps (samples, gaps, restarts, the inbox, lock-in), and compared every field. The 4 differences it found were fixed.
-- **Review**: three reviewers (the store fuzz, the spec and the UI) found 26 defects, and all 26 were fixed. Two were major: planting a past day used up that week's streak freeze, and a refused Start lost a running auto session. A freeze now comes back when its day becomes a streak day.
+- **The two stores agree**: a reviewer ran about 235 random histories through both, about 1.2 million steps (samples, gaps, restarts, the inbox, lock-in), and compared every field. It found 9 differences, 4 of them in the engine's rules, and all were fixed. The fuzz was not run again after the fixes; each has a test in both stores instead.
+- **Review**: three reviewers (the store fuzz, the spec and the UI) found 26 defects, and all 26 were fixed. Five were rated major: planting a past day used up that week's streak freeze, planting today left an open session's goal bonus out of date, the two stores disagreed on a session's first sample, a refused Start lost a running auto session, and the inbox's Plant picker could keep a subject that was gone. A freeze now comes back when its day becomes a streak day.
 - **The real window** (WebKitGTK under Xvfb, read through SQLite):
   - Onboarding seeded 12 rules.
   - A manual session recorded focused 695 s, idle 95 s and distracted 125 s in four runs, planted a clover and credited 11 points.
-  - The overlay showed over "Funny cats - YouTube" without taking focus. Allow 5 min, Back to work and ignored were each logged, and "HSK 4 vocab - YouTube" counted as study for Chinese B.
+  - The overlay showed over "Funny cats - YouTube" without taking focus. Allow 5 min, Back to work and ignored were each logged, and "HSK 4 vocab - YouTube" brought no overlay and added no distracted time. That it sorts to Chinese B was seen in the Try a title box, not in a session.
   - An auto session of 700 s went to the inbox as Unsorted and was planted to Economics.
   - Searching the database, its WAL, the WebKit storage and the logs for every title used found nothing, before quitting and after.
 - **Fixed from that run**: on X11 a window that sets only `WM_NAME` gave an empty title. The tracker now reads `WM_NAME` itself in that case.

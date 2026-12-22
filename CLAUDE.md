@@ -272,6 +272,28 @@ Filters: date range (today, 7d, 30d, term, all, custom), section, subject, sourc
 
 Every chart can be exported as CSV, and the whole dataset can be exported as JSON.
 
+- How P6 counts `[DEFAULT, 2026-12-22]`:
+  - **What counts**: planted sessions, and the open manual one once it has 10 focused minutes. Sessions in the inbox and discarded ones are left out everywhere, their runs and blocked attempts too.
+  - **Focused time per day** is what each session put on each local day (`session_days`; a session from before migration 003 is laid out from its start and split at midnight, as a subject's week is), so with no filter a day adds up to its `daily` row.
+  - **A session** belongs to the local day it started on. That decides which range its session figures fall in: sessions, average session, focus ratio, runs, distraction, blocked attempts.
+  - **Ranges** are whole local days, ends included: today; 7d and 30d (today and the 6 or 29 days before); term (from the date in the setting `stats.term` to today; until it is set, Term asks for the date); all (from the first day with counted time to today); custom (two dates).
+  - **Filters** join with "and": range, section (the one the subject is in now), subject, source. Changing the section clears a subject outside it. A deleted subject's time still counts, under its name with "(removed)"; after a merge the time is the other subject's.
+  - **Not filtered**: the streaks, today against the goal, the Garden view (it shows the garden now) and the goal line, which hides while a section, subject or source is picked, because a goal is for the whole day. Records keep the section, subject and source, and always look at all time.
+  - **Focus ratio** is focused time over focused, idle and distracted time.
+  - **Trend**: one point a day up to 92 days, and past that one a week (Monday to Sunday), as that week's average minutes a day. The 7-day average is the mean of a day and the 6 before it, reaching back before the range, but never before the first day with counted time. A calendar heatmap shows the same days.
+  - **Run lengths** fall in bins of under 5, 5 to 9, 10 to 14, 15 to 24, 25 to 39, 40 to 59, 60 to 89 and 90 minutes or more.
+  - **Reclaimed and given away** are measured alike. For each **Back to work**, reclaimed is the focused time in the 5 minutes after the press; for each **Allow 5 min**, given away is the 5 minutes after the press less the focused time in them. Both stop at the session's end. Migration 006 keeps when the button was pressed (`blocks.responded_at`; an older row uses the time the overlay came up).
+  - **Rhythm** lays runs on the local hours they ran through. Best hours are the 3 hours of the day with the most focused time.
+  - **Distraction**: a session's idle and distracted time has no clock times of its own, so it is laid on the gaps between that session's runs (sleep gaps left out) in proportion to their length. The worst slots are the 3 weekday hours that lose the most. Sessions the wall clock drove have none and are left out of this view.
+  - **Records**: longest session (focused time), best day, best week (Monday to Sunday), longest streak. On a tie the earliest stands.
+  - **Where it is worked out**: `stats.rs` only reads the rows (`get_stats`). All the counting is in one pure module, `state/stats-rules.ts`, so the app and the dev store cannot disagree and a filter answers without a trip to the database.
+- How P6 shows stats `[DEFAULT, 2026-12-22]`:
+  - **Stats** is on the rail and the sidebar between Inbox and Collection. It opens a wide panel over the garden: the filters on top, the nine views as tabs, one view at a time.
+  - **Charts** are drawn by `render/charts.ts` on a glyph grid of their own, 8 x 16 CSS px a cell so their text can be read, in the bundled font on black. Subjects keep their own colours, and shading (`░ ▒ ▓ █`) tells parts apart as well, so no chart leans on colour alone.
+  - **Reading a value**: the pointer or the arrow keys pick a bar, point or cell, and a line under the chart says its value in words. Each chart also has its numbers as a real table for screen readers.
+  - **Empty**: a view with nothing in its range says so in one line and draws no empty axes.
+  - **Export**: each chart has **CSV** (UTF-8 with a byte order mark, so spreadsheets read every script), and the panel has **Export everything (JSON)**: every table, removed rows included, with the schema version. Files go to the Downloads folder and never overwrite one another, and the panel says where the file went. No window title is in them, because none is stored. Importing comes with Settings in P7.
+
 ### 2.11 Panels and screens
 | Screen | Contents |
 |---|---|
@@ -375,6 +397,7 @@ tilth/
     state/plant-rules.ts    # P4 roll, epic cap, legendaries owed, slots, animal unlocks (pure; npm run check:store)
     state/classify.ts       # P5 rule matching and a sample's class, the twin of classify.rs (pure; npm run check:store)
     state/engine-rules.ts   # P5 settings and rule checks, the open session's engine (samples, runs, the run bonus, auto subject and close), the inbox's minutes, days and split, lock-in, the twin of engine.rs (pure; npm run check:store)
+    state/stats-rules.ts    # P6 stats: ranges, filters and every view's numbers from get_stats's rows, and their CSV (pure; npm run check:stats)
     theme.ts                # font, cell size, sky colours, subject colour generator
   src-tauri/
     src/
@@ -387,7 +410,7 @@ tilth/
       streak.rs             # goals, streak days, the streak and freezes (pure, unit-tested)
       plants.rs             # P4 roll, epic cap, legendaries owed, animal unlocks, from the catalogues (pure, unit-tested)
       lockin.rs             # the always-on-top overlay window on blocked apps, shown without focus
-      stats.rs              # aggregate queries for charts
+      stats.rs              # reads the rows the Stats screen counts (get_stats), and writes exports to the Downloads folder
       db.rs                 # migrations, queries; plants and unlocks in the close and credit transactions
       db_p4_tests.rs        # P4 planting and unlock rules against the database (cargo test)
       commands.rs           # #[tauri::command] IPC surface
@@ -455,6 +478,8 @@ CREATE UNIQUE INDEX unlock_once ON unlocks(kind, ref);
 ALTER TABLE rules ADD COLUMN flag TEXT CHECK(flag IN ('manual','mapped'));
 ALTER TABLE rules ADD COLUMN sort INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN last_study_at INTEGER;
+-- migration 006 (P6): when Back to work or Allow 5 min was pressed
+ALTER TABLE blocks ADD COLUMN responded_at INTEGER;
 ```
 No column ever holds a raw window title or URL. A rule's `label` is the user's own name for it ("YouTube").
 
@@ -512,7 +537,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 closed on 2026-12-22.
 
 ---
 

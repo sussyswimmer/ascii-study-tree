@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P5 (detection and lock-in), started 2026-12-21**, the day the owner closed P4. Its rules are `[DEFAULT]`s in `CLAUDE.md` 2.7 ("How P5 detects", "How P5 shows detection"), with decisions 43 to 46. **Its done-when has evidence (2026-12-21)**: the tracker, idle, the rules UI, auto-sorting, the Review inbox, the lock-in overlay and the blocked-attempt log run in the real Tauri window, and the marker test finds no window title in the database (CHANGELOG, "P5: detection and lock-in"). It waits for the owner to close it.
+- Current phase: **P6 (Stats), started 2026-12-22**, the day the owner closed P5. Its rules are `[DEFAULT]`s in `CLAUDE.md` 2.10 ("How P6 counts", "How P6 shows stats").
+- Earlier phase: **P5 (detection and lock-in), closed 2026-12-22** (CHANGELOG, "P5: detection and lock-in"). Still owed: the tracker and the overlay on the Windows PC, and the overlay on a second monitor.
 - Earlier phase: **P4 (plants and animals), closed 2026-12-21** (CHANGELOG, "P4: plants and animals"). The look is Opus's first pass, for the Fable pass after Dec 23.
 - Earlier phase: **P3 (tree and growth), closed 2026-12-21.** Every rule is tested in both stores, fuzzed between them with zero differences, and run in the real Tauri window (CHANGELOG, "P3: goals, streaks and multipliers").
 - Earlier phase: **P2 (data and manual sessions), started 2026-12-21, closed the same day.** The owner closed P1 that day on the evidence of the 2026-12-20 acceptance audit (below). A run on the Windows PC is still owed and carries into P2.
