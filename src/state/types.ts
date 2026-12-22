@@ -1,4 +1,4 @@
-// The P2 to P5 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// The P2 to P6 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
 
 import type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
@@ -123,6 +123,8 @@ export interface InboxSession {
   idleS: number;
   distractedS: number;
   longestRunS: number;
+  /** Its runs that hold time, in order, each [startedAt, endedAt]: Split cuts them, and its preview does the same. */
+  runs: [number, number][];
 }
 
 export type InboxAction = "plant" | "reassign" | "split" | "discard";
@@ -251,6 +253,44 @@ export interface Tick {
   focusedS: number;
 }
 
+// ---- P6: stats (spec 2.10 "How P6 counts") ----
+
+/** What get_stats() returns: the rows the Stats screen counts, nothing worked out. All the counting is in stats-rules.ts. */
+export interface StatsData {
+  now: number;
+  /** Local date, "YYYY-MM-DD". */
+  today: string;
+  /** Deleted ones too. */
+  sections: { id: string; name: string; sort: number; deleted: boolean }[];
+  /** Deleted ones too. */
+  subjects: { id: string; sectionId: string | null; name: string; color: string; sort: number; archived: boolean; deleted: boolean; points: number }[];
+  /** Block rules only, deleted ones too. */
+  rules: { id: string; label: string; deleted: boolean }[];
+  /** Counted sessions only: planted and not deleted, and the open manual one once focusedS >= 600. By startedAt, then id. */
+  sessions: StatsSession[];
+  /** By date. Today is included even without a row, its goal as get_garden's today gives it. */
+  daily: { date: string; focusedS: number; goalS: number; streakDay: boolean; freezeUsed: boolean }[];
+}
+
+export interface StatsSession {
+  id: string;
+  subjectId: string;
+  source: "manual" | "auto";
+  open: boolean;
+  startedAt: number;
+  /** The open one: its last credited or sampled moment. */
+  endedAt: number;
+  focusedS: number;
+  idleS: number;
+  distractedS: number;
+  /** Local day and counted focused seconds, by day: its session_days rows, or the fallback a subject's week uses when it has none. */
+  days: [string, number][];
+  /** startedAt, endedAt, endedBy; by startedAt. */
+  runs: [number, number, string | null][];
+  /** By at. `respondedAt` is null for an ignored one, for one still showing, and for an answer from before migration 006. */
+  blocks: { ruleId: string; at: number; response: "back" | "allow5" | "ignored" | null; respondedAt: number | null }[];
+}
+
 /** One async function per IPC command (spec 3.2). Every failure rejects with an Error whose message is short and plain. */
 export interface Store {
   getGarden(legacySeed?: number): Promise<Garden>;
@@ -276,7 +316,7 @@ export interface Store {
   /**
    * goal.1 (Monday) to goal.7 (Sunday) take whole minutes from 0 to 1440 as ASCII digits, else "A goal is 0 to 1440 minutes."; changing today's weekday's
    * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row. animals.max takes 0 to 5 the same way, else
-   * "The animal limit is 0 to 5.".
+   * "The animal limit is 0 to 5.". P6: stats.term takes a date "YYYY-MM-DD" not after today, or "" to clear it, else "Pick a date up to today.".
    */
   setSetting(key: string, value: string): Promise<void>;
   listTrash(): Promise<Trash>;
@@ -320,4 +360,13 @@ export interface Store {
   onLockin(handler: (lockin: LockinEvent) => void): Promise<() => void>;
   /** "tilth://inbox". Resolves to the function that stops listening. */
   onInbox(handler: (inbox: InboxEvent) => void): Promise<() => void>;
+
+  // ---- P6 ----
+
+  /** The rows the Stats screen counts. */
+  getStats(): Promise<StatsData>;
+  /** Saves every table as "tilth-export-YYYY-MM-DD.json" in the Downloads folder, never over another file. Resolves to the full path or file name saved. */
+  exportJson(): Promise<string>;
+  /** Saves `text` as UTF-8 with a byte order mark (so `text` has none). `name` is a bare "tilth-*.csv" of a to z, 0 to 9 and "-", else "Not a valid file name.". */
+  saveCsv(name: string, text: string): Promise<string>;
 }

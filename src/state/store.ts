@@ -1,9 +1,11 @@
-// The app's store: a typed client for the P2 to P5 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// The app's store: a typed client for the P2 to P6 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
 // commands.rs), ticks come as the "tilth://tick" event, a reached goal as "tilth://goal" and the plant Stop plants as "tilth://planted". In a plain browser (the Vite dev server, where the renderer
 // is checked in Chromium) the dev store (dev-store.ts) keeps the same contract in localStorage.
 // P5 adds the rules, the Review inbox and lock-in, and the events "tilth://sample", "tilth://lockin" and "tilth://inbox". In the dev store a simulated
 // tracker stands in for the Rust one: with ?dev, window.__tilth.sample({app, title, idleS}) gives it one sample at the dev clock, and
 // window.__tilth.track(minutes, {app, title, idleS}) moves the dev clock on in 5 s samples.
+// P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
+// fills an empty dev store with a made-up history to look at.
 //
 // IPC: commands are snake_case; their arguments and results are camelCase on the wire (serde rename_all = "camelCase", and Tauri's own camelCase
 // argument names), so the keys below match the Rust parameter names (legacy_seed is legacySeed). Errors cross IPC as plain strings and are rethrown here
@@ -11,7 +13,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { DB_KEY, DevStore, type KeyValue } from "./dev-store";
+import { DB_KEY, type DemoFilled, DevStore, type KeyValue } from "./dev-store";
 import { ANIMALS_MAX_KEY } from "./plant-rules";
 import type {
   Garden,
@@ -29,6 +31,7 @@ import type {
   SampleEvent,
   Section,
   Session,
+  StatsData,
   Stopped,
   Store,
   Subject,
@@ -146,6 +149,15 @@ class TauriStore implements Store {
   lockinRespond(action: "back" | "allow5"): Promise<void> {
     return call("lockin_respond", { action });
   }
+  getStats(): Promise<StatsData> {
+    return call("get_stats");
+  }
+  exportJson(): Promise<string> {
+    return call("export_json");
+  }
+  saveCsv(name: string, text: string): Promise<string> {
+    return call("save_csv", { name, text });
+  }
   async onSample(handler: (sample: SampleEvent) => void): Promise<() => void> {
     return listen<SampleEvent>(SAMPLE_EVENT, (event) => handler(event.payload));
   }
@@ -169,6 +181,20 @@ function memory(): KeyValue {
   return { getItem: (key) => map.get(key) ?? null, setItem: (key, value) => void map.set(key, value) };
 }
 
+/** Hands the browser a file to download, and gives the name it was offered under (the browser keeps one already there and numbers the new one). */
+function download(name: string, text: string, type: string): string {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // The download reads the Blob after the click, so its address is let go a little later.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return name;
+}
+
 /** The dev store over localStorage. It never throws for want of storage, but should anything else go wrong it falls back to one in memory, so the garden
  * always draws (P1 drew it with storage blocked). */
 function makeDevStore(): DevStore {
@@ -177,6 +203,7 @@ function makeDevStore(): DevStore {
     random: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
     every: (fn: () => void, ms: number) => setInterval(fn, ms),
     clear: (handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>),
+    saveFile: download,
   };
   try {
     return new DevStore({ ...options, storage: local });
@@ -262,6 +289,9 @@ export const store: Client = {
   // Planting credits points and plants a plant, and every action can change the inbox's count: the garden reads again.
   resolveInbox: after((id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null) => backend.resolveInbox(id, action, subjectId, splitAt)),
   lockinRespond: (action) => backend.lockinRespond(action),
+  getStats: () => backend.getStats(),
+  exportJson: () => backend.exportJson(),
+  saveCsv: (name, text) => backend.saveCsv(name, text),
   onSample: (handler) => backend.onSample(handler),
   onLockin: (handler) => backend.onLockin(handler),
   onInbox: (handler) => backend.onInbox(handler),
@@ -278,8 +308,8 @@ export const store: Client = {
 };
 
 // Dev only, with ?dev: the simulated tracker on window.__tilth, beside what main.ts puts there (it assigns the object; this adds to it whenever it is
-// set, so the order the modules run in does not matter). sample() gives one sample at the dev clock; track() moves the clock on in 5 s samples. Both
-// tell the garden to read again.
+// set, so the order the modules run in does not matter). sample() gives one sample at the dev clock; track() moves the clock on in 5 s samples;
+// demoStats(days = 180, seed = 1) fills an empty store with a seeded history. Each tells the garden to read again.
 if (devStore && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("dev")) {
   const dev = devStore;
   const tracker = {
@@ -292,6 +322,11 @@ if (devStore && typeof window !== "undefined" && new URLSearchParams(window.loca
       const classes = dev.track(minutes, input);
       store.notify();
       return classes;
+    },
+    demoStats: (days?: number, seed?: number): DemoFilled => {
+      const filled = dev.demoStats(days, seed);
+      store.notify();
+      return filled;
     },
   };
   let held: object = { ...tracker };

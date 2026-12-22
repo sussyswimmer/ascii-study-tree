@@ -64,6 +64,14 @@
 //   fails ("The overlay is not showing."). Events: "tilth://sample", "tilth://lockin", "tilth://inbox", and "tilth://planted" and "tilth://goal" (today
 //   only) from a plant.
 // - Privacy: a sample's app name and title reach classify and nothing else; no row, event or log holds them.
+//
+// P6 (spec 2.10; the counting is in stats-rules.ts, which both backends' rows go through):
+// - getStats only reads rows, as stats.rs does: planted sessions, and the open manual one as its last tick saved it once that holds 10 focused minutes
+//   (its end: that tick's moment, or its last run's end if later). A session with no days of its own is laid out from its start and split at midnight.
+// - A lock-in answer keeps when it was given (blocks.respondedAt, the Rust half's migration 006): the dev clock at the press; null when ignored.
+// - exportJson gives every table of the Rust half's schema in its column names, so a dev export reads like the app's. Three things are not kept here and
+//   are filled in: a session day's id ("<session id>/<date>"), and a settings row's updated_at (when it was exported). saveCsv puts a byte order mark first.
+// - demoStats is a dev helper: it writes a seeded history's session, run and block rows directly, and plants each session through the inbox's own rule.
 
 import {
   addToDay,
@@ -74,6 +82,8 @@ import {
   counts,
   type Day,
   type DayRow,
+  dayFromNumber,
+  dayNumber,
   type DayShare,
   goalSecondsOn,
   goalsFrom,
@@ -100,12 +110,14 @@ import {
   autoSubject,
   checkIdle,
   checkSwitch,
+  checkTerm,
   cleanRule,
   dueToClose,
   addClock,
   type Engine,
   endRun,
   focusS,
+  freshLockin,
   goalLeftS,
   IDLE_KEY,
   idleLimitFrom,
@@ -132,10 +144,13 @@ import {
   shown,
   splitSession,
   switchOn,
+  TERM_KEY,
   TRACKER_KEY,
   weighInbox,
   weighRuns,
 } from "./engine-rules.ts";
+import templatesFile from "../../assets/templates.json" with { type: "json" };
+import { hash32 } from "../world/world.ts";
 import seedsFile from "../../assets/seeds.json" with { type: "json" };
 import type {
   Deleted,
@@ -155,6 +170,8 @@ import type {
   SampleEvent,
   Section,
   Session,
+  StatsData,
+  StatsSession,
   Stopped,
   Store,
   Subject,
@@ -189,6 +206,16 @@ export interface DevStoreOptions {
   clear?: (handle: unknown) => void;
   /** The local calendar date of a time, "YYYY-MM-DD". Left out, this machine's zone (Date's local fields). */
   localDate?: (ms: number) => Day;
+  /** Saves a file where the user will find it and returns the name it got (the browser's download). Left out, exports fail. */
+  saveFile?: (name: string, text: string, type: string) => string;
+}
+
+/** What demoStats wrote. */
+export interface DemoFilled {
+  /** The first day with a session in it. */
+  from: Day | null;
+  sessions: number;
+  focusedMinutes: number;
 }
 
 interface Row {
@@ -254,6 +281,8 @@ interface BlockRow {
   ruleId: string;
   at: number;
   response: "back" | "allow5" | "ignored" | null;
+  /** P6: when Back to work or Allow 5 min was pressed; null for an ignored one. Missing before P6. */
+  respondedAt?: number | null;
   deviceId: string;
 }
 interface DailyRow extends DayRow {
@@ -360,6 +389,13 @@ const KEY_MAX = 64;
 const VALUE_MAX = 4096;
 const SETTINGS_MAX = 200;
 const DEVICE_KEY = "device_id";
+/** stats.rs BAD_FILE_NAME, and the names save_csv takes. */
+const FILE_NAME_ERROR = "Not a valid file name.";
+const CSV_NAME = /^tilth-[a-z0-9-]+\.csv$/;
+/** The Rust half's schema version (PRAGMA user_version): how many migrations it has. */
+const SCHEMA = 6;
+/** Most days demoStats fills: five years. */
+const DEMO_MAX_DAYS = 1830;
 /** The most one clock gap between ticks counts (growth.rs MAX_GAP_S, P2): a longer one means the machine slept or the clock jumped. */
 const MAX_GAP_S = 120;
 
@@ -378,6 +414,7 @@ export class DevStore implements Store {
   private readonly every?: (fn: () => void, ms: number) => unknown;
   private readonly clear?: (handle: unknown) => void;
   private readonly localDate: (ms: number) => Day;
+  private readonly saveFile?: (name: string, text: string, type: string) => string;
   private db: Db = empty();
   private readonly listeners = new Set<(tick: Tick) => void>();
   private readonly goalListeners = new Set<(goal: Goal) => void>();
@@ -412,6 +449,8 @@ export class DevStore implements Store {
   /** Dev clock ms skipped (skip) since the last tick: counted in full, outside the gap cap, since a skip is study tried in a moment, not a sleep. */
   private skipped = 0;
   private skew = 0;
+  /** Set only while demoStats runs: its own seeded ids, and no saving until it is done. */
+  private demoIds: (() => string) | null = null;
 
   /** Never throws: with storage that cannot be read or written, the store runs in memory. */
   constructor(options: DevStoreOptions) {
@@ -421,6 +460,7 @@ export class DevStore implements Store {
     this.every = options.every;
     this.clear = options.clear;
     this.localDate = options.localDate ?? localDateOf;
+    this.saveFile = options.saveFile;
     this.tag = Array.from(this.random(4), (v) => v.toString(16).padStart(2, "0")).join("");
     let raw: string | null = null;
     try {
@@ -648,6 +688,12 @@ export class DevStore implements Store {
       s.subjectId = intoId;
       this.touch(s);
     }
+    // Its keyword rules sort to the other subject now, deleted ones too, so one restored later still has a subject (db.rs merge_subjects).
+    for (const r of this.db.rules) {
+      if (r.subjectId !== fromId) continue;
+      r.subjectId = intoId;
+      this.touch(r);
+    }
     into.points += from.points;
     from.points = 0;
     from.deletedAt = this.now();
@@ -708,7 +754,7 @@ export class DevStore implements Store {
     this.shares = new Map();
     this.engine = newEngine("manual", now);
     this.mode = this.tracking() ? "samples" : "clock";
-    this.lockin = newLockin();
+    this.lockin = freshLockin(this.lockin);
     this.save();
     this.own(row.id);
     return this.sessionNow(row);
@@ -765,6 +811,8 @@ export class DevStore implements Store {
     // P5: the tracker and lock-in switches are "1" or "0"; the idle limit 30 to 1800 seconds, kept as plain digits.
     if (name === TRACKER_KEY || name === LOCKIN_KEY) checkSwitch(value);
     const idle = name === IDLE_KEY ? checkIdle(value) : null;
+    // P6: the term's first day is a date up to today, or "" for none.
+    if (name === TERM_KEY) checkTerm(value, this.localDate(this.now()));
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
     // The days already past take a row with the goal they had, before it changes.
     if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
@@ -1004,7 +1052,10 @@ export class DevStore implements Store {
     const answered = lockinRespond(this.lockin, action, now);
     if (!answered) throw new Error(NOT_SHOWING);
     const block = this.db.blocks.find((b) => b.id === answered.blockId);
-    if (block && block.response === null) block.response = action;
+    if (block && block.response === null) {
+      block.response = action;
+      block.respondedAt = now;
+    }
     this.save();
     this.sendLockin(false, answered.blockId, answered.ruleId);
   }
@@ -1069,7 +1120,7 @@ export class DevStore implements Store {
     const step = lockinOnSample(this.lockin, classed, now, active);
     let lockin: [boolean, string, string] | null = null;
     if (step && "show" in step) {
-      const block: BlockRow = { id: this.newId(), sessionId: open.id, ruleId: step.show.ruleId, at: now, response: null, deviceId: this.db.settings.device_id };
+      const block: BlockRow = { id: this.newId(), sessionId: open.id, ruleId: step.show.ruleId, at: now, response: null, respondedAt: null, deviceId: this.db.settings.device_id };
       this.db.blocks.push(block);
       shown(this.lockin, block.id, block.ruleId);
       lockin = [true, block.id, block.ruleId];
@@ -1101,6 +1152,300 @@ export class DevStore implements Store {
       // The skew holds until the page reloads, nothing more.
     }
     return out;
+  }
+
+  // ---- P6: stats and exports ----
+
+  async getStats(): Promise<StatsData> {
+    this.refresh();
+    const now = this.now();
+    const today = this.localDate(now);
+    const goals = goalsFrom(this.db.settings);
+    const bySession = <T extends { sessionId: string }>(rows: readonly T[]): Map<string, T[]> => {
+      const out = new Map<string, T[]>();
+      for (const row of rows) {
+        const list = out.get(row.sessionId);
+        if (list) list.push(row);
+        else out.set(row.sessionId, [row]);
+      }
+      return out;
+    };
+    const runs = bySession(this.db.runs);
+    const blocks = bySession(this.db.blocks);
+    const sessions = this.db.sessions
+      .filter((s) => s.deletedAt === null && (s.status === "planted" || (s.status === "open" && s.source !== "auto" && counts(s.focusedS))))
+      .sort((a, b) => a.startedAt - b.startedAt || cmpText(a.id, b.id))
+      .map((s): StatsSession => {
+        const own = runOrder(runs.get(s.id) ?? []);
+        const open = s.status === "open";
+        const idleS = s.idleS ?? 0;
+        const distractedS = s.distractedS ?? 0;
+        const spent = s.startedAt + (s.focusedS + idleS + distractedS) * 1000;
+        const span = { startedAt: s.startedAt, endedAt: s.startedAt + s.focusedS * 1000 };
+        const kept = Object.entries(s.days ?? {}).sort((a, b) => cmpText(a[0], b[0]));
+        return {
+          id: s.id,
+          subjectId: s.subjectId ?? "",
+          source: s.source ?? "manual",
+          open,
+          startedAt: s.startedAt,
+          // The open one as its last save left it: that save's moment, or its last run's end if later.
+          endedAt: open ? own.reduce((top, r) => Math.max(top, r.endedAt), Math.max(s.updatedAt, spent)) : (s.endedAt ?? span.endedAt),
+          focusedS: s.focusedS,
+          idleS,
+          distractedS,
+          days: kept.length > 0 ? kept : secondsByDay([span], s.focusedS, s.startedAt, this.localDate),
+          runs: own.map((r): [number, number, string | null] => [r.startedAt, r.endedAt, r.endedBy]),
+          blocks: (blocks.get(s.id) ?? [])
+            .sort((a, b) => a.at - b.at || cmpText(a.id, b.id))
+            .map((b) => ({ ruleId: b.ruleId, at: b.at, response: b.response, respondedAt: b.respondedAt ?? null })),
+        };
+      });
+    const daily = this.dailyFilled(today, goals).map(({ date, focusedS, goalS, streakDay, freezeUsed }) => ({ date, focusedS, goalS, streakDay, freezeUsed }));
+    if (!this.db.daily[today]) daily.push({ date: today, focusedS: 0, goalS: goalSecondsOn(today, goals), streakDay: false, freezeUsed: false });
+    const order = <T extends { deletedAt: number | null; sort: number; id: string }>(a: T, b: T): number =>
+      Number(a.deletedAt !== null) - Number(b.deletedAt !== null) || a.sort - b.sort || cmpText(a.id, b.id);
+    // Subjects in tree order: by their section's place, those in none (or in a deleted one) after the rest.
+    const places = new Map(this.live(this.db.sections).map((s) => [s.id, s.sort]));
+    const place = (s: SubjectRow): number => (s.sectionId === null ? undefined : places.get(s.sectionId)) ?? Number.MAX_SAFE_INTEGER;
+    // A rule since changed to another kind keeps its label for the attempts it blocked.
+    const blocked = new Set(this.db.blocks.map((b) => b.ruleId));
+    return {
+      now,
+      today,
+      sections: [...this.db.sections].sort(order).map((s) => ({ id: s.id, name: s.name, sort: s.sort, deleted: s.deletedAt !== null })),
+      subjects: [...this.db.subjects].sort((a, b) => Number(a.deletedAt !== null) - Number(b.deletedAt !== null) || place(a) - place(b) || order(a, b)).map((s) => ({
+        id: s.id,
+        sectionId: s.sectionId,
+        name: s.name,
+        color: s.color,
+        sort: s.sort,
+        archived: s.archived,
+        deleted: s.deletedAt !== null,
+        points: s.points,
+      })),
+      rules: this.db.rules
+        .filter((r) => r.kind === "block" || blocked.has(r.id))
+        .sort(order)
+        .map((r) => ({ id: r.id, label: r.label, deleted: r.deletedAt !== null })),
+      sessions,
+      daily: daily.sort((a, b) => cmpText(a.date, b.date)),
+    };
+  }
+
+  async exportJson(): Promise<string> {
+    this.refresh();
+    const now = this.now();
+    const text = JSON.stringify({ app: "tilth", schema: SCHEMA, exportedAt: now, tables: this.tables(now) });
+    return this.saveAs(`tilth-export-${this.localDate(now)}.json`, text, "application/json");
+  }
+
+  async saveCsv(name: string, text: string): Promise<string> {
+    if (typeof name !== "string" || !CSV_NAME.test(name)) throw new Error(FILE_NAME_ERROR);
+    return this.saveAs(name, `\uFEFF${text.replace(/^\uFEFF/, "")}`, "text/csv;charset=utf-8");
+  }
+
+  private saveAs(name: string, text: string, type: string): string {
+    if (!this.saveFile) throw new Error("There is no folder to save to.");
+    return this.saveFile(name, text, type);
+  }
+
+  /** Every table of the Rust half's schema, in its column names, removed rows included. */
+  private tables(now: number): Record<string, Record<string, string | number | null>[]> {
+    const db = this.db;
+    const flag = (on: boolean): number => (on ? 1 : 0);
+    const synced = (r: Row) => ({ updated_at: r.updatedAt, deleted_at: r.deletedAt, device_id: r.deviceId });
+    return {
+      blocks: db.blocks.map((b) => ({ id: b.id, session_id: b.sessionId, rule_id: b.ruleId, at: b.at, response: b.response, device_id: b.deviceId, responded_at: b.respondedAt ?? null })),
+      daily: Object.values(db.daily)
+        .sort((a, b) => cmpText(a.date, b.date))
+        .map((d) => ({ date: d.date, focused_s: d.focusedS, goal_s: d.goalS, streak_day: flag(d.streakDay), freeze_used: flag(d.freezeUsed), updated_at: d.updatedAt })),
+      events: db.events.map((e) => ({ id: e.id, at: e.at, type: e.type, payload: e.payload })),
+      plants: db.plants.map((p) => ({ id: p.id, session_id: p.sessionId, species: p.species, rarity: p.rarity, slot: p.slot, planted_at: p.plantedAt, ...synced(p) })),
+      rules: db.rules.map((r) => ({
+        id: r.id,
+        kind: r.kind,
+        match_on: r.matchOn,
+        pattern: r.pattern,
+        label: r.label,
+        subject_id: r.subjectId,
+        enabled: flag(r.enabled),
+        ...synced(r),
+        flag: r.flag,
+        sort: r.sort,
+      })),
+      runs: db.runs.map((r) => ({ id: r.id, session_id: r.sessionId, started_at: r.startedAt, ended_at: r.endedAt, ended_by: r.endedBy })),
+      sections: db.sections.map((s) => ({ id: s.id, name: s.name, sort: s.sort, ...synced(s) })),
+      session_days: db.sessions.flatMap((s) =>
+        Object.entries(s.days ?? {}).map(([date, focusedS]) => ({ id: `${s.id}/${date}`, session_id: s.id, date, focused_s: focusedS, updated_at: s.updatedAt, device_id: s.deviceId })),
+      ),
+      sessions: db.sessions.map((s) => ({
+        id: s.id,
+        subject_id: s.subjectId,
+        source: s.source ?? "manual",
+        started_at: s.startedAt,
+        ended_at: s.endedAt,
+        focused_s: s.focusedS,
+        idle_s: s.idleS ?? 0,
+        distracted_s: s.distractedS ?? 0,
+        longest_run_s: s.longestRunS ?? 0,
+        points: s.points,
+        status: s.status,
+        ...synced(s),
+        last_study_at: s.lastStudyAt ?? null,
+      })),
+      settings: Object.entries(db.settings).map(([key, value]) => ({ key, value, updated_at: now })),
+      subjects: db.subjects.map((s) => ({ id: s.id, section_id: s.sectionId, name: s.name, color: s.color, sort: s.sort, archived: flag(s.archived), points: s.points, ...synced(s) })),
+      tree: db.tree ? [{ id: db.tree.id, seed: db.tree.seed, total_points: db.tree.totalPoints, updated_at: db.tree.updatedAt, device_id: db.tree.deviceId }] : [],
+      unlocks: db.unlocks.map((u) => ({ id: u.id, kind: u.kind, ref: u.ref, at: u.at, device_id: u.deviceId })),
+    };
+  }
+
+  /**
+   * Dev only: fills a garden that has no sessions with a made-up history of `days` days up to now, the same every time for one seed and clock. The
+   * sessions, their runs and their lock-in answers are written as rows directly (sampling months of study would take minutes). Everything that follows
+   * from them comes from the store's own rules: each session is planted, in time order, as an inbox session is, with its points, days, goals, streaks,
+   * freezes, plant and unlocks. Subjects already there are used; with none, some come from the starter templates, one of them removed later. The last
+   * two auto sessions wait in the inbox, and a few short ones are discarded, so what must be left out of the stats is there too.
+   */
+  demoStats(days = 180, seed = 1): DemoFilled {
+    this.refresh();
+    if (this.db.sessions.length > 0) throw new Error("The demo needs a garden with no sessions.");
+    const now = this.now();
+    const today = this.localDate(now);
+    const count = Math.min(DEMO_MAX_DAYS, Math.max(1, Math.floor(Number(days)) || 1));
+    let drawn = 0;
+    const roll = (): number => hash32(seed >>> 0, ++drawn) / 2 ** 32;
+    const between = (low: number, high: number): number => low + Math.floor(roll() * (high - low + 1));
+    let idAt = now;
+    this.demoIds = () => uuidv7(idAt, Uint8Array.from({ length: 10 }, () => between(0, 255)));
+    const added: SessionRow[] = [];
+    let removed: SubjectRow | null = null;
+    try {
+      this.ensureTree();
+      const used = (): SubjectRow[] => this.live(this.db.subjects).filter((s) => !s.archived);
+      if (used().length === 0) {
+        const templates = templatesFile.templates;
+        [templates[0], templates[templates.length - 1]].forEach((template, i) => {
+          const section: SectionRow = { ...this.row(), name: template.sections[0].name, sort: this.nextSort(this.live(this.db.sections)) };
+          this.db.sections.push(section);
+          for (const name of template.sections[0].subjects.slice(0, i === 0 ? 4 : 2)) {
+            const color = pickColor(this.live(this.db.subjects).map((s) => s.color));
+            const row: SubjectRow = { ...this.row(), sectionId: section.id, name, color, sort: this.nextSort(this.inSection(section.id)), archived: false, points: 0 };
+            this.db.subjects.push(row);
+            if (count >= 60) removed = row;
+          }
+        });
+      }
+      const subjects = used();
+      const blockers = this.live(this.db.rules).filter((r) => r.kind === "block");
+      let cursor = -Infinity;
+      for (let back = count - 1; back >= 0; back--) {
+        const day = dayFromNumber(dayNumber(today) - back);
+        const weekend = weekdayOf(day) >= 6;
+        // Most days have study in them; a few weeks go better than others.
+        if (roll() > (weekend ? 0.68 : 0.86) + 0.1 * Math.sin(back / 9)) continue;
+        const midnight = this.startOf(day);
+        cursor = Math.max(cursor, midnight + (weekend ? between(9 * 60, 14 * 60) : between(15 * 60, 18 * 60)) * 60_000);
+        for (let left = between(1, 4); left > 0; left--) {
+          idAt = cursor + between(0, 59) * 1000;
+          // The first subjects get more of the time; the one removed later only the first half of it.
+          const pick = Math.min(subjects.length - 1, Math.floor(roll() ** 1.5 * subjects.length));
+          const chosen = subjects[pick] === removed && back < count / 2 ? subjects[0] : subjects[pick];
+          const end = this.demoSession(idAt, chosen, blockers, back > count * 0.8, now, roll, between, added);
+          if (end === null) break;
+          cursor = end + between(8, 75) * 60_000;
+        }
+      }
+      const waiting = added.filter((s) => s.source === "auto" && s.focusedS >= COUNT_FROM_S).slice(-2);
+      for (const row of added) {
+        if (row.focusedS < COUNT_FROM_S || waiting.includes(row)) continue;
+        idAt = row.endedAt as number;
+        this.plantInbox(row, this.db.subjects.find((s) => s.id === row.subjectId) as SubjectRow, idAt);
+      }
+      idAt = now;
+      this.applyFreezes(today, now);
+      if (removed) (removed as SubjectRow).deletedAt = now;
+    } finally {
+      this.demoIds = null;
+    }
+    this.save();
+    this.inboxChanged(0);
+    const planted = added.filter((s) => s.status === "planted");
+    return {
+      from: planted.length > 0 ? this.localDate(planted[0].startedAt) : null,
+      sessions: planted.length,
+      focusedMinutes: Math.floor(planted.reduce((sum, s) => sum + s.focusedS, 0) / 60),
+    };
+  }
+
+  /**
+   * One session of demoStats: focus in runs with idle, distracted (a lock-in answer in a manual one) or asleep gaps between them. `clock`: before the
+   * tracker, so one unbroken run. Returns when it ended, or null (nothing written) when it would end after `now`.
+   */
+  private demoSession(
+    startedAt: number,
+    subject: SubjectRow,
+    blockers: readonly RuleRow[],
+    clock: boolean,
+    now: number,
+    roll: () => number,
+    between: (low: number, high: number) => number,
+    out: SessionRow[],
+  ): number | null {
+    const auto = !clock && roll() < 0.3;
+    const focusS = roll() < 0.05 ? between(120, 590) : roll() < 0.25 ? between(3600, 7800) : between(900, 3600);
+    const row: SessionRow = { ...this.row(), subjectId: subject.id, source: auto ? "auto" : "manual", startedAt, endedAt: null, focusedS: focusS, points: 0, status: "discarded" };
+    const runs: RunRow[] = [];
+    const blocks: BlockRow[] = [];
+    const lost = { idle: 0, distract: 0 };
+    let at = startedAt;
+    for (let left = focusS; left > 0; ) {
+      const length = clock ? left : Math.min(left, roll() < 0.3 ? between(1500, 5700) : between(150, 1800));
+      left -= length;
+      const why = roll();
+      const endedBy: RunEnd = left === 0 ? (auto ? "close" : "stop") : why < 0.45 ? "idle" : why < 0.92 ? "distract" : "sleep";
+      runs.push({ id: this.newId(), sessionId: row.id, startedAt: at, endedAt: at + length * 1000, endedBy });
+      at += length * 1000;
+      if (left === 0) break;
+      const gap = endedBy === "idle" ? between(60, 480) : endedBy === "distract" ? between(15, 300) : between(300, 2400);
+      if (endedBy === "idle") lost.idle += gap;
+      else if (endedBy === "distract") {
+        lost.distract += gap;
+        if (!auto && blockers.length > 0) {
+          const answer = roll();
+          const response = answer < 0.6 ? "back" : answer < 0.82 ? "allow5" : "ignored";
+          const rule = blockers[Math.min(blockers.length - 1, Math.floor(roll() ** 2 * blockers.length))];
+          const respondedAt = response === "ignored" ? null : at + Math.min(gap, between(3, 14)) * 1000;
+          blocks.push({ id: this.newId(), sessionId: row.id, ruleId: rule.id, at, response, respondedAt, deviceId: this.db.settings.device_id });
+        }
+      }
+      at += gap * 1000;
+    }
+    if (at > now) return null;
+    row.endedAt = at;
+    row.idleS = lost.idle;
+    row.distractedS = lost.distract;
+    row.longestRunS = runs.reduce((top, r) => Math.max(top, (r.endedAt - r.startedAt) / 1000), 0);
+    if (auto) row.lastStudyAt = at;
+    if (auto && focusS >= COUNT_FROM_S) row.status = "inbox";
+    this.db.sessions.push(row);
+    this.db.runs.push(...runs);
+    this.db.blocks.push(...blocks);
+    out.push(row);
+    return at;
+  }
+
+  /** The first ms of a local day: where localDate turns over to it. */
+  private startOf(day: Day): number {
+    let low = dayNumber(day) * 86_400_000 - 15 * 3_600_000;
+    let high = low + 30 * 3_600_000;
+    while (high - low > 1) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.localDate(mid) < day) low = mid;
+      else high = mid;
+    }
+    return high;
   }
 
   // ---- P5 inside ----
@@ -1222,7 +1567,7 @@ export class DevStore implements Store {
   /** The appearance showing, if any, is hidden as 'ignored' (the session ends). */
   private hideLockin(): void {
     const showing = this.lockin.showing;
-    this.lockin = newLockin();
+    this.lockin = freshLockin(this.lockin);
     if (!showing) return;
     this.ignore(showing.blockId);
     this.sendLockin(false, showing.blockId, showing.ruleId);
@@ -1247,7 +1592,7 @@ export class DevStore implements Store {
     this.db.sessions.push(row);
     this.engine = newEngine("auto", at);
     this.mode = "samples";
-    this.lockin = newLockin();
+    this.lockin = freshLockin(this.lockin);
     this.lastTick = at;
     this.lastTickAt = at;
     this.own(row.id);
@@ -1385,6 +1730,7 @@ export class DevStore implements Store {
         idleS: s.idleS ?? 0,
         distractedS: s.distractedS ?? 0,
         longestRunS: s.longestRunS ?? 0,
+        runs: runOrder(this.db.runs.filter((r) => r.sessionId === s.id && r.endedAt > r.startedAt)).map((r): [number, number] => [r.startedAt, r.endedAt]),
       }));
   }
 
@@ -1480,6 +1826,7 @@ export class DevStore implements Store {
   // ---- rows ----
 
   private newId(): string {
+    if (this.demoIds) return this.demoIds();
     return uuidv7(this.now(), this.random(10));
   }
 
@@ -1493,7 +1840,7 @@ export class DevStore implements Store {
 
   /** Writes the rows whole, with a new revision mark first. Never throws: a write that fails leaves the store in memory from then on. */
   private save(): void {
-    if (!this.stored) return;
+    if (!this.stored || this.demoIds) return;
     const { sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks } = this.db;
     const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks };
     try {
@@ -1544,7 +1891,7 @@ export class DevStore implements Store {
   private letGo(): void {
     this.ownId = null;
     this.engine = null;
-    this.lockin = newLockin();
+    this.lockin = freshLockin(this.lockin);
     this.lastTick = 0;
     this.skipped = 0;
     this.milli = 0;
@@ -1668,6 +2015,19 @@ export class DevStore implements Store {
       else this.closeManual(row, "restart", now);
       row.updatedAt = now;
     }
+  }
+
+  /** The daily rows as applyFreezes would leave them, with nothing written: a past day with no row has its goal, a missed one its freeze (stats.rs daily). */
+  private dailyFilled(today: Day, goals: readonly number[]): DailyRow[] {
+    const rows = new Map(Object.values(this.db.daily).map((d) => [d.date, d]));
+    for (const date of unrowedDays(today, [...rows.values()])) {
+      rows.set(date, { date, focusedS: 0, goalS: goalSecondsOn(date, goals), streakDay: false, freezeUsed: false, updatedAt: this.now() });
+    }
+    for (const date of streakOf(today, [...rows.values()], goals).freezes) {
+      const row = rows.get(date);
+      if (row) rows.set(date, { ...row, freezeUsed: true });
+    }
+    return [...rows.values()];
   }
 
   /**

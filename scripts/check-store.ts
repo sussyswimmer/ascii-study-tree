@@ -9,7 +9,8 @@
 // random history of plants and unlocks in three zones. Then P5: classify against the vectors shared with classify.rs (scripts/fixtures/p5-classify.json),
 // seeds, rules and their checks, the settings, the engine (cover, runs, the run bonus by run, the auto subject and close, minutes and days along runs), a
 // tracked manual session, the clock fallback, auto sessions, the inbox (plant across midnight, reassign, split, discard), lock-in, and a privacy test that
-// feeds a marker in every app name and title and finds it in no row, key, event or log.
+// feeds a marker in every app name and title and finds it in no row, key, event or log. Then P6: the rows get_stats gives, when a lock-in answer was
+// given, stats.term, and the exports, whose tables are put into a database made by the Rust half's own migrations.
 
 import assert from "node:assert/strict";
 import {
@@ -52,7 +53,8 @@ import {
 import { leafDensity } from "../src/render/tree.ts";
 import { BAD_KEY, DB_KEY, DevStore, type KeyValue, SKEW_KEY } from "../src/state/dev-store.ts";
 import { PIGMENTS } from "../src/theme.ts";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { hash32 } from "../src/world/world.ts";
 import {
   ANIMAL_CATALOG,
@@ -112,6 +114,7 @@ import {
   switchOn,
   weighRuns,
 } from "../src/state/engine-rules.ts";
+import { splitPreview } from "../src/ui/shell-rules.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -2485,6 +2488,23 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   assert.deepEqual(applySample(d, cls("study"), now + 10_000, id), [{ started: 1 }]);
   assert.deepEqual(applySample(d, cls("study"), now + 50_000, id), [{ ended: 1 }, { started: 2 }]);
   assert.deepEqual([d.runs[1].endedBy, d.runs[2].startedAt, d.runs[2].focusMs], ["sleep", now + 50_000, 0]);
+  // A sleep with no run open is marked where it began, and where idle samples resumed after one, by runs of no length (engine.rs's test, step by step).
+  const marks = (e: Engine): unknown[] => e.runs.map((r) => [r.startedAt - T, r.focusMs, r.endedBy]);
+  const z = newEngine("manual", T);
+  applySample(z, cls("study"), T, id);
+  now = feedE(z, "idle", feedE(z, "study", T, 2), 2);
+  assert.deepEqual(applySample(z, cls("study"), now + 60_000, id), [{ started: 1 }, { started: 2 }]);
+  assert.deepEqual(marks(z), [[0, 10_000, "idle"], [20_000, 0, "sleep"], [80_000, 0, null]], "idle, then a sleep");
+  assert.deepEqual(applySample(z, cls("idle"), now + 120_000, id), [{ ended: 2 }, { started: 3 }]);
+  assert.deepEqual(marks(z).slice(2), [[80_000, 0, "sleep"], [140_000, 0, "idle"]], "a sleep, then idle");
+  assert.deepEqual(applySample(z, cls("distract"), now + 200_000, id), [{ ended: 3 }, { started: 4 }]);
+  assert.deepEqual(marks(z).slice(3), [[140_000, 0, "sleep"], [220_000, 0, "distract"]], "another sleep straight after: no two runs start together");
+  assert.deepEqual([z.focusMs, z.idleMs, z.distractMs, longestRunMs(z), runBonus(z, 1)], [10_000, 10_000, 0, 10_000, false], "the marks count nothing");
+  const za = newEngine("auto", T);
+  applySample(za, cls("study"), T, id);
+  applySample(za, cls("neutral"), T + 5_000, id);
+  applySample(za, cls("neutral"), T + 65_000, id);
+  assert.deepEqual(marks(za), [[0, 0, "neutral"], [5_000, 0, "sleep"], [65_000, 0, "neutral"]]);
   // Auto: neutral counts nowhere and ends the run; idle and distracted kept as they stood at the last study sample.
   const a = newEngine("auto", T);
   applySample(a, cls("study", "econ"), T, id);
@@ -2832,6 +2852,8 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   await rejects(store.resolveInbox(one.id, "split"), /^Pick a time inside the session\.$/, "split with no time");
   // Between the runs (in the idle gap): two parts of 895 s and 900 s, both to the inbox, no run cut; idle shared by wall time.
   const gap = s0 + 1_000_000;
+  assert.deepEqual(one.runs, [[s0, s0 + 895_000], [run2, run2 + 900_000]], "the list gives the runs a preview of a split needs");
+  assert.deepEqual(splitPreview(one, gap), { first: 14, second: 15, kept: [true, true] });
   const split = await store.resolveInbox(one.id, "split", null, gap);
   const wall = end - s0;
   const idle1 = Math.floor((120 * (gap - s0)) / wall);
@@ -2848,6 +2870,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   assert.deepEqual(runs.map((r) => [r.sessionId === one.id ? 1 : 2, r.startedAt, r.endedAt, r.endedBy]), [[1, s0, s0 + 895_000, "idle"], [2, run2, run2 + 900_000, "neutral"]]);
   // Across a run: the run is cut there; a part under 10 minutes is discarded.
   const cut = run2 + 400_000;
+  assert.deepEqual(splitPreview(split.sessions[1], cut), { first: 6, second: 8, kept: [false, false] }, "the preview says what the split then does");
   const again = await store.resolveInbox(secondId, "split", null, cut);
   assert.deepEqual(again.sessions.map((x) => x.id), [one.id], "the 400 s part is discarded, the 500 s part too");
   const db = p5(disk);
@@ -2930,6 +2953,31 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   feed(store, 5, YOUTUBE);
   assert.equal((await store.getGarden()).openSession?.source, "auto");
   assert.equal(p5(disk).blocks.length, 5);
+  // The quiet times outlive the session and the tracker, as Rust's do: Allow 5 min still holds after Stop and Start, Tracking off and on, and a session
+  // the tracker opened in between.
+  {
+    const quiet = await p5Garden(at(2027, 1, 4, 9));
+    const maths = await quiet.store.createSubject("Maths", null);
+    const appearances = (): number => p5(quiet.disk).blocks.length;
+    await quiet.store.startSession(maths.id);
+    feed(quiet.store, 1, YOUTUBE);
+    await quiet.store.lockinRespond("allow5");
+    await quiet.store.stopSession();
+    await quiet.store.startSession(maths.id);
+    feed(quiet.store, 3, YOUTUBE);
+    assert.equal(appearances(), 1, "still allowed after Stop and Start");
+    await quiet.store.setSetting("tracker.on", "0");
+    await quiet.store.setSetting("tracker.on", "1");
+    feed(quiet.store, 3, YOUTUBE);
+    assert.equal(appearances(), 1, "and after Tracking off and on");
+    await quiet.store.stopSession();
+    feed(quiet.store, 3, DOCS); // opens an auto session
+    await quiet.store.startSession(maths.id);
+    feed(quiet.store, 3, YOUTUBE);
+    assert.equal(appearances(), 1, "and after an auto session");
+    feed(quiet.store, 60, YOUTUBE);
+    assert.equal(appearances(), 2, "until the 5 minutes are up");
+  }
   // The pure rule.
   const l = newLockin();
   const distract = (ruleId: string): Classed => ({ state: "distract", subjectId: null, ruleId });
@@ -2948,6 +2996,24 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   assert.equal(lockinRespond(newLockin(), "allow5", 0), null);
   assert.equal(goalLeftS(600, 900), 0);
   ok("p5 lock-in: one appearance at a time with its blocks row; back quiets the rule 10 s, allow5 300 s; ignored when it leaves or the session ends; lockin.on; never auto");
+}
+
+// ---- P5.11b Merging moves the keyword rules, deleted ones too (db.rs merge_subjects) ----
+{
+  const { store } = await p5Garden(at(2027, 1, 4, 9));
+  const econ = await store.createSubject("Econ", null);
+  const chinese = await store.createSubject("Chinese B", null);
+  const kept = await store.createRule({ kind: "map", matchOn: "title", pattern: "macro", label: "Econ", subjectId: econ.id });
+  const gone = await store.createRule({ kind: "map", matchOn: "title", pattern: "micro", label: "Econ", subjectId: econ.id });
+  const other = await store.createRule({ kind: "map", matchOn: "title", pattern: "HSK", label: "Chinese B", subjectId: chinese.id });
+  await store.deleteRule(gone.id);
+  await store.mergeSubjects(econ.id, chinese.id);
+  const now = (await store.listRules()).filter((r) => r.kind === "map");
+  assert.deepEqual(now.map((r) => [r.id, r.subjectId]).sort(), [[kept.id, chinese.id], [other.id, chinese.id]].sort());
+  assert.deepEqual(feed(store, 1, { app: "chrome.exe", title: "Macro notes - Google Docs", idleS: 0 }).map((c) => c?.subjectId), [chinese.id], "its titles count for the subject it went into");
+  await store.restore("rules", gone.id);
+  assert.equal((await store.listRules()).find((r) => r.id === gone.id)?.subjectId, chinese.id, "a rule restored later has a live subject");
+  ok("p5 merge: the keyword rules go to the subject merged into, deleted ones too");
 }
 
 // ---- P5.12 get_garden and track() ----
@@ -3259,6 +3325,167 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
     );
   }
   ok("p5 review fixes: the first sample covers 0; a refused Start keeps the auto session; IDLE hides the overlay and another rule starts nothing while it shows; a launch close answers it; handovers tick and save; plants run the freezes and give a freeze back; planted time counts for the open session's goal; a session never ends before its runs; the gap cap and the clock peek; settings and the trash order");
+}
+
+// ==== P6: stats rows, stats.term and exports (spec 2.10) ====
+
+// ---- P6.1 get_stats: counted sessions only, their days, runs and blocked attempts; removed rows marked; today with no row ----
+{
+  const start = at(2027, 1, 4, 9);
+  const { store, disk } = await p5Garden(start);
+  const ib = await store.createSection("IB");
+  const econ = await store.createSubject("Econ", ib.id);
+  const math = await store.createSubject("Math", null);
+  const rules = await store.listRules();
+  const yt = (rules.find((r) => r.label === "YouTube") as Rule).id;
+  let stats = await store.getStats();
+  assert.deepEqual([stats.now, stats.today, stats.sessions, stats.daily], [t, "2027-01-04", [], [{ date: "2027-01-04", focusedS: 0, goalS: 7200, streakDay: false, freezeUsed: false }]]);
+  assert.deepEqual(stats.rules.map((r) => r.label), ["YouTube", "Instagram", "Discord", "Reddit", "X", "Steam"], "block rules only, in rule order");
+  assert.deepEqual(stats.subjects.map((s) => s.id), [econ.id, math.id], "in tree order: those in no section last");
+  assert.deepEqual(stats.subjects[1], { id: math.id, sectionId: null, name: "Math", color: math.color, sort: 0, archived: false, deleted: false, points: 0 });
+
+  // A tracked manual session: not there under 10 focused minutes, then as its last tick saved it.
+  feed(store, 1, NOTEPAD);
+  const session = await store.startSession(econ.id);
+  feed(store, 97, DOCS); // 0 to 480 s
+  assert.deepEqual((await store.getStats()).sessions, [], "8 minutes do not count yet");
+  feed(store, 36, DOCS); // to 660 s
+  const shownAt = t;
+  feed(store, 1, YOUTUBE); // the overlay shows
+  t += 3_000;
+  await store.lockinRespond("back");
+  const pressed = t;
+  t += 2_000;
+  stats = await store.getStats();
+  assert.equal(stats.sessions.length, 1);
+  const open6 = stats.sessions[0];
+  assert.deepEqual([open6.id, open6.subjectId, open6.source, open6.open, open6.startedAt], [session.id, econ.id, "manual", true, session.startedAt]);
+  assert.deepEqual(open6.days, [["2027-01-04", open6.focusedS]]);
+  assert.equal(stats.daily[0].focusedS, open6.focusedS, "its days add up to the daily row between ticks");
+  assert.ok(open6.focusedS >= 600 && open6.focusedS <= 660 && open6.endedAt <= t && open6.endedAt >= open6.runs[0][1], JSON.stringify(open6));
+  assert.deepEqual(open6.blocks, [{ ruleId: yt, at: shownAt, response: "back", respondedAt: pressed }], "the moment of the press, not of the overlay");
+  // Allow 5 min keeps its time too; an ignored one has none.
+  feed(store, 3, DOCS);
+  const second = t;
+  feed(store, 1, YOUTUBE);
+  await store.lockinRespond("allow5");
+  feed(store, 1, DOCS);
+  feed(store, 1, DISCORD);
+  feed(store, 1, DOCS);
+  await store.stopSession();
+  const closed = (await store.getStats()).sessions[0];
+  assert.deepEqual(closed.blocks.map((b) => [b.at, b.response, b.respondedAt]), [[shownAt, "back", pressed], [second, "allow5", second + 5_000], [second + 10_000, "ignored", null]]);
+  assert.deepEqual([closed.open, closed.runs.map((r) => r[2])], [false, ["distract", "distract", "distract", "stop"]]);
+  assert.equal(closed.endedAt, (p5(disk).sessions.find((s) => s.id === session.id) as RawP5Session).endedAt);
+
+  // An auto session is in none of it while open, nor in the inbox; planted, it is. A discarded one never is.
+  feed(store, 200, hsk("Essay - Google Docs"));
+  assert.equal((await store.getStats()).sessions.length, 1, "an open auto session");
+  t += 6 * MIN;
+  feed(store, 1, NOTEPAD);
+  const waiting = await store.listInbox();
+  assert.equal(waiting.length, 1);
+  assert.equal((await store.getStats()).sessions.length, 1, "one in the inbox");
+  await store.resolveInbox(waiting[0].id, "plant", math.id);
+  await store.startSession(econ.id);
+  feed(store, 13, DOCS);
+  await store.stopSession();
+  stats = await store.getStats();
+  assert.deepEqual(stats.sessions.map((s) => [s.subjectId, s.source]), [[econ.id, "manual"], [math.id, "auto"]], "the one-minute session was discarded");
+  assert.equal(stats.sessions.reduce((sum, s) => sum + s.focusedS, 0), stats.daily[0].focusedS);
+
+  // Removed rows stay, marked and last; a merge moves the sessions; a rule since made an allow rule keeps its label for what it blocked.
+  await store.updateRule(yt, { kind: "allow", flag: null });
+  await store.deleteRule((rules.find((r) => r.label === "Discord") as Rule).id);
+  await store.deleteRule((rules.find((r) => r.label === "Google Docs") as Rule).id);
+  await store.deleteSubject(math.id);
+  await store.deleteSection(ib.id);
+  stats = await store.getStats();
+  assert.deepEqual(stats.rules.map((r) => [r.label, r.deleted]), [["YouTube", false], ["Instagram", false], ["Reddit", false], ["X", false], ["Steam", false], ["Discord", true]]);
+  assert.deepEqual([stats.sections.map((s) => s.deleted), stats.subjects.map((s) => [s.name, s.deleted, s.points > 0])], [[true], [["Econ", false, true], ["Math", true, true]]]);
+  const chem = await store.createSubject("Chem", null);
+  await store.mergeSubjects(econ.id, chem.id);
+  assert.deepEqual((await store.getStats()).sessions.map((s) => s.subjectId), [chem.id, math.id]);
+  ok("p6 get_stats: counted sessions only, the open one as last saved; when each answer was given; removed, merged and changed rows; today with no row");
+}
+
+// ---- P6.2 A session with no days of its own is laid out from its start and split at midnight, in whole seconds ----
+{
+  const { store, disk } = await p5Garden(at(2027, 1, 4, 23) + 45 * MIN + 400);
+  const subject = await store.createSubject("Econ", null);
+  await store.startSession(subject.id);
+  after(store, 30 * MIN);
+  await store.stopSession();
+  const db = JSON.parse(disk.getItem(DB_KEY) ?? "") as { sessions: { days?: object }[] };
+  delete db.sessions[0].days;
+  disk.setItem(DB_KEY, JSON.stringify(db));
+  assert.deepEqual((await open(disk).getStats()).sessions[0].days, [["2027-01-04", 899], ["2027-01-05", 901]], "the midnight falls 0.6 s into a second: it goes to the day it ends in");
+  ok("p6 get_stats: a session from before migration 003 is split at midnight and still adds up");
+}
+
+// ---- P6.3 stats.term ----
+{
+  const { store } = await p5Garden(at(2027, 1, 4, 9));
+  for (const good of ["2027-01-04", "2026-09-01", "2024-02-29", ""]) {
+    await store.setSetting("stats.term", good);
+    assert.equal((await store.getSettings())["stats.term"], good);
+  }
+  for (const bad of ["2027-01-05", "2026-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-9-1", "2026/09/01", " 2026-09-01", "2026-09-01 ", "+2026-09-01", "today", "0"])
+    await rejects(store.setSetting("stats.term", bad), /^Pick a date up to today\.$/, `term ${JSON.stringify(bad)}`);
+  assert.equal((await store.getSettings())["stats.term"], "", "a refused date changes nothing");
+  ok("p6 stats.term: a real date up to today, or nothing");
+}
+
+// ---- P6.4 Exports: every table and column of the Rust half's schema, rows it takes, a byte order mark on CSV, plain file names ----
+{
+  const start = at(2027, 1, 4, 9);
+  t = start;
+  const disk = new Fake();
+  const files: { name: string; text: string; type: string }[] = [];
+  const store = new DevStore({
+    storage: disk,
+    localDate: utcDate,
+    clock: () => t,
+    random: (n) => Uint8Array.from({ length: n }, (_, i) => (counter++ * 31 + i * 7) & 255),
+    saveFile: (name, text, type) => {
+      files.push({ name, text, type });
+      return `Downloads/${name}`;
+    },
+  });
+  store.demoStats(90, 3);
+  await store.createSubject("\u7ecf\u6d4e", null);
+  await store.deleteRule((await store.listRules())[0].id);
+  assert.equal(await store.exportJson(), "Downloads/tilth-export-2027-01-04.json", "resolves to what the saver says");
+  const out = JSON.parse(files[0].text) as { app: string; schema: number; exportedAt: number; tables: Record<string, Record<string, string | number | null>[]> };
+  const folder = new URL("../src-tauri/migrations/", import.meta.url);
+  const migrations = readdirSync(folder).filter((f) => f.endsWith(".sql")).sort();
+  assert.deepEqual([out.app, out.schema, out.exportedAt], ["tilth", migrations.length, t]);
+  const db = new DatabaseSync(":memory:");
+  for (const file of migrations) db.exec(readFileSync(new URL(file, folder), "utf8"));
+  const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all().map((r) => String(r.name));
+  assert.deepEqual(Object.keys(out.tables), names, "every table");
+  // Every id a row points to must be there too, checked at the commit.
+  db.exec("BEGIN; PRAGMA defer_foreign_keys = ON");
+  for (const name of names) {
+    const columns = db.prepare(`PRAGMA table_info("${name}")`).all().map((r) => String(r.name));
+    assert.ok(out.tables[name].length > 0, `${name} has rows to check`);
+    for (const row of out.tables[name]) assert.deepEqual(Object.keys(row), columns, `${name}'s columns`);
+    const insert = db.prepare(`INSERT INTO "${name}" VALUES (${columns.map(() => "?").join(", ")})`);
+    for (const row of out.tables[name]) insert.run(...Object.values(row));
+  }
+  db.exec("COMMIT");
+  assert.ok(out.tables.rules.some((r) => r.deleted_at !== null) && out.tables.blocks.some((b) => b.responded_at !== null) && out.tables.subjects.some((s) => s.name === "\u7ecf\u6d4e"));
+  assert.deepEqual(db.prepare("SELECT SUM(focused_s) AS s FROM session_days").get()?.s, db.prepare("SELECT SUM(focused_s) AS s FROM daily").get()?.s, "the days add up to the daily rows");
+  assert.deepEqual(db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE status = 'inbox'").get()?.n, 2);
+
+  assert.equal(await store.saveCsv("tilth-trend-2027-01-01-to-2027-01-04.csv", "a,b\r\n"), "Downloads/tilth-trend-2027-01-01-to-2027-01-04.csv");
+  assert.deepEqual(files[1], { name: "tilth-trend-2027-01-01-to-2027-01-04.csv", text: "\uFEFFa,b\r\n", type: "text/csv;charset=utf-8" });
+  await store.saveCsv("tilth-a.csv", "\uFEFFx");
+  assert.equal(files[2].text, "\uFEFFx", "one mark, not two");
+  for (const bad of ["", "trend.csv", "tilth-.csv", "tilth-Trend.csv", "../tilth-a.csv", "tilth-a/b.csv", "tilth-a.b.csv", "tilth-a.csv\n", "tilth-a.csv.exe", "tilth-\u00e9.csv"])
+    await rejects(store.saveCsv(bad, "x"), /^Not a valid file name\.$/, `name ${JSON.stringify(bad)}`);
+  assert.equal(files.length, 3);
+  ok("p6 exports: the JSON holds every table and column and goes into the Rust half's schema whole; CSV has its mark; only plain tilth-*.csv names");
 }
 
 console.log("check:store passed");

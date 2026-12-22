@@ -7,6 +7,9 @@
 // keeps amounts in ms, and the rows keep whole seconds (floor of ms / 1000):
 // - Time: a sample covers d = at - the previous sample's at, clamped to 0..10 000 ms (the first sample of a session covers 0; a clock set back covers 0).
 //   A gap over 30 000 ms covers 0 and ends the run ('sleep'). The sample then becomes the previous one, whatever it covered.
+// - The runs say when a sleep was, for the stats (spec 2.10 "Distraction"). With no run open when it began, a run of no length, ended 'sleep', stands at
+//   the sample before it. When the sample after it is not focused, one more of no length stands at that sample, ended by its class, so what follows is
+//   not taken for sleep. A run of no length holds no focus, so it changes no credit, bonus or longest run.
 // - Runs lie on the session's focus axis: a run starts at axisMs (the session's focus before it) and holds focusMs. On the wall clock it starts at
 //   `at - d` of the sample that started it and ends at startedAt + focusMs, so its length is its focus even where a sample was capped, and runs never
 //   overlap.
@@ -67,6 +70,26 @@ export function checkIdle(value: unknown): number {
   const n = Number(value);
   if (!(n >= IDLE_MIN_S && n <= IDLE_MAX_S)) throw new Error(IDLE_ERROR);
   return n;
+}
+
+/** P6: the first day of the term, the Stats screen's Term range (spec 2.10). "" or missing: not set. */
+export const TERM_KEY = "stats.term";
+export const TERM_ERROR = "Pick a date up to today.";
+
+/** Whether a value is a real calendar date written "YYYY-MM-DD" (stats.rs parse_term takes the same). */
+export function isDay(value: unknown): value is Day {
+  const m = typeof value === "string" ? /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(value) : null;
+  if (!m) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const length = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return length !== undefined && day >= 1 && day <= length;
+}
+
+/** A stats.term value: "" to clear it, or a real date not after `today`. Throws TERM_ERROR otherwise. */
+export function checkTerm(value: unknown, today: Day): string {
+  if (value === "" || (isDay(value) && value <= today)) return value;
+  throw new Error(TERM_ERROR);
 }
 
 /** Whether a switch setting is on: on unless it holds a valid "0" (a missing or broken value is the default, on). */
@@ -238,18 +261,43 @@ export function cover(e: Engine, at: number): { d: number; slept: boolean } {
   return { d: Math.min(Math.max(gap, 0), SAMPLE_CAP_S * 1000), slept: false };
 }
 
+/** A run of no length at `at`, already ended (see the notes on sleep at the top). */
+function mark(e: Engine, at: number, by: RunEnd, newRunId: () => string): Change {
+  e.runs.push({ id: newRunId(), startedAt: at, axisMs: e.focusMs, focusMs: 0, endedBy: by });
+  return { started: e.runs.length - 1 };
+}
+
+/**
+ * A sleep began at `from`, the sample before it: ends the open run there, or leaves a mark. A mark already standing at `from` is told to say 'sleep'
+ * instead, so no two runs start at the same time and their order never rests on their ids.
+ */
+function sleep(e: Engine, from: number, newRunId: () => string): Change {
+  const ended = endRun(e, "sleep");
+  if (ended) return ended;
+  const last = e.runs.length - 1;
+  if (last >= 0 && e.runs[last].startedAt === from) {
+    e.runs[last].endedBy = "sleep";
+    return { ended: last };
+  }
+  return mark(e, from, "sleep", newRunId);
+}
+
 /** Whether a class counts as focused time in a session of this source. */
 export const isFocused = (source: "manual" | "auto", state: SampleState): boolean => state === "study" || (source === "manual" && state === "neutral");
 
 /** Applies one classed sample at `at` to the engine, in place (engine.rs Live::apply). `newRunId` names a run when one starts. */
 export function applySample(e: Engine, c: Classed, at: number, newRunId: () => string): Change[] {
   const changes: Change[] = [];
+  const before = e.lastAt ?? at;
   const { d, slept } = cover(e, at);
   const end = (by: RunEnd): void => {
     const ch = endRun(e, by);
     if (ch) changes.push(ch);
   };
-  if (slept) end("sleep");
+  if (slept) {
+    changes.push(sleep(e, before, newRunId));
+    if (!isFocused(e.source, c.state)) changes.push(mark(e, at, c.state === "idle" ? "idle" : c.state === "distract" ? "distract" : "neutral", newRunId));
+  }
   e.state = c.state;
   if (isFocused(e.source, c.state)) focus(e, d, at, newRunId, changes);
   else if (c.state === "idle") {
@@ -509,6 +557,8 @@ export interface Lockin {
 }
 
 export const newLockin = (): Lockin => ({ showing: null, quietUntil: new Map() });
+/** Nothing showing, for the next session or with the tracker let go: the quiet times stand, since "Allow 5 min" holds for its 5 minutes whatever session is open (Rust keeps Db.quiet). */
+export const freshLockin = (l: Lockin): Lockin => ({ showing: null, quietUntil: l.quietUntil });
 
 /** What lock-in does on a sample: start an appearance (the caller writes its blocks row and sends show), hide the one showing as 'ignored', or nothing. */
 export type LockinStep = { show: { ruleId: string } } | { hide: { blockId: string; ruleId: string } } | null;
