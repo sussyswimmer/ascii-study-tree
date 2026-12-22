@@ -142,7 +142,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - Nothing is credited before 10 focused minutes. At minute 10 the session gets 10 points at once, then 1 a minute. Points are never taken back.
   - A subject's points and the tree's total change together, in one transaction. The total never drops: deleting or archiving a subject leaves its wood on the trunk. Merging moves the points to the other subject.
   - At most one session is open. If the app quits during a session, the next launch closes it where its credited time ended: planted if it reached 10 minutes, discarded otherwise. Only one copy of the app runs at a time.
-  - A subject's week (`minutes7d`, for leaf density) counts planted sessions, and the open one once it has passed 10 minutes.
+  - A subject's week (`minutes7d`, for leaf density) counts planted sessions, and the open manual one once it has passed 10 minutes. A detected session adds nothing until it is planted.
   - Names of sections and subjects are trimmed and hold 1 to 40 characters (Unicode scalar values) in any script. Control characters are refused, and so is a name with nothing visible in it.
   - A new subject takes the pigment that the fewest live subjects use.
 - How P3 adds multipliers, goals and streaks `[DEFAULT, 2026-12-21]`:
@@ -197,7 +197,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
     - Crediting keeps P2 and P3 (nothing before 10 focused minutes, then 10 at once, then whole minutes at each tick).
     - A credited minute gets x1.25 when the run it ends in has passed 25 minutes at its end.
     - Without the tracker (setting `tracker.on` off, or the system gives no window) a manual session falls back to P2's wall-clock time.
-  - **Runs** are written as they happen: the row is updated at each 60 s save, so a crash keeps them. `longest_run_s` is the longest.
+  - **Runs** are written as they happen: the row is updated at each 60 s save, so a crash keeps them. `longest_run_s` is the longest. A sleep that starts with no run open is kept as a run of no length ended by `sleep`.
   - **Auto sessions** (`source = 'auto'`), with the tracker on and no session open:
     - A STUDY sample opens one, and each later STUDY sample adds to its focused time. Idle and distracted time are kept too.
     - It closes after 5 minutes with no STUDY sample, ending at the last one. Starting a manual session closes it at once, and a launch closes one left open the same way.
@@ -224,7 +224,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Subject panel**: the subject's keyword (map) rules, "Titles with any of these words count for this subject", as chips. Each can be turned off, edited as words separated by commas, or deleted. A new one is a title rule named after the subject; words the subject already has are left out.
   - **Review inbox**:
     - Each session shows its subject (or Unsorted), when it ran ("Today 14:05 to 15:10") and its focused minutes. Plant asks for a subject when it has none or its subject is archived; Reassign picks a subject; Discard asks first.
-    - Split picks a whole minute strictly inside the session and shows both parts' focused minutes first. The inbox list carries no runs, so the preview shares focused time in proportion to wall time and says "about"; the store's split, cut at the runs, decides. A part under 10 minutes is marked as discarded.
+    - Split picks a whole minute strictly inside the session and shows both parts' focused minutes first. The inbox list carries each session's runs, and the preview cuts them with the store's own rule, so it says exactly what Split will do. A part under 10 minutes is marked as discarded.
     - Empty: "Nothing to review."
   - **Onboarding**: after the subjects step, "Which apps count as study?" lists the allow seeds as checkboxes, then "Which ones pull you away?" the block seeds. Unchecking one turns its rule off. The step can be skipped.
   - **Composer**:
@@ -276,20 +276,25 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
   - **What counts**: planted sessions, and the open manual one once it has 10 focused minutes. Sessions in the inbox and discarded ones are left out everywhere, their runs and blocked attempts too.
   - **Focused time per day** is what each session put on each local day (`session_days`; a session from before migration 003 is laid out from its start and split at midnight, as a subject's week is), so with no filter a day adds up to its `daily` row.
   - **A session** belongs to the local day it started on. That decides which range its session figures fall in: sessions, average session, focus ratio, runs, distraction, blocked attempts.
-  - **Ranges** are whole local days, ends included: today; 7d and 30d (today and the 6 or 29 days before); term (from the date in the setting `stats.term` to today; until it is set, Term asks for the date); all (from the first day with counted time to today); custom (two dates).
+  - **Ranges** are whole local days, ends included: today; 7d and 30d (today and the 6 or 29 days before); term (from the date in the setting `stats.term` to today; until it is set, Term asks for the date); all (from the first day with counted time, or the day the first counted session started if that is earlier, to today); custom (two dates).
   - **Filters** join with "and": range, section (the one the subject is in now), subject, source. Changing the section clears a subject outside it. A deleted subject's time still counts, under its name with "(removed)"; after a merge the time is the other subject's.
   - **Not filtered**: the streaks, today against the goal, the Garden view (it shows the garden now) and the goal line, which hides while a section, subject or source is picked, because a goal is for the whole day. Records keep the section, subject and source, and always look at all time.
   - **Focus ratio** is focused time over focused, idle and distracted time.
-  - **Trend**: one point a day up to 92 days, and past that one a week (Monday to Sunday), as that week's average minutes a day. The 7-day average is the mean of a day and the 6 before it, reaching back before the range, but never before the first day with counted time. A calendar heatmap shows the same days.
-  - **Run lengths** fall in bins of under 5, 5 to 9, 10 to 14, 15 to 24, 25 to 39, 40 to 59, 60 to 89 and 90 minutes or more.
-  - **Reclaimed and given away** are measured alike. For each **Back to work**, reclaimed is the focused time in the 5 minutes after the press; for each **Allow 5 min**, given away is the 5 minutes after the press less the focused time in them. Both stop at the session's end. Migration 006 keeps when the button was pressed (`blocks.responded_at`; an older row uses the time the overlay came up).
+  - **Trend**: one point a day up to 92 days, and past that one a week (Monday to Sunday), as that week's average minutes a day (a week the range cuts is averaged over the days the range holds). The 7-day average is the mean of a day and the 6 before it, reaching back before the range, but never before the first day with counted time. A calendar heatmap shows the same days.
+  - **Run lengths** fall in bins of under 5, 5 to 9, 10 to 14, 15 to 24, 25 to 39, 40 to 59, 60 to 89 and 90 minutes or more. A run with no time in it is a mark, not a run, and is not counted.
+  - **Reclaimed and given away** are measured alike. For each **Back to work**, reclaimed is the focused time in the 5 minutes after the press; for each **Allow 5 min**, given away is the 5 minutes after the press less the focused time in them. Both stop at the session's end. A moment that two presses of the same button both cover is counted once. Migration 006 keeps when the button was pressed (`blocks.responded_at`; an older row uses the time the overlay came up).
   - **Rhythm** lays runs on the local hours they ran through. Best hours are the 3 hours of the day with the most focused time.
-  - **Distraction**: a session's idle and distracted time has no clock times of its own, so it is laid on the gaps between that session's runs (sleep gaps left out) in proportion to their length. The worst slots are the 3 weekday hours that lose the most. Sessions the wall clock drove have none and are left out of this view.
+  - **Distraction**: a session's idle and distracted time has no clock times of its own, so it is laid, in proportion to their length, on the stretches of the session outside its runs (before the first, between them, after the last). Time asleep is left out: a run that sleep ended says so, and a sleep that began while idle or distracted is kept as a run of no length ended by `sleep`, with a second one where the idle or distracted time after it starts. The worst slots are the 3 weekday hours that lose the most. Sessions the wall clock drove have none and are left out of this view.
   - **Records**: longest session (focused time), best day, best week (Monday to Sunday), longest streak. On a tie the earliest stands.
+  - **Read order**: `get_stats` gives every past day a `daily` row as reading the garden would (its goal and the week's freeze worked out in memory, nothing written), so the streaks are right whichever is read first.
   - **Where it is worked out**: `stats.rs` only reads the rows (`get_stats`). All the counting is in one pure module, `state/stats-rules.ts`, so the app and the dev store cannot disagree and a filter answers without a trip to the database.
 - How P6 shows stats `[DEFAULT, 2026-12-22]`:
   - **Stats** is on the rail and the sidebar between Inbox and Collection. It opens a wide panel over the garden: the filters on top, the nine views as tabs, one view at a time.
-  - **Charts** are drawn by `render/charts.ts` on a glyph grid of their own, 8 x 16 CSS px a cell so their text can be read, in the bundled font on black. Subjects keep their own colours, and shading (`░ ▒ ▓ █`) tells parts apart as well, so no chart leans on colour alone.
+    - The panel is up to 840 px wide and as tall as its view, up to the space above the composer; past that the view scrolls under the filters and tabs. With the sidebar pinned it narrows to stand beside it.
+    - Tabs: Overview, Subjects, Trend, Lock-in, Blocked, Rhythm, Distraction, Garden, Records. Left and Right go round, Home and End go to the ends.
+    - Range is a radio group (7 days at first) with its dates in words beside it. Term shows a "Term started" field, saved to `stats.term` on Enter or on leaving the field, or at once when picked in the calendar; emptying it clears it. Custom starts from the range that was showing. An empty date reads "Not set".
+    - The tab and filters are kept while the app runs, not saved. The panel rereads on opening and on changes, at most every 4 s.
+  - **Charts** are drawn by `render/charts.ts` on a glyph grid of their own, 8 x 16 CSS px a cell so their text can be read, in the bundled font on black. Subjects keep their own colours, and shading (`░ ▒ ▓ █`) tells parts apart as well, so no chart leans on colour alone. Percentages are each rounded on their own, the same in a donut, its table and the bars beside it, so they may add up to 99 or 101. A calendar over more than one year gives the year. Distraction draws the latest 30 sessions that lost time and says so; its CSV has them all.
   - **Reading a value**: the pointer or the arrow keys pick a bar, point or cell, and a line under the chart says its value in words. Each chart also has its numbers as a real table for screen readers.
   - **Empty**: a view with nothing in its range says so in one line and draws no empty axes.
   - **Export**: each chart has **CSV** (UTF-8 with a byte order mark, so spreadsheets read every script), and the panel has **Export everything (JSON)**: every table, removed rows included, with the schema version. Files go to the Downloads folder and never overwrite one another, and the panel says where the file went. No window title is in them, because none is stored. Importing comes with Settings in P7.
@@ -358,7 +363,9 @@ tilth/
     check-store.ts          # P2 crediting, P3 goals and streaks, P4 plants and unlocks, P5 rules, classes, samples, auto sessions, the inbox, lock-in and privacy, names, ids, tree order and the dev store against the contract (CI gate)
     fixtures/p4-vectors.json # FNV-1a and hash32 vectors and session draws, read by check:store and plants.rs's tests
     fixtures/p5-classify.json # rule sets, samples and their classes, and app-name keys, read by check:store and classify.rs's tests
-    check-shell.ts          # the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts, Collection and notes, P5 rule words and order, Try a title, idle field, focus bar, inbox times and split preview, onboarding apps (CI gate)
+    check-stats.ts          # P6: ranges, filters, every view's numbers and CSV, clock changes, speed on 5 years of data (CI gate)
+    check-charts.ts         # P6: chart layout, readouts, painting, names in any script (CI gate)
+    check-shell.ts          # the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts, Collection and notes, P5 rule words and order, Try a title, idle field, focus bar, inbox times and split preview, onboarding apps, the Stats panel's tabs, keys and dates (CI gate)
   assets/
     banners/
     sprites/plants/<species>.txt + <species>.color.txt   # not drawn by the P1 renderer; still validated (3.4)
@@ -388,7 +395,7 @@ tilth/
       plants.ts             # base plants: placeFor(slot), species meshes from species.json looks, the PlantBed (level of detail, build budget, grow-in) (pure)
       animals.ts            # animals: posed part meshes from animals.json looks, chooseAnimals (cap, night), the Herd of roaming agents, perches on limb ends (pure)
       charts.ts             # ASCII bar/line/donut/heatmap/histogram (P6)
-    ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, rules.tsx (Rules panel, a subject's keyword rules), inbox.tsx (Review inbox), onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css. shell-rules.ts also holds the Collection's grouping, the plant and animal notes and their queue, the animal limit, and P5's rule words, keyword text, the Try a title verdict, the idle field, the focus bar, the inbox's times and split preview, and the onboarding app choices.
+    ui/                     # Preact shell (decision 40): shell.tsx (rail, sidebar, panels mount), sidebar.tsx, composer.tsx, panels.tsx, rules.tsx (Rules panel, a subject's keyword rules), inbox.tsx (Review inbox), stats.tsx (the Stats panel: filters, tabs, nine views, charts with readout, table and CSV), onboarding.tsx, bits.tsx, host.ts (what the garden lends the shell), shell-rules.ts (pure; npm run check:shell), shell.css. shell-rules.ts also holds the Collection's grouping, the plant and animal notes and their queue, the animal limit, and P5's rule words, keyword text, the Try a title verdict, the idle field, the focus bar, the inbox's times and split preview, and the onboarding app choices.
     overlay.ts, overlay.css # the lock-in overlay's page (overlay.html, a second Vite entry)
     state/types.ts          # the data contract shared with Rust
     state/store.ts          # typed IPC client (invoke + tilth://tick); the dev store outside Tauri
@@ -415,7 +422,7 @@ tilth/
       db_p4_tests.rs        # P4 planting and unlock rules against the database (cargo test)
       commands.rs           # #[tauri::command] IPC surface
       tray.rs
-    migrations/*.sql        # 001 init, 002 one open session, 003 session_days, 004_plants.sql (P4 unique indexes), 005_detection.sql (rules `flag` and `sort`, sessions `last_study_at`)
+    migrations/*.sql        # 001 init, 002 one open session, 003 session_days, 004_plants.sql (P4 unique indexes), 005_detection.sql (rules `flag` and `sort`, sessions `last_study_at`), 006_block_responses.sql (blocks `responded_at`)
     tests/fixtures/p4-rolls.json # roll vectors either side of every cut, read by plants.rs's tests and check:store
 ```
 
@@ -425,10 +432,10 @@ Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta 
 When a session ends: if it is planted, `db.rs` rolls its base plant with `plants.rs` inside the same transaction that closes it, writes the `plants` row (and the species' `unlocks` row the first time), and Stop emits `tilth://planted`; the launch-time close plants silently. An auto-detected session goes to `sessions.status = 'inbox'` instead (P5) and plants when the user plants it. Animal unlocks are written in the transaction of the credit that reaches their hours.
 
 ### 3.2 IPC commands
-Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached. P4 adds to `get_garden` `plants` (live plants in slot order: `{ id, sessionId, species, rarity, slot, plantedAt }`), `unlocks` (`{ kind, ref, at }` by `at` then `ref`) and `animalsMax`, to `stop_session`'s result `planted` (that plant with `isNew`, or null), and the event `tilth://planted` with the same object, sent by Stop only (the launch close plants silently). P5 adds `list_rules()`, `create_rule(input)`, `update_rule(id, patch)`, `delete_rule(id)` (soft; trash kind `rules`), `reorder_rules(ids)`, `list_inbox()`, `resolve_inbox(id, action, subjectId?, splitAt?)` (returns `{ planted, sessions }`, the inbox as it then stands) and `lockin_respond(action)`; to `get_garden` `inboxCount` and `tracker { on, available }`, and to its `openSession` `source`, `idleS`, `distractedS` and `state`; and the events `tilth://sample { state, subjectId, ruleId, source }` (each sample while a session is open), `tilth://lockin { show, blockId, label, goalLeftS }` and `tilth://inbox { count }` (when the inbox count changes); the dev store gives `window.__tilth.sample({ app, title, idleS })` and `__tilth.track(minutes, sample)` under `?dev`.
+Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached. P4 adds to `get_garden` `plants` (live plants in slot order: `{ id, sessionId, species, rarity, slot, plantedAt }`), `unlocks` (`{ kind, ref, at }` by `at` then `ref`) and `animalsMax`, to `stop_session`'s result `planted` (that plant with `isNew`, or null), and the event `tilth://planted` with the same object, sent by Stop only (the launch close plants silently). P5 adds `list_rules()`, `create_rule(input)`, `update_rule(id, patch)`, `delete_rule(id)` (soft; trash kind `rules`), `reorder_rules(ids)`, `list_inbox()`, `resolve_inbox(id, action, subjectId?, splitAt?)` (returns `{ planted, sessions }`, the inbox as it then stands) and `lockin_respond(action)`; to `get_garden` `inboxCount` and `tracker { on, available }`, and to its `openSession` `source`, `idleS`, `distractedS` and `state`; and the events `tilth://sample { state, subjectId, ruleId, source }` (each sample while a session is open), `tilth://lockin { show, blockId, label, goalLeftS }` and `tilth://inbox { count }` (when the inbox count changes); the dev store gives `window.__tilth.sample({ app, title, idleS })` and `__tilth.track(minutes, sample)` under `?dev`. P6 adds `get_stats()` (the rows the Stats screen counts: sections, subjects, rules, counted sessions with their days, runs and blocked attempts, and `daily`), `export_json()` and `save_csv(name, text)` (both write a new file in Downloads, never over another, and return where it went), the setting `stats.term`, and `runs` (`[startedAt, endedAt]` pairs) on each session of `list_inbox`; the dev store gives `__tilth.demoStats(days, seed)` under `?dev`.
 
 Still to come, from the original plan:
-`start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
+`start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
 
 ### 3.3 Schema (SQLite, migration 001). Sync-ready.
 Rules that make later sync possible: every row has a **UUIDv7 `id`**, `updated_at`, `deleted_at` (soft delete) and `device_id`. Never hard-delete; the trash shows rows with `deleted_at` set. Times are Unix milliseconds in UTC; dates are local `YYYY-MM-DD`.
@@ -452,7 +459,7 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, subject_id TEXT REFERENCES subjects(
   status TEXT CHECK(status IN ('open','inbox','planted','discarded')) NOT NULL,
   updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
 CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
-  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs, of every closed session, discarded ones too (stats join sessions and leave out status 'discarded')
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs, of every closed session, discarded ones too (stats join sessions and leave out status 'discarded'). A run of no length marks where a sleep with no run open began (ended_by 'sleep'), or where idle or distracted time after it began
 CREATE TABLE blocks (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
   rule_id TEXT NOT NULL REFERENCES rules(id), at INTEGER NOT NULL,
   response TEXT CHECK(response IN ('back','allow5','ignored')), device_id TEXT NOT NULL);
@@ -518,7 +525,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:plants`, `check:animals`, `check:store`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:plants`, `check:animals`, `check:store`, `check:stats`, `check:charts`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -544,7 +551,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `streak.rs`, `plants.rs`, `tree.ts` maths, `world/world.ts`, `garden-rules.ts`, `plant-rules.ts`, stats aggregation) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, the P2 to P4 rules in `garden-rules.ts` and `plant-rules.ts` and the dev store by `npm run check:store`; `db.rs`, `growth.rs`, `streak.rs` and `plants.rs` by `cargo test`). The roll's hash vectors are shared by both halves (`scripts/fixtures/p4-vectors.json`, `src-tauri/tests/fixtures/p4-rolls.json`).
+- Pure logic (`classify.rs`, `growth.rs`, `streak.rs`, `plants.rs`, `tree.ts` maths, `world/world.ts`, `garden-rules.ts`, `plant-rules.ts`, `stats-rules.ts`) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, the P2 to P4 rules in `garden-rules.ts` and `plant-rules.ts` and the dev store by `npm run check:store`, `stats-rules.ts` by `npm run check:stats`, the layout half of `charts.ts` by `npm run check:charts`; `db.rs`, `growth.rs`, `streak.rs` and `plants.rs` by `cargo test`). The roll's hash vectors are shared by both halves (`scripts/fixtures/p4-vectors.json`, `src-tauri/tests/fixtures/p4-rolls.json`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -555,13 +562,15 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + rain + plants + animals + store + shell + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + plants + animals + store + stats + charts + shell + clippy + cargo test
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
 npm run check:plants    # base plants contract only (Node, no browser)
 npm run check:animals   # animals contract only (Node, no browser)
 npm run check:store     # P2 to P4 rules and the dev store (Node, no browser)
+npm run check:stats     # P6 ranges, filters, every view's numbers and CSV (Node, no browser)
+npm run check:charts    # P6 chart layout, readouts and painting (Node, no browser)
 npm run check:shell     # the shell's pure rules (Node, no browser)
 npm run tauri build     # installer
 py -3 scripts/gen-banners.py

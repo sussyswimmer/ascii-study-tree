@@ -1,5 +1,45 @@
 # Changelog
 
+## P6: stats (2026-12-22)
+
+The Stats screen shows your study in nine views: Overview, Subjects, Trend, Lock-in, Blocked, Rhythm, Distraction, Garden and Records. The rules are `[DEFAULT]`s in spec 2.10.
+- **Charts** are drawn in glyphs by `src/render/charts.ts`: bars, stacked bars, a line, a donut, two heatmaps, a histogram and tiles. The pointer or the arrow keys read a value out, and each chart has its numbers as a table for screen readers.
+- **Filters**: today, 7 days, 30 days, your term, all, or two dates of your own, then section, subject and source.
+- **Export**: a CSV for each chart and one JSON file with every table. Files go to Downloads and never replace one another.
+- **Counting**: Rust only reads the rows (`src-tauri/src/stats.rs`). All the counting is in one pure module, `src/state/stats-rules.ts`, so the app and the dev store cannot disagree.
+- **Migration 006** keeps when Back to work or Allow 5 min was pressed, which "reclaimed" and "given away" are measured from.
+- No new dependency.
+
+Demo: run `npm run dev`, open `http://localhost:1420/?dev` with an empty garden, skip the onboarding, run `__tilth.demoStats(180)` in the console and open Stats from the rail.
+
+Fixed in P5 along the way:
+- **A detected session grew leaves before you confirmed it.** An open auto session past 10 minutes counted in its subject's week. It now adds nothing until it is planted, in both stores.
+- The Split preview is exact: it cuts the session's own runs with the store's rule.
+- A sleep that starts while you are idle or distracted is now marked, so Distraction leaves those hours out. Sessions recorded before this have no mark; P5 was never released, so only development data has them.
+- With tracking turned off in mid-session, the timer could jump a minute and then stand still.
+- In the dev store only: merging a subject left its keyword rules behind, and Allow 5 min and Back to work were forgotten at Stop.
+- Focus was lost after editing or deleting a keyword rule and after Restore, and long names hid what a row in Recently removed was.
+
+Checked:
+- **Tests**: 187 Rust tests, clippy and every check script pass, two new ones among them (`check:stats` and `check:charts`), but for one gate. `check:world`'s 5 ms speed gate passed once on this day and then failed on every later run (6.5 to 10.3 ms), as this cloud machine slowed down. P6 does not touch the code it times.
+- **The numbers**: a reviewer wrote the rules again in Python from the spec and compared them over 320 random histories, about 2.7 million steps, in 8 time zones with about 27,900 filters. The core numbers agreed. It found 3 code defects, all fixed, and 5 places where the spec was silent or said something else; the spec now says what the code does. The comparison was not run again after the fixes; each fix has a test.
+- **The two stores**: 400 random histories of P5, about 2.7 million steps. They differed in two ways, both in the dev store and both fixed. With those two patched, all 400 matched.
+- **The real window** (WebKitGTK under Xvfb):
+  - A P5 database moved to version 6 with every row intact.
+  - The figures on all nine tabs matched separate SQL.
+  - 32 CSVs and 2 JSON exports were saved with none overwritten. They matched the database and held no window title.
+  - A real detected session was split, reassigned, discarded and planted, which P5 had not run in the window.
+  - It found one blocker: Split left a dead copy of the inbox on the screen. That and five smaller defects were fixed, and the code fixes were run again in the window.
+- **Chromium**: a script of 62 checks over the review's fixes. On the final code 61 passed. The last one set a date in a way no user can, and expected an older rule for the term date; the same case typed with real keys behaves as it should.
+- **Speed**: on 5 years of data (8,000 sessions) each view is worked out in under 50 ms, which `check:stats` holds. Rhythm and Distraction sat close to that and failed it on a busy machine, so the hour grids now look at the clock once an hour instead of three times and cost about half.
+
+Known limits:
+- **Not run on Windows or macOS**, with a real screen reader, or with the Downloads folder missing.
+- The leaf fix and the hour grids came after the last run in the real window. Tests cover them.
+- While the overlay is up and Tilth's own window is in front, no time is counted. After Allow 5 min that time counts as given away.
+- The focus and layout fixes have no permanent test, because the repo has no browser test runner.
+- The look is Opus's first pass. Hard to read, for the Fable pass: the weekly Trend over 3 to 5 years, Distraction's uneven dates, the donut with 12 subjects, and an 800 x 600 window.
+
 ## P5 closed, P6 started (2026-12-22)
 
 The owner closed P5. P6 (Stats) starts with its rules as `[DEFAULT]`s in spec 2.10: what counts, ranges and filters, how each number is worked out, and how the charts look and export. The chart look is Opus's first pass, for the Fable pass after Dec 23 with the shell, plants and animals.
