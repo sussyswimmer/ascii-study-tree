@@ -1060,6 +1060,31 @@ fn auto_session(db: &mut Db, subject: Option<&str>, from: i64, samples: i64) -> 
 }
 
 #[test]
+fn a_detected_session_grows_no_leaves_until_it_is_planted() {
+    let mut db = db();
+    let econ = subject(&mut db, "Econ");
+    let week = |db: &mut Db, now: i64| {
+        let g = db.get_garden(None, now).unwrap();
+        let s = g.subjects.into_iter().find(|s| s.id == econ).unwrap();
+        (s.week, s.minutes_7d, s.last_studied_at)
+    };
+    let none = ([0; 7], 0, None);
+    // 15 minutes detected and saved, still open.
+    let at = feed(&mut db, &class(State::Study, Some(&econ), None), T0, 181);
+    db.save(at).unwrap();
+    let id = open_id(&db);
+    assert_eq!(row(&db, &id).focused_s, 900);
+    assert_eq!(week(&mut db, at), none, "open");
+    db.stop_session(0, at).unwrap();
+    assert_eq!(row(&db, &id).status, "inbox");
+    assert_eq!(week(&mut db, at), none, "in the inbox");
+    db.resolve_inbox(&id, "plant", None, None, at).unwrap();
+    let (days, minutes, last) = week(&mut db, at);
+    assert_eq!((days, minutes), ([15, 0, 0, 0, 0, 0, 0], 15));
+    assert!(last.is_some());
+}
+
+#[test]
 fn planting_from_the_inbox_credits_its_minutes_now() {
     let mut db = db();
     let chinese = subject(&mut db, "Chinese");

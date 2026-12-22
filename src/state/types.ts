@@ -22,11 +22,12 @@ export interface Subject {
   archived: boolean;
   points: number;
   /**
-   * Focused minutes in the last 7 local days, today included: the sum of `week`. From planted sessions, and from the open one only once it has 10
-   * focused minutes (it is then sure to be planted). An open session under 10 minutes adds nothing, nor do discarded ones.
+   * Focused minutes in the last 7 local days, today included: the sum of `week`. From planted sessions, and from the open manual one only once it has
+   * 10 focused minutes (it is then sure to be planted). An open session under 10 minutes adds nothing, nor do discarded ones, nor a detected one until
+   * the user plants it.
    */
   minutes7d: number;
-  /** When it was last studied: the end of its latest planted session, or how far the open one has reached once it has 10 focused minutes. null: never. */
+  /** When it was last studied: the end of its latest planted session, or how far the open manual one has reached once it has 10 focused minutes. null: never. */
   lastStudiedAt: number | null;
   /**
    * Focused minutes on each of the last 7 local days, today first (index 0 today, 6 six days ago), from the same sessions as minutes7d: each session's

@@ -53,7 +53,8 @@
 //!   sets `longest_run_s` to its focused seconds. A discarded session's run is written too; run
 //!   stats (P6) join `sessions` and leave out status 'discarded' (spec 3.3).
 //! - A subject's `week` is its counted minutes on each of the last 7 local days (index 0 is
-//!   today), from planted sessions and the open one from 10 minutes. Each tick's counted seconds
+//!   today), from planted sessions and the open manual one from 10 minutes. A detected session
+//!   adds nothing until the user plants it (spec 2.1). Each tick's counted seconds
 //!   go to `session_days` on the tick's day, as they go to `daily`, so the week agrees with the
 //!   days even after a capped gap. A session with no `session_days` rows (from before migration
 //!   003) is laid out on `[started_at, started_at + focused_s)`, split at local midnights. A
@@ -204,11 +205,11 @@ pub struct Subject {
     #[serde(rename = "minutes7d")]
     pub minutes_7d: i64,
     /// Counted focused minutes on each of the last 7 local days, index 0 today, from planted
-    /// sessions and from the open session once it has 10 focused minutes (it is then certain to
-    /// be planted). Discarded sessions, and an open one under 10 minutes, add nothing. Feeds
-    /// leaf density (spec 2.2).
+    /// sessions and from the open manual session once it has 10 focused minutes (it is then
+    /// certain to be planted). Discarded sessions, an open one under 10 minutes and a detected
+    /// one not planted yet add nothing. Feeds leaf density (spec 2.2).
     pub week: [i64; 7],
-    /// When this subject's latest planted session ended, or how far the open session has
+    /// When this subject's latest planted session ended, or how far the open manual session has
     /// reached once it has 10 focused minutes. The same sessions as `minutes_7d`.
     pub last_studied_at: Option<i64>,
     /// Set only for rows in the trash.
@@ -704,16 +705,19 @@ enum Feed {
     Samples,
 }
 
-// The sessions that feed `week` and `last_studied_at`: planted ones, and the open one once it has
-// the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`).
+// The sessions that feed `week` and `last_studied_at`: planted ones, and the open manual one once
+// it has the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`). A detected
+// one grows no leaves until the user plants it.
 const _: () = assert!(growth::MIN_SESSION_S == 600);
 const COUNTED_SESSION: &str =
-    "x.deleted_at IS NULL AND (x.status = 'planted' OR (x.status = 'open' AND x.focused_s >= 600))";
+    "x.deleted_at IS NULL AND (x.status = 'planted'
+  OR (x.status = 'open' AND x.source = 'manual' AND x.focused_s >= 600))";
 const SUBJECT_COLUMNS: &str =
     "s.id, s.section_id, s.name, s.color, s.sort, s.archived, s.points, s.deleted_at,
   (SELECT MAX(COALESCE(x.ended_at, x.started_at + x.focused_s * 1000))
     FROM sessions x WHERE x.subject_id = s.id AND x.deleted_at IS NULL
-      AND (x.status = 'planted' OR (x.status = 'open' AND x.focused_s >= 600)))";
+      AND (x.status = 'planted'
+        OR (x.status = 'open' AND x.source = 'manual' AND x.focused_s >= 600)))";
 
 /// A subject row; `week` and `minutes_7d` are filled in by `Db::fill_weeks`.
 fn subject_row(r: &Row<'_>) -> rusqlite::Result<Subject> {

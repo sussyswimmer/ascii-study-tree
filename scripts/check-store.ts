@@ -2724,7 +2724,24 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   t += 300_000;
   other.tick();
   assert.equal((await other.getGarden()).openSession, null);
-  ok("p5 auto: a STUDY sample opens one; 5 minutes after its last STUDY sample it closes there; most-studied subject, first seen on a tie; inbox from 10 minutes; Start and launch close it");
+  // A detected session grows no leaves, open or waiting, until the user plants it.
+  const { store: third, disk: disk3 } = await p5Garden(start);
+  const leafy = await third.createSubject("Chinese B", null);
+  await third.createRule({ kind: "map", matchOn: "title", pattern: "HSK", label: "HSK", subjectId: leafy.id });
+  feed(third, 190, hsk()); // 945 s
+  third.tick();
+  assert.deepEqual(p5(disk3).sessions.map((x) => [x.status, x.source, x.subjectId, x.focusedS >= 600]), [["open", "auto", leafy.id, true]]);
+  const leaves = async (): Promise<[number, boolean]> => {
+    const [s] = (await third.getGarden()).subjects;
+    return [s.minutes7d, s.lastStudiedAt === null];
+  };
+  assert.deepEqual(await leaves(), [0, true], "open");
+  await third.stopSession();
+  const [held] = await third.listInbox();
+  assert.deepEqual(await leaves(), [0, true], "in the inbox");
+  await third.resolveInbox(held.id, "plant");
+  assert.deepEqual(await leaves(), [15, false], "planted");
+  ok("p5 auto: a STUDY sample opens one; 5 minutes after its last STUDY sample it closes there; most-studied subject, first seen on a tie; inbox from 10 minutes; Start and launch close it; no leaves until it is planted");
 }
 
 // ---- P5.9 The inbox: plant (days, bonuses, a past day's streak, today's goal event, the plant, legendaries) ----

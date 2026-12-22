@@ -1691,7 +1691,7 @@ export class DevStore implements Store {
   }
 
   /**
-   * Each subject's week (weekOf), today first: from its planted sessions and the open one once it has 10 focused minutes (it is then sure to be planted),
+   * Each subject's week (weekOf), today first: from its planted sessions and the open manual one once it has 10 focused minutes (then it is sure to be planted),
    * each by the seconds its ticks put on each day (`days`, as the daily rows have them), or, for a session from before P3 kept them, laid out as
    * [startedAt, startedAt + focusedS s) and split at local midnight (splitByDay). The same sessions give when it was last studied.
    */
@@ -1700,7 +1700,8 @@ export class DevStore implements Store {
     const last = new Map<string, number>();
     for (const s of this.db.sessions) {
       if (s.deletedAt !== null) continue;
-      if (s.status !== "planted" && !(s.status === "open" && s.focusedS >= COUNT_FROM_S)) continue;
+      // A detected session grows no leaves until the user plants it.
+      if (s.status !== "planted" && !(s.status === "open" && s.source !== "auto" && s.focusedS >= COUNT_FROM_S)) continue;
       if (s.subjectId === null) continue;
       const days = perDay.get(s.subjectId) ?? new Map<Day, number>();
       perDay.set(s.subjectId, days);
