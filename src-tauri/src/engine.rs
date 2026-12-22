@@ -7,6 +7,11 @@
 //!   (`SAMPLE_CAP_MS`). The first sample of a session covers 0. A gap over 30 s
 //!   (`SLEEP_GAP_MS`) covers 0 and ends the current run ('sleep'). A clock set back covers 0.
 //!   Every sample becomes the new "previous sample", whatever it covered.
+//! - The runs say when a sleep was, for the stats (CLAUDE.md 2.10 "Distraction"). With no run
+//!   open when it began, a run of no length, ended 'sleep', stands at the sample before it. When
+//!   the sample after it is not focused, one more of no length stands at that sample, ended by
+//!   its class, so what follows is not taken for sleep. A run of no length holds no focus, so it
+//!   changes no credit, bonus or longest run.
 //! - A manual session: STUDY and NEUTRAL time is focused (extends the open run, or starts one);
 //!   IDLE time is idle and ends the run ('idle'); DISTRACT time is distracted and ends the run
 //!   ('distract').
@@ -214,12 +219,46 @@ impl Live {
         }
     }
 
+    /// A run of no length at `at`, already ended (see the module notes on sleep).
+    fn mark(&mut self, at: i64, by: &'static str) -> Change {
+        self.runs.push(Run {
+            started_at: at,
+            axis_ms: self.focus_ms,
+            focus_ms: 0,
+            ended_by: Some(by),
+        });
+        Change::Started(self.runs.len() - 1)
+    }
+
+    /// A sleep began at `from`, the sample before it: ends the open run there, or leaves a mark.
+    /// A mark already standing at `from` is told to say 'sleep' instead, so no two runs start
+    /// at the same time and their order never rests on their ids.
+    fn sleep(&mut self, from: i64) -> Change {
+        if let Some(change) = self.end_run(ended_by::SLEEP) {
+            return change;
+        }
+        match self.runs.last_mut() {
+            Some(r) if r.started_at == from => {
+                r.ended_by = Some(ended_by::SLEEP);
+                Change::Ended(self.runs.len() - 1)
+            }
+            _ => self.mark(from, ended_by::SLEEP),
+        }
+    }
+
     /// Applies one classed sample at `at`.
     pub fn apply(&mut self, class: &Class, at: i64) -> Vec<Change> {
         let mut changes = Vec::new();
+        let before = self.last_at;
         let (d, slept) = self.cover(at);
         if slept {
-            changes.extend(self.end_run(ended_by::SLEEP));
+            changes.push(self.sleep(before.unwrap_or(at)));
+            match (self.source, class.state) {
+                (_, State::Idle) => changes.push(self.mark(at, ended_by::IDLE)),
+                (_, State::Distract) => changes.push(self.mark(at, ended_by::DISTRACT)),
+                (Source::Auto, State::Neutral) => changes.push(self.mark(at, ended_by::NEUTRAL)),
+                _ => {}
+            }
         }
         self.state = Some(class.state);
         match (self.source, class.state) {
@@ -562,6 +601,65 @@ mod tests {
         assert_eq!(
             (live.runs[2].started_at, live.runs[2].focus_ms),
             (at + 50_000, 0)
+        );
+    }
+
+    #[test]
+    fn a_sleep_with_no_run_open_is_marked_where_it_began_and_ended() {
+        let marks = |live: &Live| -> Vec<(i64, i64, Option<&str>)> {
+            live.runs
+                .iter()
+                .map(|r| (r.started_at - T, r.focus_ms, r.ended_by))
+                .collect()
+        };
+        // Study, idle, a sleep, study: the sleep starts at the last idle sample.
+        let mut live = Live::new(Source::Manual, T);
+        live.apply(&class(State::Study), T);
+        let at = feed(&mut live, State::Study, T, 2);
+        let at = feed(&mut live, State::Idle, at, 2);
+        let ch = live.apply(&class(State::Study), at + 60_000);
+        assert_eq!(ch, vec![Change::Started(1), Change::Started(2)]);
+        assert_eq!(
+            marks(&live),
+            [
+                (0, 10_000, Some("idle")),
+                (20_000, 0, Some("sleep")),
+                (80_000, 0, None)
+            ]
+        );
+        // Study, a sleep, idle: the idle time starts where the samples resume.
+        let ch = live.apply(&class(State::Idle), at + 120_000);
+        assert_eq!(ch, vec![Change::Ended(2), Change::Started(3)]);
+        assert_eq!(
+            marks(&live)[2..],
+            [(80_000, 0, Some("sleep")), (140_000, 0, Some("idle"))]
+        );
+        // Another sleep straight after: the mark at that one sample says so, with no second one.
+        let ch = live.apply(&class(State::Distract), at + 200_000);
+        assert_eq!(ch, vec![Change::Ended(3), Change::Started(4)]);
+        assert_eq!(
+            marks(&live)[3..],
+            [(140_000, 0, Some("sleep")), (220_000, 0, Some("distract"))]
+        );
+        // Nothing counted: no focus, no idle time from the gaps, no longer run, no bonus.
+        assert_eq!(
+            (live.focus_ms, live.idle_ms, live.distract_ms),
+            (10_000, 10_000, 0)
+        );
+        assert_eq!(live.longest_run_ms(), 10_000);
+        assert!(!live.run_bonus(1));
+        // An auto session: NEUTRAL is a break of its own.
+        let mut auto = Live::new(Source::Auto, T);
+        auto.apply(&class(State::Study), T);
+        auto.apply(&class(State::Neutral), T + 5_000);
+        auto.apply(&class(State::Neutral), T + 65_000);
+        assert_eq!(
+            marks(&auto),
+            [
+                (0, 0, Some("neutral")),
+                (5_000, 0, Some("sleep")),
+                (65_000, 0, Some("neutral"))
+            ]
         );
     }
 

@@ -29,7 +29,8 @@
 //!   sample that is not DISTRACT (STUDY, NEUTRAL or IDLE), `lockin.on` turned off, the session
 //!   ending (Stop or the launch close) or the clock taking over closes it as 'ignored' (if no
 //!   answer yet) with a hide event. `back` quiets that rule for 10 s, `allow5` for 5 minutes,
-//!   from the answer's time. Quiet times outlive the session.
+//!   from the answer's time, which its row keeps (`responded_at`, P6). Quiet times outlive the
+//!   session.
 //! - The inbox (`resolve_inbox`): see `plant_inbox_tx` and `split_tx`.
 
 use std::collections::{BTreeMap, HashSet};
@@ -233,6 +234,9 @@ pub struct InboxSession {
     pub idle_s: i64,
     pub distracted_s: i64,
     pub longest_run_s: i64,
+    /// Its runs that hold time, in order, each `(started_at, ended_at)`: Split cuts them, and
+    /// the panel's preview does the same.
+    pub runs: Vec<(i64, i64)>,
 }
 
 /// What `resolve_inbox` did: the plant planted (plant only) and the inbox after it.
@@ -511,18 +515,20 @@ pub(super) fn restore_rule_tx(tx: &Connection, device: &str, id: &str, now: i64)
 }
 
 /// Closes the lock-in appearance showing, if any, answering its `blocks` row with `response`
-/// unless it was answered. Returns the appearance closed.
+/// unless it was answered. `pressed_at` is when a button was pressed, None when none was (the row's
+/// `responded_at`, migration 006). Returns the appearance closed.
 pub(super) fn hide_lock_tx(
     tx: &Connection,
     live: &mut LiveSession,
     response: &str,
+    pressed_at: Option<i64>,
 ) -> Result<Option<Showing>> {
     let Some(show) = live.lock.take() else {
         return Ok(None);
     };
     tx.execute(
-        "UPDATE blocks SET response = ?2 WHERE id = ?1 AND response IS NULL",
-        params![show.block_id, response],
+        "UPDATE blocks SET response = ?2, responded_at = ?3 WHERE id = ?1 AND response IS NULL",
+        params![show.block_id, response, pressed_at],
     )?;
     Ok(Some(show))
 }
@@ -1114,7 +1120,7 @@ impl Db {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
-        let hidden = hide_lock_tx(&tx, &mut live, "ignored")?;
+        let hidden = hide_lock_tx(&tx, &mut live, "ignored", None)?;
         tx.commit()?;
         live.sampled = false;
         // Without samples there is no last sample's class (types.ts: null without the tracker).
@@ -1195,7 +1201,7 @@ impl Db {
         let left = !distract;
         let mut hidden = None;
         if live.lock.is_some() && (left || !lockin_on) {
-            hidden = hide_lock_tx(&tx, &mut live, "ignored")?;
+            hidden = hide_lock_tx(&tx, &mut live, "ignored", None)?;
         }
         let mut shown = None;
         if live.lock.is_none()
@@ -1370,7 +1376,7 @@ impl Db {
             return fail(NOT_SHOWING);
         };
         let tx = self.conn.transaction()?;
-        let hidden = hide_lock_tx(&tx, &mut live, action)?;
+        let hidden = hide_lock_tx(&tx, &mut live, action, Some(at))?;
         tx.commit()?;
         self.live = Some(live);
         if let Some(show) = hidden {
@@ -1411,9 +1417,16 @@ impl Db {
                distracted_s, longest_run_s
              FROM sessions WHERE status = 'inbox' AND deleted_at IS NULL ORDER BY started_at, id",
         )?;
-        let rows = st
+        let mut rows = st
             .query_map([], inbox_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        for s in &mut rows {
+            s.runs = spans_of(&self.conn, &s.id)?
+                .iter()
+                .filter(|r| r.ended_at > r.started_at)
+                .map(|r| (r.started_at, r.ended_at))
+                .collect();
+        }
         Ok(rows)
     }
 
@@ -1518,5 +1531,7 @@ fn inbox_row(r: &Row<'_>) -> rusqlite::Result<InboxSession> {
         idle_s: r.get(5)?,
         distracted_s: r.get(6)?,
         longest_run_s: r.get(7)?,
+        // Filled in by `list_inbox`, the only caller that shows them.
+        runs: Vec::new(),
     })
 }

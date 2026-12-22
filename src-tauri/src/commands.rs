@@ -35,6 +35,7 @@ use crate::db::{
     Tick, Trash,
 };
 use crate::growth;
+use crate::stats::{self, StatsData};
 
 /// Emitted every tick of the open session, when it stops, and once when the ticker finds it
 /// closed underneath (crediting nothing). Payload: `db::Tick`.
@@ -336,6 +337,16 @@ impl AppState {
         self.lock().db.lockin_showing(now).map_err(|e| e.0)
     }
 
+    /// The rows the Stats screen counts, as of the last save. Credits and writes nothing.
+    pub fn stats(&self, now: i64) -> Res<StatsData> {
+        self.with_db(|db| stats::read(db, now))
+    }
+
+    /// The whole dataset and its file name: `tilth-export-YYYY-MM-DD.json`, by the local date.
+    pub fn export(&self, now: i64) -> Res<(String, Vec<u8>)> {
+        self.with_db(|db| Ok((stats::export_name(db.date_of(now)), stats::export(db, now)?)))
+    }
+
     pub fn resolve_inbox(
         &self,
         id: &str,
@@ -615,6 +626,37 @@ pub fn lockin_respond(state: State<'_, AppState>, action: String) -> Res<()> {
 #[tauri::command]
 pub fn lockin_state(state: State<'_, AppState>) -> Res<Option<LockinEvent>> {
     state.lockin_showing(now_ms())
+}
+
+/// The rows the Stats screen counts (spec 2.10); `src/state/stats-rules.ts` does the counting.
+/// Off the main thread, as are the two below: a big garden takes a while to read and send.
+#[tauri::command(async)]
+pub fn get_stats(state: State<'_, AppState>) -> Res<StatsData> {
+    state.stats(now_ms())
+}
+
+/// Saves every table as JSON to the Downloads folder. Returns the file's full path.
+#[tauri::command(async)]
+pub fn export_json(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let (name, bytes) = state.export(now_ms())?;
+    save_file(&app, &name, &bytes)
+}
+
+/// Saves a chart's CSV to the Downloads folder. `name` is a bare file name,
+/// `tilth-<a-z 0-9 ->.csv`. Returns the file's full path.
+#[tauri::command(async)]
+pub fn save_csv(app: AppHandle, name: String, text: String) -> Res<String> {
+    let bytes = stats::csv_file(&name, &text).map_err(|e| e.0)?;
+    save_file(&app, &name, &bytes)
+}
+
+/// Saves a new file in the Downloads folder, or the home folder when there is none.
+fn save_file(app: &AppHandle, name: &str, bytes: &[u8]) -> Res<String> {
+    let paths = app.path();
+    let dir =
+        stats::first_folder([paths.download_dir().ok(), paths.home_dir().ok()]).map_err(|e| e.0)?;
+    let saved = stats::save_new(&dir, name, bytes).map_err(|e| e.0)?;
+    Ok(saved.display().to_string())
 }
 
 /// `kind`: "section", "subject" or "rule" (the plural works too).

@@ -877,6 +877,7 @@ fn an_auto_session_opens_on_study_and_closes_to_the_inbox() {
             idle_s: 0,
             distracted_s: 0,
             longest_run_s: 720,
+            runs: vec![(opened, last_study)],
         }]
     );
 }
@@ -1320,6 +1321,9 @@ fn a_split_cuts_the_runs_and_shares_the_rest() {
         (cut, end, 660, 22, 660)
     );
     assert_eq!(second.subject_id.as_deref(), Some(econ.as_str()));
+    // The list gives each part's runs, as the panel's preview of a split needs them.
+    assert_eq!(first.runs, [(start, T0 + 905 * SEC), (T0 + 965 * SEC, cut)]);
+    assert_eq!(second.runs, [(cut, end)]);
     assert_eq!(row(&db, &second.id).source, "auto");
     assert_eq!(
         runs(&db, &id),
@@ -1543,7 +1547,7 @@ fn the_app_hands_a_session_between_the_clock_and_the_tracker() {
 
 /// Titles carrying a marker go through the whole engine (manual and auto sessions, every
 /// class, lock-in, the inbox), and the marker is found nowhere in the database's files or its
-/// rows, nor in any event.
+/// rows, nor in any event, nor in the stats or the export file (P6).
 #[test]
 fn no_window_title_reaches_the_database() {
     const MARKER: &str = "QZXMARKERWQ";
@@ -1666,8 +1670,15 @@ fn no_window_title_reaches_the_database() {
         let json = e.payload().to_string().to_lowercase();
         assert!(!json.contains(&MARKER.to_lowercase()), "{json}");
     }
+    // What the Stats screen reads, and the export file, which holds those same rows.
+    let stats = serde_json::to_string(&state.stats(at).unwrap()).unwrap();
+    assert!(stats.len() > 1000 && stats.contains("\"blocks\":[{"));
+    assert!(!stats.to_lowercase().contains(&MARKER.to_lowercase()));
+    let (name, bytes) = state.export(at).unwrap();
+    let saved = crate::stats::save_new(&dir, &name, &bytes).unwrap();
+    assert!(std::fs::metadata(&saved).unwrap().len() > 10_000);
     // The files themselves: the database, its write-ahead log and any journal, while it is
-    // open and once it is closed.
+    // open and once it is closed, and the export.
     assert!(scan_for(&dir, MARKER) > 0);
     drop(state);
     assert!(scan_for(&dir, MARKER) > 0);

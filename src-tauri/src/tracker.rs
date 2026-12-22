@@ -610,7 +610,10 @@ mod tests {
 
     #[test]
     fn wm_name_decodes_latin1_and_utf8() {
-        assert_eq!(decode_wm_name(true, b"Funny cats - YouTube"), "Funny cats - YouTube");
+        assert_eq!(
+            decode_wm_name(true, b"Funny cats - YouTube"),
+            "Funny cats - YouTube"
+        );
         // STRING is Latin-1: 0xE9 is e-acute, not a broken UTF-8 byte.
         assert_eq!(decode_wm_name(true, b"Caf\xe9 notes"), "Caf\u{e9} notes");
         assert_eq!(
@@ -697,14 +700,27 @@ mod tests {
         let wide = make(Some(("\u{6c49}\u{8bed} HSK".as_bytes(), utf8)));
         let bare = make(None);
         let id = |w: x::Window| w.resource_id().to_string();
-        assert_eq!(x11_wm_name(&id(plain)).as_deref(), Some("Funny cats - YouTube"));
-        assert_eq!(x11_wm_name(&id(latin1)).as_deref(), Some("Caf\u{e9} - YouTube"));
-        assert_eq!(x11_wm_name(&id(wide)).as_deref(), Some("\u{6c49}\u{8bed} HSK"));
+        assert_eq!(
+            x11_wm_name(&id(plain)).as_deref(),
+            Some("Funny cats - YouTube")
+        );
+        assert_eq!(
+            x11_wm_name(&id(latin1)).as_deref(),
+            Some("Caf\u{e9} - YouTube")
+        );
+        assert_eq!(
+            x11_wm_name(&id(wide)).as_deref(),
+            Some("\u{6c49}\u{8bed} HSK")
+        );
         assert_eq!(x11_wm_name(&id(bare)), None, "no WM_NAME either");
         for w in [plain, latin1, wide, bare] {
             conn.send_request(&x::DestroyWindow { window: w });
         }
         conn.flush().unwrap();
-        assert_eq!(x11_wm_name(&id(plain)), None, "a destroyed window has no title");
+        assert_eq!(
+            x11_wm_name(&id(plain)),
+            None,
+            "a destroyed window has no title"
+        );
     }
 }

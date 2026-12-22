@@ -98,6 +98,9 @@
 //!   that never had a run row gets P3's one run, as before. `longest_run_s` is the longest run.
 //! - A closed manual session ends at `started_at + (focused_s + idle_s + distracted_s) s`.
 //! - Auto sessions, rules, the inbox and lock-in: see `db_p5.rs`.
+//!
+//! P6 rules `[DEFAULT, 2026-12-22]`: `stats.rs` reads the rows the Stats screen counts and
+//! writes the exports. `stats.term` is a date up to today, or "" for none (`stats::parse_term`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -112,6 +115,7 @@ use crate::classify::State;
 use crate::engine::{self, Live, Source};
 use crate::growth::{self, DayShare};
 use crate::plants::{self, Rarity};
+use crate::stats;
 use crate::streak::{self, Day, Streak};
 
 #[path = "db_p5.rs"]
@@ -128,6 +132,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/003_session_days.sql"),
     include_str!("../migrations/004_plants.sql"),
     include_str!("../migrations/005_detection.sql"),
+    include_str!("../migrations/006_block_responses.sql"),
 ];
 
 /// Longest name, in characters.
@@ -754,7 +759,7 @@ fn day_row(c: &Connection, date: NaiveDate) -> Result<Option<Day>> {
 }
 
 /// Every `daily` row by date. A row whose date does not read as `YYYY-MM-DD` is left out.
-fn all_days(c: &Connection) -> Result<BTreeMap<NaiveDate, Day>> {
+pub(crate) fn all_days(c: &Connection) -> Result<BTreeMap<NaiveDate, Day>> {
     let mut st = c.prepare("SELECT date, focused_s, goal_s, streak_day, freeze_used FROM daily")?;
     let rows = st
         .query_map([], |r| {
@@ -776,7 +781,7 @@ fn all_days(c: &Connection) -> Result<BTreeMap<NaiveDate, Day>> {
 }
 
 /// The goals in minutes, Monday first, as set (or the defaults).
-fn goals_of(c: &Connection) -> Result<[i64; 7]> {
+pub(crate) fn goals_of(c: &Connection) -> Result<[i64; 7]> {
     let mut st = c.prepare("SELECT key, value FROM settings WHERE key LIKE 'goal._'")?;
     let set: Vec<(String, String)> = st
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -2151,7 +2156,7 @@ impl Db {
             feed,
             now,
         )?;
-        let hidden = p5::hide_lock_tx(&tx, &mut live, "ignored")?;
+        let hidden = p5::hide_lock_tx(&tx, &mut live, "ignored", None)?;
         let (counted, planted) = Self::close_tx(
             &tx,
             &self.device_id,
@@ -2264,6 +2269,10 @@ impl Db {
             None if key == p5::IDLE_KEY => match p5::parse_idle(value) {
                 Some(n) => n.to_string(),
                 None => return fail(p5::BAD_IDLE),
+            },
+            None if key == stats::TERM_KEY => match stats::parse_term(value, (self.date_of)(now)) {
+                Some(term) => term,
+                None => return fail(stats::BAD_TERM),
             },
             None => value.to_string(),
         };

@@ -5,6 +5,7 @@ pub mod engine;
 pub mod growth;
 pub mod lockin;
 pub mod plants;
+pub mod stats;
 pub mod streak;
 pub mod tracker;
 
@@ -82,6 +83,9 @@ pub fn run() {
             commands::resolve_inbox,
             commands::lockin_respond,
             commands::lockin_state,
+            commands::get_stats,
+            commands::export_json,
+            commands::save_csv,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
