@@ -21,7 +21,7 @@ Fixed in P5 along the way:
 - Focus was lost after editing or deleting a keyword rule and after Restore, and long names hid what a row in Recently removed was.
 
 Checked:
-- **Tests**: 187 Rust tests, clippy and every check script pass, two new ones among them (`check:stats` and `check:charts`), but for one gate. `check:world`'s 5 ms speed gate passed once on this day and then failed on every later run (6.5 to 10.3 ms), as this cloud machine slowed down. P6 does not touch the code it times.
+- **Tests**: 187 Rust tests, clippy and every check script pass, two new ones among them (`check:stats` and `check:charts`), but for one gate. `check:world`'s 5 ms speed gate passed on 2 runs that day and failed on the others (5.3 to 10.3 ms), as this cloud machine's own speed swings. So `npm run check` as one command has not finished clean on the final code. P6 does not touch the code it times.
 - **The numbers**: a reviewer wrote the rules again in Python from the spec and compared them over 320 random histories, about 2.7 million steps, in 8 time zones with about 27,900 filters. The core numbers agreed. It found 3 code defects, all fixed, and 5 places where the spec was silent or said something else; the spec now says what the code does. The comparison was not run again after the fixes; each fix has a test.
 - **The two stores**: 400 random histories of P5, about 2.7 million steps. They differed in two ways, both in the dev store and both fixed. With those two patched, all 400 matched.
 - **The real window** (WebKitGTK under Xvfb):
