@@ -2527,13 +2527,14 @@ select.field,
   position: static;
 }
 
-/* Its line is kept when it is empty, so nothing jumps. */
+/* Its line is kept when it is empty, and is as tall at rest as when it reads a mark out, so nothing jumps. */
 .chart-read {
   min-height: 28px;
   margin-right: 8px;
   padding: 8px 0 3px;
   color: var(--ink-3);
   font-size: 11px;
+  line-height: 17px;
 }
 
 /* While it reads a mark out it stays in sight at the bottom of a chart taller than the panel. */
