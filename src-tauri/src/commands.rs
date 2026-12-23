@@ -42,6 +42,7 @@ use crate::db::{
     Tick, Trash,
 };
 use crate::growth;
+use crate::seen::{self, WhatsNew};
 use crate::stats::{self, StatsData};
 
 /// Emitted every tick of the open session, when it stops, and once when the ticker finds it
@@ -755,6 +756,20 @@ pub fn restore(state: State<'_, AppState>, kind: String, id: String) -> Res<()> 
         .db
         .restore(kind, &id, now_ms())
         .map_err(|e| e.0)
+}
+
+/// The main window is visible now. Keeps the moment and what the garden has, for the what's-new
+/// card. The window asks `get_whats_new` first.
+#[tauri::command]
+pub fn mark_seen(state: State<'_, AppState>) -> Res<()> {
+    state.with_db(|db| seen::mark(db, now_ms()))
+}
+
+/// What changed since the garden was last seen: null within 4 hours of that, on a first launch,
+/// and when nothing did.
+#[tauri::command]
+pub fn get_whats_new(state: State<'_, AppState>) -> Res<Option<WhatsNew>> {
+    state.with_db(|db| seen::whats_new(db, now_ms()))
 }
 
 /// Why the garden could not be opened, and the backup there is; null when it is open.

@@ -6,6 +6,7 @@ pub mod engine;
 pub mod growth;
 pub mod lockin;
 pub mod plants;
+pub mod seen;
 pub mod stats;
 pub mod streak;
 pub mod tracker;
@@ -82,6 +83,8 @@ pub fn run() {
             commands::get_stats,
             commands::export_json,
             commands::save_csv,
+            commands::mark_seen,
+            commands::get_whats_new,
             commands::get_recovery,
             commands::recover,
         ])
