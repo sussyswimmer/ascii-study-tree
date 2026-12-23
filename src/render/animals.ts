@@ -181,6 +181,10 @@ interface PartSpec {
   build: (p: Paint) => void;
 }
 
+// An animal is small on screen: close up a rabbit is about ten glyphs long, and from the first camera half that. So each is built like a toy, not a
+// study: a big head, a round body wide enough to show from the front and the back, thick legs, and the two or three marks that name it (a rabbit's
+// ears and scut, a fox's brush and white bib, a robin's breast, an owl's face) made large and in a colour of their own.
+
 const SNAIL: PartSpec[] = [
   {
     name: "body",
@@ -188,47 +192,48 @@ const SNAIL: PartSpec[] = [
     build: (p) => {
       const body = p.ramp("body");
       // A long low foot, rising at the front into the head.
-      blob(p, [0, 0.03, -0.01], [0.042, 0.03, 0.12], body);
-      blob(p, [0, 0.065, 0.095], [0.032, 0.042, 0.04], body, rotX(0.5));
-      // The shell: a ball on its side with a spiral band wound into its tones.
-      blob(p, [0, 0.105, -0.03], [0.052, 0.075, 0.078], p.ramp("shell"), ident(), (_x, y, z) => {
+      blob(p, [0, 0.03, -0.005], [0.046, 0.03, 0.13], body);
+      blob(p, [0, 0.068, 0.1], [0.036, 0.046, 0.042], body, rotX(0.5));
+      // The shell: a ball on its side, wider than the foot, with a spiral band wound into its tones.
+      blob(p, [0, 0.115, -0.035], [0.062, 0.088, 0.09], p.ramp("shell"), ident(), (_x, y, z) => {
         const a = Math.atan2(y, z) / (Math.PI * 2);
         const rho = Math.hypot(y, z);
         const band = ((a + 2.3 * rho) % 1 + 1) % 1;
-        return [0.25 + 0.65 * band, 0.7 + 0.35 * (0.5 + 0.5 * y)];
+        return [0.2 + 0.75 * band, 0.75 + 0.35 * (0.5 + 0.5 * y)];
       }, 6, 12);
     },
   },
   {
     name: "stalks",
-    pivot: [0, 0.09, 0.105],
+    pivot: [0, 0.09, 0.11],
     build: (p) => {
       const body = p.ramp("body");
       const eye = p.ramp("eye");
       for (const s of [1, -1]) {
-        limb(p, [[0.012 * s, 0.09, 0.105], [0.025 * s, 0.16, 0.135]], 0.01, 0.008, body);
-        bead(p, [0.025 * s, 0.165, 0.137], 0.014, eye);
+        limb(p, [[0.014 * s, 0.09, 0.11], [0.03 * s, 0.17, 0.145]], 0.012, 0.01, body);
+        bead(p, [0.03 * s, 0.176, 0.147], 0.017, eye);
       }
     },
   },
 ];
 
-/** Butterfly wing tones: a dark edge round a bright field, a pale spot near the tip. */
+/** Butterfly wing tones: a bright field, a pale spot near the tip, and a thin dark edge. */
 const butterflyLook = (u: number, v: number): [number, number] => {
-  const edge = u > 0.78 || Math.abs(v) > 0.8;
-  const spot = u > 0.55 && u < 0.72 && Math.abs(v) < 0.35;
-  return [edge ? 0.05 : spot ? 1 : 0.35 + 0.5 * u, edge ? 0.7 : 1.1];
+  const edge = u > 0.88 || Math.abs(v) > 0.9;
+  const spot = u > 0.5 && u < 0.74 && Math.abs(v) < 0.45;
+  return [edge ? 0.05 : spot ? 1 : 0.4 + 0.45 * u, edge ? 0.75 : 1.3];
 };
 const BUTTERFLY_Y = 0.05;
 const butterflyWing = (s: number) => (p: Paint): void => {
   const field = p.ramp("wing");
   const y = BUTTERFLY_Y;
   const n = (x: number, z: number): V3 => { const l = Math.hypot(x, z); return [(x / l) * s, 0, z / l]; };
-  wing(p, [0.006 * s, y, 0.012], n(1, 0.65), n(-0.65, 1), 0.13, 0.42, field, butterflyLook, 0.55);
-  wing(p, [0.006 * s, y, -0.008], n(1, -0.75), n(0.75, 1), 0.095, 0.5, field, butterflyLook, 0.8);
+  // A broad fore wing and a round hind wing: together a wing nearly as deep as it is long, so it shows as a patch of colour, not a line.
+  wing(p, [0.006 * s, y, 0.014], n(1, 0.55), n(-0.55, 1), 0.14, 0.5, field, butterflyLook, 0.55);
+  wing(p, [0.006 * s, y, -0.012], n(1, -0.7), n(0.7, 1), 0.11, 0.58, field, butterflyLook, 0.8);
 };
 const BUTTERFLY: PartSpec[] = [
-  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.013, 0.013, 0.06], p.ramp("body"), ident(), undefined, 4, 6) },
+  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.014, 0.014, 0.065], p.ramp("body"), ident(), undefined, 4, 6) },
   { name: "wingR", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(1) },
   { name: "wingL", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(-1) },
 ];
@@ -240,31 +245,34 @@ const RABBIT: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       const belly = p.ramp("belly");
-      blob(p, [0, 0.115, -0.01], [0.072, 0.082, 0.105], fur, rotX(-0.35));
-      blob(p, [0, 0.095, -0.065], [0.078, 0.08, 0.08], fur);
-      blob(p, [0, 0.085, 0.045], [0.05, 0.06, 0.05], belly);
-      // Long hind feet, small front paws, and a white scut.
+      // A round haunch behind and a smaller chest in front: the loaf a rabbit sits in.
+      blob(p, [0, 0.105, -0.055], [0.092, 0.095, 0.1], fur);
+      blob(p, [0, 0.115, 0.03], [0.078, 0.082, 0.085], fur, rotX(-0.3));
+      blob(p, [0, 0.085, 0.075], [0.056, 0.06, 0.045], belly);
+      // Long hind feet, small front paws, and a white scut big enough to show from behind.
       for (const s of [1, -1]) {
-        blob(p, [0.05 * s, 0.022, -0.04], [0.024, 0.022, 0.07], fur, ident(), undefined, 4, 6);
-        blob(p, [0.03 * s, 0.03, 0.075], [0.018, 0.035, 0.022], belly, ident(), undefined, 4, 6);
+        blob(p, [0.062 * s, 0.022, -0.03], [0.028, 0.022, 0.075], fur, ident(), undefined, 4, 6);
+        blob(p, [0.036 * s, 0.03, 0.1], [0.02, 0.035, 0.024], belly, ident(), undefined, 4, 6);
       }
-      blob(p, [0, 0.125, -0.155], [0.035, 0.035, 0.03], belly, ident(), undefined, 4, 6);
+      blob(p, [0, 0.12, -0.16], [0.05, 0.05, 0.04], belly, ident(), (_x, y) => [0.75 + 0.25 * y, 1.15], 4, 6);
     },
   },
   {
     name: "head",
-    pivot: [0, 0.17, 0.07],
+    pivot: [0, 0.17, 0.08],
     build: (p) => {
       const fur = p.ramp("fur");
       const ear = p.ramp("ear");
-      blob(p, [0, 0.2, 0.11], [0.054, 0.054, 0.064], fur, rotX(0.25));
+      blob(p, [0, 0.21, 0.12], [0.066, 0.064, 0.074], fur, rotX(0.25));
+      blob(p, [0, 0.19, 0.17], [0.04, 0.032, 0.03], p.ramp("belly"), ident(), undefined, 4, 6);
       for (const s of [1, -1]) {
-        const turn = chain(rotZ(-0.18 * s), rotX(-0.25));
-        blob(p, [0.026 * s, 0.295, 0.085], [0.019, 0.075, 0.03], fur, turn, undefined, 5, 8);
-        blob(p, [0.026 * s, 0.295, 0.1], [0.012, 0.06, 0.018], ear, turn, undefined, 4, 6);
-        bead(p, [0.043 * s, 0.215, 0.14], 0.012, p.ramp("eye"));
+        // Tall ears, set apart and turned a little outward, pink inside.
+        const turn = chain(rotZ(-0.24 * s), rotX(-0.2));
+        blob(p, [0.036 * s, 0.315, 0.09], [0.026, 0.09, 0.034], fur, turn, undefined, 5, 8);
+        blob(p, [0.037 * s, 0.315, 0.108], [0.016, 0.07, 0.018], ear, turn, undefined, 4, 6);
+        bead(p, [0.054 * s, 0.228, 0.155], 0.014, p.ramp("eye"));
       }
-      bead(p, [0, 0.198, 0.172], 0.011, ear);
+      bead(p, [0, 0.2, 0.2], 0.012, ear);
     },
   },
 ];
@@ -280,37 +288,41 @@ const BIRD: PartSpec[] = [
     pivot: [0, 0, 0],
     build: (p) => {
       const back = p.ramp("back");
-      blob(p, [0, 0.07, -0.005], [0.045, 0.045, 0.07], back, rotX(-0.3));
-      blob(p, [0, 0.062, 0.03], [0.04, 0.042, 0.036], p.ramp("breast"));
-      // A fan of tail feathers, cocked up behind.
-      wing(p, [0, 0.075, -0.055], [0, 0.35, -0.94], [1, 0, 0], 0.075, 0.32, back, featherLook, 0.9);
+      // A round robin: a brown back, and a breast that takes the whole front, bright above and pale under the tail.
+      blob(p, [0, 0.075, -0.005], [0.054, 0.052, 0.072], back, rotX(-0.3));
+      blob(p, [0, 0.066, 0.028], [0.05, 0.05, 0.046], p.ramp("breast"), ident(), (_x, y, z) => [0.35 + 0.45 * (0.5 + 0.5 * y) + 0.2 * z, 0.9 + 0.25 * (0.5 + 0.5 * y)]);
+      blob(p, [0, 0.045, -0.03], [0.036, 0.03, 0.04], p.ramp("vent"), ident(), undefined, 4, 6);
+      // A long tail, cocked up behind.
+      wing(p, [0, 0.08, -0.055], [0, 0.42, -0.91], [1, 0, 0], 0.1, 0.3, back, featherLook, 0.9);
       // Little legs.
-      for (const s of [1, -1]) limb(p, [[0.015 * s, 0.035, 0.0], [0.015 * s, 0.0, 0.01]], 0.006, 0.005, p.ramp("beak"));
+      for (const s of [1, -1]) limb(p, [[0.018 * s, 0.035, 0.0], [0.018 * s, 0.0, 0.01]], 0.007, 0.006, p.ramp("beak"));
     },
   },
   {
     name: "head",
-    pivot: [0, 0.1, 0.035],
+    pivot: [0, 0.105, 0.035],
     build: (p) => {
-      blob(p, [0, 0.118, 0.05], [0.034, 0.033, 0.035], p.ramp("back"));
-      blob(p, [0, 0.105, 0.065], [0.026, 0.022, 0.02], p.ramp("breast"));
-      cone(p, [0, 0.112, 0.105], [0, 0, 1], 0.03, 0.011, p.ramp("beak"));
-      for (const s of [1, -1]) bead(p, [0.026 * s, 0.125, 0.065], 0.008, p.ramp("eye"));
+      blob(p, [0, 0.128, 0.05], [0.042, 0.04, 0.042], p.ramp("back"));
+      // The red comes up over the face, as a robin's does.
+      blob(p, [0, 0.116, 0.066], [0.036, 0.03, 0.03], p.ramp("breast"));
+      cone(p, [0, 0.122, 0.128], [0, 0, 1], 0.042, 0.015, p.ramp("beak"));
+      for (const s of [1, -1]) bead(p, [0.032 * s, 0.138, 0.07], 0.01, p.ramp("eye"));
     },
   },
-  { name: "wingR", pivot: [0.035, 0.085, 0.02], build: birdWing(1, [0.035, 0.085, 0.02], 0.11, "back") },
-  { name: "wingL", pivot: [-0.035, 0.085, 0.02], build: birdWing(-1, [0.035, 0.085, 0.02], 0.11, "back") },
+  { name: "wingR", pivot: [0.042, 0.09, 0.02], build: birdWing(1, [0.042, 0.09, 0.02], 0.12, "back") },
+  { name: "wingL", pivot: [-0.042, 0.09, 0.02], build: birdWing(-1, [0.042, 0.09, 0.02], 0.12, "back") },
 ];
 
-/** A four-footed walker's legs, each a part that swings from its top. */
-function legs(hipY: number, x: number, front: number, back: number, r: number, name: string): PartSpec[] {
+/** A four-footed walker's legs, each a part that swings from its top: the leg in one ramp and, when named, the foot and shin in another (a sock). */
+function legs(hipY: number, x: number, front: number, back: number, r: number, name: string, sock = name): PartSpec[] {
   const at: [string, number, number][] = [["legFR", x, front], ["legFL", -x, front], ["legBR", x, back], ["legBL", -x, back]];
   return at.map(([n, lx, lz]) => ({
     name: n,
     pivot: [lx, hipY, lz] as V3,
     build: (p: Paint) => {
-      limb(p, [[lx, hipY, lz], [lx, hipY * 0.45, lz + 0.005], [lx, 0.012, lz + 0.01]], r, r * 0.85, p.ramp(name));
-      blob(p, [lx, 0.012, lz + 0.02], [r * 1.1, r * 0.6, r * 1.5], p.ramp(name), ident(), undefined, 3, 6);
+      limb(p, [[lx, hipY, lz], [lx, hipY * 0.5, lz + 0.005]], r * 1.15, r, p.ramp(name));
+      limb(p, [[lx, hipY * 0.5, lz + 0.005], [lx, 0.012, lz + 0.01]], r, r * 0.9, p.ramp(sock));
+      blob(p, [lx, 0.014, lz + 0.022], [r * 1.15, r * 0.7, r * 1.6], p.ramp(sock), ident(), undefined, 3, 6);
     },
   }));
 }
@@ -322,8 +334,9 @@ const CAT: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       // Tabby stripes run round the body.
-      blob(p, [0, 0.19, 0], [0.068, 0.072, 0.165], fur, ident(), (_x, y, z) => [0.3 + 0.45 * (0.5 + 0.5 * y) + (Math.sin(z * 14) > 0.55 ? -0.25 : 0), 0.75 + 0.3 * (0.5 + 0.5 * y)], 6, 12);
-      blob(p, [0, 0.175, 0.1], [0.055, 0.06, 0.05], p.ramp("belly"));
+      blob(p, [0, 0.19, 0], [0.086, 0.08, 0.165], fur, ident(), (_x, y, z) => [0.35 + 0.45 * (0.5 + 0.5 * y) + (Math.sin(z * 12) > 0.5 ? -0.3 : 0), 0.8 + 0.3 * (0.5 + 0.5 * y)], 6, 12);
+      // A white bib down the chest.
+      blob(p, [0, 0.17, 0.11], [0.066, 0.07, 0.055], p.ramp("belly"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
     },
   },
   {
@@ -331,20 +344,24 @@ const CAT: PartSpec[] = [
     pivot: [0, 0.25, 0.14],
     build: (p) => {
       const fur = p.ramp("fur");
-      blob(p, [0, 0.29, 0.195], [0.062, 0.056, 0.055], fur);
-      blob(p, [0, 0.27, 0.238], [0.032, 0.024, 0.02], p.ramp("belly"));
+      // A wide round head, white round the muzzle, with large pointed ears set well apart.
+      blob(p, [0, 0.295, 0.2], [0.082, 0.068, 0.066], fur);
+      blob(p, [0, 0.272, 0.25], [0.044, 0.03, 0.024], p.ramp("belly"), ident(), (_x, y) => [0.7 + 0.3 * y, 1.15]);
+      bead(p, [0, 0.283, 0.274], 0.009, p.ramp("ear"));
       for (const s of [1, -1]) {
-        cone(p, [0.04 * s, 0.385, 0.19], [0.3 * s, 0.95, 0], 0.07, 0.026, fur);
-        bead(p, [0.026 * s, 0.298, 0.243], 0.011, p.ramp("eye"));
+        cone(p, [0.066 * s, 0.415, 0.19], [0.32 * s, 0.947, 0], 0.095, 0.04, fur);
+        cone(p, [0.064 * s, 0.4, 0.2], [0.32 * s, 0.947, 0], 0.06, 0.022, p.ramp("ear"));
+        bead(p, [0.036 * s, 0.306, 0.256], 0.015, p.ramp("eye"));
       }
     },
   },
   {
     name: "tail",
     pivot: [0, 0.21, -0.155],
-    build: (p) => limb(p, [[0, 0.21, -0.155], [0, 0.25, -0.25], [0, 0.32, -0.3], [0.01, 0.39, -0.29], [0.03, 0.42, -0.25]], 0.018, 0.014, p.ramp("fur")),
+    // Held straight up with a hook at its tip, as a cat walking toward you carries it.
+    build: (p) => limb(p, [[0, 0.21, -0.155], [0, 0.26, -0.235], [0, 0.35, -0.27], [0, 0.43, -0.265], [0.015, 0.47, -0.235]], 0.026, 0.02, p.ramp("fur")),
   },
-  ...legs(0.17, 0.038, 0.11, -0.11, 0.019, "fur"),
+  ...legs(0.17, 0.048, 0.11, -0.11, 0.024, "fur", "belly"),
 ];
 
 const FOX: PartSpec[] = [
@@ -352,8 +369,10 @@ const FOX: PartSpec[] = [
     name: "body",
     pivot: [0, 0, 0],
     build: (p) => {
-      blob(p, [0, 0.235, 0], [0.072, 0.078, 0.195], p.ramp("fur"), ident(), undefined, 6, 12);
-      blob(p, [0, 0.215, 0.14], [0.058, 0.07, 0.06], p.ramp("belly"));
+      blob(p, [0, 0.235, 0], [0.09, 0.085, 0.195], p.ramp("fur"), ident(), undefined, 6, 12);
+      // The white runs from the throat down the chest and under the belly.
+      blob(p, [0, 0.2, 0.13], [0.072, 0.078, 0.075], p.ramp("belly"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
+      blob(p, [0, 0.175, 0], [0.06, 0.04, 0.15], p.ramp("belly"), ident(), undefined, 4, 8);
     },
   },
   {
@@ -362,14 +381,16 @@ const FOX: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       const belly = p.ramp("belly");
-      blob(p, [0, 0.335, 0.235], [0.064, 0.058, 0.066], fur);
-      blob(p, [0, 0.312, 0.27], [0.05, 0.034, 0.045], belly);
-      cone(p, [0, 0.31, 0.375], [0, -0.1, 0.995], 0.1, 0.034, fur);
-      bead(p, [0, 0.312, 0.378], 0.012, p.ramp("sock"));
+      // A wide wedge of a head: white cheeks, a long snout with a black nose, and tall ears tipped black.
+      blob(p, [0, 0.34, 0.235], [0.082, 0.066, 0.07], fur);
+      blob(p, [0, 0.312, 0.262], [0.075, 0.038, 0.05], belly, ident(), (_x, y) => [0.65 + 0.35 * y, 1.1]);
+      cone(p, [0, 0.31, 0.39], [0, -0.1, 0.995], 0.12, 0.04, fur);
+      cone(p, [0, 0.298, 0.385], [0, -0.1, 0.995], 0.11, 0.03, belly);
+      bead(p, [0, 0.314, 0.394], 0.016, p.ramp("sock"));
       for (const s of [1, -1]) {
-        cone(p, [0.048 * s, 0.47, 0.215], [0.25 * s, 0.97, 0], 0.085, 0.032, fur);
-        cone(p, [0.048 * s, 0.47, 0.217], [0.25 * s, 0.97, 0], 0.03, 0.012, p.ramp("sock"));
-        bead(p, [0.03 * s, 0.35, 0.29], 0.011, p.ramp("eye"));
+        cone(p, [0.066 * s, 0.5, 0.215], [0.28 * s, 0.96, 0], 0.115, 0.044, fur);
+        cone(p, [0.066 * s, 0.5, 0.217], [0.28 * s, 0.96, 0], 0.045, 0.019, p.ramp("sock"));
+        bead(p, [0.04 * s, 0.356, 0.293], 0.013, p.ramp("eye"));
       }
     },
   },
@@ -377,11 +398,12 @@ const FOX: PartSpec[] = [
     name: "tail",
     pivot: [0, 0.24, -0.185],
     build: (p) => {
-      blob(p, [0, 0.2, -0.36], [0.06, 0.058, 0.165], p.ramp("fur"), rotX(-0.4), undefined, 5, 10);
-      blob(p, [0, 0.135, -0.505], [0.043, 0.042, 0.05], p.ramp("belly"), rotX(-0.4), undefined, 4, 8);
+      // The brush: as thick as the body, with a white tip a third of its length.
+      blob(p, [0, 0.2, -0.36], [0.075, 0.072, 0.17], p.ramp("fur"), rotX(-0.4), undefined, 5, 10);
+      blob(p, [0, 0.135, -0.5], [0.06, 0.058, 0.075], p.ramp("belly"), rotX(-0.4), (_x, y) => [0.7 + 0.3 * y, 1.15], 4, 8);
     },
   },
-  ...legs(0.2, 0.042, 0.13, -0.13, 0.02, "sock"),
+  ...legs(0.2, 0.052, 0.13, -0.13, 0.024, "fur", "sock"),
 ];
 
 const OWL: PartSpec[] = [
@@ -389,10 +411,10 @@ const OWL: PartSpec[] = [
     name: "body",
     pivot: [0, 0, 0],
     build: (p) => {
-      blob(p, [0, 0.13, 0], [0.09, 0.125, 0.085], p.ramp("plumage"));
-      // A pale speckled breast.
-      blob(p, [0, 0.115, 0.03], [0.068, 0.09, 0.062], p.ramp("face"), ident(), (x, y) => [0.3 + 0.4 * (0.5 + 0.5 * y) + (Math.sin(x * 40) * Math.sin(y * 30) > 0.5 ? -0.25 : 0), 0.85], 6, 10);
-      for (const s of [1, -1]) cone(p, [0.025 * s, 0.0, 0.06], [0, -1, 0.3], 0.02, 0.014, p.ramp("beak"));
+      blob(p, [0, 0.13, 0], [0.1, 0.125, 0.09], p.ramp("plumage"));
+      // A pale breast, barred.
+      blob(p, [0, 0.115, 0.03], [0.078, 0.095, 0.07], p.ramp("face"), ident(), (_x, y) => [0.35 + 0.4 * (0.5 + 0.5 * y) + (Math.sin(y * 16) > 0.3 ? -0.22 : 0), 0.9], 6, 10);
+      for (const s of [1, -1]) cone(p, [0.03 * s, 0.0, 0.06], [0, -1, 0.3], 0.022, 0.018, p.ramp("beak"));
     },
   },
   {
@@ -400,19 +422,19 @@ const OWL: PartSpec[] = [
     pivot: [0, 0.22, 0],
     build: (p) => {
       const plumage = p.ramp("plumage");
-      blob(p, [0, 0.275, 0], [0.084, 0.074, 0.074], plumage);
-      // The face disc, the big eyes in it, and the ear tufts.
-      blob(p, [0, 0.27, 0.05], [0.07, 0.058, 0.026], p.ramp("face"));
+      // A head as wide as the body, a pale face disc across the whole front of it, two great eyes and ear tufts.
+      blob(p, [0, 0.28, 0], [0.098, 0.08, 0.08], plumage);
+      blob(p, [0, 0.275, 0.05], [0.086, 0.066, 0.034], p.ramp("face"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
       for (const s of [1, -1]) {
-        bead(p, [0.03 * s, 0.28, 0.074], 0.019, p.ramp("eye"));
-        bead(p, [0.03 * s, 0.28, 0.09], 0.008, p.ramp("beak"));
-        cone(p, [0.055 * s, 0.375, 0.0], [0.35 * s, 0.94, 0], 0.055, 0.02, plumage);
+        bead(p, [0.038 * s, 0.288, 0.078], 0.027, p.ramp("eye"));
+        bead(p, [0.038 * s, 0.288, 0.1], 0.011, p.ramp("pupil"));
+        cone(p, [0.075 * s, 0.4, 0.0], [0.4 * s, 0.917, 0], 0.075, 0.03, plumage);
       }
-      cone(p, [0, 0.25, 0.09], [0, -0.5, 0.87], 0.025, 0.01, p.ramp("beak"));
+      cone(p, [0, 0.248, 0.105], [0, -0.5, 0.87], 0.034, 0.014, p.ramp("beak"));
     },
   },
-  { name: "wingR", pivot: [0.075, 0.2, -0.005], build: birdWing(1, [0.075, 0.2, -0.005], 0.2, "plumage") },
-  { name: "wingL", pivot: [-0.075, 0.2, -0.005], build: birdWing(-1, [0.075, 0.2, -0.005], 0.2, "plumage") },
+  { name: "wingR", pivot: [0.085, 0.2, -0.005], build: birdWing(1, [0.085, 0.2, -0.005], 0.21, "plumage") },
+  { name: "wingL", pivot: [-0.085, 0.2, -0.005], build: birdWing(-1, [0.085, 0.2, -0.005], 0.21, "plumage") },
 ];
 
 const SPECS: Record<string, PartSpec[]> = { snail: SNAIL, butterfly: BUTTERFLY, rabbit: RABBIT, bird: BIRD, cat: CAT, fox: FOX, owl: OWL };
@@ -540,9 +562,9 @@ const RIGS: Record<string, Rig> = {
     part: () => chain(rotY(0.3 * Math.sin(0.7 * m.t)), rotX(-0.9 * m.sit + 0.15 * Math.sin(1.3 * m.t))),
   }),
   butterfly: (m) => {
-    // In flight the wings beat; landed they stand closed over the back, now and then opening a little.
-    const beat = 0.3 + 0.85 * (0.5 + 0.5 * Math.sin(TAU * 2.4 * m.t));
-    const rest = 1.4 - 0.25 * Math.max(0, Math.sin(TAU * 0.25 * m.t)) ** 4;
+    // In flight the wings beat; landed they stand in a V over the back, so their colour shows from every side, now and then opening wider.
+    const beat = 0.55 + 0.75 * (0.5 + 0.5 * Math.sin(TAU * 2.4 * m.t));
+    const rest = 1.15 - 0.35 * Math.max(0, Math.sin(TAU * 0.25 * m.t)) ** 4;
     const a = m.fly * beat + (1 - m.fly) * rest;
     return { body: rotX(-0.2 * m.fly), part: (name) => (name === "wingR" ? rotZ(a) : name === "wingL" ? rotZ(-a) : still()) };
   },
