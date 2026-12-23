@@ -6,9 +6,8 @@
 // stop_session, which tell every window as the tray's Start and Stop do. With no subject named, Start opens the garden on its composer.
 //
 // It follows the store as the garden's own shell does: ticks, samples, a reached goal, a plant, the inbox and "tilth://changed" (a session started
-// or stopped anywhere, an import, a recovery) each read the garden again. The app tells other windows nothing of a rename, a new colour, a changed
-// goal or Pause motion, so the garden is also read once a minute (which catches the day turning over too) and when the pointer comes onto the widget,
-// and while study is going on the settings alone are read every few seconds, so Pause motion pressed in the main window stills the picture soon.
+// or stopped anywhere, an import, a recovery) and "tilth://edited" (a rename, a new colour, a changed goal, Pause motion) each read the garden again. It
+// is also read once a minute, which catches the day turning over, and when the pointer comes onto the widget.
 // A garden that cannot be read because it is shut (the main window offers to recover it) leaves the way to open it; a read that fails for another
 // reason is tried again, and the garden last read stays on show meanwhile (widget-rules.ts readFailed).
 //
@@ -24,10 +23,8 @@ import { lastTickAt, liveSeconds, stateWord, trackedSeconds } from "./ui/shell-r
 import { Picture } from "./widget/picture";
 import { BAR_CELLS, faceOf, readFailed, SHUT_TEXT, swaying, UNREAD_TEXT, watched } from "./widget/widget-rules";
 
-/** The garden is read again this often with nothing heard: a rename, a colour or a goal changed in the main window sends no event. */
+/** The garden is read again this often with nothing heard: the day turns over with no event. */
 const READ_EVERY_MS = 60_000;
-/** While study is going on, the settings are read this often: Pause motion pressed in the main window sends no event either, and must still the picture soon. */
-const MOTION_CHECK_MS = 2_500;
 /** A pointer coming onto the widget reads the garden, at most this often. */
 const READ_ON_POINTER_MS = 5_000;
 /** A problem stays in the name's place this long. */
@@ -90,6 +87,7 @@ function useGarden(): { garden: Garden | undefined; read: boolean; shut: string;
     // A session planted from the Review inbox grows the tree with no tick and no "changed": its plant and the inbox's new count tell of it.
     hear("plants", store.onPlanted(reload));
     hear("the inbox", store.onInbox(reload));
+    hear("edits", store.onEdited(reload));
     let entered = -Infinity;
     const enter = (): void => {
       if (performance.now() - entered < READ_ON_POINTER_MS) return;
@@ -169,8 +167,7 @@ const oneClickOnly = (e: MouseEvent): void => {
 function Widget() {
   const calm = useCalm();
   const { garden, read, shut, reload } = useGarden();
-  const stilled = garden?.settings.motion === "paused";
-  const paused = calm || stilled;
+  const paused = calm || garden?.settings.motion === "paused";
   const secs = useSeconds(garden);
   const face = faceOf(garden, secs, BAR_CELLS, shut);
   const [busy, setBusy] = useState(false);
@@ -210,21 +207,6 @@ function Widget() {
   useEffect(() => {
     document.documentElement.toggleAttribute("data-still", paused);
   }, [paused]);
-  // Study is going on, so the picture moves, or would but for Pause motion: the setting is watched, and a change either way reads the garden.
-  const studying = swaying(garden, calm);
-  useEffect(() => {
-    if (!studying) return;
-    const timer = setInterval(() => {
-      if (document.hidden) return; // nothing is drawn then; coming back reads the garden
-      store.getSettings().then(
-        (settings) => {
-          if ((settings.motion === "paused") !== stilled) reload();
-        },
-        () => undefined, // the garden's own reads say what is wrong
-      );
-    }, MOTION_CHECK_MS);
-    return () => clearInterval(timer);
-  }, [studying, stilled, reload]);
   // The still picture's glow is tinted for the day or the night: looked at again with each read (once a minute at least).
   useEffect(() => {
     picture.current?.checkHour();

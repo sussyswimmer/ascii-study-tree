@@ -51,7 +51,7 @@ import {
   liveSeconds,
   matchRank,
   minutesText,
-  mostRecent,
+  startSubject,
   OPEN_AFTER_MS,
   placeAt,
   removeDraftSection,
@@ -208,10 +208,13 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(archivedNamed(all, ""), undefined);
   ok("Add <name> only for a name no subject has; an exact name picks its subject; an archived one's is told apart");
 
-  assert.equal(mostRecent(all)?.name, "Math tutoring", "the newest live one, never an archived one");
-  assert.equal(mostRecent([subject("A"), subject("B")]), undefined, "nothing studied: none, so Start opens the picker");
-  assert.equal(mostRecent([]), undefined);
-  ok("Start with nothing typed starts the most recent subject");
+  const [first, second] = [subject("A"), subject("B", { archived: true })];
+  const starts = (startSubjectId: string | null) => startSubject({ subjects: [first, second], startSubjectId })?.name;
+  assert.equal(starts(first.id), "A", "the one the store names");
+  assert.equal(starts(second.id), undefined, "never an archived one");
+  assert.equal(starts(null), undefined, "nothing studied: none, so the composer asks");
+  assert.equal(starts("gone"), undefined);
+  ok("Start with nothing typed starts the subject the store names");
 }
 
 // ---- 2. The sidebar's lists ----
@@ -1717,33 +1720,6 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   for (const kind of ["subject", "inbox", "stats", "collection", "rules", undefined]) assert.equal(v.outlives(kind), false, `${kind} is of the garden before`);
   ok("another garden is told from the same one growing");
 
-  // The import watch (visits-swaps.ts): each import that ends well is counted, and the garden is read once more after the count.
-  {
-    const life = await import("../src/ui/visits-swaps.ts");
-    const calls: string[] = [];
-    let fail = false;
-    const client = {
-      async importJson(text: string): Promise<void> {
-        calls.push(`import ${text}`);
-        if (fail) throw new Error("Stop the session first.");
-      },
-      notify(): void {
-        calls.push(`notify at ${life.gardenSwaps()}`);
-      },
-    };
-    const before = life.gardenSwaps();
-    life.watchImports(client);
-    life.watchImports(client);
-    await client.importJson("a");
-    assert.equal(life.gardenSwaps(), before + 1, "watched twice, an import still counts once");
-    assert.deepEqual(calls, ["import a", `notify at ${before + 1}`], "the garden is read again after the count, not before");
-    fail = true;
-    await assert.rejects(client.importJson("b"), /Stop the session first/, "a refusal comes through in the store's words");
-    assert.equal(life.gardenSwaps(), before + 1, "an import that is refused replaces nothing");
-    assert.equal(calls.length, 3, "and asks for no read of its own");
-    ok("an import that ends well is counted as another garden, a refused one is not");
-  }
-
   // Whether the window is up as the page loads.
   assert.equal(v.shownAtLoad(true, undefined), true);
   assert.equal(v.shownAtLoad(false, undefined), false, "a start at login: hidden, and no event says so");
@@ -2021,6 +1997,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
     sections: [],
     subjects: [econ, phys, old, fresh],
     openSession: null,
+    startSubjectId: phys.id,
     settings: {},
     today: { date: "2026-12-23", focusedS: 72 * 60, goalS: 7200, streakDay: false },
     streak: { current: 6, best: 9, freezeLeft: 1 },
@@ -2039,7 +2016,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.equal(W.watched(garden({ openSession: session() }))?.id, econ.id, "in a session: its subject");
   assert.equal(W.watched(garden({ openSession: session({ subjectId: fresh.id }) }))?.id, fresh.id, "a subject never studied before is watched from its first second");
   assert.equal(W.watched(garden({ openSession: session({ source: "auto", subjectId: null }) }))?.id, phys.id, "an unsorted tracked session leaves the one studied last");
-  assert.equal(W.watched(garden({ subjects: [fresh] })), undefined, "nothing studied yet: none");
+  assert.equal(W.watched(garden({ subjects: [fresh], startSubjectId: null })), undefined, "nothing studied yet: none");
   ok("the widget watches the subject being studied, else the one studied last");
 
   // What it says.
@@ -2280,6 +2257,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
     sections: [],
     subjects: [econ, phys, chem, old],
     openSession: null,
+    startSubjectId: phys.id,
     settings: {},
     today: { date: "2026-12-23", focusedS: 31 * 60, goalS: 7200, streakDay: false },
     streak: { current: 0, best: 0, freezeLeft: 1 },

@@ -26,7 +26,6 @@ import type { Box as Spot, GardenHost } from "./ui/host";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
 import { SeenWatch, windowShown } from "./ui/visits-life";
-import { gardenSwaps, watchImports } from "./ui/visits-swaps";
 import { replaced, shownAtLoad } from "./ui/visits-rules";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
@@ -230,8 +229,6 @@ async function askRecovery(): Promise<Recovery | null> {
     return null;
   }
 }
-// An import puts another garden in this one's place, which the garden read afterwards cannot always tell: imports are counted from the start.
-watchImports(store);
 /**
  * What "tilth://shown" has said since the page began to load. It is listened for before the window is asked whether it is up, so a window opened from
  * the tray while the page is still loading is not missed: an event that comes after the answer, and before the garden is built, is kept here and acted
@@ -690,8 +687,10 @@ function refresh(): Promise<void> {
         canvas.hidden = glow.hidden = false;
         sightChanged(true);
       }
+      // Counted before the read: one that began before an import ended may still hold the garden before.
+      const swaps = store.imports();
       const next = await loadGarden();
-      if (next) apply(next);
+      if (next) apply(next, swaps);
     } while (readAgain);
   })().finally(() => {
     reading = undefined;
@@ -739,12 +738,11 @@ function replant(next: Garden): void {
   redraw();
 }
 
-/** The count of imports (visits-swaps.ts gardenSwaps) when the garden shown was read. */
-let swapsShown = gardenSwaps();
+/** The count of imports (store.imports) when the garden shown was read. */
+let swapsShown = store.imports();
 
-function apply(next: Garden): void {
+function apply(next: Garden, swaps: number): void {
   const before = garden;
-  const swaps = gardenSwaps();
   const swapped = swaps !== swapsShown;
   swapsShown = swaps;
   if (!before || replaced(before, next, swapped)) return replant(next);

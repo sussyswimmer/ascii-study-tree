@@ -470,6 +470,7 @@ export class DevStore implements Store {
   private readonly composeListeners = new Set<(event: object) => void>();
   private readonly shownListeners = new Set<(event: { shown: boolean }) => void>();
   private readonly changedListeners = new Set<(event: object) => void>();
+  private readonly editedListeners = new Set<(event: object) => void>();
   /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
   private readonly system: { tray: boolean; installed: boolean; mac: boolean };
   private atLogin = false;
@@ -656,6 +657,7 @@ export class DevStore implements Store {
       sections: this.live(this.db.sections).map(sectionOut),
       subjects: this.live(this.db.subjects).map((s) => this.subjectOut(s, weeks)),
       openSession: open ? this.sessionNow(open) : null,
+      startSubjectId: this.startSubject(),
       settings: { ...this.db.settings },
       today: { date: today, focusedS: row?.focusedS ?? 0, goalS: row?.goalS ?? goalSecondsOn(today, goals), streakDay: row?.streakDay ?? false },
       streak,
@@ -677,6 +679,7 @@ export class DevStore implements Store {
     const row: SectionRow = { ...this.row(), name: clean, sort: this.nextSort(this.live(this.db.sections)) };
     this.db.sections.push(row);
     this.save();
+    this.edited();
     return sectionOut(row);
   }
 
@@ -687,6 +690,7 @@ export class DevStore implements Store {
     row.name = clean;
     this.touch(row);
     this.save();
+    this.edited();
   }
 
   /** Soft-deletes the section. Its subjects move to no section, after the ones already there, in the order they had. */
@@ -706,6 +710,7 @@ export class DevStore implements Store {
       this.touch(s);
     }
     this.save();
+    this.edited();
   }
 
   async createSubject(name: string, sectionId: string | null, color?: string): Promise<Subject> {
@@ -719,6 +724,7 @@ export class DevStore implements Store {
     const row: SubjectRow = { ...this.row(), sectionId: section, name: clean, color: picked, sort: this.nextSort(this.inSection(section)), archived: false, points: 0 };
     this.db.subjects.push(row);
     this.save();
+    this.edited();
     return this.subjectOut(row, this.weeks(this.localDate(this.now())));
   }
 
@@ -738,6 +744,7 @@ export class DevStore implements Store {
     }
     this.touch(row);
     this.save();
+    this.edited();
     return this.subjectOut(row, this.weeks(this.localDate(this.now())));
   }
 
@@ -748,6 +755,7 @@ export class DevStore implements Store {
     row.archived = archived;
     this.touch(row);
     this.save();
+    this.edited();
   }
 
   /** Soft-deletes the subject. Its points stay in the tree's total: the trunk keeps them. */
@@ -758,6 +766,7 @@ export class DevStore implements Store {
     row.deletedAt = this.now();
     this.touch(row);
     this.save();
+    this.edited();
   }
 
   /**
@@ -787,6 +796,7 @@ export class DevStore implements Store {
     this.touch(into);
     this.touch(from);
     this.save();
+    this.edited();
     return this.subjectOut(into, this.weeks(this.localDate(this.now())));
   }
 
@@ -821,6 +831,7 @@ export class DevStore implements Store {
       for (const from of left) this.renumber([], this.inSection(from));
     }
     this.save();
+    this.edited();
   }
 
   async startSession(subjectId: string): Promise<Session> {
@@ -916,6 +927,7 @@ export class DevStore implements Store {
     }
     this.save();
     if (name === QUIET_KEY || DESKTOP_SWITCHES.includes(name)) this.desktopChanged();
+    this.edited();
   }
 
   async listTrash(): Promise<Trash> {
@@ -954,6 +966,7 @@ export class DevStore implements Store {
       this.touch(row);
     }
     this.save();
+    this.edited();
   }
 
   async onTick(handler: (tick: Tick) => void): Promise<() => void> {
@@ -1297,15 +1310,12 @@ export class DevStore implements Store {
       await this.stopSession();
       return { started: false };
     }
-    const live = this.liveSubjectIds(true);
-    const last = this.db.sessions
-      .filter((s) => s.source !== "auto" && s.deletedAt === null && s.subjectId !== null && live.has(s.subjectId))
-      .sort((a, b) => b.startedAt - a.startedAt || cmpText(b.id, a.id))[0];
-    if (this.trouble || !last) {
+    const last = this.trouble ? null : this.startSubject();
+    if (last === null) {
       await this.openGarden(true);
       return { started: false };
     }
-    await this.startSession(last.subjectId as string);
+    await this.startSession(last);
     return { started: true };
   }
 
@@ -1344,6 +1354,24 @@ export class DevStore implements Store {
 
   onChanged(handler: () => void): Promise<() => void> {
     return this.listen(this.changedListeners, () => handler());
+  }
+
+  onEdited(handler: () => void): Promise<() => void> {
+    return this.listen(this.editedListeners, () => handler());
+  }
+
+  /** A section, a subject or a setting was changed. */
+  private edited(): void {
+    this.emit(this.editedListeners, {}, "edited");
+  }
+
+  /** The subject Start starts with none picked (db.rs start_subject). */
+  private startSubject(): string | null {
+    const live = this.liveSubjectIds(true);
+    const rows = this.db.sessions.filter((s) => s.deletedAt === null && s.subjectId !== null && live.has(s.subjectId));
+    const chosen = rows.filter((s) => s.source !== "auto").sort((a, b) => b.startedAt - a.startedAt || cmpText(b.id, a.id))[0];
+    const studied = rows.filter((s) => s.status === "planted").sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0) || cmpText(b.id, a.id))[0];
+    return (chosen ?? studied)?.subjectId ?? null;
   }
 
   // ---- P7: last seen, backups, import and recovery ----

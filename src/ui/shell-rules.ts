@@ -10,7 +10,7 @@ import { ANIMAL_CATALOG, type AnimalCatalog, RARITIES, SPECIES_CATALOG, type Spe
 import { classify, inRuleOrder, type MatchOn, type RuleFlag, type RuleKind, rulesInForce, type SampleState } from "../state/classify.ts";
 import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S, splitSession } from "../state/engine-rules.ts";
 import type { StatsQuery } from "../state/stats-rules.ts";
-import type { InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
+import type { Garden, InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
 
 // ---- finding a subject ----
 
@@ -67,14 +67,9 @@ export function archivedNamed(subjects: readonly Subject[], query: string): Subj
   return q === "" ? undefined : subjects.find((s) => s.archived && fold(s.name) === q);
 }
 
-/** What Start starts with nothing typed: the live subject studied most recently, or none when nothing has been studied. */
-export function mostRecent(subjects: readonly Subject[]): Subject | undefined {
-  let best: Subject | undefined;
-  for (const s of subjects) {
-    if (s.archived || s.lastStudiedAt === null) continue;
-    if (!best || s.lastStudiedAt > (best.lastStudiedAt ?? -Infinity)) best = s;
-  }
-  return best;
+/** What Start starts with nothing picked or typed: the store's `startSubjectId`, the same for the tray, the hotkey and the widget. None when nothing has been studied. */
+export function startSubject(garden: Pick<Garden, "subjects" | "startSubjectId">): Subject | undefined {
+  return garden.subjects.find((s) => s.id === garden.startSubjectId && !s.archived);
 }
 
 // ---- the rail's short names and the day's meter ----

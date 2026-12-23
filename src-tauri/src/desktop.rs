@@ -43,6 +43,8 @@ use crate::widget::{self, Widget};
 
 /// The payload is a `Desktop`, sent whenever any of it changes.
 pub const DESKTOP_EVENT: &str = "tilth://desktop";
+/// A section, a subject or a setting was changed by some page. No payload.
+pub const EDITED_EVENT: &str = "tilth://edited";
 /// Focus the composer. No payload.
 pub const COMPOSE_EVENT: &str = "tilth://compose";
 /// `{ shown }`: the main window was hidden or shown.
@@ -197,22 +199,6 @@ fn garden<T>(app: &AppHandle, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Resul
 
 // ---- what the garden is doing ----
 
-/// The subject of the last manual session whose subject is still live. A session under 10
-/// minutes counts: it is still what the user last chose.
-fn last_subject(db: &Db) -> db::Result<Option<(String, String)>> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id
-             WHERE x.source = 'manual' AND x.deleted_at IS NULL
-               AND s.deleted_at IS NULL AND s.archived = 0
-             ORDER BY x.started_at DESC, x.id DESC LIMIT 1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?)
-}
-
 fn subject_name(db: &Db, id: &str) -> db::Result<Option<String>> {
     Ok(db
         .conn()
@@ -241,7 +227,7 @@ fn glance(state: &AppState) -> Result<Glance, String> {
         };
         Ok(Glance {
             open,
-            last: last_subject(db)?,
+            last: db.start_subject()?,
             today_s: today.focused_s,
             goal_s: today.goal_s,
             widget_on: read_setting(db, WIDGET_KEY)?.as_deref() == Some("1"),
@@ -702,6 +688,13 @@ pub fn session_changed(app: &AppHandle) {
     poke(app);
 }
 
+/// Sections, subjects or a setting changed, by whichever window: the widget and the tray show
+/// some of them.
+pub fn edited(app: &AppHandle) {
+    emit(app, EDITED_EVENT, ());
+    poke(app);
+}
+
 fn keep_widget(app: &AppHandle, on: bool) -> Result<(), String> {
     garden(app, |db| {
         write_setting(db, WIDGET_KEY, if on { "1" } else { "0" })
@@ -900,7 +893,7 @@ mod tests {
     #[test]
     fn start_takes_the_last_manual_sessions_live_subject() {
         let mut db = db();
-        assert_eq!(last_subject(&db).unwrap(), None);
+        assert_eq!(db.start_subject().unwrap(), None);
         let a = db.create_subject("Econ", None, None, T0).unwrap();
         let b = db.create_subject("Maths", None, None, T0).unwrap();
         for (i, s) in [&a, &b].iter().enumerate() {
@@ -908,7 +901,7 @@ mod tests {
             db.start_session(&s.id, at).unwrap();
             db.stop_session(60, at + 60_000).unwrap();
         }
-        let last = |db: &Db| last_subject(db).unwrap().map(|(_, name)| name);
+        let last = |db: &Db| db.start_subject().unwrap().map(|(_, name)| name);
         assert_eq!(
             last(&db).as_deref(),
             Some("Maths"),
@@ -919,6 +912,20 @@ mod tests {
         db.archive_subject(&b.id, false, T0).unwrap();
         db.delete_subject(&b.id, T0).unwrap();
         assert_eq!(last(&db).as_deref(), Some("Econ"));
+        // A garden only the tracker has fed starts the subject studied last.
+        db.conn()
+            .execute("UPDATE sessions SET source = 'auto'", [])
+            .unwrap();
+        assert_eq!(last(&db), None, "too short to count, and not asked for");
+        db.conn()
+            .execute(
+                "UPDATE sessions SET status = 'planted' WHERE subject_id = ?1",
+                [&a.id],
+            )
+            .unwrap();
+        assert_eq!(last(&db).as_deref(), Some("Econ"));
+        let garden = db.get_garden(None, T0).unwrap();
+        assert_eq!(garden.start_subject_id.as_deref(), Some(a.id.as_str()));
         db.delete_subject(&a.id, T0).unwrap();
         assert_eq!(last(&db), None);
     }

@@ -259,6 +259,8 @@ pub struct Garden {
     pub sections: Vec<Section>,
     pub subjects: Vec<Subject>,
     pub open_session: Option<Session>,
+    /// The subject Start starts when none is picked (`Db::start_subject`).
+    pub start_subject_id: Option<String>,
     pub settings: BTreeMap<String, String>,
     pub today: Today,
     pub streak: Streak,
@@ -1388,6 +1390,7 @@ impl Db {
             sections: self.sections()?,
             subjects: self.subjects(now)?,
             open_session: self.open_session()?,
+            start_subject_id: self.start_subject()?.map(|(id, _)| id),
             settings,
             today: self.today(now)?,
             streak,
@@ -1525,6 +1528,40 @@ impl Db {
     }
 
     /// Live subjects, archived ones included, in tree order.
+    /// The subject Start starts when none is picked, from the composer, the tray, the hotkey and
+    /// the widget alike: that of the last manual session whose subject is live (one under 10
+    /// minutes counts: it is still what the user last chose), else the live subject studied
+    /// last. Its id and name.
+    pub fn start_subject(&self) -> Result<Option<(String, String)>> {
+        let pair = |r: &Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let chosen = self
+            .conn
+            .query_row(
+                "SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id
+                 WHERE x.source = 'manual' AND x.deleted_at IS NULL
+                   AND s.deleted_at IS NULL AND s.archived = 0
+                 ORDER BY x.started_at DESC, x.id DESC LIMIT 1",
+                [],
+                pair,
+            )
+            .optional()?;
+        if chosen.is_some() {
+            return Ok(chosen);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id
+                     WHERE {COUNTED_SESSION} AND s.deleted_at IS NULL AND s.archived = 0
+                     ORDER BY x.ended_at DESC, x.id DESC LIMIT 1"
+                ),
+                [],
+                pair,
+            )
+            .optional()?)
+    }
+
     pub fn subjects(&self, now: i64) -> Result<Vec<Subject>> {
         let sql = format!(
             "SELECT {SUBJECT_COLUMNS} FROM subjects s

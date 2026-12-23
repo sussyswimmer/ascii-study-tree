@@ -4,32 +4,31 @@
 import { attachShare, type LimbNode, type TreeShape } from "../render/tree.ts";
 import type { V3 } from "../render/vec.ts";
 import type { Garden, Subject } from "../state/types.ts";
-import { barCells, barLegend, clockText, COUNTS_FROM_S, hmText, meterCells, minutesText, mostRecent, stateWord } from "../ui/shell-rules.ts";
+import { barCells, barLegend, clockText, COUNTS_FROM_S, hmText, meterCells, minutesText, startSubject, stateWord } from "../ui/shell-rules.ts";
 
 // ---- whose growth the picture shows ----
 
 /**
- * The subject whose newest growth the picture shows, and whose name stands under it: the one being studied, else the live one studied last. None in a
+ * The subject whose newest growth the picture shows, and whose name stands under it: the one being studied, else the one Start would start (the last one studied). None in a
  * garden nobody has studied in. A session with no subject (an auto session nothing sorted) leaves the picture on the one studied last.
  */
-export function watched(garden: Pick<Garden, "subjects" | "openSession">): Subject | undefined {
+export function watched(garden: Pick<Garden, "subjects" | "openSession" | "startSubjectId">): Subject | undefined {
   const open = garden.openSession;
   const now = open && open.subjectId !== null ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
-  return now ?? mostRecent(garden.subjects);
+  return now ?? startSubject(garden);
 }
 
 /**
- * The subject Start starts: the one named over the button, so the widget never starts anything but what it names. At rest that is the live subject
- * studied last; while the tracker follows a session, that session's subject. None when no subject is named (nothing studied yet, an unsorted tracked
+ * The subject Start starts: the one named over the button, so the widget never starts anything but what it names. At rest that is the
+ * garden's own `startSubjectId`, as for the tray, the hotkey and the composer; while the tracker follows a session, that session's subject. None when no subject is named (nothing studied yet, an unsorted tracked
  * session), when the one named is archived and cannot start, or when a session of the user's own is open (the button is Stop): Start then opens the
- * garden on its composer, where a subject is picked. The tray's Start goes by another rule (the last session the user started, a short one included),
- * which the garden's contract does not carry, so the widget starts its subject by id and does not ask the app to choose.
+ * garden on its composer, where a subject is picked.
  */
-export function startOf(garden: Pick<Garden, "subjects" | "openSession"> | undefined): Subject | undefined {
+export function startOf(garden: Pick<Garden, "subjects" | "openSession" | "startSubjectId"> | undefined): Subject | undefined {
   if (!garden) return undefined;
   const open = garden.openSession;
   if (open?.source === "manual") return undefined;
-  const named = open ? (open.subjectId === null ? undefined : garden.subjects.find((s) => s.id === open.subjectId)) : mostRecent(garden.subjects);
+  const named = open ? (open.subjectId === null ? undefined : garden.subjects.find((s) => s.id === open.subjectId)) : startSubject(garden);
   return named && !named.archived ? named : undefined;
 }
 

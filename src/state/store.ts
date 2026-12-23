@@ -75,6 +75,7 @@ export const COMPOSE_EVENT = "tilth://compose";
 export const SHOWN_EVENT = "tilth://shown";
 /** P7: a session was started or stopped, maybe outside this page, or another garden was opened (an import, a recovery). */
 export const CHANGED_EVENT = "tilth://changed";
+export const EDITED_EVENT = "tilth://edited";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -224,6 +225,9 @@ class TauriStore implements Store {
   async onChanged(handler: () => void): Promise<() => void> {
     return listen(CHANGED_EVENT, () => handler());
   }
+  async onEdited(handler: () => void): Promise<() => void> {
+    return listen(EDITED_EVENT, () => handler());
+  }
   markSeen(): Promise<void> {
     return call("mark_seen");
   }
@@ -312,6 +316,9 @@ function after<A extends unknown[], R>(run: (...args: A) => Promise<R>): (...arg
   };
 }
 
+/** Imports that ended well since the page loaded. */
+let imports = 0;
+
 /** A setting that changes what the garden shows. */
 const setGoal = after((key: string, value: string) => backend.setSetting(key, value));
 
@@ -320,6 +327,9 @@ export interface Client extends Store {
   onChange(handler: () => void): () => void;
   /** Calls every onChange listener with no call made: what the garden shows moved on its own (the store's local day turned over). */
   notify(): void;
+  /** How many gardens an import has put in this one's place since the page loaded. The garden read after an import cannot always tell (a newer export of the
+   * same garden reads as one that only grew), so a reader that finds this moved on since its last read holds another garden (visits-rules.ts replaced). */
+  imports(): number;
   /** Unix ms by the store's clock: the dev store's (which a check may skip ahead), or the real one in Tauri, where the Rust half reads the system clock.
    * Whatever is worked out from the garden's times (a subject's leaves) uses this, so it agrees with the store's own `minutes7d` and `lastStudiedAt`. */
   now(): number;
@@ -387,11 +397,17 @@ export const store: Client = {
   onCompose: (handler) => backend.onCompose(handler),
   onShown: (handler) => backend.onShown(handler),
   onChanged: (handler) => backend.onChanged(handler),
+  onEdited: (handler) => backend.onEdited(handler),
   markSeen: () => backend.markSeen(),
   getWhatsNew: () => backend.getWhatsNew(),
   checkImport: (text) => backend.checkImport(text),
   // Another garden takes this one's place.
-  importJson: after((text: string) => backend.importJson(text)),
+  importJson: after(async (text: string) => {
+    await backend.importJson(text);
+    // Counted before the listeners hear of it, so the read they make knows.
+    imports++;
+  }),
+  imports: () => imports,
   getRecovery: () => backend.getRecovery(),
   recover: after((action: Recover) => backend.recover(action)),
   now: () => (devStore ? devStore.now() : Date.now()),

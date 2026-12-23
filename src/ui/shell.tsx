@@ -21,7 +21,6 @@ import { Side } from "./sidebar";
 import { StatsPanel } from "./stats";
 import { onTourAsked } from "./tour-signal";
 import { NewsCard, RecoveryPage, Tour } from "./visits";
-import { gardenSwaps } from "./visits-swaps";
 import { openedText, outlives, replaced, TOUR_DONE, tourWanted } from "./visits-rules";
 
 /** The panel showing beside the garden, if any: one at a time. */
@@ -66,7 +65,7 @@ function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "pa
  * always makes it (`swaps`, the count of imports at that read).
  */
 function useGarden(shut: boolean): { garden: Garden | undefined; epoch: number; failed: boolean; reload: () => void } {
-  const [{ garden, epoch }, setRead] = useState<{ garden: Garden | undefined; epoch: number; swaps: number }>({ garden: undefined, epoch: 0, swaps: gardenSwaps() });
+  const [{ garden, epoch }, setRead] = useState<{ garden: Garden | undefined; epoch: number; swaps: number }>({ garden: undefined, epoch: 0, swaps: store.imports() });
   const [failed, setFailed] = useState(false);
   const state = useRef({ reading: false, again: false, alive: true, shut });
   state.current.shut = shut;
@@ -82,8 +81,9 @@ function useGarden(shut: boolean): { garden: Garden | undefined; epoch: number; 
       do {
         s.again = false;
         try {
+          // Counted before the read: one that began before an import ended may still hold the garden before.
+          const swaps = store.imports();
           const next = await store.getGarden();
-          const swaps = gardenSwaps();
           if (s.alive) {
             setRead((r) => ({ garden: next, swaps, epoch: replaced(r.garden, next, swaps !== r.swaps) ? r.epoch + 1 : r.epoch }));
             setFailed(false);

@@ -3589,8 +3589,16 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   heard.length = 0;
   assert.deepEqual(await store.toggleFocus(), { started: false });
   assert.deepEqual(heard, ["shown true", "compose"], "nothing to start");
+  // A page that shows the garden's subjects and settings hears each edit, and not one that failed.
+  let edits = 0;
+  const unhear = await store.onEdited(() => edits++);
   const econ = await store.createSubject("Econ", null);
   const math = await store.createSubject("Math", null);
+  await store.updateSubject(econ.id, { color: "#D9604C" });
+  await store.setSetting("motion", "paused");
+  await assert.rejects(store.updateSubject(econ.id, { name: " " }));
+  assert.equal(edits, 4);
+  unhear();
   await store.startSession(econ.id);
   after(store, MIN);
   assert.deepEqual(await store.toggleFocus(), { started: false }, "stops it");
@@ -3602,6 +3610,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   heard.length = 0;
   assert.deepEqual(await store.toggleFocus(), { started: true });
   assert.equal((await store.getGarden()).openSession?.subjectId, econ.id, "one under 10 minutes counts, an archived subject does not");
+  assert.equal((await store.getGarden()).startSubjectId, econ.id, "and the page is told the same");
   assert.deepEqual(heard, ["changed"]);
   await store.stopSession();
   assert.deepEqual(heard, ["changed", "changed"]);

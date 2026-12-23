@@ -211,7 +211,7 @@ impl AppState {
     /// Runs `f` on the database under the lock, then sends what it queued.
     pub fn with_db<T>(&self, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Res<T> {
         let mut inner = self.held()?;
-        let out = f(&mut inner.db).map_err(|e| e.0);
+        f(&mut inner.db).map_err(|e| e.0);
         self.send(inner);
         out
     }
@@ -264,7 +264,7 @@ impl AppState {
     /// one reports its tick, an auto one may close.
     pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Ticked>> {
         let mut inner = self.lock();
-        let out = Self::tick_locked(&mut inner, now, mono);
+        Self::tick_locked(&mut inner, now, mono);
         self.send(inner);
         out
     }
@@ -315,10 +315,10 @@ impl AppState {
     pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick, Option<GoalReached>)> {
         let mut inner = self.held()?;
         let secs = inner.clock.as_ref().map_or(0, |c| c.gap(now, mono).0);
-        let out = match inner.db.stop_session(secs, now) {
-            Ok(out) => {
+        match inner.db.stop_session(secs, now) {
+            Ok(()) => {
                 inner.clock = None;
-                Ok(out)
+                Ok(())
             }
             Err(e) => {
                 if e.0 == db::NO_SESSION {
@@ -340,7 +340,7 @@ impl AppState {
     /// Applies a classed sample taken at `at` (Unix ms on the sample clock).
     pub fn apply_sample(&self, class: &Class, at: i64) -> Res<()> {
         let mut inner = self.held()?;
-        let out = Self::sync(&mut inner, at, Instant::now())
+        Self::sync(&mut inner, at, Instant::now())
             .and_then(|()| inner.db.apply_sample(class, at).map_err(|e| e.0));
         self.send(inner);
         out
@@ -349,7 +349,7 @@ impl AppState {
     /// Classes a sample and applies it, under one lock. Returns its class.
     pub fn sample(&self, sample: &Sample, at: i64) -> Res<Class> {
         let mut inner = self.held()?;
-        let out = Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
+        Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
             let class = inner.db.classifier().map_err(|e| e.0)?.classify(sample);
             inner.db.apply_sample(&class, at).map_err(|e| e.0)?;
             Ok(class)
@@ -362,7 +362,7 @@ impl AppState {
     pub fn set_tracker_available(&self, available: bool, now: i64, mono: Instant) -> Res<()> {
         let mut inner = self.lock();
         inner.db.set_tracker_available(available);
-        let out = Self::sync(&mut inner, now, mono);
+        Self::sync(&mut inner, now, mono);
         self.send(inner);
         out
     }
@@ -370,7 +370,7 @@ impl AppState {
     /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
     pub fn set_setting(&self, key: &str, value: &str, now: i64, mono: Instant) -> Res<()> {
         let mut inner = self.held()?;
-        let out = inner
+        inner
             .db
             .set_setting(key, value, now)
             .map_err(|e| e.0)
@@ -449,7 +449,7 @@ impl AppState {
             return Err(backup::NOT_SHUT.to_string());
         };
         let choice = backup::Choice::parse(action).ok_or(backup::BAD_CHOICE)?;
-        let out = match backup::recover(dir, choice, now) {
+        match backup::recover(dir, choice, now) {
             Ok(db) => {
                 Self::replace(&mut inner, db);
                 Ok(())
@@ -501,7 +501,7 @@ impl AppState {
         let dir = self.dir.as_deref().ok_or(backup::SHUT)?;
         let file = import::read(text).map_err(|e| e.0)?;
         let path = backup::incoming(dir).map_err(not_imported)?;
-        let out = rusqlite::Connection::open(&path)
+        rusqlite::Connection::open(&path)
             .map_err(db::DbError::from)
             .and_then(|conn| file.build(conn, &device, now))
             .map_err(|e| e.0)
@@ -526,7 +526,7 @@ impl AppState {
             eprintln!("tilth: no backup was made before the import: {e}");
             return Err("The backup failed, so nothing was changed.".to_string());
         }
-        let out = Self::swap(&mut inner, dir, now);
+        Self::swap(&mut inner, dir, now);
         // A moment later than the old garden's, so it is the newest.
         if out.is_ok()
             && let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Daily, now + 1)
@@ -633,92 +633,126 @@ pub fn get_garden(state: State<'_, AppState>, legacy_seed: Option<f64>) -> Res<G
 }
 
 #[tauri::command]
-pub fn create_section(state: State<'_, AppState>, name: String) -> Res<Section> {
-    state
+pub fn create_section(app: AppHandle, state: State<'_, AppState>, name: String) -> Res<Section> {
+    let out = state
         .held()?
         .db
         .create_section(&name, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(out)
 }
 
 #[tauri::command]
-pub fn rename_section(state: State<'_, AppState>, id: String, name: String) -> Res<()> {
+pub fn rename_section(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Res<()> {
     state
         .held()?
         .db
         .rename_section(&id, &name, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn delete_section(state: State<'_, AppState>, id: String) -> Res<()> {
+pub fn delete_section(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     state
         .held()?
         .db
         .delete_section(&id, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn create_subject(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: String,
     section_id: Option<String>,
     color: Option<String>,
 ) -> Res<Subject> {
-    state
+    let out = state
         .held()?
         .db
         .create_subject(&name, section_id.as_deref(), color.as_deref(), now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(out)
 }
 
 /// `patch`: `{ name?, color?, sectionId? }`. A missing field is unchanged; `sectionId: null`
 /// moves the subject out of its section.
 #[tauri::command]
-pub fn update_subject(state: State<'_, AppState>, id: String, patch: SubjectPatch) -> Res<Subject> {
-    state
+pub fn update_subject(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    patch: SubjectPatch,
+) -> Res<Subject> {
+    let out = state
         .held()?
         .db
         .update_subject(&id, &patch, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(out)
 }
 
 #[tauri::command]
-pub fn archive_subject(state: State<'_, AppState>, id: String, archived: bool) -> Res<()> {
+pub fn archive_subject(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    archived: bool,
+) -> Res<()> {
     state
         .held()?
         .db
         .archive_subject(&id, archived, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn delete_subject(state: State<'_, AppState>, id: String) -> Res<()> {
+pub fn delete_subject(app: AppHandle, state: State<'_, AppState>, id: String) -> Res<()> {
     state
         .held()?
         .db
         .delete_subject(&id, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn merge_subjects(
+    app: AppHandle,
     state: State<'_, AppState>,
     from_id: String,
     into_id: String,
 ) -> Res<Subject> {
-    state
+    let out = state
         .held()?
         .db
         .merge_subjects(&from_id, &into_id, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(out)
 }
 
 /// `kind`: "sections" or "subjects". For subjects, `sectionId` is the section they all land in
 /// (missing or null: no section).
 #[tauri::command]
 pub fn reorder(
+    app: AppHandle,
     state: State<'_, AppState>,
     kind: String,
     ids: Vec<String>,
@@ -729,7 +763,9 @@ pub fn reorder(
         .held()?
         .db
         .reorder(kind, &ids, section_id.as_deref(), now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -777,6 +813,7 @@ pub fn set_setting(
 ) -> Res<()> {
     state.set_setting(&key, &value, now_ms(), Instant::now())?;
     desktop::setting_changed(&app, &key);
+    desktop::edited(&app);
     Ok(())
 }
 
@@ -877,13 +914,15 @@ fn save_file(app: &AppHandle, name: &str, bytes: &[u8]) -> Res<String> {
 
 /// `kind`: "section", "subject" or "rule" (the plural works too).
 #[tauri::command]
-pub fn restore(state: State<'_, AppState>, kind: String, id: String) -> Res<()> {
+pub fn restore(app: AppHandle, state: State<'_, AppState>, kind: String, id: String) -> Res<()> {
     let kind = Kind::parse(&kind).map_err(|e| e.0)?;
     state
         .held()?
         .db
         .restore(kind, &id, now_ms())
-        .map_err(|e| e.0)
+        .map_err(|e| e.0)?;
+    desktop::edited(&app);
+    Ok(())
 }
 
 /// The main window is visible now. Keeps the moment and what the garden has, for the what's-new

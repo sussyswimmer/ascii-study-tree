@@ -18,17 +18,17 @@ import { ariaShortcut, composerHotkey, runKeyFits } from "./settings-rules";
 import {
   addable,
   archivedNamed,
-  barCells,
   barAside,
+  barCells,
   barLegend,
   clockText,
-  fitCells,
   COUNTS_FROM_S,
   exactSubject,
   findSubjects,
+  fitCells,
   lastTickAt,
   liveSeconds,
-  mostRecent,
+  startSubject,
   stateWord,
   stopText,
   trackedSeconds,
@@ -73,12 +73,12 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   if (open?.source === "manual") {
     return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} hotkey={hotkey} onStopped={onStopped} />;
   }
-  return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
+  return <Picker subjects={garden.subjects} last={startSubject(garden)} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
 }
 
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
-function Picker({ subjects, tracking, hotkey }: { subjects: Subject[]; tracking?: string; hotkey: string }) {
+function Picker({ subjects, last, tracking, hotkey }: { subjects: Subject[]; /** What Start starts with nothing picked. */ last?: Subject; tracking?: string; hotkey: string }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -91,8 +91,8 @@ function Picker({ subjects, tracking, hotkey }: { subjects: Subject[]; tracking?
   const form = useRef<HTMLFormElement>(null);
 
   const chosen = picked ? subjects.find((s) => s.id === picked && !s.archived) : undefined;
-  /** What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one studied last. */
-  const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? mostRecent(subjects) : undefined);
+  /** What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one last started. */
+  const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? last : undefined);
   const options = useMemo((): Option[] => {
     const found: Option[] = findSubjects(subjects, text)
       .slice(0, SHOWN)
@@ -293,8 +293,7 @@ function Picker({ subjects, tracking, hotkey }: { subjects: Subject[]; tracking?
               setListOpen(false);
             } else if (e.key === "Backspace" && text === "" && picked !== null) {
               // Backspace in the empty box lets the pick go, as it would a word.
-              const back = mostRecent(subjects);
-              setSaid(back ? `Choice cleared. Start studies ${back.name}.` : "Choice cleared.");
+              setSaid(last ? `Choice cleared. Start studies ${last.name}.` : "Choice cleared.");
               setPicked(null);
             }
           }}

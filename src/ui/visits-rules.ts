@@ -13,7 +13,7 @@ import { animalsNote, countText, dayText, minutesText, plantNote, timeText } fro
  * Whether the garden just read is another garden than the one shown (an import, a restored backup, a new garden after a recovery), so that nothing of
  * the old one may linger. A garden keeps its seed for life and its total never drops (spec 2.5), so either of those changing says so. They cannot say
  * it every time: a newer export of this same garden has its seed and more points, just as a garden that only grew has. So an import is also watched as
- * it is made (visits-swaps.ts watchImports), and `swapped` says one has ended since the garden shown was read. Nothing before is a first read, not a
+ * it is made (store.ts imports), and `swapped` says one has ended since the garden shown was read. Nothing before is a first read, not a
  * change.
  */
 export function replaced(before: { seed: number; totalPoints: number } | undefined, next: { seed: number; totalPoints: number }, swapped = false): boolean {

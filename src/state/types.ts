@@ -63,6 +63,11 @@ export interface Garden {
   /** Not deleted, archived ones included, in no particular order: sort by section, then `sort`. */
   subjects: Subject[];
   openSession: Session | null;
+  /**
+   * P7: the subject Start starts when none is picked, the same from the composer, the tray, the hotkey and the widget: that of the last session the user
+   * started (a short one too) whose subject is live, else the live subject studied last. Null when there is neither.
+   */
+  startSubjectId: string | null;
   settings: Record<string, string>;
   /** Today, by the store's local calendar. */
   today: Today;
@@ -478,6 +483,9 @@ export interface Store {
   /** "tilth://changed": a session was started or stopped, maybe outside this page, or an import or a recovery put another garden in this one's place. The
    * client's onChange listeners hear it too. */
   onChanged(handler: () => void): Promise<() => void>;
+  /** "tilth://edited": a section, a subject or a setting was changed by some page, this one included. For a page that shows them but does not change them
+   * (the widget): the client's onChange listeners already hear of the changes made here. */
+  onEdited(handler: () => void): Promise<() => void>;
 
   // ---- P7: the data ----
 
