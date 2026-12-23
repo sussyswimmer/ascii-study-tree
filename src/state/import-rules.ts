@@ -7,6 +7,7 @@
 import { type Day, cleanColor, cleanName } from "./garden-rules.ts";
 import { cleanRule, isDay } from "./engine-rules.ts";
 import { RARITIES, SPECIES_CATALOG } from "./plant-rules.ts";
+import { cleanSetting } from "./settings-rules.ts";
 import type { RuleInput } from "./types.ts";
 import { TOUR_KEY, WIDGET_KEY } from "./desktop-rules.ts";
 
@@ -161,8 +162,11 @@ function makesSense(table: string, row: ImportRow): boolean {
     case "daily":
     case "session_days":
       return isDay(row.date) && row.date >= "1970-01-01";
-    case "settings":
-      return settingFits(String(row.key), String(row.value));
+    case "settings": {
+      const [key, value] = [String(row.key), String(row.value)];
+      // One of a device's own is not taken, so what it holds is no matter. A term may have begun where the file comes from and not here yet.
+      return settingFits(key, value) && (isDeviceSetting(key) || kept((raw) => cleanSetting(key, String(raw), "9999-12-31"), value));
+    }
     default:
       return true;
   }

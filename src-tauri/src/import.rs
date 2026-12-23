@@ -12,8 +12,8 @@
 //! - A value is a whole number, text or null, as its column's type says; the schema's NOT NULL,
 //!   CHECK, UNIQUE and foreign keys all hold; ids are never empty; and numbers stay in the range
 //!   their column can mean (`range`), so nothing is made to draw or count for ever.
-//! - Names, colours and rules pass the checks they pass when typed in. A plant is a species in the
-//!   catalogue, and slots run 0 to n-1. Dates are real. A closed session has an end.
+//! - Names, colours, rules and settings pass the checks they pass when typed in. A plant is a
+//!   species in the catalogue, and slots run 0 to n-1. Dates are real. A closed session has an end.
 //! - Last, the new garden is opened as a launch opens it, and everything the window asks for is
 //!   read once. A file that fails any of this is refused whole.
 //! - Not taken from the file: the device's own settings (`is_device_setting`), and when the
@@ -23,6 +23,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use chrono::NaiveDate;
 use rusqlite::types::{Assign, ToSql};
 use rusqlite::{Connection, params, params_from_iter};
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -434,10 +435,16 @@ fn makes_sense(table: &str, row: &Row) -> bool {
         }
         "unlocks" => row.text("kind").is_some(),
         "daily" | "session_days" => row.text("date").is_some_and(is_date),
-        "settings" => db::setting_fits(
-            row.text("key").unwrap_or_default(),
-            row.text("value").unwrap_or_default(),
-        ),
+        "settings" => {
+            let key = row.text("key").unwrap_or_default();
+            let value = row.text("value").unwrap_or_default();
+            // One of a device's own is not taken, so what it holds is no matter. A term may have
+            // begun where the file comes from and not here yet.
+            db::setting_fits(key, value)
+                && (is_device_setting(key)
+                    || db::clean_setting(key, value, NaiveDate::MAX)
+                        .is_ok_and(|kept| kept == value))
+        }
         _ => true,
     }
 }

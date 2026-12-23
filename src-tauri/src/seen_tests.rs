@@ -286,3 +286,35 @@ fn the_tour_is_done_or_not() {
     }
     assert_eq!(db.settings().unwrap()["tour.done"], "0");
 }
+
+#[test]
+fn the_desktops_settings_are_checked() {
+    let mut db = Db::open_in_memory(T0).unwrap();
+    for key in ["close.tray", "notify.plant", "notify.goal", "notify.streak"] {
+        db.set_setting(key, "0", T0).unwrap();
+        for bad in ["", "yes", "01"] {
+            let said = db.set_setting(key, bad, T0).unwrap_err().0;
+            assert_eq!(said, "Use 1 or 0.");
+        }
+        assert_eq!(db.settings().unwrap()[key], "0");
+    }
+    for good in ["22:00-08:00", "00:00-23:59", ""] {
+        db.set_setting("notify.quiet", good, T0).unwrap();
+        assert_eq!(db.settings().unwrap()["notify.quiet"], good);
+    }
+    for bad in [
+        "banana",
+        "22:00",
+        "22:00-22:00",
+        "24:00-08:00",
+        "22:60-08:00",
+        "2:00-08:00",
+        "22:00-08:00-",
+        "2é:0-08:00",
+    ] {
+        assert_eq!(
+            db.set_setting("notify.quiet", bad, T0).unwrap_err().0,
+            "Quiet hours are two different times, such as 22:00-08:00."
+        );
+    }
+}

@@ -3748,6 +3748,14 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     await saying(store.checkImport(JSON.stringify(file)), bad.error, bad.what);
     await saying(store.importJson(JSON.stringify(file)), bad.error, bad.what);
   }
+  // Settings the garden keeps are taken: their edges, a term that began where it is already tomorrow, an unknown key, and any value of one not taken.
+  for (const [key, value] of [["notify.quiet", ""], ["notify.quiet", "23:59-00:00"], ["close.tray", "0"], ["notify.goal", "1"], ["goal.7", "1440"], ["stats.term", ""], ["stats.term", "2100-01-01"], ["later.key", "banana"], ["hotkey.open", "banana"], ["notify.streak.day", "banana"]]) {
+    const file = structuredClone(vectors.export);
+    file.tables.settings.push({ key, value, updated_at: 0 });
+    const fresh = open(new Fake());
+    await fresh.importJson(JSON.stringify(file));
+    assert.equal((await fresh.getSettings())[key], importRules.isDeviceSetting(key) ? undefined : value, `${key} ${value}`);
+  }
   for (const none of ["", "[]", "null", "tilth", "{", '{"app":"tilth"}', "[".repeat(100_000)]) await saying(store.checkImport(none), importRules.NOT_EXPORT, none.slice(0, 20));
   await saying(store.checkImport(JSON.stringify(vectors.export) + " ".repeat(importRules.IMPORT_MAX_BYTES)), importRules.TOO_BIG, "too much text");
   assert.equal(disk.getItem(DB_KEY), before, "a refused file changes nothing");

@@ -153,6 +153,19 @@ const DAY_MS: i64 = 86_400_000;
 pub const DEVICE_KEY: &str = "device_id";
 /// "1" once the tour was finished or skipped (P7), so it does not come back.
 pub const TOUR_KEY: &str = "tour.done";
+/// The settings that are "1" or "0".
+const SWITCHES: [&str; 7] = [
+    p5::TRACKER_KEY,
+    p5::LOCKIN_KEY,
+    TOUR_KEY,
+    "close.tray",
+    "notify.plant",
+    "notify.goal",
+    "notify.streak",
+];
+/// When no notification goes out: `HH:MM-HH:MM`, or "" for never (P7).
+const QUIET_KEY: &str = "notify.quiet";
+const BAD_QUIET: &str = "Quiet hours are two different times, such as 22:00-08:00.";
 
 /// Subject colours picked when none is given: the pigments in `src/theme.ts`, in its order and
 /// letter case.
@@ -455,6 +468,48 @@ pub fn clean_color(color: &str) -> Result<String> {
 /// Whether a setting's key and value are of a size that is kept.
 pub(crate) fn setting_fits(key: &str, value: &str) -> bool {
     !key.is_empty() && key.chars().count() <= KEY_MAX && value.chars().count() <= VALUE_MAX
+}
+
+/// A setting's value as it is kept, or what is wrong with it. A key with no rule of its own takes
+/// any value. `set_setting` and an import (`import.rs`) both ask here.
+pub(crate) fn clean_setting(key: &str, value: &str, today: NaiveDate) -> Result<String> {
+    let kept = match key {
+        // Kept as plain digits ("060" is kept as "60").
+        _ if streak::goal_weekday(key).is_some() => streak::parse_goal(value)
+            .map(|minutes| minutes.to_string())
+            .ok_or(streak::BAD_GOAL),
+        // Kept as plain digits too ("05" is kept as "5").
+        plants::ANIMALS_MAX_KEY => plants::parse_animals_max(plants::animal_catalog(), value)
+            .map(|n| n.to_string())
+            .ok_or(plants::BAD_ANIMALS_MAX),
+        p5::IDLE_KEY => p5::parse_idle(value)
+            .map(|n| n.to_string())
+            .ok_or(p5::BAD_IDLE),
+        stats::TERM_KEY => stats::parse_term(value, today).ok_or(stats::BAD_TERM),
+        _ if SWITCHES.contains(&key) => matches!(value, "1" | "0")
+            .then(|| value.to_string())
+            .ok_or(p5::BAD_SWITCH),
+        QUIET_KEY => is_quiet(value).then(|| value.to_string()).ok_or(BAD_QUIET),
+        _ => Ok(value.to_string()),
+    };
+    kept.map_err(|e| DbError(e.to_string()))
+}
+
+/// Whether a value is quiet hours: two different times, `HH:MM-HH:MM`, or "" for none.
+fn is_quiet(value: &str) -> bool {
+    let is_time = |t: &str| {
+        t.len() == 5
+            && t.bytes().enumerate().all(|(i, b)| match i {
+                2 => b == b':',
+                _ => b.is_ascii_digit(),
+            })
+            && t[..2] < *"24"
+            && t[3..] < *"60"
+    };
+    value.is_empty()
+        || value
+            .split_once('-')
+            .is_some_and(|(from, to)| is_time(from) && is_time(to) && from != to)
 }
 
 /// A short plain reason the database file could not be opened.
@@ -2290,36 +2345,8 @@ impl Db {
             return fail("That setting cannot be changed.");
         }
         let goal_day = streak::goal_weekday(key);
-        let value = match goal_day {
-            // Kept as plain digits ("060" is kept as "60").
-            Some(_) => match streak::parse_goal(value) {
-                Some(minutes) => minutes.to_string(),
-                None => return fail(streak::BAD_GOAL),
-            },
-            // Kept as plain digits too ("05" is kept as "5").
-            None if key == plants::ANIMALS_MAX_KEY => {
-                match plants::parse_animals_max(plants::animal_catalog(), value) {
-                    Some(n) => n.to_string(),
-                    None => return fail(plants::BAD_ANIMALS_MAX),
-                }
-            }
-            None if key == p5::TRACKER_KEY || key == p5::LOCKIN_KEY || key == TOUR_KEY => {
-                match value {
-                    "1" | "0" => value.to_string(),
-                    _ => return fail(p5::BAD_SWITCH),
-                }
-            }
-            None if key == p5::IDLE_KEY => match p5::parse_idle(value) {
-                Some(n) => n.to_string(),
-                None => return fail(p5::BAD_IDLE),
-            },
-            None if key == stats::TERM_KEY => match stats::parse_term(value, (self.date_of)(now)) {
-                Some(term) => term,
-                None => return fail(stats::BAD_TERM),
-            },
-            None => value.to_string(),
-        };
         let today = (self.date_of)(now);
+        let value = clean_setting(key, value, today)?;
         let tx = self.conn.transaction()?;
         let (known, count): (i64, i64) = tx.query_row(
             "SELECT COUNT(*) FILTER (WHERE key = ?1), COUNT(*) FROM settings",

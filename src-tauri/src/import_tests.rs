@@ -90,6 +90,36 @@ fn the_shared_export_is_taken_and_every_change_to_it_refused() {
     }
 }
 
+/// What the garden itself keeps passes: a setting's edges, a term that began where it is already
+/// tomorrow, a key this Tilth does not know, and whatever a setting that is not taken holds.
+#[test]
+fn good_settings_are_taken() {
+    let export = &fixture()["export"];
+    for (key, value) in [
+        ("notify.quiet", ""),
+        ("notify.quiet", "23:59-00:00"),
+        ("close.tray", "0"),
+        ("notify.goal", "1"),
+        ("goal.7", "1440"),
+        ("stats.term", ""),
+        ("stats.term", "2100-01-01"),
+        ("later.key", "banana"),
+        ("hotkey.open", "banana"),
+        ("notify.streak.day", "banana"),
+    ] {
+        let row = json!({ "key": key, "value": value, "updated_at": 0 });
+        let path = [json!("tables"), json!("settings"), json!(7)];
+        let file = edited(export, &path, Some(&row)).to_string();
+        assert!(check(&file).is_ok(), "{key} {value}");
+        let to = Folder::new();
+        let here = AppState::open(&to.0, T0).unwrap();
+        here.import(&file, T0).unwrap();
+        let kept = here.with_db(|db| db.settings()).unwrap();
+        let want = (!is_device_setting(key)).then_some(value);
+        assert_eq!(kept.get(key).map(String::as_str), want, "{key}");
+    }
+}
+
 #[test]
 fn what_is_no_export_at_all_is_said_to_be_none() {
     let export = fixture()["export"].to_string();

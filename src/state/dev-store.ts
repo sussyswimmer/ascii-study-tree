@@ -89,7 +89,6 @@
 
 import {
   addToDay,
-  checkGoal,
   cleanColor,
   cleanName,
   COUNT_FROM_S,
@@ -116,15 +115,12 @@ import {
   weekOf,
   weigh,
 } from "./garden-rules.ts";
-import { animalsMaxFrom, animalsReached, ANIMALS_MAX_KEY, backfillOrder, checkAnimalsMax, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
+import { animalsMaxFrom, animalsReached, backfillOrder, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
 import { type Classed, classify, cmpText, inRuleOrder, type RuleFlag, type RuleKind, type MatchOn, rulesInForce, type Sample, type SampleState } from "./classify.ts";
 import {
   applySample,
   autoStatus,
   autoSubject,
-  checkIdle,
-  checkSwitch,
-  checkTerm,
   cleanRule,
   dueToClose,
   addClock,
@@ -133,7 +129,6 @@ import {
   focusS,
   freshLockin,
   goalLeftS,
-  IDLE_KEY,
   idleLimitFrom,
   keptDistractMs,
   keptIdleMs,
@@ -158,13 +153,13 @@ import {
   shown,
   splitSession,
   switchOn,
-  TERM_KEY,
   TRACKER_KEY,
   weighInbox,
   weighRuns,
 } from "./engine-rules.ts";
-import { checkHotkey, checkQuiet, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, NO_AUTOSTART, QUIET_KEY, TOUR_KEY, WIDGET_KEY } from "./desktop-rules.ts";
+import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
 import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
+import { cleanSetting } from "./settings-rules.ts";
 import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
 import templatesFile from "../../assets/templates.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
@@ -896,34 +891,24 @@ export class DevStore implements Store {
     if (name.toLowerCase() === DEVICE_KEY || name.toLowerCase() === SEEDED_KEY) throw new Error("That setting cannot be changed.");
     // P7: hotkeys and the widget change through calls of their own.
     if (isOwnSetting(name.toLowerCase())) throw new Error("That setting cannot be changed.");
-    if (name === TOUR_KEY || DESKTOP_SWITCHES.includes(name)) checkSwitch(value);
-    if (name === QUIET_KEY) checkQuiet(value);
-    // P3: a weekday's goal is whole minutes, 0 to 1440. Checked before the cap, as the Rust half checks.
+    // The value is checked before the cap, as the Rust half checks.
+    const kept = cleanSetting(name, value, this.localDate(this.now()));
     const weekday = goalWeekday(name);
-    const minutes = weekday === null ? null : checkGoal(value);
-    // P4: the animal cap is 0 to 5, kept as plain digits as a goal is.
-    const animals = name === ANIMALS_MAX_KEY ? checkAnimalsMax(value) : null;
-    // P5: the tracker and lock-in switches are "1" or "0"; the idle limit 30 to 1800 seconds, kept as plain digits.
-    if (name === TRACKER_KEY || name === LOCKIN_KEY) checkSwitch(value);
-    const idle = name === IDLE_KEY ? checkIdle(value) : null;
-    // P6: the term's first day is a date up to today, or "" for none.
-    if (name === TERM_KEY) checkTerm(value, this.localDate(this.now()));
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
     // The days already past take a row with the goal they had, before it changes.
     if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
-    // A goal is kept as plain digits ("060" as "60").
-    this.db.settings[name] = minutes !== null ? String(minutes) : animals !== null ? String(animals) : idle !== null ? String(idle) : value;
+    this.db.settings[name] = kept;
     // P5: a manual session this store runs moves between samples and the clock as the tracker is turned off or on.
     if (name === TRACKER_KEY && this.ownId !== null && this.openRow()?.source === "manual") {
       if (value === "0") this.toClock(this.now());
       else if (this.trackerAvailable) this.toSamples(this.now());
     }
-    if (weekday !== null && minutes !== null) {
+    if (weekday !== null) {
       // Today's row takes its weekday's new goal; past rows keep theirs. A row is not made for it: the goal set now stands for a day with no row.
       const now = this.now();
       const today = this.localDate(now);
       const row = this.db.daily[today];
-      if (row && weekdayOf(today) === weekday) this.db.daily[today] = { ...regoal(row, minutes * 60), updatedAt: now };
+      if (row && weekdayOf(today) === weekday) this.db.daily[today] = { ...regoal(row, Number(kept) * 60), updatedAt: now };
     }
     this.save();
     if (name === QUIET_KEY || DESKTOP_SWITCHES.includes(name)) this.desktopChanged();
