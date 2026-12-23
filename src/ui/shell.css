@@ -1886,6 +1886,12 @@ select.field,
   scrollbar-color: var(--line-2) transparent;
 }
 
+/* Focus brought into sight stops under the head that stays put (and its fade), never behind it. */
+.panel:not(.stats-panel) {
+  scroll-padding-top: 64px;
+  scroll-padding-bottom: 12px;
+}
+
 /* Room for the quiet "Tracking" line over the composer. */
 #shell:has(.tracking) .panel:not(.stats-panel) {
   max-height: calc(100vh - 16px - 108px);
@@ -1915,7 +1921,8 @@ select.field,
 /* It stays put while the card's body scrolls under it (the Stats card keeps its own head: it does not scroll). */
 .panel:not(.stats-panel) > .panel-head {
   position: sticky;
-  top: 0;
+  /* The card's own padding is above it: it sticks at the card's edge, so nothing shows over it. */
+  top: -6px;
   z-index: 2;
   margin-bottom: 6px;
   background: inherit;
