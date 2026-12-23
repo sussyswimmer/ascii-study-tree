@@ -101,6 +101,10 @@
 //!
 //! P6 rules `[DEFAULT, 2026-12-22]`: `stats.rs` reads the rows the Stats screen counts and
 //! writes the exports. `stats.term` is a date up to today, or "" for none (`stats::parse_term`).
+//!
+//! P7 rules `[DEFAULT, 2026-12-23]`: opening at launch, backups and recovery are in `backup.rs`,
+//! imports in `import.rs`, and when the garden was last seen in `seen.rs`, which keeps it as the
+//! one `events` row of type 'seen', out of `set_setting`'s reach. `tour.done` is "1" or "0".
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -134,6 +138,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_detection.sql"),
     include_str!("../migrations/006_block_responses.sql"),
 ];
+/// The schema this Tilth reads and writes: `PRAGMA user_version` once every migration is in.
+pub const SCHEMA: i64 = MIGRATIONS.len() as i64;
 
 /// Longest name, in characters.
 pub const NAME_MAX: usize = 40;
@@ -144,6 +150,8 @@ pub const SETTINGS_MAX: i64 = 200;
 const DAY_MS: i64 = 86_400_000;
 /// The settings key that holds this install's device id. Made once, never changed.
 pub const DEVICE_KEY: &str = "device_id";
+/// "1" once the tour was finished or skipped (P7), so it does not come back.
+pub const TOUR_KEY: &str = "tour.done";
 
 /// Subject colours picked when none is given: the pigments in `src/theme.ts`, in its order and
 /// letter case.
@@ -171,7 +179,7 @@ impl From<rusqlite::Error> for DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
-fn fail<T>(msg: &str) -> Result<T> {
+pub(crate) fn fail<T>(msg: &str) -> Result<T> {
     Err(DbError(msg.to_string()))
 }
 
@@ -443,6 +451,11 @@ pub fn clean_color(color: &str) -> Result<String> {
     Ok(c.to_string())
 }
 
+/// Whether a setting's key and value are of a size that is kept.
+pub(crate) fn setting_fits(key: &str, value: &str) -> bool {
+    !key.is_empty() && key.chars().count() <= KEY_MAX && value.chars().count() <= VALUE_MAX
+}
+
 /// A short plain reason the database file could not be opened.
 fn open_failed(e: rusqlite::Error) -> DbError {
     DbError(format!("{OPEN_FAILED}: {e}."))
@@ -476,10 +489,16 @@ fn schema_version(conn: &Connection) -> Result<i64> {
 /// Applies every migration the database has not had yet. Safe to run again. A database from a
 /// newer Tilth is refused and left untouched.
 pub fn migrate(conn: &mut Connection) -> Result<()> {
+    migrate_to(conn, SCHEMA)
+}
+
+/// `migrate`, but no further than schema `target`: an import is read into the schema its file
+/// was written from, then brought up.
+pub(crate) fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
     let have = schema_version(conn)?;
     for (i, sql) in MIGRATIONS.iter().enumerate() {
         let version = i as i64 + 1;
-        if version <= have {
+        if version <= have || version > target {
             continue;
         }
         let tx = conn.transaction()?;
@@ -714,8 +733,7 @@ enum Feed {
 // it has the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`). A detected
 // one grows no leaves until the user plants it.
 const _: () = assert!(growth::MIN_SESSION_S == 600);
-const COUNTED_SESSION: &str =
-    "x.deleted_at IS NULL AND (x.status = 'planted'
+const COUNTED_SESSION: &str = "x.deleted_at IS NULL AND (x.status = 'planted'
   OR (x.status = 'open' AND x.source = 'manual' AND x.focused_s >= 600))";
 const SUBJECT_COLUMNS: &str =
     "s.id, s.section_id, s.name, s.color, s.sort, s.archived, s.points, s.deleted_at,
@@ -1208,7 +1226,8 @@ impl Db {
         Self::init(Connection::open_in_memory()?, now)
     }
 
-    fn init(mut conn: Connection, now: i64) -> Result<Db> {
+    /// `open` over a connection already made (an import's, P7).
+    pub(crate) fn init(mut conn: Connection, now: i64) -> Result<Db> {
         conn.pragma_update(None, "busy_timeout", 5000)
             .map_err(open_failed)?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -1262,6 +1281,27 @@ impl Db {
     pub fn set_date_of(&mut self, date_of: impl Fn(i64) -> NaiveDate + Send + 'static) {
         self.date_of = Box::new(date_of);
         self.last_tick_day = None;
+    }
+
+    /// Takes what the system told the database this one replaces (an import, a recovery): how
+    /// dates are read and whether the tracker sees a window. The tracker says so only when it
+    /// changes, so a new database would never hear.
+    pub(crate) fn take_over(&mut self, old: Db) {
+        self.date_of = old.date_of;
+        self.tracker_available = old.tracker_available;
+    }
+
+    /// Folds the write-ahead log into the file and removes it, so the file is whole in itself and
+    /// can be moved or replaced once this is closed. Fails, changing nothing, while another
+    /// program has the file open.
+    pub(crate) fn to_one_file(&self) -> Result<()> {
+        let mode: String =
+            self.conn
+                .pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
+        if mode != "delete" {
+            return fail("Another program is using the garden's file.");
+        }
+        Ok(())
     }
 
     /// The local date of `ms`.
@@ -2241,7 +2281,7 @@ impl Db {
 
     pub fn set_setting(&mut self, key: &str, value: &str, now: i64) -> Result<()> {
         let key = key.trim();
-        if key.is_empty() || key.chars().count() > KEY_MAX || value.chars().count() > VALUE_MAX {
+        if !setting_fits(key, value) {
             return fail("That setting is too long or empty.");
         }
         let lower = key.to_lowercase();
@@ -2262,10 +2302,12 @@ impl Db {
                     None => return fail(plants::BAD_ANIMALS_MAX),
                 }
             }
-            None if key == p5::TRACKER_KEY || key == p5::LOCKIN_KEY => match value {
-                "1" | "0" => value.to_string(),
-                _ => return fail(p5::BAD_SWITCH),
-            },
+            None if key == p5::TRACKER_KEY || key == p5::LOCKIN_KEY || key == TOUR_KEY => {
+                match value {
+                    "1" | "0" => value.to_string(),
+                    _ => return fail(p5::BAD_SWITCH),
+                }
+            }
             None if key == p5::IDLE_KEY => match p5::parse_idle(value) {
                 Some(n) => n.to_string(),
                 None => return fail(p5::BAD_IDLE),
