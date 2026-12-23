@@ -78,18 +78,18 @@
       "weight": 1,
       "look": {
         "form": "tuft",
-        "tall": 0.46,
-        "size": 0.116,
+        "tall": 0.5,
+        "size": 0.09,
         "petals": [
-          "#3a5a10",
-          "#7aa81e",
-          "#c8d040",
-          "#f4e890"
+          "#3a6a10",
+          "#86b81e",
+          "#d2e03c",
+          "#fff8a0"
         ],
         "accent": [
-          "#a08a50",
-          "#e8d8a0",
-          "#fff8e0"
+          "#6a5420",
+          "#c0a040",
+          "#f0dc90"
         ]
       }
     },
@@ -202,9 +202,9 @@
       "weight": 1,
       "look": {
         "form": "sunflower",
-        "tall": 0.56,
-        "size": 0.17,
-        "nod": 35,
+        "tall": 0.5,
+        "size": 0.19,
+        "nod": 60,
         "petals": [
           "#7a4a00",
           "#e0a000",
@@ -225,9 +225,9 @@
       "weight": 1,
       "look": {
         "form": "poppy",
-        "tall": 0.5,
-        "size": 0.2,
-        "nod": 32,
+        "tall": 0.47,
+        "size": 0.22,
+        "nod": 50,
         "petals": [
           "#3a0400",
           "#a80c04",
@@ -250,7 +250,7 @@
       "look": {
         "form": "foxglove",
         "tall": 0.74,
-        "size": 0.13,
+        "size": 0.16,
         "petals": [
           "#4a0a3a",
           "#b02a80",
@@ -292,9 +292,9 @@
       "weight": 1,
       "look": {
         "form": "lily",
-        "tall": 0.5,
-        "size": 0.2,
-        "nod": 50,
+        "tall": 0.54,
+        "size": 0.21,
+        "nod": 60,
         "petals": [
           "#ffe070",
           "#b81000",
@@ -316,7 +316,7 @@
       "weight": 1,
       "look": {
         "form": "crystal",
-        "tall": 0.72,
+        "tall": 0.74,
         "size": 0.122,
         "petals": [
           "#0a3a4a",
@@ -344,8 +344,8 @@
       "weight": 1,
       "look": {
         "form": "glowcap",
-        "tall": 0.62,
-        "size": 0.14,
+        "tall": 0.46,
+        "size": 0.27,
         "petals": [
           "#04303a",
           "#10a0a0",
@@ -402,8 +402,8 @@
       "weight": 1,
       "look": {
         "form": "star",
-        "tall": 0.6,
-        "size": 0.3,
+        "tall": 0.58,
+        "size": 0.33,
         "nod": 66,
         "petals": [
           "#6a3000",
@@ -431,7 +431,7 @@
       "look": {
         "form": "orchid",
         "tall": 0.76,
-        "size": 0.13,
+        "size": 0.15,
         "petals": [
           "#0a4a3a",
           "#10a08a",
@@ -458,9 +458,9 @@
       "weight": 1,
       "look": {
         "form": "rose",
-        "tall": 0.62,
-        "size": 0.2,
-        "nod": 40,
+        "tall": 0.59,
+        "size": 0.22,
+        "nod": 52,
         "petals": [
           "#2a0006",
           "#8a000c",
@@ -522,30 +522,32 @@
       "weight": 1,
       "look": {
         "form": "phoenix",
-        "tall": 0.72,
-        "size": 0.2,
-        "nod": 30,
+        "tall": 0.68,
+        "size": 0.4,
+        "nod": 64,
         "petals": [
-          "#fff080",
-          "#e02000",
-          "#ff7000",
-          "#ffa020",
-          "#ffe080"
+          "#8a0a00",
+          "#e01a00",
+          "#ff5a00",
+          "#ff9a10",
+          "#ffd040",
+          "#fff2a0"
         ],
         "accent": [
-          "#fff8d0",
-          "#8a2000"
+          "#ffb020",
+          "#ffe890",
+          "#ffffff"
         ],
         "leaves": [
-          "#4a2a08",
-          "#a85a10",
-          "#f0a030",
-          "#ffe890"
+          "#7a2a04",
+          "#d0600c",
+          "#ff9a20",
+          "#ffd870"
         ],
         "stem": [
-          "#3a1a08",
-          "#8a4a14",
-          "#d08a30"
+          "#6a2a08",
+          "#c06a18",
+          "#f0a840"
         ],
         "bright": 1.1,
         "sparks": [
@@ -561,7 +563,7 @@
       "weight": 1,
       "look": {
         "form": "sapling",
-        "tall": 1.01,
+        "tall": 1.04,
         "size": 0.27,
         "petals": [
           "#0a4a5a",
@@ -621,8 +623,8 @@
       "weight": 1,
       "look": {
         "form": "vine",
-        "tall": 0.86,
-        "size": 0.2,
+        "tall": 0.76,
+        "size": 0.3,
         "petals": [
           "#1040a0",
           "#3090ff",

@@ -12,7 +12,7 @@
 import speciesFile from "../../assets/catalog/species.json" with { type: "json" };
 import { groundAt as landAt, hash32, ISLAND_RADIUS } from "../world/world.ts";
 import { type Camera, sees, type View } from "./camera.ts";
-import { buildWith, islandGround, type Kit, type Mesh, type PetalShape, SOLID } from "./garden.ts";
+import { buildWith, BUSH, islandGround, type Kit, type Mesh, type PetalShape, SOLID } from "./garden.ts";
 import { add, clamp01, cross, dot, mix3, mul, norm, perp, sub, turn, UP, type V3 } from "./vec.ts";
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary";
@@ -383,27 +383,26 @@ function tulip(k: Kit, c: Ctx): void {
   k.heads.tulip(top, facing(c.face, L.nod ?? 6), L.size * S, c.start + 0.14, 0.035, L.petals, []);
 }
 
-/** A fountain of blades, green to gold at their tips, with pale plumes nodding over it on arching stalks. */
+/** A tussock: a sheaf of bright blades standing up from one foot and falling outward at their tips, green to gold, with two slim seed heads among them. */
 function tuft(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
   const blades = k.ramp(L.petals);
-  const plumes = k.ramp(L.accent ?? L.petals);
-  const n = 20;
+  const heads = k.ramp(L.accent ?? L.petals);
+  const n = 24;
   for (let j = 0; j < n; j++) {
     const a = c.spin + j * 2.4;
-    const spread = 0.25 + 0.75 * ((j * 0.618) % 1);
-    const axis = norm(add(flat(a), UP, 2.6 - 1.6 * spread));
-    // A blade droops outward as it rises, so the outer ones are shorter: the tuft keeps inside its spot.
-    k.leaf(add(c.base, flat(a), 0.03 * spread), axis, L.tall * S * (0.95 - 0.3 * spread) * (0.85 + 0.15 * k.rand()), 0.075, c.start + 0.01 * (j % 5), blades, 0.02 + 0.03 * spread, k.rand() * 0.3, { nu: 3, ao: 0.95 });
+    const spread = (j * 0.618) % 1;
+    // The inner blades stand, the outer lean; all of them droop outward as they rise, so the outer ones are shorter and the tuft keeps inside its spot.
+    const axis = norm(add(flat(a), UP, 3.6 - 2.5 * spread));
+    k.leaf(add(c.base, flat(a), 0.04 * spread), axis, L.tall * S * (1 - 0.38 * spread) * (0.88 + 0.12 * k.rand()), 0.12, c.start + 0.01 * (j % 5), blades, 0.02 + 0.03 * spread, 0.35 + 0.3 * k.rand(), { nu: 3, ao: 1.3 });
   }
-  for (let j = 0; j < 4; j++) {
-    const dir = flat(c.spin + 0.7 + j * 1.75);
-    const tall = L.tall * S * (0.98 - 0.07 * j);
-    const top = riser(k, c.base, tall, dir, (0.08 + 0.02 * j) * S, 0.011, plumes, c.start + 0.05, 0.04);
-    // A plume: a soft spindle, nodding outward.
-    const h = norm(add(UP, dir, 0.9));
-    lathe(k, top, h, (u) => [0.036 * S * Math.sin(Math.PI * u ** 0.8) ** 0.7, 0.13 * S * (1 - u)], 4, 5, plumes, (u) => [0.45 + 0.5 * (1 - u) + 0.15 * (k.rand() - 0.5), 0.95 + 0.25 * (1 - u)], { birth: c.start + 0.14, sway: 0.045, origin: top });
+  for (let j = 0; j < 2; j++) {
+    const dir = flat(c.spin + 0.7 + j * 2.9);
+    const top = riser(k, c.base, L.tall * S * (0.84 - 0.1 * j), dir, 0.06 * S, 0.012, heads, c.start + 0.05, 0.04);
+    // A seed head: a slim spindle the colour of straw.
+    const h = norm(add(UP, dir, 0.3));
+    lathe(k, top, h, (u) => [0.017 * S * Math.sin(Math.PI * u ** 0.8) ** 0.7, L.size * S * (1 - u)], 3, 4, heads, (u) => [0.3 + 0.6 * (1 - u), 0.85 + 0.15 * (1 - u)], { birth: c.start + 0.14, sway: 0.045, origin: top });
   }
 }
 
@@ -570,10 +569,10 @@ function sunflower(k: Kit, c: Ctx): void {
     const rho = perp(h);
     for (let j = 0; j < n; j++) {
       const way = turn(rho, h, (j + 0.5 * back) * (TAU / n));
-      k.petal(add(top, way, 0.5 * size), h, way, q, [4, 12], tones, c.start + 0.15 + 0.01 * back, 0.03, (u) => [0.3 + 0.7 * u ** 0.6, (0.6 + 0.4 * u) * (1 - 0.25 * back)], 5, 2);
+      k.petal(add(top, way, 0.5 * size), h, way, q, [4, 12], tones, c.start + 0.15 + 0.01 * back, 0.03, (u) => [0.3 + 0.7 * u ** 0.6, (0.85 + 0.35 * u) * (1 - 0.25 * back)], 5, 2);
     }
   }
-  k.dome(top, h, 0.62 * size, 0.16 * size, disc, c.start + 0.15, 0.03);
+  k.dome(top, h, 0.66 * size, 0.16 * size, disc, c.start + 0.15, 0.03);
 }
 
 /** A scarlet bowl of crinkled petals, black at its heart, on a thin stem, with a bud nodding on a hooked stem beside it. */
@@ -608,7 +607,7 @@ function foxglove(k: Kit, c: Ctx): void {
     const round = (j % 3 - 1) * 1.05 + 0.3 * (k.rand() - 0.5);
     const drop = norm(add(turn(c.face, UP, round), UP, -0.55));
     const big = L.size * S * (1 - 0.6 * f);
-    bell(k, add(at(0.3 + 0.62 * f), drop, 0.015), drop, 1.1 * big, 0.5 * big, tones, c.start + 0.1 + 0.05 * f, 0.05 * (0.3 + f), 5);
+    bell(k, add(at(0.3 + 0.62 * f), drop, 0.015), drop, 1.1 * big, 0.56 * big, tones, c.start + 0.1 + 0.05 * f, 0.05 * (0.3 + f), 5);
   }
   for (let j = 0; j < 3; j++) k.bead(at(0.95 + 0.025 * j), (0.022 - 0.004 * j) * S, stems, c.base, c.start + 0.16, 0.05);
 }
@@ -692,7 +691,7 @@ function lily(k: Kit, c: Ctx): void {
   lilyBud(k, tip, dir, 0.18 * S, k.ramp([...(L.stem ?? GREEN).slice(1, 2), ...L.petals.slice(2)]), c.start + 0.16);
 }
 
-/** Stiff fronds of pointed shards round a cluster of crystal spires: a fern grown as a crystal does. */
+/** A fern grown as a crystal does: a cluster of thick six-sided spires, pale as ice, standing in a ring of stiff fronds whose leaflets are shards. */
 function crystal(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
@@ -702,52 +701,57 @@ function crystal(k: Kit, c: Ctx): void {
   for (let j = 0; j < fronds; j++) {
     const a = c.spin + j * (TAU / fronds) + 0.25 * k.rand();
     const dir = flat(a);
-    const len = 0.52 * S * (0.85 + 0.15 * k.rand());
-    // Straighter than a fern's: each frond a spoke that rises, with a slight bow.
-    const P = (t: number): V3 => add(add(c.base, dir, len * 0.52 * t), UP, len * (0.9 * t - 0.25 * t * t));
-    stem(k, [0, 0.5, 1].map(P), 0.012, tones, c.start + 0.02 * j, 0.03, 0.5, 3);
+    const len = 0.5 * S * (0.85 + 0.15 * k.rand());
+    // Straighter than a fern's and held higher: each frond a spoke that rises, with a slight bow.
+    const P = (t: number): V3 => add(add(c.base, dir, len * 0.5 * t), UP, len * (1.05 * t - 0.25 * t * t));
+    stem(k, [0, 0.5, 1].map(P), 0.016, tones, c.start + 0.02 * j, 0.03, 0.5, 3);
     const pairs = 4;
     for (let m = 0; m < pairs; m++) {
-      const t = 0.22 + (0.72 * m) / pairs;
+      const t = 0.2 + (0.74 * m) / pairs;
       const tangent = norm(sub(P(t + 0.02), P(t - 0.02)));
       const side = norm(cross(tangent, UP));
       for (const sign of [1, -1]) {
-        const axis = norm(add(mul(side, sign), tangent, 0.9));
-        k.leaf(P(t), axis, len * 0.24 * (1 - 0.6 * t), 0.3, c.start + 0.08 + 0.12 * t, tones, 0.03 * t, 0.3 + 0.5 * t + 0.1 * k.rand(), { nu: 2, ao: 0.9 + 0.3 * t });
+        const axis = norm(add(mul(side, sign), tangent, 0.8));
+        k.leaf(P(t), axis, len * 0.3 * (1 - 0.55 * t), 0.36, c.start + 0.08 + 0.12 * t, tones, 0.03 * t, 0.35 + 0.5 * t + 0.1 * k.rand(), { nu: 2, ao: 1 + 0.3 * t });
       }
     }
-    k.leaf(P(1), norm(sub(P(1), P(0.9))), len * 0.16, 0.3, c.start + 0.2, tones, 0.03, 0.75, { nu: 2, ao: 1.2 });
+    k.leaf(P(1), norm(sub(P(1), P(0.9))), len * 0.18, 0.34, c.start + 0.2, tones, 0.03, 0.8, { nu: 2, ao: 1.25 });
   }
-  // The spires: six-sided prisms with pointed tips, lit a facet at a time.
-  const spires: [tall: number, r: number, lean: number, turnBy: number][] = [[L.tall, 0.05, 0.04, 0], [L.tall * 0.7, 0.042, 0.3, 2.1], [L.tall * 0.52, 0.036, 0.42, 4.3]];
+  // The spires: six-sided prisms with pointed tips, lit a facet at a time, the tallest in the middle and the rest leaning out from it.
+  const spires: [tall: number, r: number, lean: number, turnBy: number][] = [[1, 0.075, 0.03, 0], [0.76, 0.062, 0.34, 1.3], [0.68, 0.058, 0.4, 3.5], [0.5, 0.05, 0.6, 5.2], [0.42, 0.046, 0.7, 2.4]];
   for (const [tall, r, lean, turnBy] of spires) {
     const dir = norm(add(UP, flat(c.spin + turnBy), lean));
-    const len = tall * S;
-    lathe(k, c.base, dir, (u) => [r * S * (u < 0.22 ? u / 0.22 : 1 - 0.15 * (u - 0.22)), len * (1 - u)], 4, 6, ice, (u, v) => [0.35 + 0.6 * (1 - u) + 0.12 * Math.sin(v * Math.PI * 3), 0.9 + 0.35 * (1 - u)], { birth: c.start + 0.08, sway: 0, kind: SOLID });
+    const len = L.tall * tall * S;
+    lathe(k, c.base, dir, (u) => [r * S * (u < 0.2 ? u / 0.2 : 1 - 0.12 * (u - 0.2)), len * (1 - u)], 4, 6, ice, (u, v) => [0.4 + 0.55 * (1 - u) + 0.14 * Math.sin(v * Math.PI * 3), 0.95 + 0.3 * (1 - u)], { birth: c.start + 0.08, sway: 0, kind: SOLID });
   }
 }
 
-/** A troop of slender glowing mushrooms: pointed caps, brightest round the rim where the gills shine, on thin pale stalks that lean apart. */
+/**
+ * A glowing mushroom: one wide cap shaped like a bell, drawn up to a point and flared at its rim, lit from under so the rim and the gills shine, with
+ * two small ones at its foot. Unlike the red mushroom's round buttons, it is one lantern.
+ */
 function glowcap(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
   const cap = k.ramp(L.petals);
   const stalk = k.ramp(L.accent ?? L.petals);
-  const troop: [tall: number, wide: number, out: number][] = [[1, 1, 0.02], [0.76, 0.82, 0.2], [0.58, 0.7, 0.24], [0.4, 0.55, 0.17]];
+  const troop: [tall: number, wide: number, out: number][] = [[1, 1, 0], [0.5, 0.46, 0.21], [0.36, 0.38, 0.18]];
   troop.forEach(([tall, wide, out], j) => {
-    const dir = flat(c.spin + j * 2.2);
+    const dir = flat(c.spin + j * 2.6);
     const R = L.size * S * wide;
-    const foot = add(c.base, dir, out * S * 0.5);
-    const at = (u: number): V3 => add(add(foot, UP, L.tall * S * tall * u), dir, out * S * 0.5 * u * u);
+    const foot = add(c.base, dir, out * S * 0.6);
+    const at = (u: number): V3 => add(add(foot, UP, L.tall * S * tall * u), dir, out * S * 0.4 * u * u);
     const start = c.start + 0.03 * j;
-    stem(k, [0, 0.33, 0.67, 1].map(at), 0.02, stalk, start, 0.02, 0.6, 5);
+    k.tube([0, 0.5, 1].map((u) => ({ p: at(u), t: UP, r: R * (0.2 - 0.06 * u), birth: start + 0.05 * u, sway: 0.02 * u })), stalk, { span: 0.06, sides: 5 });
     const top = at(1);
-    // A cap like a bell: a pointed crown that spreads to a rim, the rim lit from under.
-    lathe(k, add(top, UP, 0.85 * R), UP, (u) => [R * (0.12 + 0.88 * u ** 0.75), -R * (0.15 + 0.85 * u ** 1.5)], 4, 9, cap,
-      (u) => [0.2 + 0.45 * u + (u > 0.7 ? 0.3 : 0), (0.75 + 0.3 * u) * (u > 0.7 ? 1.3 : 1)], { birth: start + 0.1, sway: 0.02, origin: top, rim: (a, u) => 1 + 0.05 * u * Math.cos(a * 9) });
-    k.dome(add(top, UP, -0.02 * R), [0, -1, 0], 0.8 * R, 0.01, stalk, start + 0.12, 0.02);
+    const H = 0.95 * R;
+    // The cap, from its point down to its rim: steep at the crown, flaring out, the last of it turned up a little. Streaked down its sides.
+    lathe(k, add(top, UP, H), UP, (u) => [R * u ** 0.62, -H * (u ** 1.7 - 0.06 * Math.max(0, u - 0.85) / 0.15)], 5, 10, cap,
+      (u, v) => [0.3 + 0.45 * u + (u > 0.78 ? 0.25 : 0) + 0.07 * Math.sin(v * Math.PI * 5), (0.85 + 0.25 * u) * (u > 0.78 ? 1.3 : 1)], { birth: start + 0.1, sway: 0.02, origin: top, kind: SOLID, rim: (a, u) => 1 + 0.04 * u * Math.cos(a * 10) });
+    // The gills, shining: a pale disc under the cap, and the light it throws down the stalk.
+    lathe(k, add(top, UP, 0.03 * R), [0, -1, 0], (u) => [0.94 * R * u, 0.1 * R * (1 - u)], 2, 10, stalk, (u, v) => [0.75 + 0.25 * Math.abs(Math.sin(v * Math.PI * 5)) - 0.2 * u, 1.3], { birth: start + 0.12, sway: 0.02, origin: top });
   });
-  if (L.sparks) speckBall(k, c, k.ramp(L.sparks), add(c.base, UP, L.tall * S * 0.5), 0.3, 0.5, 6);
+  if (L.sparks) speckBall(k, c, k.ramp(L.sparks), add(c.base, UP, L.tall * S * 0.35), 0.28, 0.4, 6);
 }
 
 /** An iris: three pale standards closed into a flame over three falls that arch out and hang, a golden blaze on each, above a fan of sword leaves. */
@@ -880,113 +884,130 @@ function lotus(k: Kit, c: Ctx): void {
 }
 
 // ---- legendary ----
+//
+// A legendary has to be found from the first camera, where its whole spot is seven glyphs wide and five high. So each fills that spot with one solid
+// shape nothing else in the garden has (a fan of flame, a little tree in five colours, a comet with its tail), in colours kept clear of white, and
+// stands on a pool of its own light. It is drawn cut out too (LEGEND_HALO).
 
-/** A lily that burns: its petals sweep back like wings, a crest of flame stands from its heart, and a second flame is kindling lower down. */
+/** Light pooled on the turf round a legendary's foot: a low disc in its colours, bright in the middle and dim at its rim. */
+function pool(k: Kit, c: Ctx, tones: number, r: number): void {
+  const R = r * c.s;
+  lathe(k, add(c.base, UP, 0.015), UP, (u) => [R * u, 0.035 * (1 - u * u)], 2, 8, tones, (u) => [0.75 - 0.5 * u, 0.62 - 0.3 * u], { birth: c.start, sway: 0 });
+}
+
+/** A lily that burns: its petals are plumes of flame spread flat to the eye like a firebird's wings and tail, gold at the heart and red at their tips. */
 function phoenix(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
   const stems = stemOf(k, L);
   const leaves = leafOf(k, L);
   const flame = k.ramp(L.petals);
+  const heart = k.ramp(L.accent ?? L.petals.slice(-2));
+  pool(k, c, flame, 0.34);
   const tall = L.tall * S;
-  const at = (u: number): V3 => add(add(c.base, UP, tall * u), c.away, 0.04 * S * u * u);
-  stem(k, [0, 0.25, 0.5, 0.75, 1].map(at), 0.03, stems, c.start, 0.04, 0.6, 5);
-  // Leaves like flames up the stem: narrow, rising, ember red at their tips.
-  for (let j = 0; j < 9; j++) {
-    const u = 0.06 + 0.095 * j;
-    k.leaf(at(u), norm(add(flat(c.spin + j * 2.4), UP, 1.3)), (0.24 - 0.012 * j) * S, 0.16, c.start + 0.1 * u, leaves, 0.03 * u, 0.1 + 0.3 * k.rand(), { nu: 3 });
+  const at = (u: number): V3 => add(c.base, UP, tall * u);
+  k.tube([0, 0.33, 0.67, 1].map((u) => ({ p: at(u), t: UP, r: (0.036 - 0.012 * u) * S, birth: c.start + 0.13 * u, sway: 0.03 * u * u })), stems, { span: 0.06, sides: 5 });
+  // Leaves like flames up the stem, thrown out to both sides across the eye's view.
+  for (let j = 0; j < 8; j++) {
+    const u = 0.06 + 0.1 * j;
+    const axis = norm(add(add(mul(c.side, (j % 2 ? 1 : -1) * (0.95 - 0.05 * j)), UP, 0.9 + 0.1 * j), c.face, 0.35 * ((j % 3) - 1)));
+    k.leaf(at(u), axis, (0.3 - 0.016 * j) * S, 0.2, c.start + 0.1 * u, leaves, 0.03 * u, 0.25 + 0.3 * k.rand(), { nu: 3, ao: 1.1 });
   }
   const top = at(1);
-  const h = facing(c.face, L.nod ?? 30);
+  const h = facing(c.face, L.nod ?? 64);
+  const up = faceRho(h, UP);
   const m = L.size * S;
-  lilyHead(k, c, top, h, m, c.start + 0.15, 14);
-  // The crest: tongues of flame standing from the heart, the middle one tallest, pale at their tips.
-  for (let j = 0; j < 5; j++) {
-    const f = j - 2;
-    const q: PetalShape = { len: (1.55 - 0.3 * Math.abs(f)) * m, hw: (0.3 - 0.04 * Math.abs(f)) * m, tilt: [4, -6 + 10 * Math.abs(f)], pw: 1, cup: 0.5, ruffle: 0.2, outline: k.outlines.lance };
-    const lean = norm(add(add(UP, c.side, 0.22 * f), c.face, 0.08));
-    k.petal(add(top, UP, 0.02), lean, c.side, q, [2, 6], flame, c.start + 0.18 + 0.01 * j, 0.06, (u, v) => [0.35 + 0.65 * u + 0.1 * (1 - Math.abs(v)), 0.95 + 0.45 * u], 8, 4);
-  }
-  // The second flame: a bud on a side stem, closed and glowing.
-  const from = at(0.55);
-  const dir = norm(add(add(UP, c.side, -0.6), c.face, 0.1));
-  const tip = add(from, dir, 0.17 * S);
-  stem(k, [from, tip], 0.016, stems, c.start + 0.1, 0.03, 0.8, 3);
-  lilyBud(k, tip, norm(add(dir, UP, 0.6)), 0.2 * S, flame, c.start + 0.16);
+  // The plumes, by their angle round from straight up: a crest, two pairs of wings, and a tail of two that hangs.
+  const plumes: [deg: number, len: number, hw: number][] = [[0, 1, 0.19], [38, 0.96, 0.2], [-38, 0.96, 0.2], [78, 0.9, 0.2], [-78, 0.9, 0.2], [120, 0.62, 0.2], [-120, 0.62, 0.2], [160, 0.66, 0.15], [-160, 0.66, 0.15]];
+  plumes.forEach(([deg, len, hw], j) => {
+    const q: PetalShape = { len: len * m, hw: hw * m, tilt: [80, 93], pw: 1, cup: 0.3, ruffle: 0.14, outline: k.outlines.lance };
+    k.petal(top, h, turn(up, h, deg * RAD), q, [4, 10], flame, c.start + 0.15 + 0.008 * j, 0.05, (u, v) => [0.9 - 0.85 * u ** 0.8 + 0.08 * (1 - Math.abs(v)), 0.88 + 0.2 * (1 - u)], 8, 4);
+  });
+  // The heart: short pale flames that stand off the face, round a white-gold coal.
+  whorl(k, add(top, h, 0.01), h, 5, { len: 0.4 * m, hw: 0.13 * m, tilt: [30, 55], pw: 1, cup: 0.5, ruffle: 0.1, outline: k.outlines.lance }, heart, c.start + 0.18, 0.05, (u) => [0.4 + 0.6 * u, 1.1 + 0.2 * u], 0.3, 4, 2, up);
+  ball(k, add(top, h, 0.035 * S), h, 0.1 * m, 0.8, heart, 0.7, 1, c.start + 0.18, 0.05, 3, 6);
 }
 
-/** A young tree with a white stem and a crown of glassy leaves in lobes, each lobe a different pale tint, like light through a window. */
+/** A little tree with a white stem and a round crown of glassy leaves in lobes, each lobe a different tint, like light through a window. */
 function sapling(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
   const bark = k.ramp(L.accent ?? ["#3a3a40", "#a0a0b0", "#e0e8f0"]);
   const tints = (L.tints ?? [L.petals]).map((t) => k.ramp(t));
+  pool(k, c, tints[0], 0.34);
   const tall = L.tall * S;
-  const fork = tall * 0.5;
-  const at = (y: number): V3 => add(add(c.base, UP, y), c.away, 0.04 * S * (y / tall) ** 2);
-  k.tube([0, 0.25, 0.5, 0.75, 1].map((u) => ({ p: at(fork * u), t: UP, r: (0.05 - 0.018 * u) * S, birth: c.start + 0.12 * u, sway: 0.02 * u * u })), bark, { span: 0.08, sides: 6, roots: 3, foot: c.base[1], amp: 0 });
-  // The lobes of the crown: where each sits against the fork, its size, and a limb to it.
-  const lobes: [side: number, up: number, fwd: number, r: number][] = [[0, 0.82, 0, 0.17], [-0.17, 0.66, 0.04, 0.15], [0.17, 0.68, -0.03, 0.15], [-0.07, 0.6, 0.15, 0.13], [0.09, 0.62, -0.14, 0.13]];
+  const fork = tall * 0.46;
+  const at = (y: number): V3 => add(c.base, UP, y);
+  k.tube([0, 0.25, 0.5, 0.75, 1].map((u) => ({ p: at(fork * u), t: UP, r: (0.06 - 0.022 * u) * S, birth: c.start + 0.12 * u, sway: 0.02 * u * u })), bark, { span: 0.08, sides: 6, roots: 3, foot: c.base[1], amp: 0 });
+  // The lobes of the crown: where each sits against the trunk, its size, and a limb to it. Together they fill the plant's whole spot.
+  const lobes: [side: number, up: number, fwd: number, r: number][] = [[0, 0.8, 0, 0.19], [-0.195, 0.63, 0.03, 0.16], [0.195, 0.65, -0.02, 0.16], [-0.06, 0.56, 0.16, 0.14], [0.08, 0.58, -0.15, 0.14]];
   lobes.forEach(([side, up, fwd, r], j) => {
     const centre = add(add(add(c.base, UP, up * tall), c.side, side * S), c.face, fwd * S);
     const from = at(fork * (0.8 + 0.05 * j));
-    stem(k, [from, mix3(from, centre, 0.55), centre], 0.02 * S, bark, c.start + 0.1 + 0.01 * j, 0.03, 0.6, 4);
+    stem(k, [from, mix3(from, centre, 0.55), centre], 0.022 * S, bark, c.start + 0.1 + 0.01 * j, 0.03, 0.6, 4);
     const tone = tints[j % tints.length];
     const R = r * S;
-    // A soft body so the lobe is not seen through, then panes of leaf standing out of it, bright at their tips.
-    ball(k, centre, UP, R * 0.8, 0.85, tone, 0.1, 0.5, c.start + 0.17 + 0.01 * j, 0.03, 4, 7);
-    const n = 9;
+    // A solid body, so the lobe is one mass of its tint, and panes of leaf standing out of it, bright at their tips.
+    ball(k, centre, UP, R * 0.9, 0.92, tone, 0.3, 0.8, c.start + 0.17 + 0.01 * j, 0.03, 4, 7, BUSH);
+    const n = 8;
     for (let m = 0; m < n; m++) {
       const y = 1 - ((m + 0.5) / n) * 1.5;
       const ring = Math.sqrt(Math.max(0, 1 - y * y));
       const b = c.spin + m * 2.4 + j;
       const d: V3 = [ring * Math.sin(b), y, ring * Math.cos(b)];
-      k.leaf(add(centre, d, R * 0.55), norm(add(d, UP, 0.25)), R * 0.62, 0.55, c.start + 0.2 + 0.01 * m, tone, 0.03 + 0.02 * up, 0.4 + 0.35 * k.rand(), { nu: 2, ao: 1.15 });
+      k.leaf(add(centre, d, R * 0.6), norm(add(d, UP, 0.25)), R * 0.45, 0.6, c.start + 0.2 + 0.01 * m, tone, 0.03 + 0.02 * up, 0.45 + 0.35 * k.rand(), { nu: 2, ao: 1.15 });
     }
   });
 }
 
-/** A comet on a vine: the vine sweeps up from the ground in one curve, bright and thick toward its end, and bursts there into a star with its tail behind it. */
+/** A comet on a vine: a great star at the top, white at its heart, and its tail fanning down behind it in three strands that root in the ground. */
 function vine(k: Kit, c: Ctx): void {
   const L = c.look;
   const S = c.s;
   const head = k.ramp(L.petals);
   const tail = k.ramp(L.accent ?? ["#80d0ff", "#ffffff"]);
   const leaves = leafOf(k, L);
+  pool(k, c, head, 0.32);
   const tall = L.tall * S;
-  // From its foot off to one side, steeply up, then levelling as it crosses to the other: the path of a thing thrown.
-  const at = (u: number): V3 => add(add(add(c.base, c.side, (-0.2 + 0.36 * u) * S), UP, tall * (1 - (1 - clamp01(u)) ** 2.3)), c.face, 0.04 * S * u);
-  const us = [0, 0.1, 0.22, 0.34, 0.46, 0.58, 0.7, 0.82, 0.92, 1];
-  const last = us.length - 1;
-  // The tail thickens and brightens toward the head.
-  k.tube(us.map((u, i) => ({ p: at(u), t: norm(sub(at(u + 0.02), at(u - 0.02))), r: (0.012 + 0.024 * u * u) * S, birth: c.start + (0.14 * i) / last, sway: 0.05 * u * u })), tail, { span: 0.06, sides: 5, origin: at(0) });
-  for (let j = 0; j < 7; j++) {
-    const u = 0.08 + 0.085 * j;
-    const tangent = norm(sub(at(u + 0.02), at(u - 0.02)));
-    const out = norm(cross(tangent, c.face));
-    k.leaf(at(u), norm(add(mul(out, j % 2 ? 1 : -1), tangent, 0.5)), 0.12 * S, 0.45, c.start + 0.12 * u, leaves, 0.04 * u, 0.1 + 0.2 * k.rand(), { nu: 3 });
-  }
-  const tip = at(1);
+  const tip = add(add(c.base, UP, tall), c.side, 0.05 * S);
+  // Each strand leaves the ground off to one side, climbs steeply and levels into the head: the path of a thing thrown, seen from where it lands.
+  const strands: [foot: number, fwd: number, r: number][] = [[-0.26, 0.02, 0.046], [-0.15, -0.08, 0.034], [-0.03, 0.1, 0.03]];
+  strands.forEach(([foot, fwd, r], j) => {
+    const at = (u: number): V3 => {
+      const e = clamp01(u);
+      const ground = add(add(c.base, c.side, foot * S), c.face, fwd * S);
+      const rise = 1 - (1 - e) ** 2.2;
+      return add(mix3(ground, [tip[0], ground[1], tip[2]], e ** 1.3), UP, (tip[1] - ground[1]) * rise);
+    };
+    const us = [0, 0.14, 0.3, 0.46, 0.62, 0.78, 0.92, 1];
+    const last = us.length - 1;
+    // A strand thickens and brightens toward the head.
+    k.tube(us.map((u, i) => ({ p: at(u), t: norm(sub(at(u + 0.02), at(u - 0.02))), r: (0.012 + (r - 0.012) * u * u) * S, birth: c.start + (0.14 * i) / last, sway: 0.05 * u * u })), tail, { span: 0.06, sides: 4, origin: at(0) });
+    for (let m = 0; m < 3; m++) {
+      const u = 0.14 + 0.2 * m + 0.05 * j;
+      const tangent = norm(sub(at(u + 0.02), at(u - 0.02)));
+      const out = norm(cross(tangent, c.face));
+      k.leaf(at(u), norm(add(mul(out, (m + j) % 2 ? 1 : -1), tangent, 0.5)), 0.11 * S, 0.45, c.start + 0.12 * u, leaves, 0.04 * u, 0.2 + 0.2 * k.rand(), { nu: 2 });
+    }
+    // A small star rides each strand, smaller and dimmer the further it trails.
+    const r2 = L.size * S * (0.3 - 0.05 * j);
+    const hs = facing(c.face, 66);
+    whorl(k, add(add(at(0.62 - 0.12 * j), UP, 0.03 * S), c.face, 0.03), hs, 4, { len: r2, hw: 0.32 * r2, tilt: [86, 90], pw: 1, cup: 0.1, ruffle: 0, outline: (u) => Math.max(0.03, 1 - u) ** 0.8 }, tail, c.start + 0.22, 0.05, (q) => [0.95 - 0.5 * q - 0.1 * j, 1.1 - 0.1 * j], TAU / 8, 2, 2, faceRho(hs, UP));
+  });
   const h = facing(c.face, 66);
   const m = L.size * S;
   const up = faceRho(h, UP);
   const point = (u: number): number => Math.max(0.03, 1 - u) ** 0.8;
-  const look = (u: number, v: number): [number, number] => [0.3 + 0.7 * (1 - u) + 0.1 * (1 - Math.abs(v)), 0.9 + 0.5 * (1 - u)];
-  // The head: four long points and four short between them, white at the heart.
-  whorl(k, tip, h, 4, { len: m, hw: 0.26 * m, tilt: [86, 90], pw: 1, cup: 0.1, ruffle: 0, outline: point }, head, c.start + 0.2, 0.05, look, 0, 6, 4, up);
-  whorl(k, add(tip, h, 0.01), h, 4, { len: 0.62 * m, hw: 0.24 * m, tilt: [80, 86], pw: 1, cup: 0.1, ruffle: 0, outline: point }, head, c.start + 0.21, 0.05, look, TAU / 8, 4, 2, up);
-  ball(k, add(tip, h, 0.03), h, 0.26 * m, 0.7, tail, 0.9, 1, c.start + 0.2, 0.05, 3, 6);
-  // Small stars strung back along the tail, smaller and dimmer the further from the head, and dust between them.
-  for (let j = 0; j < 4; j++) {
-    const u = 0.82 - 0.17 * j;
-    const p = add(add(at(u), UP, 0.05 * S), c.face, 0.03);
-    const r = m * (0.34 - 0.06 * j);
-    whorl(k, p, h, 4, { len: r, hw: 0.3 * r, tilt: [86, 90], pw: 1, cup: 0.1, ruffle: 0, outline: point }, tail, c.start + 0.22, 0.05, (q) => [0.9 - 0.5 * q - 0.12 * j, 1.1 - 0.12 * j], TAU / 8, 2, 2, up);
-  }
-  for (let j = 0; j < 14; j++) {
-    const u = 0.95 - 0.7 * (j / 14);
-    const p = add(at(u), [(k.rand() - 0.5) * 0.08, 0.04 + (k.rand() - 0.3) * 0.1, (k.rand() - 0.5) * 0.08]);
-    k.speck(p, tail, c.start + 0.25, 0.04, 1.2 - 0.6 * (j / 14));
+  const look = (u: number, v: number): [number, number] => [0.25 + 0.75 * (1 - u) + 0.1 * (1 - Math.abs(v)), 0.95 + 0.4 * (1 - u)];
+  // The head: four long points and four short between them, round a white heart.
+  whorl(k, tip, h, 4, { len: m, hw: 0.3 * m, tilt: [86, 90], pw: 1, cup: 0.1, ruffle: 0, outline: point }, head, c.start + 0.2, 0.05, look, 0, 6, 4, up);
+  whorl(k, add(tip, h, 0.01), h, 4, { len: 0.64 * m, hw: 0.28 * m, tilt: [80, 86], pw: 1, cup: 0.1, ruffle: 0, outline: point }, head, c.start + 0.21, 0.05, look, TAU / 8, 4, 2, up);
+  ball(k, add(tip, h, 0.03), h, 0.3 * m, 0.7, tail, 0.9, 1, c.start + 0.2, 0.05, 3, 6);
+  // Dust between the strands, brightest near the head.
+  for (let j = 0; j < 10; j++) {
+    const f = j / 10;
+    const p = add(add(add(c.base, UP, tall * (0.9 - 0.6 * f)), c.side, (0.02 - 0.26 * f + 0.1 * (k.rand() - 0.5)) * S), c.face, 0.08 * (k.rand() - 0.5));
+    k.speck(p, tail, c.start + 0.25, 0.04, 1.2 - 0.6 * f);
   }
 }
 
@@ -1030,10 +1051,10 @@ export type PlantDetail = 0 | 1;
 /** Far shapes: a dish on a stem turned to the eye, a cone of blades from the ground, or a dome on a stalk. And how far each spreads, as its whole plant does. */
 const FAR: Record<Form, [shape: "cup" | "cone" | "cap", r: number]> = {
   daisy: ["cup", 0.2], clover: ["cap", 0.16], tulip: ["cup", 0.13], tuft: ["cone", 0.2], mushroom: ["cap", 0.2], cup: ["cup", 0.14],
-  bell: ["cup", 0.16], lavender: ["cone", 0.2], fern: ["cone", 0.26], sunflower: ["cup", 0.25], poppy: ["cup", 0.2], foxglove: ["cone", 0.1],
-  trumpet: ["cup", 0.26], lily: ["cup", 0.24], crystal: ["cone", 0.22], glowcap: ["cap", 0.15], iris: ["cup", 0.2],
+  bell: ["cup", 0.16], lavender: ["cone", 0.2], fern: ["cone", 0.26], sunflower: ["cup", 0.27], poppy: ["cup", 0.2], foxglove: ["cone", 0.1],
+  trumpet: ["cup", 0.26], lily: ["cup", 0.24], crystal: ["cone", 0.22], glowcap: ["cap", 0.24], iris: ["cup", 0.2],
   star: ["cup", 0.28], orchid: ["cone", 0.13], rose: ["cup", 0.2], lotus: ["cup", 0.26],
-  phoenix: ["cone", 0.16], sapling: ["cap", 0.26], vine: ["cup", 0.2],
+  phoenix: ["cup", 0.3], sapling: ["cap", 0.3], vine: ["cup", 0.26],
 };
 
 /**
@@ -1054,7 +1075,7 @@ function farPlant(k: Kit, c: Ctx): void {
   // At a distance a plant is a knot of its colour among the grass, as wide as its whole plant spreads (it is built dimmer too, see buildPlant).
   const R = spread * c.s;
   if (shape === "cone") {
-    const top = tall * (L.form === "phoenix" ? 1.4 : 1.05);
+    const top = tall * 1.05;
     k.sheet((u, v) => add(c.base, [R * 0.8 * Math.sin(v * Math.PI) * (1 - u * 0.7), top * u, R * 0.8 * Math.cos(v * Math.PI) * (1 - u * 0.7)]), 2, 6, tones, (u) => [0.2 + 0.7 * u, 0.6 + 0.5 * u], { origin: c.base, birth: c.start, span: 0.2, sway: 0.03, closed: true });
     return;
   }
@@ -1078,11 +1099,20 @@ export function buildPlant(p: PlantIn, world: number, detail: PlantDetail = 0): 
     const dim = placeFor(p.slot).island ? FAR_LIGHT : FAR_LIGHT_LAND;
     return buildWith(hash32(seed, 0x51ab + detail), PLANT_FINE, bright * dim, (k) => farPlant(k, c));
   }
-  return buildWith(hash32(seed, 0x51ab + detail), PLANT_FINE, bright, (k) => {
+  const mesh = buildWith(hash32(seed, 0x51ab + detail), PLANT_FINE, bright, (k) => {
     FORMS[c.look.form](k, c);
     rarityMark(k, c);
   });
+  if (c.rarity === "legendary") mesh.halo = LEGEND_HALO;
+  return mesh;
 }
+
+/**
+ * A legendary is drawn cut out, as the animals are: the cells around it are left black, so from the first camera, where a plant is a few glyphs, it
+ * stands on a patch of dark of its own and is found at a glance. All of them share one number (past the animals' 1 to 7), so two side by side are
+ * outlined as one.
+ */
+const LEGEND_HALO = 20;
 
 /** Baked light of the middle-distance shapes, against the whole plant's: on the island, and on the land past it. */
 const FAR_LIGHT = 0.8;

@@ -141,8 +141,8 @@ const geometry = (m: Mesh): string => {
 // Two seeds: the demo plants on the island of world 7, and the same species under other ids on the land of world 12345 (an island plant's ground is the
 // same in every world; a land plant's is not).
 const CASES: { world: number; plants: PlantIn[]; pin: string }[] = [
-  { world: 7, plants: demoPlants(24), pin: "1dd67b2c36e91638" },
-  { world: 12345, plants: demoPlants(24).map((p) => ({ id: `second-${p.slot}`, species: p.species, slot: p.slot + 100 })), pin: "dfc8cf33c426abbd" },
+  { world: 7, plants: demoPlants(24), pin: "54761e354e53393b" },
+  { world: 12345, plants: demoPlants(24).map((p) => ({ id: `second-${p.slot}`, species: p.species, slot: p.slot + 100 })), pin: "b1b369833a7aa151" },
 ];
 {
   const lines: string[] = [];
