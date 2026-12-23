@@ -1300,7 +1300,7 @@ select.field,
 /* What Start will start: a subject's dot and name on a chip. A click opens the list; the keyboard's way is the arrows in the box. */
 .target {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: 64px;
   max-width: 46%;
   display: flex;
   align-items: center;
@@ -1331,8 +1331,9 @@ select.field,
   transform: rotate(-90deg);
 }
 
+/* The box keeps room for its whole question; a long name on the chip gives way to it. */
 .composer input {
-  flex: 1 1 60px;
+  flex: 1 0 23ch;
   min-width: 0;
   height: 40px;
   padding: 0 0 0 2px;
