@@ -188,7 +188,8 @@ interface FigureProps {
   /** Lays the chart out in this many columns. A new function means a new chart. */
   build(cols: number): Chart;
   table: Table;
-  csv?: { name: string; text(): string };
+  /** `what` is what the button saves, when that is more than this chart's title says. */
+  csv?: { name: string; text(): string; what?: string };
   save: Save;
   layout?: MarkLayout;
   /** Said under the chart while nothing is picked: what stands out in it. */
@@ -275,7 +276,7 @@ function Figure(p: FigureProps) {
       <header class="chart-head">
         <h3 id={`chart-${p.id}`}>{p.title}</h3>
         {csv && (
-          <button type="button" class="btn small" aria-label={`Save ${p.title} as CSV`} title="Save as CSV" onClick={() => p.save(csv.name, csv.text())}>
+          <button type="button" class="btn small" aria-label={`Save ${csv.what ?? p.title} as CSV`} title="Save as CSV" onClick={() => p.save(csv.name, csv.text())}>
             CSV
           </button>
         )}
@@ -405,16 +406,16 @@ function OverviewView({ data, query, range, save }: ViewProps) {
         title={RANGE_TITLES[query.range]}
         build={(cols) => evenTiles(cols, picked)}
         table={tileTable(picked)}
-        csv={csvOf("overview", range, () => overviewCsv(v))}
+        csv={{ ...csvOf("overview", range, () => overviewCsv(v)), what: "Overview" }}
         save={save}
       />
       <Figure
         id="now"
         title="Goal and streak"
-        note={isFiltered(query) || query.range !== "today" ? "These count everything, whatever is picked above." : undefined}
         build={(cols) => evenTiles(cols, now)}
         table={tileTable(now)}
         save={save}
+        rest={isFiltered(query) || query.range !== "today" ? "These count everything, whatever is picked above." : undefined}
       />
     </>
   );
