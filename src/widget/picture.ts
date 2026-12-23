@@ -18,7 +18,7 @@ import type { V3 } from "../render/vec";
 import { inTreeOrder } from "../state/garden-rules";
 import type { Garden } from "../state/types";
 import { CELL, FONT_FAMILY, GLOW, SKY } from "../theme";
-import { focusOf, frameOf, frameWait, type Glide, glideStep, treeKey } from "./widget-rules";
+import { focusOf, frameOf, frameWait, type Glide, glideStep, standsBack, treeKey } from "./widget-rules";
 
 // The glint on new growth, as the garden shows it (main.ts): how long, how bright, and the wood the tree must gain first, about a cell.
 const GLINT_MS = 1600;
@@ -206,11 +206,13 @@ export class Picture {
       changed = true;
     }
     const index = watch === undefined ? -1 : subjects.findIndex((s) => s.key === watch);
-    // The branch looked at keeps its light; the others stand back, so it reads as one branch among them. With none to look at, all keep theirs.
+    // The branch looked at keeps its light; the others stand back, so it reads as one branch among them. With none to look at (no subject, or one
+    // with no branch yet), all keep theirs.
+    const hasBranch = index >= 0 && this.parts.meshOf(index) !== undefined;
     for (let k = 0; k < this.count; k++) {
       const mesh = this.parts.meshOf(k);
       if (!mesh) continue;
-      const dim = index < 0 || k === index ? undefined : BACK_LIGHT;
+      const dim = standsBack(k, index, hasBranch) ? BACK_LIGHT : undefined;
       if (mesh.dim !== dim) {
         mesh.dim = dim;
         changed = true;
