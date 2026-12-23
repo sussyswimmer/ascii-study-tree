@@ -10,7 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { QUIET_DEFAULT, QUIET_KEY, CLOSE_KEY } from "../state/desktop-rules";
 import { goalKey, weekdayOf } from "../state/garden-rules";
 import { ANIMALS_MAX_KEY } from "../state/plant-rules";
-import { type Desktop, type Garden, type HotkeyAction, IMPORT_MAX_BYTES, IMPORT_TOO_BIG, type ImportSummary, store, type Trash } from "../state/store";
+import { type Desktop, type Garden, type HotkeyAction, IMPORT_MAX_BYTES, IMPORT_TOO_BIG, store, type Trash } from "../state/store";
 import { attempt, Card, Dot, Icon, SetRow, Switch } from "./bits";
 import type { GardenHost } from "./host";
 import { onMac, useDesktop } from "./settings-desktop";
@@ -27,9 +27,13 @@ import {
   hotkeyTrouble,
   IMPORT_ASK,
   IMPORT_DONE,
+  IMPORT_IDLE,
   IMPORT_NOTE,
   IMPORT_UNREADABLE,
   importBlocked,
+  importEscape,
+  importKept,
+  type ImportStage,
   importText,
   NO_TRAY_NOTE,
   QUIET_NOTE,
@@ -64,8 +68,21 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
   const { desktop, failed, set } = useDesktop();
   /** Said for screen readers when a row changes with nothing else to tell it: a hotkey saved, a recording begun or dropped. */
   const [said, setSaid] = useState("");
+  // A close asked for while the garden is being replaced waits for it: Settings then goes if the import went well, and stays to say why if it did not.
+  const stage = useImport();
+  const leaving = useRef(false);
+  const importing = stage.at === "importing";
+  const close = (): void => {
+    if (importing) leaving.current = true;
+    else onClose();
+  };
+  useEffect(() => {
+    if (importing || !leaving.current) return;
+    leaving.current = false;
+    if (stage.at === "idle" && stage.done) onClose();
+  }, [importing]);
   return (
-    <Card label="Settings" class="settings-panel" rail="settings" ownKeys onClose={onClose} title={<h2 class="panel-title">Settings</h2>}>
+    <Card label="Settings" class="settings-panel" rail="settings" ownKeys onClose={close} title={<h2 class="panel-title">Settings</h2>}>
       <Index still={motion.paused} />
       <Goals garden={garden} />
 
@@ -98,7 +115,7 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
       <Block id="notify">{desktop ? <Notifications desktop={desktop} /> : <Waiting failed={failed} />}</Block>
 
       <Block id="data">
-        <YourData garden={garden} />
+        <YourData garden={garden} stage={stage} />
       </Block>
 
       <Block id="tour">
@@ -831,24 +848,60 @@ function Quiet({ quiet }: { quiet: string }) {
 
 // ---- Your data ----
 
-type ImportStage =
-  | { at: "idle"; error?: string; done?: boolean }
-  | { at: "reading"; name: string }
-  | { at: "asking"; name: string; text: string; summary: ImportSummary; error?: string }
-  | { at: "importing"; name: string; text: string; summary: ImportSummary };
+// An import is kept outside the card (settings-rules.ts ImportStage): the store cannot stop one that has begun, so it must be able to end, and say how
+// it ended, after Settings has closed.
+let importStage: ImportStage = IMPORT_IDLE;
+const importWatchers = new Set<() => void>();
+function setImport(next: ImportStage): void {
+  importStage = next;
+  for (const watcher of [...importWatchers]) watcher();
+}
+
+/** The import as it stands, for the card that is open. When the card closes, only an import under way is kept (importKept). */
+function useImport(): ImportStage {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const watcher = (): void => redraw((n) => n + 1);
+    importWatchers.add(watcher);
+    return () => {
+      importWatchers.delete(watcher);
+      setImport(importKept(importStage));
+    };
+  }, []);
+  return importStage;
+}
 
 /**
  * Export everything, and import (spec 2.11 "Import"). Import takes a file, says what is in it, and asks before it replaces the garden here: nothing
- * changes until Replace is pressed, and the garden here is backed up first. While a session is open it is refused, and the row says so.
+ * changes until Replace is pressed, and the garden here is backed up first. While a session is open it is refused, and the question says so beside
+ * its answers. Escape on the question takes the question back and leaves Settings open.
  */
-function YourData({ garden }: { garden: Garden }) {
+function YourData({ garden, stage }: { garden: Garden; stage: ImportStage }) {
   const [saved, setSaved] = useState<{ text: string; failed: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [stage, setStage] = useState<ImportStage>({ at: "idle" });
   const file = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
   const ask = useRef<HTMLDivElement>(null);
+  const alive = useRef(true);
   const blocked = importBlocked(garden.openSession);
+
+  useEffect(() => {
+    alive.current = true;
+    // An import that ended while Settings was closed left its news here: it is brought into sight, and focus with it so that it is read.
+    const news = importStage.at !== "idle" || importStage.done === true || importStage.error !== undefined;
+    const frame = news
+      ? requestAnimationFrame(() => {
+          const heading = document.getElementById(headingId("data"));
+          if (ask.current) ask.current.scrollIntoView({ block: "nearest" });
+          else heading?.closest("[data-section]")?.scrollIntoView({ block: "start" });
+          (ask.current ?? heading)?.focus({ preventScroll: true });
+        })
+      : 0;
+    return () => {
+      alive.current = false;
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
   const exportAll = async (): Promise<void> => {
     if (saving) return;
@@ -866,30 +919,33 @@ function YourData({ garden }: { garden: Garden }) {
   const picked = async (chosen: File): Promise<void> => {
     const name = chosen.name;
     // A huge file is refused by its size, before any of it is read.
-    if (chosen.size > IMPORT_MAX_BYTES) return setStage({ at: "idle", error: `${name}: ${IMPORT_TOO_BIG}` });
-    setStage({ at: "reading", name });
-    let text: string;
+    if (chosen.size > IMPORT_MAX_BYTES) return setImport({ at: "idle", error: `${name}: ${IMPORT_TOO_BIG}` });
+    setImport({ at: "reading", name });
+    let next: ImportStage;
     try {
-      text = await chosen.text();
+      const text = await chosen.text();
+      try {
+        next = { at: "asking", name, text, summary: await store.checkImport(text) };
+      } catch (e) {
+        next = { at: "idle", error: `${name}: ${words(e)}` };
+      }
     } catch {
-      return setStage({ at: "idle", error: `${name}: ${IMPORT_UNREADABLE}` });
+      next = { at: "idle", error: `${name}: ${IMPORT_UNREADABLE}` };
     }
-    try {
-      setStage({ at: "asking", name, text, summary: await store.checkImport(text) });
-    } catch (e) {
-      setStage({ at: "idle", error: `${name}: ${words(e)}` });
-    }
+    // Settings closed meanwhile: the question is not kept for later.
+    if (alive.current) setImport(next);
   };
 
   const replace = async (): Promise<void> => {
     if (stage.at !== "asking" || blocked) return;
     const { name, text, summary } = stage;
-    setStage({ at: "importing", name, text, summary });
+    setImport({ at: "importing", name, text, summary });
+    // What it comes to is kept whether or not this card is still open.
     try {
       await store.importJson(text);
-      setStage({ at: "idle", done: true });
+      setImport({ at: "idle", done: true });
     } catch (e) {
-      setStage({ at: "asking", name, text, summary, error: words(e) });
+      setImport({ at: "asking", name, text, summary, error: words(e) });
     }
   };
 
@@ -899,8 +955,11 @@ function YourData({ garden }: { garden: Garden }) {
   useLayoutEffect(() => {
     if (was.current === asking) return;
     was.current = asking;
-    if (asking) ask.current?.focus();
-    else choose.current?.focus();
+    if (asking) {
+      // All of it in sight, its answers too, where the card is tall enough.
+      ask.current?.scrollIntoView({ block: "nearest" });
+      ask.current?.focus({ preventScroll: true });
+    } else choose.current?.focus();
   }, [asking]);
 
   const busy = stage.at === "reading" || stage.at === "importing";
@@ -911,6 +970,7 @@ function YourData({ garden }: { garden: Garden }) {
           Export
         </button>
       </SetRow>
+      {/* Always in the page, so that what comes into it is read out; empty, it takes no room. */}
       <p class={saved?.failed ? "panel-error data-said" : "data-said"} role="status">
         {saved?.text}
       </p>
@@ -939,14 +999,15 @@ function YourData({ garden }: { garden: Garden }) {
           aria-disabled={blocked !== "" || busy || asking}
           onClick={() => {
             if (blocked || busy || asking) return;
-            setStage({ at: "idle" });
+            setImport(IMPORT_IDLE);
             file.current?.click();
           }}
         >
           Choose a file
         </button>
       </SetRow>
-      {blocked && (
+      {/* Why it cannot start now. With the question open it is said there, beside the answer it holds back. */}
+      {blocked && !asking && (
         <p class="panel-note data-blocked" id="import-blocked">
           {blocked}
         </p>
@@ -957,7 +1018,23 @@ function YourData({ garden }: { garden: Garden }) {
         {stage.at === "idle" && (stage.error ?? (stage.done ? IMPORT_DONE : ""))}
       </p>
       {(stage.at === "asking" || stage.at === "importing") && (
-        <div ref={ask} class="import-ask" role="group" aria-labelledby="import-file" aria-describedby="import-holds import-asks" tabIndex={-1}>
+        <div
+          ref={ask}
+          class="import-ask"
+          role="group"
+          aria-labelledby="import-file"
+          aria-describedby="import-holds import-asks"
+          tabIndex={-1}
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            const does = importEscape(stage);
+            if (does === "pass") return;
+            // The card's own Escape is the next one (bits.tsx leaves an Escape that was taken alone).
+            e.preventDefault();
+            e.stopPropagation();
+            if (does === "cancel") setImport(IMPORT_IDLE);
+          }}
+        >
           <p class="import-file" id="import-file" title={stage.name}>
             {stage.name}
           </p>
@@ -972,11 +1049,20 @@ function YourData({ garden }: { garden: Garden }) {
               {stage.error}
             </p>
           )}
+          <p class="data-said import-why" id="import-blocked" role="status">
+            {blocked}
+          </p>
           <div class="import-actions">
-            <button type="button" class="btn small quiet" aria-disabled={stage.at === "importing"} onClick={() => stage.at === "asking" && setStage({ at: "idle" })}>
+            <button type="button" class="btn small quiet" aria-disabled={stage.at === "importing"} onClick={() => stage.at === "asking" && setImport(IMPORT_IDLE)}>
               Cancel
             </button>
-            <button type="button" class="btn small strong" aria-disabled={stage.at === "importing" || blocked !== ""} onClick={() => void replace()}>
+            <button
+              type="button"
+              class="btn small strong"
+              aria-disabled={stage.at === "importing" || blocked !== ""}
+              aria-describedby={blocked ? "import-blocked" : undefined}
+              onClick={() => void replace()}
+            >
               Replace this garden
             </button>
           </div>

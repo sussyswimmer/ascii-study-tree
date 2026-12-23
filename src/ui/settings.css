@@ -225,7 +225,8 @@
 
 /* ---------- Your data ---------- */
 
-/* What an export or an import just did, under its row. Empty, it takes no room. */
+/* What an export or an import just did, under its row. Empty, it takes no room, but it stays in the page (not display: none): a status that comes
+   into being together with its words is often not read out. */
 #shell .data-said {
   margin: 0 0 8px;
   color: var(--ink-2);
@@ -239,7 +240,7 @@
 }
 
 #shell .data-said:empty {
-  display: none;
+  margin: 0;
 }
 
 #shell .data-blocked {
@@ -289,6 +290,19 @@
 
 #shell .import-ask .panel-error {
   margin-top: 8px;
+}
+
+/* Why Replace is held back, beside it: a session is open. */
+#shell .import-ask .import-why {
+  margin: 8px 0 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--line-2);
+}
+
+#shell .import-ask .import-why:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 #shell .import-actions {
