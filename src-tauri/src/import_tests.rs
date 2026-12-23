@@ -258,7 +258,7 @@ fn a_garden_goes_out_and_comes_back_whole() {
             db.create_subject("Mine", None, None, now)?;
             // Kept by name: the window's own (written by the desktop side).
             db.conn().execute_batch(
-                "INSERT INTO settings (key, value, updated_at) VALUES ('hotkey.toggle', 'Ctrl+Alt+J', 0), ('widget.on', '1', 0), ('tour.done', '1', 0);",
+                "INSERT INTO settings (key, value, updated_at) VALUES ('hotkey.toggle', 'Ctrl+Alt+J', 0), ('widget.on', '1', 0), ('tour.done', '1', 0), ('close.told', '1', 0), ('notify.streak.day', '2027-01-15', 0);",
             )?;
             db.set_tracker_available(true);
             Ok(db.device_id().to_string())
@@ -301,6 +301,8 @@ fn a_garden_goes_out_and_comes_back_whole() {
     assert_eq!(settings["hotkey.toggle"], "Ctrl+Alt+J");
     assert_eq!(settings["widget.on"], "1");
     assert_eq!(settings["tour.done"], "1");
+    assert_eq!(settings["close.told"], "1");
+    assert_eq!(settings["notify.streak.day"], "2027-01-15");
     assert_eq!(
         (settings["goal.5"].as_str(), settings["motion"].as_str()),
         ("45", "off")
@@ -520,6 +522,24 @@ fn an_older_schemas_export_is_brought_up() {
             .query_row("SELECT COUNT(*) FROM plants", [], |r| r.get(0))
             .unwrap();
         assert_eq!(plants, 1, "schema {version}");
+        // What a later migration refuses is told as a row Tilth can't use, whatever the schema.
+        let mut twice: Json = serde_json::from_str(&text).unwrap();
+        twice["tables"]["plants"] = json!([0, 1].map(|slot| json!({
+            "id": format!("p{slot}"), "session_id": "a", "species": "daisy", "rarity": "common",
+            "slot": slot, "planted_at": 0, "updated_at": 0, "deleted_at": null, "device_id": "old"
+        })));
+        assert_eq!(
+            check(&twice.to_string()).unwrap_err().0,
+            "Tilth can't use a row of plants in that file."
+        );
+        twice["tables"]["plants"] = json!([]);
+        twice["tables"]["unlocks"] = json!([0, 1].map(|n| json!({
+            "id": format!("u{n}"), "kind": "animal", "ref": "snail", "at": 0, "device_id": "old"
+        })));
+        assert_eq!(
+            check(&twice.to_string()).unwrap_err().0,
+            "Tilth can't use a row of unlocks in that file."
+        );
         // The same rows said to be of another schema are not whole.
         if version == 2 {
             let lied = text.replacen("\"schema\":2", "\"schema\":6", 1);

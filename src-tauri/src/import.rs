@@ -449,16 +449,36 @@ fn hold_together(table: &str, rows: &[Row]) -> bool {
         "settings" => rows.len() as i64 <= db::SETTINGS_MAX,
         "plants" => {
             let slots: HashSet<i64> = rows.iter().filter_map(|r| r.int("slot")).collect();
-            slots.len() == rows.len() && slots.iter().all(|s| *s < rows.len() as i64)
+            // Migration 004 refuses a session's second plant; a file from before it is told here.
+            let sessions: Vec<&str> = rows.iter().filter_map(|r| r.text("session_id")).collect();
+            slots.len() == rows.len()
+                && slots.iter().all(|s| *s < rows.len() as i64)
+                && sessions.iter().collect::<HashSet<_>>().len() == sessions.len()
+        }
+        // As is something found twice.
+        "unlocks" => {
+            let found: HashSet<_> = rows
+                .iter()
+                .map(|r| (r.text("kind"), r.text("ref")))
+                .collect();
+            found.len() == rows.len()
         }
         _ => true,
     }
 }
 
 /// A setting that belongs to this computer and stays when a garden is imported: its id, its
-/// hotkeys, whether its widget shows, and whether the person at it has had the tour.
+/// hotkeys, whether its widget shows, what it has already told the person at it (the tour, the
+/// tray), and the last day it looked at the streak.
 fn is_device_setting(key: &str) -> bool {
-    key == DEVICE_KEY || key == TOUR_KEY || key == "widget.on" || key.starts_with("hotkey.")
+    let own = [
+        DEVICE_KEY,
+        TOUR_KEY,
+        "widget.on",
+        "close.told",
+        "notify.streak.day",
+    ];
+    own.contains(&key) || key.starts_with("hotkey.")
 }
 
 impl Export {
