@@ -1,12 +1,13 @@
 // Onboarding (spec 2.6): on first launch there are no preset subjects. A calm card over the sprout asks "What are you studying for?"; the user types
 // subjects, makes sections and puts subjects in them, or starts from a template (assets/templates.json, generic names only). Every row stays editable
-// and nothing reaches the store until Done, which creates them in order. Skip leaves the garden empty. Either way 'onboarded' is set to '1'. The tour is P7.
+// and nothing reaches the store until Next, which creates them in order. Skip leaves the garden empty. Either way 'onboarded' is set to '1'. The tour is P7.
 // P5 adds a second step, "Which apps count as study?": the seeded allowlist and blocklist as checkboxes (a box left unchecked turns its rule off, as
 // Rules can). Skip leaves them as they are.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import templateFile from "../../assets/templates.json";
 import { type Rule, store } from "../state/store";
+import { Steps } from "./bits";
 import {
   addDraftSection,
   appChoices,
@@ -153,8 +154,13 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
 
   return (
     <div class="onboard-wrap">
-      <section ref={card} class="onboard" role="dialog" data-own-keys aria-labelledby="ob-title" aria-describedby="ob-lede">
-        <pre class="ob-mark" aria-hidden="true">{" \\|/\n--+--"}</pre>
+      <section ref={card} class="card onboard" role="dialog" data-own-keys aria-labelledby="ob-title" aria-describedby="ob-lede">
+        <header class="card-head">
+          <span class="mark" aria-hidden="true">
+            \|/
+          </span>
+          <Steps at={1} of={2} />
+        </header>
         <h1 id="ob-title">What are you studying for?</h1>
         <p id="ob-lede" class="ob-lede">
           Type your subjects, one at a time or one a line. Each one grows a branch on your tree. You can change them all later.
@@ -291,12 +297,12 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
             Some names need a fix before Tilth can plant them.
           </p>
         )}
-        <footer class="ob-foot">
+        <footer class="card-foot">
           <button type="button" class="btn quiet" disabled={busy} onClick={() => void skip()}>
             Skip
           </button>
           <button type="button" class="btn primary" disabled={busy || count === 0} onClick={() => void done()}>
-            Done
+            Next
           </button>
         </footer>
       </section>
@@ -360,8 +366,13 @@ function AppsStep({ onFinish }: { onFinish(): void }) {
 
   return (
     <div class="onboard-wrap">
-      <section ref={card} class="onboard" role="dialog" data-own-keys aria-labelledby="ob-apps-title" aria-describedby="ob-apps-lede">
-        <pre class="ob-mark" aria-hidden="true">{" \\|/\n--+--"}</pre>
+      <section ref={card} class="card onboard" role="dialog" data-own-keys aria-labelledby="ob-apps-title" aria-describedby="ob-apps-lede">
+        <header class="card-head">
+          <span class="mark" aria-hidden="true">
+            \|/
+          </span>
+          <Steps at={2} of={2} />
+        </header>
         <h1 id="ob-apps-title">Which apps count as study?</h1>
         <p id="ob-apps-lede" class="ob-lede">
           Tilth can notice study on its own and keep it for you to review. It keeps which rule matched, never a window title.
@@ -385,7 +396,7 @@ function AppsStep({ onFinish }: { onFinish(): void }) {
             {error}
           </p>
         )}
-        <footer class="ob-foot">
+        <footer class="card-foot">
           <button type="button" class="btn quiet" disabled={busy} onClick={onFinish}>
             Skip
           </button>
