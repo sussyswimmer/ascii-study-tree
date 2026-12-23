@@ -408,9 +408,7 @@ fn minute() -> u32 {
 /// Whether the main window is what the user is looking at.
 fn in_front(app: &AppHandle) -> bool {
     app.get_webview_window(MAIN).is_some_and(|w| {
-        w.is_visible().unwrap_or(false)
-            && !w.is_minimized().unwrap_or(false)
-            && w.is_focused().unwrap_or(false)
+        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) && is_foreground(&w)
     })
 }
 
@@ -525,6 +523,25 @@ fn plugin(app: &AppHandle) -> hotkeys::Plugin<'_> {
     hotkeys::Plugin { app, press: act }
 }
 
+/// Lets the hotkeys go while Settings records one, and takes them back. Main thread.
+fn record(app: &AppHandle, on: bool) {
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
+    let lost = {
+        let mut keys = locked(&desk.keys);
+        if on {
+            keys.pause(&plugin(app));
+            false
+        } else {
+            keys.resume(&plugin(app))
+        }
+    };
+    if lost {
+        changed(app);
+    }
+}
+
 /// A second copy of Tilth was launched and handed over to this one. The login entry's copy
 /// (`--hidden`) leaves the window as it is.
 pub fn launched_again(app: &AppHandle, args: &[String]) {
@@ -604,9 +621,12 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 return;
             }
             remember_place(app);
+            record(app, false);
             emit(app, SHOWN_EVENT, Shown { shown: false });
             tell(app, Note::Hidden);
         }
+        // Keys are recorded in this window only, so leaving it ends that, whatever the page does.
+        (MAIN, WindowEvent::Focused(false)) => record(app, false),
         (widget::LABEL, WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             if let Err(e) = turn_widget(app, false) {
@@ -760,15 +780,26 @@ pub mod ipc {
     }
 
     /// `action`: "toggle", "open" or "widget". `keys` "" unsets it. An error says why it was not
-    /// changed; the old keys keep working.
+    /// changed; the old keys keep working. Either way it ends a recording.
     #[tauri::command]
     pub fn set_hotkey(app: AppHandle, action: String, keys: String) -> Result<Desktop, String> {
-        let action = Action::parse(&action)?;
-        locked(&app.state::<Desk>().keys).change(&plugin(&app), action, &keys, |text| {
-            garden(&app, |db| write_setting(db, action.setting(), text))
-        })?;
+        let done = Action::parse(&action).and_then(|action| {
+            locked(&app.state::<Desk>().keys).change(&plugin(&app), action, &keys, |text| {
+                garden(&app, |db| write_setting(db, action.setting(), text))
+            })
+        });
+        record(&app, false);
+        done?;
         changed(&app);
         Ok(desktop(&app))
+    }
+
+    /// Settings starts (`on`) or cancels recording a hotkey. The system keeps a registered
+    /// combination from the page, so all three are let go until `set_hotkey`, a cancel, or the
+    /// main window losing focus.
+    #[tauri::command]
+    pub fn record_hotkey(app: AppHandle, on: bool) {
+        record(&app, on);
     }
 
     #[tauri::command]

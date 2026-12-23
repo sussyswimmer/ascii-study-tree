@@ -18,6 +18,9 @@
 //! - It is registered before it is saved. One that another action has, or that the system
 //!   refuses, is not saved, and the old one keeps working.
 //! - One refused at launch stays saved with its problem beside it.
+//! - The system keeps a held combination from every window, Tilth's own page included, so all of
+//!   them are let go while Settings records one (`Table::pause`) and taken back after
+//!   (`Table::resume`).
 
 use serde::Serialize;
 use tauri::{AppHandle, Wry};
@@ -255,6 +258,9 @@ pub struct Row {
     /// What the system holds for it.
     #[serde(skip)]
     held: Option<Keys>,
+    /// Let go while a hotkey is recorded, to be taken back.
+    #[serde(skip)]
+    paused: Option<Keys>,
 }
 
 /// The three hotkeys as they stand.
@@ -272,6 +278,7 @@ impl Default for Table {
                 keys: String::new(),
                 problem: None,
                 held: None,
+                paused: None,
             }),
         }
     }
@@ -299,6 +306,7 @@ impl Table {
             }
             row.keys.clear();
             row.problem = None;
+            row.paused = None;
         }
         for action in ACTIONS {
             let text = saved(action.setting()).unwrap_or_else(|| action.default_keys().to_string());
@@ -356,7 +364,38 @@ impl Table {
         row.keys = text;
         row.held = keys;
         row.problem = None;
+        row.paused = None;
         Ok(())
+    }
+
+    /// Lets go of every hotkey, so that the page hears the keys as they are recorded and none of
+    /// them does what it does. The rows still show them.
+    pub fn pause(&mut self, system: &impl System) {
+        for row in &mut self.rows {
+            if let Some(held) = row.held.take() {
+                system.unregister(held);
+                row.paused = Some(held);
+            }
+        }
+    }
+
+    /// Takes back what `pause` let go of; nothing when nothing is paused. Says whether a row
+    /// changed: one that another app has taken meanwhile stays saved with its problem, as at
+    /// launch.
+    pub fn resume(&mut self, system: &impl System) -> bool {
+        let mut lost = false;
+        for row in &mut self.rows {
+            if let Some(keys) = row.paused.take() {
+                match system.register(row.action, keys) {
+                    Ok(()) => row.held = Some(keys),
+                    Err(problem) => {
+                        row.problem = Some(problem);
+                        lost = true;
+                    }
+                }
+            }
+        }
+        lost
     }
 }
 
@@ -390,11 +429,19 @@ impl System for Plugin<'_> {
     }
 
     fn unregister(&self, keys: Keys) {
-        if let Err(e) = self
-            .app
-            .global_shortcut()
-            .unregister(keys.accelerator().as_str())
-        {
+        let let_go = || {
+            self.app
+                .global_shortcut()
+                .unregister(keys.accelerator().as_str())
+        };
+        let mut done = let_go();
+        // On X11 global-hotkey 0.8 only queues the ungrab, and the key stays swallowed until its
+        // next request that waits for an answer. Letting go again is one: it asks for the
+        // keyboard first, and is not an error there. Elsewhere it would be.
+        if cfg!(target_os = "linux") {
+            done = done.and_then(|()| let_go());
+        }
+        if let Err(e) = done {
             eprintln!("tilth: a hotkey was not let go: {e}");
         }
     }
@@ -636,6 +683,55 @@ mod tests {
         // Loading again (after an import) lets go of what was held.
         table.load(&system, saved);
         assert_eq!(system.holds().len(), 2);
+    }
+
+    #[test]
+    fn recording_lets_every_hotkey_go_and_takes_them_back() {
+        let mut system = Fake::default();
+        let mut table = Table::default();
+        table.load(&system, |key| {
+            (key == "hotkey.widget").then(|| "Ctrl+Alt+W".to_string())
+        });
+        let (before, held) = (table.clone(), system.holds());
+        assert_eq!(held.len(), 2);
+        // Cancelled. Twice over changes nothing.
+        table.pause(&system);
+        table.pause(&system);
+        assert!(system.holds().is_empty(), "the page hears every key");
+        assert_eq!(table.rows()[2].keys, "Ctrl+Alt+W", "the rows still say so");
+        assert!(!table.resume(&system) && !table.resume(&system));
+        assert_eq!((&table, system.holds()), (&before, held.clone()));
+
+        // Another row's keys, recorded: refused by name, and all work as before.
+        table.pause(&system);
+        let e = table.change(&system, Action::Toggle, "Ctrl+Alt+W", |_| Ok(()));
+        assert_eq!(e.unwrap_err(), "Toggle widget already uses it.");
+        table.resume(&system);
+        assert_eq!((&table, system.holds()), (&before, held));
+
+        // New keys: the old ones do not come back.
+        table.pause(&system);
+        table
+            .change(&system, Action::Toggle, "Ctrl+Alt+Y", |_| Ok(()))
+            .unwrap();
+        table.resume(&system);
+        let now = [
+            (Action::Toggle, "Ctrl+Alt+Y".to_string()),
+            (Action::Widget, "Ctrl+Alt+W".to_string()),
+        ];
+        assert_eq!(system.holds(), now);
+
+        // Unset, and another app takes the other one while they are free.
+        table.pause(&system);
+        table
+            .change(&system, Action::Toggle, "", |_| Ok(()))
+            .unwrap();
+        system.elsewhere.push("Ctrl+Alt+W");
+        assert!(table.resume(&system));
+        assert!(system.holds().is_empty());
+        assert_eq!(table.rows()[0].problem, None);
+        assert_eq!(table.rows()[2].keys, "Ctrl+Alt+W");
+        assert_eq!(table.rows()[2].problem.as_deref(), Some(TAKEN));
     }
 
     #[test]

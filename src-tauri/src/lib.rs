@@ -88,8 +88,8 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            RunEvent::Exit => {
                 // No sample lands after the last tick.
                 tracker::stop(app);
                 commands::shutdown(app);
@@ -136,6 +136,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::save_csv,
         desktop::ipc::get_desktop,
         desktop::ipc::set_hotkey,
+        desktop::ipc::record_hotkey,
         desktop::ipc::set_autostart,
         desktop::ipc::set_widget,
         desktop::ipc::toggle_focus,
