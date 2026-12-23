@@ -2,6 +2,7 @@
 // Settings"): the sections and their order, which section the index marks, a hotkey being recorded, a hotkey's text for the composer and for screen
 // readers, quiet hours as two typed times, what an export holds in words, when an import may start, and onboarding's steps. No I/O; npm run check:shell.
 
+import { hotkeyText } from "../state/desktop-rules.ts";
 import type { Hotkey, HotkeyAction, ImportSummary, Session } from "../state/types.ts";
 import { dayText } from "./shell-rules.ts";
 
@@ -138,10 +139,24 @@ export type RecordStep =
   /** The main key was let go: save these keys. */
   | { do: "save"; keys: string };
 
+/** A modifier key by the name it has in a hotkey's text, or null for any other key. AltGr is Ctrl and Alt at once on Windows, and counts as Alt here. */
+function modifierName(key: string, mac: boolean): string | null {
+  if (key === "Control") return "Ctrl";
+  if (key === "Alt" || key === "AltGraph") return mac ? "Opt" : "Alt";
+  if (key === "Shift") return "Shift";
+  if (key === "Meta" || key === "OS" || key === "Super") return mac ? "Cmd" : "Win";
+  return null;
+}
+
+/** The keys as the row shows them while they are held: as the store will write them ("Cmd+Opt+G", not "Cmd+Opt+KeyG") when it can read them. */
+const shownKeys = (keys: string, mac: boolean): string => hotkeyText(keys, mac) ?? keys;
+
 /**
- * One key event while a hotkey is recorded. The keys are read when the main key goes down and saved when that same key comes up, never on the way down:
- * saved while still held, key repeat would fire the new hotkey at once. A key that was already down when the recording began (the Enter that pressed
- * the button) is not part of it.
+ * One key event while a hotkey is recorded. The keys are read when the main key goes down and saved once the combination is let go, never on the way
+ * down: saved while still held, key repeat would fire the new hotkey at once. It is let go when the main key comes up, or when one of the modifiers
+ * held with it does. The second matters on a Mac, where a key let go while Cmd is down sends no keyup at all, so Cmd+Opt+G would never be saved; and
+ * with a modifier gone the keys still down are no longer the hotkey, so repeat cannot fire it. A key that was already down when the recording began
+ * (the Enter that pressed the button) is not part of it.
  */
 export function recordStep(state: Recording, type: "keydown" | "keyup", e: KeyPress, mac: boolean): RecordStep {
   if (type === "keydown") {
@@ -149,18 +164,45 @@ export function recordStep(state: Recording, type: "keydown" | "keyup", e: KeyPr
     if (e.key === "Escape") return { do: "cancel" };
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) return { do: "leave" };
     const keys = pressText(e, mac);
-    if (keys === null) return { do: "wait", state: { ...state, shown: state.keys ?? heldText(e, mac) } };
-    return { do: "wait", state: { main: e.code !== "" ? e.code : e.key, keys, shown: keys } };
+    if (keys === null) return { do: "wait", state: { ...state, shown: state.keys === null ? heldText(e, mac) : state.shown } };
+    return { do: "wait", state: { main: e.code !== "" ? e.code : e.key, keys, shown: shownKeys(keys, mac) } };
   }
+  if (state.main === null || state.keys === null) return { do: "wait", state: { ...state, shown: heldText(e, mac) } };
   const code = e.code !== "" ? e.code : e.key;
-  if (state.main !== null && state.keys !== null && code === state.main) return { do: "save", keys: state.keys };
-  return { do: "wait", state: state.keys === null ? { ...state, shown: heldText(e, mac) } : state };
+  const released = modifierName(e.key, mac);
+  if (code === state.main || (released !== null && state.keys.split("+").slice(0, -1).includes(released))) return { do: "save", keys: state.keys };
+  return { do: "wait", state };
 }
+
+/**
+ * What a hotkey's row says under its note. `error` is what the store said to the last change tried here (new keys refused, or the same keys tried
+ * again), and `problem` is why the saved keys do not work (spec 2.8: one refused at launch stays saved, and its row says so). While the saved keys do
+ * not work the row keeps the way to try them again, whatever was said last, so a retry that is refused can be made again and never takes its own
+ * button away. The store's answer to a retry is the problem's own words, and then they are said once. Nothing shows while the row records.
+ */
+export function hotkeyTrouble(recording: boolean, error: string, problem: string | null): { error: string; problem: string; retry: boolean } {
+  if (recording) return { error: "", problem: "", retry: false };
+  const still = problem ?? "";
+  return { error: error === still ? "" : error, problem: still, retry: problem !== null };
+}
+
+/** Said when keys that did not work are tried again and still do not. */
+export const retrySaid = (action: HotkeyAction, keys: string, message: string): string => `${keys} still does not work for ${HOTKEY_NAMES[action]}. ${message}`;
 
 /** The Start/Stop hotkey as the composer shows it: its keys when they are set and work, else "" (nothing shows). */
 export function composerHotkey(hotkeys: readonly Hotkey[] | undefined): string {
   const row = hotkeys?.find((h) => h.action === "toggle");
   return row && row.keys !== "" && row.problem === null ? row.keys : "";
+}
+
+/**
+ * Whether the Start/Stop hotkey has room before Stop while a session runs. `open` is the bar's room without it, `key` its width with the gap beside
+ * it, and `need` what the bar takes at its fullest (every cell, and its figures under it). It shows only where the bar gives up nothing for it, and
+ * not before all three are measured.
+ */
+export function runKeyFits(open: number, key: number, need: number): boolean {
+  if (!(open > 0) || !(key > 0) || !(need > 0)) return false;
+  return open - key >= need;
 }
 
 const ARIA_KEYS: Readonly<Record<string, string>> = { ctrl: "Control", alt: "Alt", opt: "Alt", shift: "Shift", cmd: "Meta", win: "Meta", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight" };
@@ -207,6 +249,8 @@ export const widgetFailed = (askedAt: number | null, now: number, widgetOn: bool
 export const QUIET_TYPED_ERROR = "Type a time, like 22:00.";
 export const QUIET_SAME_ERROR = "Pick two different times.";
 export const QUIET_NOTE = "Nothing is sent in these hours, and nothing is saved up for later.";
+/** The streak notice is sent only to save a streak there is (spec 2.8: the streak is at least 1, today has a goal and it is not met). */
+export const STREAK_NOTE = "Once a day from 20:00, while your streak still needs today's goal.";
 
 /** Quiet hours as the setting has them ("22:00-08:00", or "" for none), in parts. null for text that is neither. */
 export function quietParts(value: string): { from: string; to: string } | null {
@@ -269,6 +313,31 @@ export const IMPORT_ASK = "This replaces the garden that is here. Tilth backs it
 export const IMPORT_DONE = "Imported. That garden is here now, and the one before it is in the backups.";
 export const IMPORT_NOTE = "Replaces this garden with one from an export.";
 export const IMPORT_UNREADABLE = "Tilth could not read that file.";
+
+/**
+ * Where an import stands: nothing chosen (with what the last one came to), a file being read, the question asked of it, and the garden being replaced.
+ * It is kept outside the card, so an import that is under way when Settings closes still has somewhere to say how it ended.
+ */
+export type ImportStage =
+  | { at: "idle"; error?: string; done?: boolean }
+  | { at: "reading"; name: string }
+  | { at: "asking"; name: string; text: string; summary: ImportSummary; error?: string }
+  | { at: "importing"; name: string; text: string; summary: ImportSummary };
+
+export const IMPORT_IDLE: ImportStage = { at: "idle" };
+
+/**
+ * What is left of an import when Settings closes. One that is replacing the garden goes on, and what it comes to is kept for the next time Settings is
+ * opened: Tilth cannot stop it, and a failure must not go unsaid. Anything else is dropped: a question nobody answered is not asked again later, and
+ * words already read are not said twice.
+ */
+export const importKept = (stage: ImportStage): ImportStage => (stage.at === "importing" ? stage : IMPORT_IDLE);
+
+/**
+ * Escape on the question an import asks: it takes the question back and leaves Settings open, as Escape in a field drops the edit and no more. While
+ * the garden is being replaced there is nothing to take back, and Settings stays so that the result is seen.
+ */
+export const importEscape = (stage: ImportStage): "cancel" | "hold" | "pass" => (stage.at === "asking" ? "cancel" : stage.at === "importing" ? "hold" : "pass");
 
 /** Why an import cannot start now, in the store's own words; "" when it can. A session must not be open (spec 2.11 "Import"). */
 export function importBlocked(open: Pick<Session, "source"> | null | undefined): string {

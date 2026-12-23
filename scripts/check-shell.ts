@@ -5,7 +5,8 @@
 // Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
 // order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
 // keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit, and Settings'
-// sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts).
+// sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts);
+// and after review a recording saved by a modifier's release, a hotkey row's trouble, an import's stages and the hotkey beside Stop.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1572,6 +1573,128 @@ import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_
   }
   assert.equal(nextStep(["subjects", "apps"], "login"), null, "a step that is not there ends it");
   ok("onboarding's steps count right with and without the apps and the login step");
+}
+
+// ---- P7, after review: a Mac's missing keyup, a hotkey that still does not work, an import that outlives its card, the hotkey beside Stop ----
+import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage, retrySaid, runKeyFits, STREAK_NOTE } from "../src/ui/settings-rules.ts";
+
+{
+  const press = (key: string, code: string, held: Partial<KeyPress> = {}): KeyPress => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...held });
+  const run = (events: [("keydown" | "keyup"), KeyPress][], mac: boolean): { state: Recording; last: string; saved: string[]; left: number } => {
+    let state = RECORDING;
+    let last = "";
+    const saved: string[] = [];
+    let left = events.length;
+    for (const [type, e] of events) {
+      left--;
+      const step = recordStep(state, type, e, mac);
+      last = step.do;
+      if (step.do === "wait") state = step.state;
+      else if (step.do === "save") saved.push(step.keys);
+      if (step.do !== "wait") break;
+    }
+    return { state, last, saved, left };
+  };
+  // A Mac sends no keyup for a key let go while Cmd is down. Cmd+Opt+G (the Start/Stop default there) as a Mac's web view reports it: Opt turns the
+  // letter into a sign, so it goes by its place, and the only keyups are the modifiers'.
+  const cmd = { metaKey: true };
+  const cmdOpt = { metaKey: true, altKey: true };
+  const down: [("keydown" | "keyup"), KeyPress][] = [
+    ["keydown", press("Meta", "MetaLeft", cmd)],
+    ["keydown", press("Alt", "AltLeft", cmdOpt)],
+    ["keydown", press("\u00a9", "KeyG", cmdOpt)],
+  ];
+  let r = run(down, true);
+  assert.deepEqual([r.last, r.state.keys, r.state.shown, r.saved], ["wait", "Cmd+Opt+KeyG", "Cmd+Opt+G", []], "held: shown as it will be written, and not saved yet");
+  r = run([...down, ["keyup", press("Alt", "AltLeft", cmd)], ["keyup", press("Meta", "MetaLeft")]], true);
+  assert.deepEqual([r.last, r.saved, r.left], ["save", ["Cmd+Opt+KeyG"], 1], "saved when the first of its modifiers is let go, with no keyup for the letter");
+  r = run([...down, ["keyup", press("Meta", "MetaLeft", { altKey: true })]], true);
+  assert.deepEqual([r.last, r.saved], ["save", ["Cmd+Opt+KeyG"]], "Cmd let go first");
+  assert.equal(hotkeyText(r.saved[0], true), "Cmd+Opt+G", "and the store reads it as the hotkey it is");
+  r = run([["keydown", press("Meta", "MetaLeft", cmd)], ["keydown", press("k", "KeyK", cmd)], ["keyup", press("Meta", "MetaLeft")]], true);
+  assert.deepEqual(r.saved, ["Cmd+K"]);
+  // The same rule everywhere: with a modifier gone, what is still held is no longer the hotkey, so key repeat cannot fire it once it is saved.
+  const ctrlAlt = { ctrlKey: true, altKey: true };
+  const held: [("keydown" | "keyup"), KeyPress][] = [
+    ["keydown", press("Control", "ControlLeft", { ctrlKey: true })],
+    ["keydown", press("Alt", "AltLeft", ctrlAlt)],
+    ["keydown", press("g", "KeyG", ctrlAlt)],
+  ];
+  r = run([...held, ["keyup", press("Control", "ControlLeft", { altKey: true })]], false);
+  assert.deepEqual([r.last, r.saved], ["save", ["Ctrl+Alt+G"]]);
+  r = run([...held, ["keyup", press("OS", "MetaLeft", ctrlAlt)], ["keyup", press("Shift", "ShiftLeft", ctrlAlt)], ["keyup", press("h", "KeyH", ctrlAlt)]], false);
+  assert.deepEqual([r.last, r.saved, r.state.shown], ["wait", [], "Ctrl+Alt+G"], "a key that is not part of it, let go: nothing is saved");
+  r = run([["keydown", press("F8", "F8")], ["keyup", press("Shift", "ShiftLeft")]], false);
+  assert.deepEqual([r.last, r.saved], ["wait", []], "a function key alone is saved by its own release only");
+  r = run([...held, ["keydown", press("Shift", "ShiftLeft", { ...ctrlAlt, shiftKey: true })]], false);
+  assert.deepEqual([r.last, r.state.keys, r.state.shown], ["wait", "Ctrl+Alt+G", "Ctrl+Alt+G"], "a modifier pressed late changes nothing");
+  // What shows while held is what will be written, where the store can read it; what it cannot read shows as pressed.
+  for (const [e, shown] of [
+    [press("!", "Digit1", { ctrlKey: true, shiftKey: true }), "Ctrl+Shift+1"],
+    [press("ArrowUp", "ArrowUp", { altKey: true }), "Alt+Up"],
+    [press("\u044f", "KeyZ", ctrlAlt), "Ctrl+Alt+Z"],
+    [press(",", "Comma", ctrlAlt), "Ctrl+Alt+Comma"],
+    [press("q", "KeyQ"), "Q"],
+  ] as const) {
+    assert.equal(run([["keydown", e]], false).state.shown, shown);
+  }
+  ok("a recording is saved when its main key or one of its modifiers is let go, so a Mac's Cmd hotkeys are saved too");
+
+  // A hotkey's row: what the store said to the last change, and why the saved keys do not work.
+  const TAKEN = "Another app is using it.";
+  assert.deepEqual(hotkeyTrouble(false, "", null), { error: "", problem: "", retry: false }, "nothing wrong: nothing said");
+  assert.deepEqual(hotkeyTrouble(false, "", TAKEN), { error: "", problem: TAKEN, retry: true }, "refused at launch: the reason, and a way to try again");
+  assert.deepEqual(hotkeyTrouble(false, TAKEN, TAKEN), { error: "", problem: TAKEN, retry: true }, "tried again and refused: Try again is still there, and the reason is said once");
+  assert.deepEqual(hotkeyTrouble(false, "Open garden already uses it.", TAKEN), { error: "Open garden already uses it.", problem: TAKEN, retry: true }, "new keys refused: both are said");
+  assert.deepEqual(hotkeyTrouble(false, TAKEN, null), { error: TAKEN, problem: "", retry: false }, "new keys refused on a row whose own keys work");
+  assert.deepEqual(hotkeyTrouble(true, TAKEN, TAKEN), { error: "", problem: "", retry: false }, "recording: the row says only what to press");
+  // The rows a launch leaves in trouble all keep their way out, whatever the store answers to a retry.
+  for (const row of hotkeyRows({ "hotkey.toggle": "Ctrl+Alt+P", "hotkey.open": "Ctrl+Alt+P", "hotkey.widget": "Ctrl+Comma" }, false)) {
+    assert.ok(row.problem !== null);
+    let said = "";
+    try {
+      checkHotkey({ "hotkey.toggle": "Ctrl+Alt+P", "hotkey.open": "Ctrl+Alt+P", "hotkey.widget": "Ctrl+Comma" }, row.action, row.keys, false);
+    } catch (e) {
+      said = e instanceof Error ? e.message : String(e);
+    }
+    assert.notEqual(said, "", `${row.action} is refused again`);
+    assert.equal(hotkeyTrouble(false, said, row.problem).retry, true, `${row.action} can be tried again after a refusal`);
+  }
+  assert.equal(retrySaid("toggle", "Ctrl+Alt+P", TAKEN), "Ctrl+Alt+P still does not work for Start/Stop focus. Another app is using it.");
+  ok("a hotkey that still does not work keeps its Try again, and says why once");
+
+  // An import and the card it was begun in.
+  const summary = { exportedOn: "2026-12-22", subjects: 9, sessions: 214, focusedS: 0 };
+  const asking: ImportStage = { at: "asking", name: "garden.json", text: "{}", summary };
+  const importing: ImportStage = { at: "importing", name: "garden.json", text: "{}", summary };
+  const stages: ImportStage[] = [IMPORT_IDLE, { at: "idle", done: true }, { at: "idle", error: "That is not a Tilth export." }, { at: "reading", name: "garden.json" }, asking, { ...asking, error: "The disk is full." }, importing];
+  assert.deepEqual(stages.map(importEscape), ["pass", "pass", "pass", "pass", "cancel", "cancel", "hold"], "Escape takes the question back, and never closes Settings over a question or an import");
+  assert.equal(importKept(importing), importing, "an import under way goes on when Settings closes");
+  for (const stage of stages) if (stage.at !== "importing") assert.deepEqual(importKept(stage), IMPORT_IDLE, `${stage.at} is not kept`);
+  assert.deepEqual(IMPORT_IDLE, { at: "idle" });
+  ok("Escape on an import's question takes the question back, and an import under way outlives its card");
+
+  // The streak notice is for a streak there is (spec 2.8), and its note says so.
+  assert.match(STREAK_NOTE, /streak/);
+  assert.match(STREAK_NOTE, /20:00/);
+  assert.match(STREAK_NOTE, /today's goal/);
+  assert.ok(!/[\u2014\u2013]/.test(STREAK_NOTE));
+
+  // The hotkey beside Stop: only where the bar gives up nothing for it.
+  assert.equal(runKeyFits(240, 88, 134), true, "room for the bar's every cell and the hotkey");
+  assert.equal(runKeyFits(222, 88, 134), true, "to the pixel");
+  assert.equal(runKeyFits(221, 88, 134), false, "a cell would be lost: the hotkey gives way");
+  assert.equal(runKeyFits(240, 88, 160), false, "or the figures under the bar would be");
+  assert.equal(runKeyFits(0, 88, 134), false, "nothing measured yet: nothing shown");
+  assert.equal(runKeyFits(240, 0, 134), false, "no hotkey in the page (a narrow window)");
+  assert.equal(runKeyFits(240, 88, 0), false);
+  assert.equal(runKeyFits(Number.NaN, 88, 134), false);
+  // Showing it and leaving it out agree, so the bar never flickers between the two: with it in, the bar's room is `open - key`.
+  for (let open = 100; open <= 400; open += 7) {
+    const fits = runKeyFits(open, 88, 134);
+    assert.equal(open - 88 >= 134, fits);
+  }
+  ok("the streak note names the streak, and the hotkey stands beside Stop only where the bar keeps all it had");
 }
 
 console.log("check:shell passed");
