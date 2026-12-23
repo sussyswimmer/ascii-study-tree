@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P6 (Stats), built 2026-12-22, waiting for the owner to close it.** Every view, filter and export of its done-when is built, checked against a second implementation and run in the real window on Linux (CHANGELOG, "P6: stats"). Next is P7 (desktop presence and release).
+- Current phase: **P7 (desktop presence and release)**, opened when the owner closed P6 on 2026-12-22. Fable's design pass (decision 41) runs first, from 2026-12-23.
+- Earlier phase: **P6 (Stats), closed 2026-12-22** (CHANGELOG, "P6: stats"). Still owed: a run on the Windows PC.
 - Earlier phase: **P5 (detection and lock-in), closed 2026-12-22** (CHANGELOG, "P5: detection and lock-in"). Still owed: the tracker and the overlay on the Windows PC, and the overlay on a second monitor.
 - Earlier phase: **P4 (plants and animals), closed 2026-12-21** (CHANGELOG, "P4: plants and animals"). The look is Opus's first pass, for the Fable pass after Dec 23.
 - Earlier phase: **P3 (tree and growth), closed 2026-12-21.** Every rule is tested in both stores, fuzzed between them with zero differences, and run in the real Tauri window (CHANGELOG, "P3: goals, streaks and multipliers").

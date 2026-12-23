@@ -1,5 +1,9 @@
 # Changelog
 
+## P6 closed (2026-12-22)
+
+The owner closed P6. P7 (desktop presence and release) is next. Fable's design pass over the shell, the charts, the plants and the animals (decision 41) comes first, from 2026-12-23, so P7's screens are built on its look.
+
 ## P6: stats (2026-12-22)
 
 The Stats screen shows your study in nine views: Overview, Subjects, Trend, Lock-in, Blocked, Rhythm, Distraction, Garden and Records. The rules are `[DEFAULT]`s in spec 2.10.
