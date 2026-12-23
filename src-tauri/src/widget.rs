@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::window::Color;
@@ -90,6 +90,7 @@ fn store(file: &Path, place: Place) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
 enum Order {
     Show,
     Hide,
@@ -105,7 +106,7 @@ impl Widget {
     /// Starts the thread. `failed` runs on it when the window cannot be opened.
     pub fn new(app: AppHandle, dir: PathBuf, failed: fn(&AppHandle)) -> Widget {
         let (orders, rx) = mpsc::channel();
-        std::thread::spawn(move || run(app, dir.join(FILE), rx, failed));
+        std::thread::spawn(move || run(&RealPane { app, failed }, &dir.join(FILE), &rx));
         Widget {
             orders: Mutex::new(orders),
         }
@@ -129,7 +130,59 @@ impl Widget {
     }
 }
 
-fn run(app: AppHandle, file: PathBuf, orders: Receiver<Order>, failed: fn(&AppHandle)) {
+/// The window itself, so the tests can fake it.
+trait Pane {
+    fn exists(&self) -> bool;
+    /// Opens it and says where it was put.
+    fn open(&self, kept: Option<Place>) -> Result<Option<Place>, String>;
+    /// Asks for it to go. It may still exist for a moment after.
+    fn close(&self);
+    /// It could not be opened.
+    fn failed(&self);
+}
+
+struct RealPane {
+    app: AppHandle,
+    failed: fn(&AppHandle),
+}
+
+impl Pane for RealPane {
+    fn exists(&self) -> bool {
+        self.app.get_webview_window(LABEL).is_some()
+    }
+
+    fn open(&self, kept: Option<Place>) -> Result<Option<Place>, String> {
+        build(&self.app, kept).map_err(|e| e.to_string())
+    }
+
+    fn close(&self) {
+        if let Some(window) = self.app.get_webview_window(LABEL)
+            && let Err(e) = window.destroy()
+        {
+            eprintln!("tilth: the widget could not close: {e}");
+        }
+    }
+
+    fn failed(&self) {
+        (self.failed)(&self.app);
+    }
+}
+
+/// How long a closed window may take to go before the next order is looked at anyway.
+const GONE_WITHIN: Duration = Duration::from_secs(2);
+
+/// Closes the window and waits until it is gone: the main thread destroys it in its own time,
+/// and until then a Show right behind would find it there and do nothing. Only this thread
+/// waits.
+fn close(pane: &impl Pane) {
+    pane.close();
+    let until = Instant::now() + GONE_WITHIN;
+    while pane.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn run(pane: &impl Pane, file: &Path, orders: &Receiver<Order>) {
     // Where this file put it, until the user has moved it from there. The moves of opening end
     // at this place and are not kept, so a widget that was never dragged keeps to the corner
     // when the screen changes.
@@ -145,27 +198,23 @@ fn run(app: AppHandle, file: PathBuf, orders: Receiver<Order>, failed: fn(&AppHa
             Ok(Order::Moved(to)) => {
                 unsaved = (put != Some(to)).then_some(to);
             }
-            Ok(Order::Show) if app.get_webview_window(LABEL).is_none() => {
-                save(&file, &mut unsaved);
-                match build(&app, load(&file)) {
+            Ok(Order::Show) if !pane.exists() => {
+                save(file, &mut unsaved);
+                match pane.open(load(file)) {
                     Ok(at) => put = at,
                     Err(e) => {
                         eprintln!("tilth: the widget could not open: {e}");
-                        failed(&app);
+                        pane.failed();
                     }
                 }
             }
             Ok(Order::Show) => {}
             Ok(Order::Hide) => {
-                save(&file, &mut unsaved);
-                if let Some(window) = app.get_webview_window(LABEL)
-                    && let Err(e) = window.destroy()
-                {
-                    eprintln!("tilth: the widget could not close: {e}");
-                }
+                save(file, &mut unsaved);
+                close(pane);
             }
             Err(RecvTimeoutError::Timeout) => {
-                save(&file, &mut unsaved);
+                save(file, &mut unsaved);
                 put = None;
             }
             Err(RecvTimeoutError::Disconnected) => return,
@@ -248,6 +297,7 @@ fn build(app: &AppHandle, kept: Option<Place>) -> tauri::Result<Option<Place>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     fn screen(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Screen {
         let full = Area {
@@ -300,6 +350,62 @@ mod tests {
         let there = Some(Place { x: -1000, y: 300 });
         assert_eq!(kept(-1000, 300, &[main, left]), there);
         assert_eq!(kept(-1000, 300, &[main]), corner);
+    }
+
+    /// A window that goes a moment after it is closed, as the main thread's does.
+    #[derive(Default)]
+    struct Slow {
+        up: Cell<bool>,
+        gone_at: Cell<Option<Instant>>,
+        opened: Cell<u32>,
+    }
+
+    impl Pane for Slow {
+        fn exists(&self) -> bool {
+            if self.gone_at.get().is_some_and(|at| Instant::now() >= at) {
+                self.gone_at.set(None);
+                self.up.set(false);
+            }
+            self.up.get()
+        }
+
+        fn open(&self, _: Option<Place>) -> Result<Option<Place>, String> {
+            assert!(!self.exists(), "one at a time");
+            self.up.set(true);
+            self.opened.set(self.opened.get() + 1);
+            Ok(None)
+        }
+
+        fn close(&self) {
+            if self.exists() {
+                self.gone_at
+                    .set(Some(Instant::now() + Duration::from_millis(40)));
+            }
+        }
+
+        fn failed(&self) {
+            panic!("it opens");
+        }
+    }
+
+    #[test]
+    fn off_and_on_at_once_leaves_it_on() {
+        let after = |orders: &[Order]| {
+            let (send, orders_in) = mpsc::channel();
+            for order in orders {
+                send.send(*order).unwrap();
+            }
+            drop(send);
+            let pane = Slow::default();
+            run(&pane, Path::new("not-used.json"), &orders_in);
+            std::thread::sleep(Duration::from_millis(50));
+            (pane.exists(), pane.opened.get())
+        };
+        use Order::{Hide, Show};
+        assert_eq!(after(&[Show, Hide, Show]), (true, 2));
+        assert_eq!(after(&[Show, Hide, Show, Hide]), (false, 2));
+        assert_eq!(after(&[Show, Show]), (true, 1));
+        assert_eq!(after(&[Hide]), (false, 0));
     }
 
     #[test]
