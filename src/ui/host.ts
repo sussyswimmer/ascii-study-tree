@@ -1,6 +1,11 @@
 // What the shell needs from the garden (main.ts), and what the garden asks of the shell. The garden owns motion, the camera and the labels; the shell owns
 // the panels. Neither imports the other's module state: main.ts builds a GardenHost and mounts the shell with it.
 
+import type { Recovery, WhatsNew } from "../state/store";
+import type { Box } from "./visits-rules";
+
+export type { Box };
+
 export interface GardenHost {
   /** Whether motion is paused: by the button, by a still held with ?grow, or because the OS asks for reduced motion. The shell then opens and closes
    * without sliding. main.ts decides this; the shell only reads it. */
@@ -19,6 +24,38 @@ export interface GardenHost {
   replay(): void;
   /** Glides back to the tree (Back to the tree, the Home key). */
   home(): void;
+
+  // ---- P7: the first and returning visits (spec 2.11) ----
+
+  /** Why the garden could not be opened as the page loaded, or null when it was. The shell then shows the recovery page in the garden's place, and
+   * the garden reads the store again by itself once the page has opened it. */
+  readonly recovery: Recovery | null;
+  /**
+   * Where the tree is drawn in the window, as small boxes in CSS px (trunk, limbs, leaves, labels): a card that keeps off all of them does not cover
+   * the tree. `swept`: over the whole idle drift, so a card placed once stays clear while the view sways. None before the first frame.
+   */
+  treeBoxes(swept: boolean): Box[];
+  /** The ground round the trunk's foot, where the first base plants stand, in CSS px. */
+  footBox(): Box | undefined;
+  /** World units one glyph cell spans at the opening camera, for a branch's growth in cells. 0 before the window has a size. */
+  cellUnits(): number;
+  /**
+   * Shows the tree as a garden opens with it: the view glides back to the tree (at once with motion paused) and, when it had come closer than the
+   * opening distance, steps back to it. The turn and tilt the user chose are kept. The tour asks for it, so what a step points at is on screen.
+   */
+  frameTree(): void;
+  /** Whether the garden is in sight: the main window is up (hidden to the tray it is not, whatever the web view says of itself) with the garden open. */
+  readonly inSight: boolean;
+  /** Calls back when the garden comes into sight or goes out of it. What follows the garden frame by frame stops while it is out of sight. Returns the
+   * function that stops listening. */
+  onSight(handler: (inSight: boolean) => void): () => void;
+  /** Calls back once the view has come to rest somewhere new (a move, a new size, a taller tree, motion paused). Returns the function that stops listening. */
+  onView(handler: () => void): () => void;
+  /**
+   * Calls back with what changed while the garden was out of sight, each time it comes back into sight with news (asked before the garden is marked
+   * seen). News that came before anyone listened is handed over at once. Returns the function that stops listening.
+   */
+  onNews(handler: (news: WhatsNew) => void): () => void;
 }
 
 export interface ShellApi {

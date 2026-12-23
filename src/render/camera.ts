@@ -2,7 +2,7 @@
 
 const FOV = 30 * (Math.PI / 180);
 /** How far the idle camera drifts to each side, in radians. */
-const DRIFT = 0.3;
+export const DRIFT = 0.3;
 /** Height the camera settles on when it comes close: the flower heads. */
 const HEADS = 1.9;
 /** Share of a narrow window's width the scene may take. */
