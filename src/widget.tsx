@@ -2,10 +2,15 @@
 // newest growth, drawn by the garden's renderer (widget/picture.ts), and under it the subject, the timer or today's time against its goal, and Start
 // or Stop. The picture drags the window; two small buttons over its corner open the garden and close the widget.
 //
-// It follows the store as the garden's own shell does: ticks, samples, a reached goal and "tilth://changed" (a session started or stopped anywhere, an
-// import, a recovery) each read the garden again. The app tells other windows nothing of a rename, a new colour, a changed goal or Pause motion, so the
-// garden is also read once a minute (which catches the day turning over too), every 10 seconds while the picture moves, and when the pointer comes
-// onto the widget. A garden that cannot be read (it is shut, while the main window offers to recover it) leaves the way to open it.
+// Start starts the subject named over it, by its id (widget-rules.ts startOf), and Stop stops the session: the app's own start_session and
+// stop_session, which tell every window as the tray's Start and Stop do. With no subject named, Start opens the garden on its composer.
+//
+// It follows the store as the garden's own shell does: ticks, samples, a reached goal, a plant, the inbox and "tilth://changed" (a session started
+// or stopped anywhere, an import, a recovery) each read the garden again. The app tells other windows nothing of a rename, a new colour, a changed
+// goal or Pause motion, so the garden is also read once a minute (which catches the day turning over too) and when the pointer comes onto the widget,
+// and while study is going on the settings alone are read every few seconds, so Pause motion pressed in the main window stills the picture soon.
+// A garden that cannot be read because it is shut (the main window offers to recover it) leaves the way to open it; a read that fails for another
+// reason is tried again, and the garden last read stays on show meanwhile (widget-rules.ts readFailed).
 //
 // Rust opens the window unfocused and destroys it when the widget is turned off, so this page starts fresh each time. It may only listen to events
 // and be dragged (capabilities/widget.json); everything it does goes through the app's own commands. In a browser it runs on the dev store, where
@@ -17,12 +22,12 @@ import { devStore, type Garden, store } from "./state/store";
 import { Dot, Icon, useColor } from "./ui/bits";
 import { lastTickAt, liveSeconds, stateWord, trackedSeconds } from "./ui/shell-rules";
 import { Picture } from "./widget/picture";
-import { BAR_CELLS, faceOf, swaying, watched } from "./widget/widget-rules";
+import { BAR_CELLS, faceOf, readFailed, SHUT_TEXT, swaying, UNREAD_TEXT, watched } from "./widget/widget-rules";
 
 /** The garden is read again this often with nothing heard: a rename, a colour or a goal changed in the main window sends no event. */
 const READ_EVERY_MS = 60_000;
-/** And this often while the picture moves, so Pause motion pressed in the main window (no event either) stills it soon. */
-const READ_MOVING_MS = 10_000;
+/** While study is going on, the settings are read this often: Pause motion pressed in the main window sends no event either, and must still the picture soon. */
+const MOTION_CHECK_MS = 2_500;
 /** A pointer coming onto the widget reads the garden, at most this often. */
 const READ_ON_POINTER_MS = 5_000;
 /** A problem stays in the name's place this long. */
@@ -33,12 +38,12 @@ const GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573", on: "\u
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : typeof e === "string" ? e : "That did not work.");
 
 /**
- * The garden as last read: not yet read, read, or shut (the read failed). Reads never overlap, and a burst of events costs at most two. `moving` is
- * whether the picture moves now, which sets how often the garden is read with nothing heard.
+ * The garden as last read: not yet read, read, or none to show (`shut`: its words). Reads never overlap, and a burst of events costs at most two. A read
+ * that fails is weighed by readFailed: a shut garden shows as shut at once; any other failure keeps the garden last read on show and is tried again.
  */
-function useGarden(moving: (garden: Garden | undefined) => boolean): { garden: Garden | undefined; read: boolean; reload: () => void } {
-  const [state, setState] = useState<{ garden: Garden | undefined; read: boolean }>({ garden: undefined, read: false });
-  const flow = useRef({ reading: false, again: false, alive: true });
+function useGarden(): { garden: Garden | undefined; read: boolean; shut: string; reload: () => void } {
+  const [state, setState] = useState<{ garden: Garden | undefined; read: boolean; shut: string }>({ garden: undefined, read: false, shut: SHUT_TEXT });
+  const flow = useRef({ reading: false, again: false, alive: true, fails: 0, retry: 0 });
   const reload = useCallback(() => {
     const f = flow.current;
     if (f.reading) {
@@ -49,13 +54,19 @@ function useGarden(moving: (garden: Garden | undefined) => boolean): { garden: G
     void (async () => {
       do {
         f.again = false;
+        clearTimeout(f.retry);
+        f.retry = 0;
         try {
           const garden = await store.getGarden();
-          if (f.alive) setState({ garden, read: true });
+          f.fails = 0;
+          if (f.alive) setState({ garden, read: true, shut: SHUT_TEXT });
         } catch (e) {
-          // Shut: the main window is offering to recover it. "tilth://changed" follows when it opens.
-          if (f.alive) setState({ garden: undefined, read: true });
-          if (messageOf(e) !== "The garden is not open.") console.error("Tilth widget: the garden could not be read.", e);
+          const message = messageOf(e);
+          const failed = readFailed(message, ++f.fails);
+          // Shut: the main window is offering to recover it, and "tilth://changed" follows when it opens. Anything else may pass.
+          if (message !== SHUT_TEXT) console.error("Tilth widget: the garden could not be read.", e);
+          if (f.alive && failed.shut) setState({ garden: undefined, read: true, shut: message === SHUT_TEXT ? SHUT_TEXT : UNREAD_TEXT });
+          if (f.alive && failed.retryMs !== null && !f.again) f.retry = window.setTimeout(reload, failed.retryMs);
         }
       } while (f.again && f.alive);
       f.reading = false;
@@ -76,6 +87,9 @@ function useGarden(moving: (garden: Garden | undefined) => boolean): { garden: G
     hear("ticks", store.onTick(reload));
     hear("samples", store.onSample(reload));
     hear("the goal", store.onGoal(reload));
+    // A session planted from the Review inbox grows the tree with no tick and no "changed": its plant and the inbox's new count tell of it.
+    hear("plants", store.onPlanted(reload));
+    hear("the inbox", store.onInbox(reload));
     let entered = -Infinity;
     const enter = (): void => {
       if (performance.now() - entered < READ_ON_POINTER_MS) return;
@@ -87,19 +101,18 @@ function useGarden(moving: (garden: Garden | undefined) => boolean): { garden: G
       if (!document.hidden) reload();
     };
     document.addEventListener("visibilitychange", back);
+    const timer = setInterval(reload, READ_EVERY_MS);
     return () => {
       gone = true;
       f.alive = false;
+      clearInterval(timer);
+      clearTimeout(f.retry);
+      f.retry = 0;
       document.documentElement.removeEventListener("pointerenter", enter);
       document.removeEventListener("visibilitychange", back);
       for (const stop of offs) stop();
     };
   }, [reload]);
-  const every = moving(state.garden) ? READ_MOVING_MS : READ_EVERY_MS;
-  useEffect(() => {
-    const timer = setInterval(reload, every);
-    return () => clearInterval(timer);
-  }, [reload, every]);
   return { ...state, reload };
 }
 
@@ -155,10 +168,11 @@ const oneClickOnly = (e: MouseEvent): void => {
 
 function Widget() {
   const calm = useCalm();
-  const { garden, read, reload } = useGarden((g) => swaying(g, calm || g?.settings.motion === "paused"));
-  const paused = calm || garden?.settings.motion === "paused";
+  const { garden, read, shut, reload } = useGarden();
+  const stilled = garden?.settings.motion === "paused";
+  const paused = calm || stilled;
   const secs = useSeconds(garden);
-  const face = faceOf(garden, secs, BAR_CELLS);
+  const face = faceOf(garden, secs, BAR_CELLS, shut);
   const [busy, setBusy] = useState(false);
   /** A problem, shown in the name's place for a while, and what a press came to, said to a screen reader. */
   const [note, setNote] = useState<{ text: string; n: number } | null>(null);
@@ -196,6 +210,20 @@ function Widget() {
   useEffect(() => {
     document.documentElement.toggleAttribute("data-still", paused);
   }, [paused]);
+  // Study is going on, so the picture moves, or would but for Pause motion: the setting is watched, and a change either way reads the garden.
+  const studying = swaying(garden, calm);
+  useEffect(() => {
+    if (!studying) return;
+    const timer = setInterval(() => {
+      store.getSettings().then(
+        (settings) => {
+          if ((settings.motion === "paused") !== stilled) reload();
+        },
+        () => undefined, // the garden's own reads say what is wrong
+      );
+    }, MOTION_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [studying, stilled, reload]);
   // The still picture's glow is tinted for the day or the night: looked at again with each read (once a minute at least).
   useEffect(() => {
     picture.current?.checkHour();
@@ -219,11 +247,17 @@ function Widget() {
       if (face.button === "Open garden") {
         await store.openGarden(false);
         setSaid("The garden is open.");
+      } else if (face.button === "Stop") {
+        await store.stopSession();
+        setSaid("Session stopped.");
+      } else if (face.start !== null) {
+        // The subject named over the button, and no other.
+        await store.startSession(face.start);
+        setSaid("Session started.");
       } else {
-        const stopping = face.button === "Stop";
-        const { started } = await store.toggleFocus();
-        // With nothing to start, the app opens the garden on its composer.
-        setSaid(stopping ? "Session stopped." : started ? "Session started." : "Pick a subject in the garden.");
+        // No subject is named: it is picked in the garden's composer.
+        await store.openGarden(true);
+        setSaid("Pick a subject in the garden.");
       }
     } catch (e) {
       fail(e);
@@ -281,7 +315,7 @@ function Widget() {
                 <p class={face.held ? "w-time held" : "w-time"} role={face.mode === "session" ? "timer" : undefined}>
                   <b aria-hidden="true">{face.time}</b>
                   {face.aside && (
-                    <span class={face.aside === "Distracted" ? "w-aside warn" : "w-aside"} aria-hidden="true">
+                    <span class={face.aside === "Distracted" ? "w-aside warn" : face.small ? "w-aside small" : "w-aside"} aria-hidden="true">
                       {face.aside}
                     </span>
                   )}
@@ -292,7 +326,14 @@ function Widget() {
           )}
         </div>
         {read && (
-          <button type="button" class={face.button === "Stop" ? "w-go stop" : "w-go"} aria-disabled={busy} onClick={() => void press()}>
+          <button
+            type="button"
+            class={face.button === "Stop" ? "w-go stop" : "w-go"}
+            aria-label={face.press === face.button ? undefined : face.press}
+            title={face.press === face.button ? undefined : face.press}
+            aria-disabled={busy}
+            onClick={() => void press()}
+          >
             {face.button}
           </button>
         )}
