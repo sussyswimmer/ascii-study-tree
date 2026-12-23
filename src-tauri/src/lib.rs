@@ -5,6 +5,7 @@ pub mod engine;
 pub mod growth;
 pub mod hotkeys;
 pub mod lockin;
+pub mod notify;
 pub mod plants;
 pub mod stats;
 pub mod streak;
