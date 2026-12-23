@@ -1534,6 +1534,20 @@ impl Db {
     /// last. Its id and name.
     pub fn start_subject(&self) -> Result<Option<(String, String)>> {
         let pair = |r: &Row<'_>| Ok((r.get(0)?, r.get(1)?));
+        let tracked = self
+            .conn
+            .query_row(
+                "SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id
+                 WHERE x.source = 'auto' AND x.status = 'open' AND x.deleted_at IS NULL
+                   AND s.deleted_at IS NULL AND s.archived = 0
+                 ORDER BY x.started_at DESC, x.id DESC LIMIT 1",
+                [],
+                pair,
+            )
+            .optional()?;
+        if tracked.is_some() {
+            return Ok(tracked);
+        }
         let chosen = self
             .conn
             .query_row(

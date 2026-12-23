@@ -477,8 +477,11 @@ pub fn setup(app: &AppHandle) {
     garden_opened(app);
     let to = app.clone();
     std::thread::spawn(move || work(to, rx));
-    // With no tray icon a hidden window could not be found again.
-    let hidden = desk.has_tray() && std::env::args().any(|arg| arg == HIDDEN_ARG);
+    // With no tray icon a hidden window could not be found again, and a garden that would not open
+    // has to be said: nothing is tracked until the window's recovery page is answered.
+    let hidden = desk.has_tray()
+        && app.state::<AppState>().recovery().is_none()
+        && std::env::args().any(|arg| arg == HIDDEN_ARG);
     if hidden {
         remember_place(app);
     } else {
@@ -926,6 +929,16 @@ mod tests {
         assert_eq!(last(&db).as_deref(), Some("Econ"));
         let garden = db.get_garden(None, T0).unwrap();
         assert_eq!(garden.start_subject_id.as_deref(), Some(a.id.as_str()));
+        // While the tracker follows a session, Start starts what is being studied.
+        let c = db.create_subject("Physics", None, None, T0).unwrap();
+        let track = |sql: &str| db.conn().execute(sql, [&c.id]).unwrap();
+        track(
+            "UPDATE sessions SET status = 'open', ended_at = NULL, subject_id = ?1
+             WHERE id = (SELECT max(id) FROM sessions)",
+        );
+        assert_eq!(last(&db).as_deref(), Some("Physics"));
+        track("UPDATE subjects SET archived = 1 WHERE id = ?1");
+        assert_eq!(last(&db).as_deref(), Some("Econ"));
         db.delete_subject(&a.id, T0).unwrap();
         assert_eq!(last(&db), None);
     }

@@ -1369,6 +1369,8 @@ export class DevStore implements Store {
   private startSubject(): string | null {
     const live = this.liveSubjectIds(true);
     const rows = this.db.sessions.filter((s) => s.deletedAt === null && s.subjectId !== null && live.has(s.subjectId));
+    const tracked = rows.find((s) => s.source === "auto" && s.status === "open");
+    if (tracked) return tracked.subjectId;
     const chosen = rows.filter((s) => s.source !== "auto").sort((a, b) => b.startedAt - a.startedAt || cmpText(b.id, a.id))[0];
     const studied = rows.filter((s) => s.status === "planted").sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0) || cmpText(b.id, a.id))[0];
     return (chosen ?? studied)?.subjectId ?? null;

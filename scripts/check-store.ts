@@ -3614,6 +3614,18 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual(heard, ["changed"]);
   await store.stopSession();
   assert.deepEqual(heard, ["changed", "changed"]);
+  // While the tracker follows a session, every Start starts what is being studied.
+  const physics = await store.createSubject("Physics", null);
+  await store.createRule({ kind: "map", matchOn: "title", pattern: "optics", label: "Physics", subjectId: physics.id });
+  store.track(2, { app: "chrome", title: "optics - Google Docs - Google Chrome", idleS: 0 });
+  assert.deepEqual([(await store.getGarden()).openSession?.source, (await store.getGarden()).startSubjectId], ["auto", physics.id]);
+  await store.archiveSubject(physics.id, true);
+  assert.equal((await store.getGarden()).startSubjectId, econ.id, "an archived one cannot start");
+  await store.archiveSubject(physics.id, false);
+  assert.deepEqual(await store.toggleFocus(), { started: true });
+  assert.equal((await store.getGarden()).openSession?.subjectId, physics.id);
+  await store.stopSession();
+  heard.length = 2;
   stop();
   await store.openGarden(false);
   store.shown(false);

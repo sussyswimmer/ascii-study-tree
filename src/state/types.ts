@@ -64,8 +64,8 @@ export interface Garden {
   subjects: Subject[];
   openSession: Session | null;
   /**
-   * P7: the subject Start starts when none is picked, the same from the composer, the tray, the hotkey and the widget: that of the last session the user
-   * started (a short one too) whose subject is live, else the live subject studied last. Null when there is neither.
+   * P7: the subject Start starts when none is picked, the same from the composer, the tray, the hotkey and the widget: that of the tracked session
+   * under way, else that of the last session the user started (a short one too), else the one studied last. Only a live subject counts. Null when there is none.
    */
   startSubjectId: string | null;
   settings: Record<string, string>;
