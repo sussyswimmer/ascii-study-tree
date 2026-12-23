@@ -153,9 +153,17 @@ export function NewsCard(p: { news: WhatsNew; host: GardenHost; panel: string | 
     return () => clearInterval(id);
   }, [check]);
 
+  const before = useRef<Element | null>(null);
+  // Hidden with focus in it (the window shrank): focus goes back where it was, not nowhere. Whether focus is in it is read as this renders, before
+  // the card is taken out of reach.
+  const within = useRef(false);
+  within.current = ref.current?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (!clear && within.current) giveFocusBack(before.current);
+  }, [clear]);
+
   useEscape(clear, p.onClose);
   // As it first shows: focus moves to it, so it is read out and Escape and Tab start from it. Someone typing keeps their place and is told instead.
-  const before = useRef<Element | null>(null);
   const greeted = useRef(false);
   useEffect(() => {
     if (!clear || greeted.current) return;
@@ -390,6 +398,8 @@ export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
 const WORKING_MS = 110;
 const WORKING_CELLS = 14;
 const WORKING_RUN = 4;
+/** How long the page waits on Quit before it offers its choices again. */
+const QUIT_WAIT_MS = 4000;
 
 /** A line that says the store is working, with a bar of cells going round; still when motion is paused. */
 function Working({ text, still }: { text: string; still: boolean }) {
@@ -481,6 +491,8 @@ export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened()
     setQuitting(true);
     try {
       await store.quitApp();
+      // The window goes with the app. Should it still be here after a while, the choices stand again.
+      setTimeout(() => alive.current && setQuitting(false), QUIT_WAIT_MS);
     } catch (e) {
       if (!alive.current) return;
       setQuitting(false);
