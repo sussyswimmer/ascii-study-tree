@@ -49,6 +49,7 @@ import {
   type SectionId,
   sectionAt,
   SETTINGS_SECTIONS,
+  STREAK_NOTE,
   WIDGET_FAILED,
   WIDGET_NOTE,
   widgetFailed,
@@ -736,7 +737,7 @@ function DesktopRows({ desktop, set }: { desktop: Desktop; set(desktop: Desktop)
 const NOTICES: readonly { key: "plant" | "goal" | "streak"; label: string; note: string }[] = [
   { key: "plant", label: "A plant is planted", note: "Sent when Tilth is not in front of you." },
   { key: "goal", label: "Today's goal is met", note: "Sent when Tilth is not in front of you." },
-  { key: "streak", label: "Streak at risk", note: "Once a day from 20:00, while today's goal is not met." },
+  { key: "streak", label: "Streak at risk", note: STREAK_NOTE },
 ];
 
 /** The three notifications, each with its own switch, and quiet hours (spec 2.8). */
@@ -751,14 +752,21 @@ function Notifications({ desktop }: { desktop: Desktop }) {
   );
 }
 
+/** The quiet hours last seen switched on. The setting is "" while they are off, so they are kept here: for as long as Tilth runs, not past a restart. */
+let quietLast: { from: string; to: string } | null = null;
+
 /**
  * Quiet hours: a switch (off is none), and while it is on, the two times, typed on the 24-hour clock. Enter or leaving a field saves; Escape brings
- * back what was saved. Turned on again, it comes back with the times it last had.
+ * back what was saved. Turned on again, it comes back with the times it last had since Tilth was opened (Settings may have been closed meanwhile),
+ * else with the default.
  */
 function Quiet({ quiet }: { quiet: string }) {
   const parts = quietParts(quiet);
-  const last = useRef(parts ?? quietParts(QUIET_DEFAULT) ?? { from: "22:00", to: "08:00" });
-  if (parts) last.current = parts;
+  if (parts) quietLast = parts;
+  const back = (): string => {
+    const was = quietLast ?? quietParts(QUIET_DEFAULT) ?? { from: "22:00", to: "08:00" };
+    return `${was.from}-${was.to}`;
+  };
   const [typed, setTyped] = useState<{ from: string | null; to: string | null }>({ from: null, to: null });
   const [error, setError] = useState<{ text: string; field: "from" | "to" } | null>(null);
   // What is saved shows again whenever it changes.
@@ -818,7 +826,7 @@ function Quiet({ quiet }: { quiet: string }) {
         label="Quiet hours"
         note={QUIET_NOTE}
         on={parts !== null}
-        send={(next) => store.setSetting(QUIET_KEY, next ? `${last.current.from}-${last.current.to}` : "")}
+        send={(next) => store.setSetting(QUIET_KEY, next ? back() : "")}
       />
       {parts && (
         <div class="set-row quiet-times" role="group" aria-label="Quiet hours, from and to">
