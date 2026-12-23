@@ -39,6 +39,16 @@ export interface GardenHost {
   footBox(): Box | undefined;
   /** World units one glyph cell spans at the opening camera, for a branch's growth in cells. 0 before the window has a size. */
   cellUnits(): number;
+  /**
+   * Shows the tree as a garden opens with it: the view glides back to the tree (at once with motion paused) and, when it had come closer than the
+   * opening distance, steps back to it. The turn and tilt the user chose are kept. The tour asks for it, so what a step points at is on screen.
+   */
+  frameTree(): void;
+  /** Whether the garden is in sight: the main window is up (hidden to the tray it is not, whatever the web view says of itself) with the garden open. */
+  readonly inSight: boolean;
+  /** Calls back when the garden comes into sight or goes out of it. What follows the garden frame by frame stops while it is out of sight. Returns the
+   * function that stops listening. */
+  onSight(handler: (inSight: boolean) => void): () => void;
   /** Calls back once the view has come to rest somewhere new (a move, a new size, a taller tree, motion paused). Returns the function that stops listening. */
   onView(handler: () => void): () => void;
   /**

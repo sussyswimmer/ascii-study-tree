@@ -26,7 +26,8 @@ import type { Box as Spot, GardenHost } from "./ui/host";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
 import { SeenWatch, windowShown } from "./ui/visits-life";
-import { replaced } from "./ui/visits-rules";
+import { gardenSwaps, watchImports } from "./ui/visits-swaps";
+import { replaced, shownAtLoad } from "./ui/visits-rules";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
@@ -229,16 +230,33 @@ async function askRecovery(): Promise<Recovery | null> {
     return null;
   }
 }
+// An import puts another garden in this one's place, which the garden read afterwards cannot always tell: imports are counted from the start.
+watchImports(store);
+/**
+ * What "tilth://shown" has said since the page began to load. It is listened for before the window is asked whether it is up, so a window opened from
+ * the tray while the page is still loading is not missed: an event that comes after the answer, and before the garden is built, is kept here and acted
+ * on then (`heard`, set once setShown can be called).
+ */
+const shownSaid: { last?: boolean; heard?: (up: boolean) => void } = {};
+const hearingShown = store
+  .onShown((event) => {
+    shownSaid.last = event.shown;
+    shownSaid.heard?.(event.shown);
+  })
+  .catch((e: unknown) => console.error("Tilth: the window's hiding and showing cannot be heard.", e));
 /** What the store said as the page loaded. A check's still of placeholder subjects asks the store for no garden, so it is not asked this either. */
 const recovery = placeholder ? null : await askRecovery();
 /** The garden cannot be opened yet: the shell shows the recovery page in its place, nothing is drawn, and the store is asked nothing about a garden. */
 let shut = recovery !== null;
+await hearingShown;
+/** The window's own answer, asked once the page is listening. The dev flag `?hidden` opens the page as a start at login does, until `__tilth.shown(true)`. */
+const shownAsked = query.has("hidden") ? false : await windowShown();
 /**
- * Whether the main window is up. A start at login leaves it hidden and sends no event until it is first shown, so the window is asked (spec 2.8). While
- * it is hidden no frame is drawn and nothing is marked seen, whatever the web view says about its own visibility. The dev flag `?hidden` opens the page
- * as such a start does, until `__tilth.shown(true)`.
+ * Whether the main window is up. A start at login leaves it hidden and sends no event until it is first shown, so the window is asked (spec 2.8); an
+ * event that came meanwhile is newer than its answer. While the window is hidden no frame is drawn and nothing is marked seen, whatever the web view
+ * says about its own visibility.
  */
-let shown = query.has("hidden") ? false : await windowShown();
+let shown = shownAtLoad(shownAsked, shownSaid.last);
 /** After a hidden start the garden's growing in waits for the window's first showing. */
 let introOwed = !shown;
 // The first read passes the seed this browser kept before P2, so an existing garden keeps its world.
@@ -670,7 +688,7 @@ function refresh(): Promise<void> {
         if ((await askRecovery()) !== null) continue;
         shut = false;
         canvas.hidden = glow.hidden = false;
-        seen.look(inSight(), true);
+        sightChanged(true);
       }
       const next = await loadGarden();
       if (next) apply(next);
@@ -721,9 +739,15 @@ function replant(next: Garden): void {
   redraw();
 }
 
+/** The count of imports (visits-swaps.ts gardenSwaps) when the garden shown was read. */
+let swapsShown = gardenSwaps();
+
 function apply(next: Garden): void {
   const before = garden;
-  if (!before || replaced(before, next)) return replant(next);
+  const swaps = gardenSwaps();
+  const swapped = swaps !== swapsShown;
+  swapsShown = swaps;
+  if (!before || replaced(before, next, swapped)) return replant(next);
   garden = next;
   // The store's plants and animals (P4): a new plant grows in, and when a session has just ended the animals run off and come back (spec 2.4).
   if (demoPlantCount === null && plantKeys(next.plants) !== plantKeys(plantList)) setPlants(next.plants);
@@ -913,10 +937,25 @@ const seen = new SeenWatch({
   },
 });
 
+/** The shell's parts that follow the garden frame by frame (a tour step's frame), told when the garden comes into sight or goes out of it. */
+const sightListeners = new Set<(inSight: boolean) => void>();
+let sightTold = inSight();
+/**
+ * The garden may have come into sight or gone out of it (the window shown or hidden, the web view too, a shut garden opened): "last seen" follows, and
+ * the shell is told. `quiet`: it came into sight by being opened on the recovery page, which is no return from time away.
+ */
+function sightChanged(quiet = false): void {
+  const now = inSight();
+  if (!placeholder) seen.look(now, quiet);
+  if (now === sightTold) return;
+  sightTold = now;
+  for (const listener of [...sightListeners]) listener(now);
+}
+
 /** The main window was hidden (closed to the tray) or shown ("tilth://shown"): drawing stops or starts again, and so does the garden being seen. */
 function setShown(up: boolean): void {
   shown = up;
-  if (!placeholder) seen.look(inSight());
+  sightChanged();
   if (!up) return;
   // A garden first shown after a hidden start grows in then, not unseen at login.
   if (introOwed) {
@@ -1058,6 +1097,11 @@ function goHome(): void {
   rig.travel(0, 0, !paused);
   moved();
 }
+/** The tree as a garden opens with it (the tour points at it): back at the tree, and no closer than the opening distance. The turn and tilt are kept. */
+function frameTree(): void {
+  if (rig.cam.dist < rig.cam.home) rig.zoomTo(rig.cam.home);
+  goHome();
+}
 /** Arrow keys as steps across the screen: right, and ahead into the view. */
 const KEYS: Record<string, [right: number, ahead: number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 /**
@@ -1178,9 +1222,11 @@ const checkDay = dayWatch(
 );
 setInterval(checkDay, DAY_CHECK_MS);
 document.addEventListener("visibilitychange", checkDay);
-// The window's life (spec 2.8): hidden to the tray it draws nothing, and the garden counts as seen only while it is in sight.
-store.onShown((event) => setShown(event.shown)).catch((e: unknown) => console.error("Tilth: the window's hiding and showing cannot be heard.", e));
-if (!placeholder) document.addEventListener("visibilitychange", () => seen.look(inSight()));
+// The window's life (spec 2.8): hidden to the tray it draws nothing, and the garden counts as seen only while it is in sight. The page has listened
+// since it began to load; from here each event is acted on, and so is one that came while the garden was being built.
+shownSaid.heard = setShown;
+if (shownSaid.last !== undefined && shownSaid.last !== shown) setShown(shownSaid.last);
+document.addEventListener("visibilitychange", () => sightChanged());
 if (query.has("dev")) {
   // Dev only: lets a check drive sessions and skip the dev store's clock without a UI.
   (window as unknown as { __tilth: unknown }).__tilth = {
@@ -1269,6 +1315,16 @@ const host: GardenHost = {
   toggleMotion,
   replay: replayGrowth,
   home: goHome,
+  frameTree,
+  get inSight() {
+    return inSight();
+  },
+  onSight(handler) {
+    sightListeners.add(handler);
+    return () => {
+      sightListeners.delete(handler);
+    };
+  },
   treeBoxes,
   footBox,
   cellUnits,
@@ -1292,6 +1348,6 @@ canvas.hidden = glow.hidden = shut;
 const shell = mountShell(shellRoot, host);
 showMotion();
 // The garden is in sight from the start, unless the window opened hidden or the garden is shut: what is new is asked, then it is marked seen.
-if (!placeholder) seen.look(inSight());
+sightChanged();
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);
