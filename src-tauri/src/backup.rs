@@ -25,7 +25,8 @@
 //!   program held for a moment needs neither a backup nor a new garden.
 //! - A fault that is not in the file (another program holds it, the disk is full, Tilth may not
 //!   write there: `PASSING`) sets nothing aside: the garden is whole, and newer than any backup.
-//!   No backup is on offer then, and `recover` fails with the reason for as long as it lasts. A
+//!   No backup is on offer then (`Trouble::Busy`), and `recover` fails with the reason for as
+//!   long as it lasts; `again` only tries to open the file once more. A
 //!   disk that cannot read the file is a fault in it.
 //! - A garden from a newer Tilth is never touched, and has no backup on offer.
 //! - A new file is swapped in by one rename, once both files are whole in themselves
@@ -119,8 +120,10 @@ impl Why {
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Trouble {
-    /// Damaged, missing, or not to be opened now.
+    /// Damaged, missing or empty.
     Damaged,
+    /// The file itself is not at fault (`PASSING`), so it stays where it is until it opens.
+    Busy,
     /// Made by a newer Tilth.
     Newer,
 }
@@ -133,9 +136,6 @@ pub struct Recovery {
     pub reason: String,
     /// The newest backup that opens.
     pub backup: Option<BackupDate>,
-    /// The file itself is not at fault (`PASSING`), so it must stay where it is.
-    #[serde(skip)]
-    passing: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -346,10 +346,9 @@ fn not_settled(dir: &Path, e: String) -> Recovery {
 /// The garden cannot be opened now, for `reason`, though nothing is wrong with its file.
 fn passing(reason: String) -> Recovery {
     Recovery {
-        kind: Trouble::Damaged,
+        kind: Trouble::Busy,
         reason,
         backup: None,
-        passing: true,
     }
 }
 
@@ -361,7 +360,6 @@ fn damaged(dir: &Path, reason: String) -> Recovery {
         backup: newest_that_opens(dir).map(|b| BackupDate {
             date: date_key(b.date),
         }),
-        passing: false,
     }
 }
 
@@ -413,7 +411,6 @@ fn check(dir: &Path, path: &Path, now: i64) -> Result<i64, Recovery> {
             kind: Trouble::Newer,
             reason: NEWER.to_string(),
             backup: None,
-            passing: false,
         });
     }
     if !sound {
@@ -497,6 +494,8 @@ fn set_aside(dir: &Path, now: i64) -> std::io::Result<()> {
 pub enum Choice {
     Restore,
     New,
+    /// Only open the file there is once more.
+    Again,
 }
 
 impl Choice {
@@ -504,6 +503,7 @@ impl Choice {
         match action {
             "restore" => Some(Choice::Restore),
             "new" => Some(Choice::New),
+            "again" => Some(Choice::Again),
             _ => None,
         }
     }
@@ -522,7 +522,7 @@ fn not_restored(why: &str) -> String {
 pub fn recover(dir: &Path, choice: Choice, now: i64) -> Result<Db, String> {
     match open(dir, now) {
         Ok((db, _)) => return Ok(db),
-        Err(r) if r.passing || r.kind == Trouble::Newer => return Err(r.reason),
+        Err(r) if r.kind != Trouble::Damaged || choice == Choice::Again => return Err(r.reason),
         Err(_) => {}
     }
     let kept = |e: std::io::Error| format!("The garden's file could not be set aside ({e}).");
@@ -544,6 +544,8 @@ pub fn recover(dir: &Path, choice: Choice, now: i64) -> Result<Db, String> {
             swap_in(dir).map_err(|e| not_restored(&e.to_string()))?;
         }
         Choice::New => set_aside(dir, now).map_err(kept)?,
+        // Answered above, one way or the other.
+        Choice::Again => return Err(SHUT.to_string()),
     }
     settle(&dir.join(DB_FILE), now)
 }

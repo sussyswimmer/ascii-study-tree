@@ -257,7 +257,9 @@ fn a_new_garden_sets_the_old_file_aside() {
     let why = shut(&f.0, T0 + DAY);
     assert_eq!((why.kind, why.backup), (Trouble::Damaged, None));
     assert_eq!(refused(&f.0, Choice::Restore, T0 + DAY), NO_BACKUP);
-    assert!(f.db().exists());
+    // Trying again never sets a damaged file aside.
+    assert_eq!(refused(&f.0, Choice::Again, T0 + DAY), why.reason);
+    assert!(f.db().exists() && f.aside().is_empty());
     let db = recover(&f.0, Choice::New, T0 + DAY).unwrap();
     assert_eq!(subjects(&db), Vec::<String>::new());
     assert_eq!(f.aside().len(), 1);
@@ -297,10 +299,9 @@ fn a_garden_from_a_newer_tilth_is_left_alone() {
             kind: Trouble::Newer,
             reason: NEWER.into(),
             backup: None,
-            passing: false,
         }
     );
-    for choice in [Choice::Restore, Choice::New] {
+    for choice in [Choice::Restore, Choice::New, Choice::Again] {
         assert_eq!(refused(&f.0, choice, T0 + 2 * DAY), NEWER);
     }
     assert_eq!((fs::read(f.db()).unwrap(), fs::read(&wal).unwrap()), before);
@@ -397,13 +398,17 @@ fn a_garden_another_program_holds_is_left_where_it_is() {
         other.execute_batch(lock).unwrap();
         let why = shut(&f.0, now);
         assert_eq!((why.reason.as_str(), &why.backup), (HELD, &None), "{lock}");
-        for choice in [Choice::Restore, Choice::New] {
+        assert_eq!(why.kind, Trouble::Busy, "{lock}");
+        for choice in [Choice::Restore, Choice::New, Choice::Again] {
             assert_eq!(refused(&f.0, choice, now), HELD, "{lock}");
         }
         assert_eq!(f.aside(), Vec::<String>::new());
         assert_eq!(f.names(INCOMING), Vec::<String>::new());
     }
-    // Let go, either choice opens the garden there is.
+    // Let go, any choice opens the garden there is.
+    let db = recover(&f.0, Choice::Again, now).unwrap();
+    assert_eq!(subjects(&db), ["Econ", "Newer work"]);
+    drop(db);
     let db = recover(&f.0, Choice::Restore, now).unwrap();
     assert_eq!(subjects(&db), ["Econ", "Newer work"]);
 }
@@ -438,7 +443,7 @@ fn only_a_fault_in_the_file_offers_a_backup() {
     ] {
         let why = failed(&f.0, &sql(code));
         assert_eq!(why.reason, words);
-        assert!(why.backup.is_some() && !why.passing);
+        assert!(why.backup.is_some() && why.kind == Trouble::Damaged);
     }
     assert!(
         not_settled(&f.0, "no such table: settings".into())

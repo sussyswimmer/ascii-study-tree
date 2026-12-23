@@ -178,6 +178,7 @@ import type {
   LockinEvent,
   Plant,
   Planted,
+  Recover,
   Recovery,
   Resolved,
   Rule,
@@ -214,8 +215,9 @@ export const LOGIN_KEY = "tilth.dev.login";
 export const BACKUP_MAX = 500_000;
 /** P7: what every call about the garden says while it cannot be opened (backup.rs SHUT). */
 export const SHUT = "The garden is not open.";
-const TROUBLE: Record<"damaged" | "newer", string> = {
+const TROUBLE: Record<Recovery["kind"], string> = {
   damaged: "The garden's file is damaged.",
+  busy: "Another program is using the garden's file.",
   newer: "This garden was made by a newer Tilth. Update Tilth to open it.",
 };
 
@@ -240,7 +242,7 @@ export interface DevStoreOptions {
   /** Saves a file where the user will find it and returns the name it got (the browser's download). Left out, exports fail. */
   saveFile?: (name: string, text: string, type: string) => string;
   /** P7: opens as if the garden could not be, to try the recovery window. */
-  trouble?: "damaged" | "newer";
+  trouble?: Recovery["kind"];
   /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac's key names (default false). */
   desktop?: { tray?: boolean; installed?: boolean; mac?: boolean };
 }
@@ -471,7 +473,9 @@ export class DevStore implements Store {
   /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
   private readonly system: { tray: boolean; installed: boolean; mac: boolean };
   private atLogin = false;
-  private trouble: "damaged" | "newer" | null = null;
+  private trouble: Recovery["kind"] | null = null;
+  /** "busy" is let go on the second try. */
+  private tries = 0;
   /** P5: the state in memory of the session this store runs (engine-rules.ts), whether samples or the clock drive it (a manual one), and the overlay's. */
   private engine: Engine | null = null;
   private mode: "samples" | "clock" = "clock";
@@ -1437,14 +1441,25 @@ export class DevStore implements Store {
 
   async getRecovery(): Promise<Recovery | null> {
     if (!this.trouble) return null;
-    const backup = this.trouble === "newer" ? null : this.newestBackup();
+    const backup = this.trouble === "damaged" ? this.newestBackup() : null;
     return { kind: this.trouble, reason: TROUBLE[this.trouble], backup: backup && { date: backup.date } };
   }
 
-  async recover(action: "restore" | "new"): Promise<void> {
+  async recover(action: Recover): Promise<void> {
     if (!this.trouble) throw new Error("The garden is open.");
-    if (action !== "restore" && action !== "new") throw new Error(ACTION_ERROR);
+    if (action !== "restore" && action !== "new" && action !== "again") throw new Error(ACTION_ERROR);
     if (this.trouble === "newer") throw new Error(TROUBLE.newer);
+    if (this.trouble === "busy") {
+      if (++this.tries < 2) throw new Error(TROUBLE.busy);
+      this.trouble = null;
+      const raw = this.storage.getItem(DB_KEY);
+      this.db = (raw !== null && parseDb(raw)) || empty();
+      this.mark = raw === null ? null : markOf(raw);
+      this.open();
+      this.replaced();
+      return;
+    }
+    if (action === "again") throw new Error(TROUBLE.damaged);
     const backup = action === "restore" ? this.newestBackup() : null;
     if (action === "restore" && !backup) throw new Error("There is no backup to restore.");
     try {

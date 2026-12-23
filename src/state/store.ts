@@ -6,7 +6,7 @@
 // window.__tilth.track(minutes, {app, title, idleS}) moves the dev clock on in 5 s samples.
 // P7 adds the desktop (tray, hotkeys, launch at login, the widget, notifications), what's new, imports and recovery, and the events "tilth://desktop",
 // "tilth://compose", "tilth://shown" and "tilth://changed". In a plain browser the desktop is made up (dev-store.ts), and these flags act out what is
-// rare: ?recovery=damaged or ?recovery=newer (the garden cannot be opened; a backup is on offer once a garden with a subject
+// rare: ?recovery=damaged, ?recovery=busy or ?recovery=newer (the garden cannot be opened; a backup is on offer once a garden with a subject
 // in it was opened again on this browser),
 // ?tray=0 (no tray icon) and ?installed=0 (cannot open at login). With ?dev, window.__tilth.shown(false) hides the window and shown(true) shows it.
 // P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
@@ -32,6 +32,7 @@ import type {
   Kind,
   LockinEvent,
   Planted,
+  Recover,
   Recovery,
   Resolved,
   Rule,
@@ -238,7 +239,7 @@ class TauriStore implements Store {
   getRecovery(): Promise<Recovery | null> {
     return call("get_recovery");
   }
-  recover(action: "restore" | "new"): Promise<void> {
+  recover(action: Recover): Promise<void> {
     return call("recover", { action });
   }
 }
@@ -280,7 +281,7 @@ function makeDevStore(): DevStore {
     every: (fn: () => void, ms: number) => setInterval(fn, ms),
     clear: (handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>),
     saveFile: download,
-    trouble: trouble === "damaged" || trouble === "newer" ? trouble : undefined,
+    trouble: trouble === "damaged" || trouble === "busy" || trouble === "newer" ? trouble : undefined,
     desktop: { tray: flags.get("tray") !== "0", installed: flags.get("installed") !== "0", mac: typeof navigator !== "undefined" && navigator.userAgent.includes("Mac") },
   };
   try {
@@ -392,7 +393,7 @@ export const store: Client = {
   // Another garden takes this one's place.
   importJson: after((text: string) => backend.importJson(text)),
   getRecovery: () => backend.getRecovery(),
-  recover: after((action: "restore" | "new") => backend.recover(action)),
+  recover: after((action: Recover) => backend.recover(action)),
   now: () => (devStore ? devStore.now() : Date.now()),
   notify() {
     for (const listener of changed) listener();

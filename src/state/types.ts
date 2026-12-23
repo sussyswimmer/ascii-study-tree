@@ -353,13 +353,19 @@ export interface ImportSummary {
 
 /** Why the garden could not be opened (get_recovery). */
 export interface Recovery {
-  /** "newer": it was made by a newer Tilth, so nothing here can open it and it is left alone. */
-  kind: "damaged" | "newer";
+  /**
+   * "damaged": the file is damaged, missing or empty. "busy": the file is not at fault (another program holds it, the disk is full, Tilth may not write
+   * there), so it stays where it is and only trying again helps. "newer": it was made by a newer Tilth, so nothing here can open it and it is left alone.
+   */
+  kind: "damaged" | "busy" | "newer";
   /** One plain sentence. */
   reason: string;
-  /** The newest backup that opens, by its local date; null when there is none. */
+  /** The newest backup that opens, by its local date; null when there is none, and always unless `kind` is "damaged". */
   backup: { date: string } | null;
 }
+
+/** What recover is asked to do. */
+export type Recover = "restore" | "new" | "again";
 
 /** One async function per IPC command (spec 3.2). Every failure rejects with an Error whose message is short and plain. */
 export interface Store {
@@ -485,6 +491,9 @@ export interface Store {
   importJson(text: string): Promise<void>;
   /** null when the garden is open. Until then every other call about the garden fails with "The garden is not open.". */
   getRecovery(): Promise<Recovery | null>;
-  /** "restore" the newest backup that opens, or start a "new" garden. The file that would not open is kept. */
-  recover(action: "restore" | "new"): Promise<void>;
+  /**
+   * "restore" the newest backup that opens, start a "new" garden, or only try the file that is there "again". Whichever is asked, a file that opens after
+   * all is used and nothing else is done. The file that would not open is kept. It can take 10 seconds while another program holds the file.
+   */
+  recover(action: Recover): Promise<void>;
 }

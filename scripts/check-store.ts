@@ -3985,7 +3985,17 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   const newer = openWith(disk, { trouble: "newer" });
   assert.deepEqual(await newer.getRecovery(), { kind: "newer", reason: "This garden was made by a newer Tilth. Update Tilth to open it.", backup: null });
   for (const action of ["restore", "new"] as const) await saying(newer.recover(action), "This garden was made by a newer Tilth. Update Tilth to open it.", action);
+  // Another program holds the file: no backup is offered, nothing is set aside, and the garden that is there opens once it is let go.
+  const held = openWith(disk, { trouble: "busy" });
+  const why = "Another program is using the garden's file.";
+  const before = [...disk.map.keys()].filter((k) => k.startsWith(ASIDE_KEY)).length;
+  assert.deepEqual(await held.getRecovery(), { kind: "busy", reason: why, backup: null });
+  await saying(held.recover("again"), why, "still held");
+  await held.recover("again");
+  assert.equal(await held.getRecovery(), null);
+  assert.equal([...disk.map.keys()].filter((k) => k.startsWith(ASIDE_KEY)).length, before);
   const none = openWith(new Fake(), { trouble: "damaged" });
+  await saying(none.recover("again"), "The garden's file is damaged.", "trying again mends nothing");
   assert.equal((await none.getRecovery())?.backup, null);
   await saying(none.recover("restore"), "There is no backup to restore.", "none");
   // With the garden open there is nothing to recover.

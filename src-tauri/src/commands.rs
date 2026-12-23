@@ -441,7 +441,8 @@ impl AppState {
         self.lock().shut.clone()
     }
 
-    /// Opens the garden again: `action` "restore" (from the newest backup that opens) or "new".
+    /// Opens the garden again: `action` "restore" (from the newest backup that opens),
+    /// "new", or "again" (only try the file that is there once more).
     pub fn recover(&self, action: &str, now: i64) -> Res<()> {
         let mut inner = self.lock();
         let (Some(_), Some(dir)) = (&inner.shut, &self.dir) else {
@@ -917,7 +918,7 @@ pub fn get_recovery(state: State<'_, AppState>) -> Option<Recovery> {
     state.recovery()
 }
 
-/// `action`: "restore" or "new".
+/// `action`: "restore", "new" or "again".
 #[tauri::command(async)]
 pub fn recover(state: State<'_, AppState>, action: String) -> Res<()> {
     state.recover(&action, now_ms())
