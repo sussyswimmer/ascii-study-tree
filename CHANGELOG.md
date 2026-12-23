@@ -1,5 +1,47 @@
 # Changelog
 
+## P7: desktop presence and release (2026-12-23)
+
+Tilth now lives on the desktop: in the tray, in a small widget, on hotkeys and in notifications. The rules are `[DEFAULT]`s in spec 2.8 and 2.11, with what was built beside each.
+- **Tray and window**: closing hides to the tray. The tray menu starts and stops a session. Launch at login starts hidden. The window keeps its size and place.
+- **Hotkeys**: Start/Stop focus (`Ctrl+Alt+G`), Open garden and Toggle widget, each recorded in Settings, with conflicts caught and said.
+- **Widget**: a 240 x 200 window on top of the others with the newest growth of what you study, the timer, and Start or Stop. At rest it draws no frames.
+- **Notifications**: a plant, today's goal, and a streak at risk from 20:00, each with its own switch, and quiet hours.
+- **First visit and coming back**: onboarding asks about launch at login, a 4-step tour follows, and a card says what is new after 4 hours away.
+- **Your data**: import of an export, daily backups, and a recovery page for a garden that will not open.
+- **Settings** has an index and all of the above. Tilth has its own app icon.
+- **Installer**: NSIS, for the current user, not signed (P11).
+- **New dependencies**, all named in the stack table: `tauri-plugin-global-shortcut`, `-autostart`, `-window-state` and `-notification`, and Tauri's `tray-icon` feature.
+
+Demo: `npm run dev`, then `http://localhost:1420/?dev` with an empty garden, and `/widget.html?dev` in a second tab. `?recovery=damaged`, `busy` or `newer` shows the recovery page. For the tray and hotkeys, `npm run tauri dev`.
+
+Found by three testers on the merged app, two of them in the real window, and fixed:
+- A hidden launch with a garden that would not open said nothing. The window now shows.
+- While the tracker followed a session, the widget started one subject and the composer, tray and hotkey another. All now start what is being studied.
+- Closing the what's-new card with nothing focused before it lost keyboard focus. It now goes to the composer.
+- Escape could not close a panel while the pointer rested on the rail in a narrow window, because the sidebar opened again each time. This was there before P7.
+- A garden opened late through recovery had no backup that day.
+- Recording a hotkey that another program holds ended without a word.
+- Smaller ones: quiet hours contradicted their own error and hid it below the fold; Tab left the recovery page; the tour told of a rail while the sidebar was pinned; the widget and the composer said nothing had been studied once the studied subjects were archived; a long Arabic name lost its beginning in the sidebar.
+
+Checked:
+- **`npm run check`** passes as one command on the final code: every check script (`check:world`'s speed gate included), clippy and 268 Rust tests. `npm run build` leaves no inline style or script in the three pages. Clippy for Windows (the gnu target) is clean too, which checks types only.
+- **The real window** (WebKitGTK under Xvfb, debug build): onboarding, tour, hotkeys, widget, tray menu, close to tray, notifications, quitting in mid-session, export and import, the what's-new card, backups, all three recovery kinds and an older database's migration. After the fixes, only what changed was run there again: hidden launches (healthy, busy, damaged), the late backup, a restore, and recording a held hotkey.
+- **Chromium**: every new screen at 1100x720 and 760x520 by keyboard, with contrast measured. Each page fix was replayed at both sizes on the final code.
+
+Not checked:
+- **Windows**: nothing has run there. Owed on the PC: the tray, hotkeys, toasts, the widget opening without focus, launch at login, the installer and the uninstaller.
+- **macOS**: nothing (P8).
+- Launch at login and its onboarding step in a real installed app, a real tray host (the menu was driven over D-Bus), several monitors, and a real screen reader.
+
+Known limits:
+- On Linux, a window maximized when Tilth quits comes back maximized but forgets where it was before (seen under openbox; not tried on Windows).
+- Only the last 3 import backups are kept, so after four imports in one day that day's first garden is in none; the day before's is.
+- A backup made while the clock was ahead counts as the newest until the clock catches up.
+- Turned off, quiet hours forget their times when Tilth closes. A garden quit in the middle of onboarding is not asked the later steps again; both are in Rules and Settings.
+- "Grew for 45m" can say too much when the subject was also studied earlier the same day.
+- Decorations at every 10 total hours (spec 2.5) are in no phase's list and are not built.
+
 ## Fable's design pass (2026-12-23)
 
 The look of the shell, the Stats charts, the plants and the animals was redone on Fable, as decision 41 planned. Each part had its own reviewer, whose 29 findings all reproduced. Nothing about what is counted or stored changed.
