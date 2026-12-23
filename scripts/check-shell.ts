@@ -1326,8 +1326,9 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   const early = W.faceOf(garden({ openSession: session({ focusedS: 120 }), tracker: { on: false, available: false } }), 125);
   assert.deepEqual(
     [early.mode, early.name, early.time, early.aside, early.held, early.button, early.spoken],
-    ["session", "Economics", "2:05", "Counts at 10:00", false, "Stop", "Time focused, 2 min. Counts at 10:00."],
+    ["session", "Economics", "2:05", "Counts from 10:00", false, "Stop", "Time focused, 2 min. Counts from 10:00."],
   );
+  assert.equal(early.small, true, "the first ten minutes' note is the one set a size smaller");
   assert.deepEqual(early.bar, { kind: "focus", cells: [36, 0, 0], label: "2 min focused \u00b7 0 idle \u00b7 0 distracted" });
   const counted = W.faceOf(garden({ openSession: session({ focusedS: 4200, idleS: 720, distractedS: 660, state: "study" }) }), 4200);
   assert.deepEqual([counted.time, counted.aside, counted.held, counted.bar.cells], ["1:10:00", "", false, [27, 5, 4]]);
@@ -1345,14 +1346,18 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.deepEqual([shut.mode, shut.name, shut.time, shut.button], ["shut", "The garden is not open.", "", "Open garden"]);
   ok("the widget in a session you start, one the tracker noticed, and with the garden shut");
 
-  // The figure and its words fit the line beside the button: 150 px, at 10.2 px a figure and 6.6 px a letter with 6 px between.
-  const fits = (f: { time: string; aside: string }): boolean => f.time.length * 10.2 + (f.aside ? 6 + f.aside.length * 6.6 : 0) <= 150;
+  // The figure and its words fit the line beside the button: 150 px, at 10.2 px a figure and 6.6 px a letter (6 px in the smaller note) with 6 px between.
+  const fits = (f: { time: string; aside: string; small: boolean }): boolean => f.time.length * 10.2 + (f.aside ? 6 + f.aside.length * (f.small ? 6 : 6.6) : 0) <= 150;
   for (const [done, goal] of [[0, 120], [72, 120], [599, 600], [600, 720], [1439, 1440], [1439, 5]]) {
     const f = W.faceOf(garden({ today: { date: "2026-12-23", focusedS: done * 60, goalS: goal * 60, streakDay: false } }), 0);
     assert.ok(fits(f), `${f.time} ${f.aside}`);
   }
   for (const s of [0, 599, 600, 35_999]) {
-    for (const state of ["study", "idle", "distract"] as const) assert.ok(fits(W.faceOf(garden({ openSession: session({ focusedS: s, state }) }), s)), `${s} ${state}`);
+    for (const state of ["study", "idle", "distract"] as const) {
+      const f = W.faceOf(garden({ openSession: session({ focusedS: s, state }) }), s);
+      assert.ok(fits(f), `${s} ${state}`);
+      assert.equal(f.small, state === "study" && s < 600, "only the first ten minutes' note is set smaller");
+    }
   }
   ok("the widget's time line fits beside its button, up to a ten-hour session and a full day's goal");
 
@@ -1519,6 +1524,85 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.equal(new Set([key, ...others]).size, others.length + 1, "seed, total, points, colour, leaves, order and count each change it");
   }
   ok("the widget rebuilds its tree only when the seed, the points, a colour, the leaves or the order changed");
+}
+
+// ---- P7: the mini widget, after review: what Start starts, who stands back, a read that fails, the composer's words ----
+{
+  const W = await import("../src/widget/widget-rules.ts");
+  type Garden = import("../src/state/types.ts").Garden;
+  type Session = import("../src/state/types.ts").Session;
+  const NOW = Date.UTC(2026, 11, 23, 15, 0, 0);
+  const econ = subject("Economics", { points: 40, lastStudiedAt: NOW - 3 * 3600_000 });
+  const phys = subject("Physics", { points: 31, lastStudiedAt: NOW - 3600_000 });
+  const chem = subject("Chemistry");
+  const old = subject("Latin", { archived: true, points: 50, lastStudiedAt: NOW - 60_000 });
+  const garden = (more: Partial<Garden> = {}): Garden => ({
+    seed: 7,
+    totalPoints: 121,
+    sections: [],
+    subjects: [econ, phys, chem, old],
+    openSession: null,
+    settings: {},
+    today: { date: "2026-12-23", focusedS: 31 * 60, goalS: 7200, streakDay: false },
+    streak: { current: 0, best: 0, freezeLeft: 1 },
+    goals: [120, 120, 120, 120, 120, 60, 60],
+    plants: [],
+    unlocks: [],
+    animalsMax: 3,
+    inboxCount: 0,
+    tracker: { on: true, available: true },
+    ...more,
+  });
+  const session = (more: Partial<Session> = {}): Session => ({ id: "x1", subjectId: econ.id, startedAt: NOW, focusedS: 0, points: 0, source: "manual", idleS: 0, distractedS: 0, state: null, ...more });
+
+  // Start starts the subject named over it, and nothing else. (Physics for 31 minutes, then 4 discarded minutes of Economics: the garden's contract
+  // does not carry the short session, and the widget does not start what it cannot name.)
+  const rest = W.faceOf(garden(), 0);
+  assert.deepEqual([rest.name, rest.button, rest.start, rest.press], ["Physics", "Start", phys.id, "Start Physics"]);
+  assert.equal(W.startOf(garden())?.id, phys.id);
+  const tracked = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: chem.id, focusedS: 660 }) }), 660);
+  assert.deepEqual([tracked.name, tracked.button, tracked.start, tracked.press], ["Chemistry", "Start", chem.id, "Start Chemistry"], "a tracked session's Start starts its subject, not the one studied last");
+  const unsorted = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: null, focusedS: 660 }) }), 660);
+  assert.deepEqual([unsorted.name, unsorted.button, unsorted.start, unsorted.press], ["Unsorted", "Start", null, "Start"], "no subject named: Start opens the composer");
+  const shelved = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: old.id }) }), 0);
+  assert.deepEqual([shelved.name, shelved.start, shelved.press], ["Latin", null, "Start"], "an archived subject cannot start");
+  const none = W.faceOf(garden({ subjects: [chem] }), 0);
+  assert.deepEqual([none.name, none.start, none.press], [W.UNSTUDIED_TEXT, null, "Start"], "nothing studied yet: nothing is named, so nothing is started");
+  assert.deepEqual([W.faceOf(garden({ subjects: [] }), 0).start, W.faceOf(undefined, 0).start, W.faceOf(undefined, 0).press], [null, null, "Open garden"]);
+  const running = W.faceOf(garden({ openSession: session() }), 0);
+  assert.deepEqual([running.button, running.start, running.press], ["Stop", null, "Stop"]);
+  assert.equal(W.startOf(undefined), undefined);
+  // Whatever the garden, a Start that starts a subject names that subject over it, and its full name says so.
+  for (const g of [garden(), garden({ subjects: [phys, econ] }), garden({ openSession: session({ source: "auto", subjectId: econ.id }) }), garden({ openSession: session({ source: "auto", subjectId: null }) }), garden({ subjects: [old] })]) {
+    const f = W.faceOf(g, 0);
+    const starts = g.subjects.find((s) => s.id === f.start);
+    if (f.start === null) assert.equal(f.press, f.button);
+    else assert.deepEqual([starts?.name, starts?.archived, f.press], [f.name, false, `Start ${f.name}`]);
+  }
+  ok("the widget's Start starts the subject named over it, and opens the composer when none is named");
+
+  // The picture's name does not promise a branch that is not there yet.
+  assert.equal(W.faceOf(garden({ openSession: session({ subjectId: chem.id }) }), 0).picture, "The tree");
+  assert.equal(W.faceOf(garden({ openSession: session({ subjectId: econ.id }) }), 0).picture, "The tree's newest growth in Economics");
+  // The other branches stand back only from a branch that is there.
+  assert.deepEqual([W.standsBack(0, 1, true), W.standsBack(1, 1, true), W.standsBack(2, 1, true)], [true, false, true]);
+  assert.deepEqual([W.standsBack(0, 1, false), W.standsBack(1, 1, false), W.standsBack(0, -1, false), W.standsBack(0, -1, true)], [false, false, false, false]);
+  ok("no branch stands back while the watched subject has none of its own");
+
+  // A read that fails.
+  assert.deepEqual(W.readFailed(W.SHUT_TEXT, 1), { shut: true, retryMs: null }, "a shut garden shows as shut at once; tilth://changed tells when it opens");
+  const busy = "Another program is using the garden's file.";
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 40].map((n) => W.readFailed(busy, n).retryMs), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  assert.deepEqual([1, 2, 3, 4].map((n) => W.readFailed(busy, n).shut), [false, false, true, true], "one failed read does not take the garden down; three in a row do");
+  assert.equal(W.readFailed(busy, 0).retryMs, 2000);
+  const unread = W.faceOf(undefined, 0, W.BAR_CELLS, W.UNREAD_TEXT);
+  assert.deepEqual([unread.mode, unread.name, unread.button], ["shut", "Cannot read the garden.", "Open garden"]);
+  ok("a read that fails is tried again after 2 s, doubling to 30 s, and keeps the garden last read until the third failure");
+
+  // One state, one set of words: the first ten minutes read as the composer's do.
+  assert.equal(W.EARLY_TEXT, "Counts from 10:00");
+  assert.ok(readFileSync(new URL("../src/ui/composer.tsx", import.meta.url), "utf8").includes(`"${W.EARLY_TEXT}"`), "the composer says the same words");
+  ok("the widget's first ten minutes say what the composer's say");
 }
 
 console.log("check:shell passed");

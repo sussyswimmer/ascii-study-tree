@@ -18,6 +18,28 @@ export function watched(garden: Pick<Garden, "subjects" | "openSession">): Subje
   return now ?? mostRecent(garden.subjects);
 }
 
+/**
+ * The subject Start starts: the one named over the button, so the widget never starts anything but what it names. At rest that is the live subject
+ * studied last; while the tracker follows a session, that session's subject. None when no subject is named (nothing studied yet, an unsorted tracked
+ * session), when the one named is archived and cannot start, or when a session of the user's own is open (the button is Stop): Start then opens the
+ * garden on its composer, where a subject is picked. The tray's Start goes by another rule (the last session the user started, a short one included),
+ * which the garden's contract does not carry, so the widget starts its subject by id and does not ask the app to choose.
+ */
+export function startOf(garden: Pick<Garden, "subjects" | "openSession"> | undefined): Subject | undefined {
+  if (!garden) return undefined;
+  const open = garden.openSession;
+  if (open?.source === "manual") return undefined;
+  const named = open ? (open.subjectId === null ? undefined : garden.subjects.find((s) => s.id === open.subjectId)) : mostRecent(garden.subjects);
+  return named && !named.archived ? named : undefined;
+}
+
+/**
+ * Whether a subject's branch stands back in the picture (drawn at a share of its light), so the watched one reads among the others. Only while the
+ * watched subject has a branch of its own to read: with none watched, or one with no points yet (its first ten minutes), every branch keeps its light,
+ * or the whole tree would stand back from nothing.
+ */
+export const standsBack = (subject: number, watchedIndex: number, watchedHasBranch: boolean): boolean => watchedIndex >= 0 && watchedHasBranch && subject !== watchedIndex;
+
 // ---- where the picture looks ----
 
 /** The most of the tree the picture shows from top to bottom, in world units: about a branch's end with its leaves. A tree smaller than this shows whole. */
@@ -165,12 +187,33 @@ export const frameWait = (last: number, now: number): number => Math.min(FRAME_M
 export const BAR_CELLS = 36;
 /** What a shut garden's widget says (the tray says the same). */
 export const SHUT_TEXT = "The garden is not open.";
+/** What it says when the garden is open and still cannot be read, time after time. */
+export const UNREAD_TEXT = "Cannot read the garden.";
+/** What a session's first ten minutes say beside the timer: the composer's own words. */
+export const EARLY_TEXT = "Counts from 10:00";
 export const EMPTY_TEXT = "No subjects yet";
 export const UNSTUDIED_TEXT = "Nothing studied yet";
 export const UNSORTED_TEXT = "Unsorted";
 
 /** The bar under the picture, in cells: a session's focused, idle and distracted time, or today's time against its goal. */
 export type Bar = { kind: "focus"; cells: [focused: number, idle: number, distracted: number]; label: string } | { kind: "goal"; cells: [on: number, off: number]; label: string };
+
+/** A failed read is tried again after this long, then twice as long each time, up to RETRY_MAX_MS. */
+export const RETRY_MS = 2_000;
+export const RETRY_MAX_MS = 30_000;
+/** This many reads failing one after another is no passing fault: the widget stops showing the garden it last read. */
+export const FAILS_TO_SHUT = 3;
+
+/**
+ * What a read of the garden that failed means, from the error's words and how many reads have now failed in a row. A shut garden (the main window is
+ * offering to recover it) is shown as shut at once, and nothing is tried again: "tilth://changed" tells when it opens. Any other failure may pass (the
+ * file is busy), so the garden last read stays on show and the read is tried again soon; only the third in a row takes it down.
+ */
+export function readFailed(message: string, fails: number): { shut: boolean; retryMs: number | null } {
+  if (message === SHUT_TEXT) return { shut: true, retryMs: null };
+  const n = Math.max(1, Math.floor(fails));
+  return { shut: n >= FAILS_TO_SHUT, retryMs: Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** Math.min(n - 1, 10)) };
+}
 
 export interface Face {
   /** A session the user started, one the tracker noticed, no session, or a garden that cannot be read. */
@@ -183,11 +226,17 @@ export interface Face {
   time: string;
   /** The few words after it. */
   aside: string;
+  /** Whether those words are the first ten minutes' note, set a size smaller so the composer's own words fit beside the button. */
+  small: boolean;
   /** Whether the timer stands still (idle or distracted) and the words after it say so. */
   held: boolean;
   /** The line as a screen reader hears it. */
   spoken: string;
   button: "Start" | "Stop" | "Open garden";
+  /** The id of the subject Start starts (startOf): the one named above it. null when the button stops, opens the garden, or has no subject to start. */
+  start: string | null;
+  /** The button's full name: "Start Physics" where it starts a subject, else its own word. */
+  press: string;
   bar: Bar;
   /** The picture's name. */
   picture: string;
@@ -196,17 +245,23 @@ export interface Face {
 /**
  * Everything the widget says, from the garden as last read and the open session's seconds as the page counts them on between ticks (`secs`; the
  * composer's own rule). In a session the user started: the subject, the timer and Stop, with "Idle" or "Distracted" while the timer stands still and,
- * until then, that it counts from 10 minutes. In one the tracker noticed: its minutes so far, and Start, which starts a session of the user's own.
- * Otherwise today's counted time against its goal (as the tray words it) and Start. No garden (it could not be read): only the way to open it.
+ * until then, that it counts from 10 minutes (the composer's words). In one the tracker noticed: its minutes so far, and Start, which starts a session
+ * of the user's own in that subject. Otherwise today's counted time against its goal (as the tray words it) and Start, which starts the subject named
+ * (startOf). No garden (it could not be read): only the way to open it, under `shut`'s words.
  * The figure and its words share one line about 22 small letters long, so ten hours against a goal of ten or more drops its "today".
  */
-export function faceOf(garden: Garden | undefined, secs: number, cells: number = BAR_CELLS): Face {
+export function faceOf(garden: Garden | undefined, secs: number, cells: number = BAR_CELLS, shut: string = SHUT_TEXT): Face {
   if (!garden) {
-    return { mode: "shut", name: SHUT_TEXT, color: undefined, time: "", aside: "", held: false, spoken: "", button: "Open garden", bar: { kind: "goal", cells: [0, cells], label: "" }, picture: "Tilth" };
+    const bar: Bar = { kind: "goal", cells: [0, cells], label: "" };
+    return { mode: "shut", name: shut, color: undefined, time: "", aside: "", small: false, held: false, spoken: "", button: "Open garden", start: null, press: "Open garden", bar, picture: "Tilth" };
   }
   const open = garden.openSession;
   const seen = watched(garden);
-  const picture = seen ? `The tree's newest growth in ${seen.name}` : "The tree";
+  // A subject with no points has no branch yet: the picture is the tree, at the place its branch will leave the trunk.
+  const picture = seen && seen.points > 0 ? `The tree's newest growth in ${seen.name}` : "The tree";
+  const starts = startOf(garden);
+  const start = starts?.id ?? null;
+  const press = starts ? `Start ${starts.name}` : "Start";
   if (open) {
     const subject = open.subjectId === null ? undefined : garden.subjects.find((s) => s.id === open.subjectId);
     const s = Math.max(0, Math.floor(secs));
@@ -214,22 +269,40 @@ export function faceOf(garden: Garden | undefined, secs: number, cells: number =
     if (open.source === "manual") {
       const word = garden.tracker.on && garden.tracker.available ? stateWord(open.state) : null;
       const still = word === "Idle" || word === "Distracted";
-      const aside = still ? word : s < COUNTS_FROM_S ? "Counts at 10:00" : "";
+      const early = !still && s < COUNTS_FROM_S;
+      const aside = still ? word : early ? EARLY_TEXT : "";
       return {
         mode: "session",
         name: subject?.name ?? "Your subject",
         color: subject?.color,
         time: clockText(s),
         aside,
+        small: early,
         held: still,
         spoken: `Time focused, ${Math.floor(s / 60)} min${aside ? `. ${aside}.` : ""}`,
         button: "Stop",
+        start: null,
+        press: "Stop",
         bar,
         picture,
       };
     }
     const mins = Math.floor(s / 60);
-    return { mode: "tracking", name: subject?.name ?? UNSORTED_TEXT, color: subject?.color, time: `${mins} min`, aside: "tracked", held: false, spoken: `${mins} min tracked`, button: "Start", bar, picture };
+    return {
+      mode: "tracking",
+      name: subject?.name ?? UNSORTED_TEXT,
+      color: subject?.color,
+      time: `${mins} min`,
+      aside: "tracked",
+      small: false,
+      held: false,
+      spoken: `${mins} min tracked`,
+      button: "Start",
+      start,
+      press,
+      bar,
+      picture,
+    };
   }
   const today = garden.today;
   const done = today.focusedS / 60;
@@ -243,9 +316,12 @@ export function faceOf(garden: Garden | undefined, secs: number, cells: number =
     color: seen?.color,
     time: hmText(done),
     aside: rest ? "today" : met ? "Goal met" : hmText(done).length + hmText(goal).length > 9 ? `of ${hmText(goal)}` : `of ${hmText(goal)} today`,
+    small: false,
     held: false,
     spoken: rest ? `${minutesText(done)} today. Rest day.` : met ? `${minutesText(done)} today. Goal met.` : `${minutesText(done)} of ${minutesText(goal)} today`,
     button: "Start",
+    start,
+    press,
     bar: { kind: "goal", cells: [on, cells - on], label: "" },
     picture,
   };
