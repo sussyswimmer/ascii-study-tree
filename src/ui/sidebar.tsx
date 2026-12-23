@@ -591,7 +591,7 @@ export function Side(p: SideProps) {
           onContextMenu={(e) => openMenu("subject", s.id, e, false)}
         >
           <Dot color={s.color} />
-          <span class="row-label">{s.name}</span>
+          <span class="row-label" dir="auto">{s.name}</span>
           <span class={studying ? "row-fig now" : "row-fig"}>{studying ? "now" : minutesText(s.minutes7d)}</span>
         </button>
         <button
@@ -666,7 +666,7 @@ export function Side(p: SideProps) {
               onContextMenu={(e) => openMenu("section", section.id, e, false)}
             >
               <Icon name="chev" />
-              <span class="row-label">{section.name}</span>
+              <span class="row-label" dir="auto">{section.name}</span>
             </button>
           )}
           {!renaming && (
@@ -1035,7 +1035,7 @@ export function Side(p: SideProps) {
                           onContextMenu={(e) => openMenu("subject", s.id, e, false)}
                         >
                           <Dot color={s.color} />
-                          <span class="row-label">{s.name}</span>
+                          <span class="row-label" dir="auto">{s.name}</span>
                         </button>
                         <button
                           type="button"

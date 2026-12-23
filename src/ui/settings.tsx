@@ -41,6 +41,8 @@ import {
   quietParts,
   quietValue,
   RECORD_HINT,
+  RECORD_LOST,
+  RECORD_MISSED,
   recorderLabel,
   type Recording,
   RECORDING,
@@ -571,7 +573,12 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
       else record({ action: now.action, state: step.state });
     };
     // By the time the window has lost focus the hotkeys are back, so later presses would act instead of being recorded.
-    const onBlur = (): void => cancel();
+    // The system may also have taken the keyboard for a combination another program holds, so the row says why nothing was saved.
+    const onBlur = (): void => {
+      const action = live.current?.action;
+      cancel();
+      if (action) fail(action, RECORD_LOST);
+    };
     const onPointer = (e: PointerEvent): void => {
       if (e.target instanceof Element && e.target.closest(`[data-hotkey="${recording}"]`)) return;
       cancel();
@@ -653,7 +660,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
               </div>
             </div>
             <p class={on ? "set-note set-wide hint" : "set-note set-wide"} id={`${id}-note`}>
-              {on ? RECORD_HINT : HOTKEY_NOTES[action]}
+              {on ? (rec.state.missed ? RECORD_MISSED : RECORD_HINT) : HOTKEY_NOTES[action]}
             </p>
             {trouble.error && (
               <p class="panel-error set-wide" id={`${id}-err`} role="alert">
@@ -769,6 +776,11 @@ function Quiet({ quiet }: { quiet: string }) {
   };
   const [typed, setTyped] = useState<{ from: string | null; to: string | null }>({ from: null, to: null });
   const [error, setError] = useState<{ text: string; field: "from" | "to" } | null>(null);
+  // The error stands under the fields, which may be the last thing in sight: it is brought into view with them.
+  const errorLine = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorLine.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   // What is saved shows again whenever it changes.
   useEffect(() => {
     setTyped({ from: null, to: null });
@@ -777,7 +789,7 @@ function Quiet({ quiet }: { quiet: string }) {
 
   const commit = async (): Promise<void> => {
     if (!parts || (typed.from === null && typed.to === null)) return;
-    const read = quietValue(typed.from ?? parts.from, typed.to ?? parts.to);
+    const read = quietValue(typed.from ?? parts.from, typed.to ?? parts.to, typed.to === null ? "from" : "to");
     if ("error" in read) return setError({ text: read.error, field: read.field });
     setError(null);
     if (read.value === quiet) return setTyped({ from: null, to: null });
@@ -796,7 +808,7 @@ function Quiet({ quiet }: { quiet: string }) {
       aria-label={label}
       value={typed[which] ?? parts?.[which] ?? ""}
       aria-invalid={error?.field === which}
-      aria-describedby={error?.field === which ? "quiet-err quiet-aside" : "quiet-aside"}
+      aria-describedby={error?.field === which ? "quiet-err" : "quiet-aside"}
       onFocus={(e) => e.currentTarget.select()}
       onInput={(e) => {
         const value = e.currentTarget.value;
@@ -840,11 +852,12 @@ function Quiet({ quiet }: { quiet: string }) {
             </span>
             {field("to", "Quiet hours end")}
           </div>
-          <p class="set-aside set-wide" id="quiet-aside">
+          {/* Of the saved times: it gives way to an error about the ones typed, or the two would contradict each other. */}
+          <p class="set-aside set-wide" id="quiet-aside" hidden={error !== null}>
             {quietAside(parts.from, parts.to)}
           </p>
           {error && (
-            <p class="panel-error set-wide" id="quiet-err" role="alert">
+            <p ref={errorLine} class="panel-error set-wide" id="quiet-err" role="alert">
               {error.text}
             </p>
           )}

@@ -74,11 +74,24 @@ function setBox(el: HTMLElement | null, box: { x: number; y: number; w?: number;
 
 /** Where focus goes when a card that held it closes: back where it came from, else the composer, else the rail. */
 function giveFocusBack(before: Element | null): void {
-  for (const to of [before, document.querySelector(".composer input, .composer button"), document.querySelector('[data-rail="opener"]')]) {
+  // Nothing had focus: the page itself is no place to give it back to.
+  const from = before === document.body ? null : before;
+  for (const to of [from, document.querySelector(".composer input, .composer button"), document.querySelector('[data-rail="opener"]')]) {
     if (!(to instanceof HTMLElement) || !to.isConnected || to.closest("[inert]")) continue;
     to.focus({ preventScroll: true });
     if (document.activeElement === to) return;
   }
+}
+
+/** Tab in a card that holds the keyboard: round its own buttons, never out to the page behind it. */
+function tabRound(card: HTMLElement | null, e: KeyboardEvent): void {
+  if (e.key !== "Tab") return;
+  const stops = [...(card?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
+  const i = stops.indexOf(document.activeElement as HTMLElement);
+  e.preventDefault();
+  // From the card itself (no button has focus yet), Tab goes to the first and Shift+Tab to the last.
+  const next = i < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
+  stops[next]?.focus();
 }
 
 const typing = (el: Element | null): boolean => el instanceof HTMLElement && el.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
@@ -306,7 +319,7 @@ function Frame({ box }: { box: Box }) {
 export function Tour({ host, running, onEnd }: { host: GardenHost; running: boolean; onEnd(): void }) {
   const [at, setAt] = useState(0);
   // With a session of the user's own running, the composer is its timer, and the step about it says so.
-  const steps = tourSteps(running);
+  const steps = tourSteps(running, document.documentElement.hasAttribute("data-side-pinned"));
   const step = steps[at];
   const win = useWindow();
   const sight = useSight(host);
@@ -387,13 +400,7 @@ export function Tour({ host, running, onEnd }: { host: GardenHost; running: bool
     const el = card.current;
     if (el && !el.contains(document.activeElement)) el.querySelector<HTMLElement>(".primary")?.focus({ preventScroll: true });
   }, [at]);
-  const onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key !== "Tab") return;
-    const stops = [...(card.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") ?? [])];
-    const i = stops.indexOf(document.activeElement as HTMLElement);
-    e.preventDefault();
-    stops[(i + (e.shiftKey ? -1 : 1) + stops.length) % stops.length]?.focus();
-  };
+  const onKeyDown = (e: KeyboardEvent): void => tabRound(card.current, e);
 
   return (
     <div class="tour" data-own-keys>
@@ -552,7 +559,7 @@ export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened(a
 
   return (
     <div class="recover-wrap">
-      <section ref={card} class="card recover" role="dialog" aria-modal="true" aria-labelledby="recover-title" aria-describedby="recover-why" tabIndex={-1} data-own-keys aria-busy={busy !== null}>
+      <section ref={card} class="card recover" role="dialog" aria-modal="true" aria-labelledby="recover-title" aria-describedby="recover-why" tabIndex={-1} data-own-keys aria-busy={busy !== null} onKeyDown={(e) => tabRound(card.current, e)}>
         <header class="card-head">
           <span class="mark" aria-hidden="true">
             \|/

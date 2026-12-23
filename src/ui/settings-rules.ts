@@ -73,6 +73,12 @@ export const HOTKEY_NOTES: Readonly<Record<HotkeyAction, string>> = {
 };
 export const HOTKEY_UNSET = "Not set";
 export const RECORD_HINT = "Press the keys. Escape cancels.";
+/**
+ * Why nothing may come of the keys: a combination another program holds never reaches Tilth. On Windows only its modifiers do (they come and go with no
+ * key between them), so the hint says it while the recording goes on; on Linux the window loses the keyboard, which ends it.
+ */
+export const RECORD_MISSED = "Only part of that arrived. If you pressed more, another app is using those keys. Escape cancels.";
+export const RECORD_LOST = "Recording stopped: another window took the keyboard. If you pressed the keys, another app is using them.";
 
 /** The part of a keyboard event a recording reads. */
 export interface KeyPress {
@@ -125,6 +131,8 @@ export interface Recording {
   main: string | null;
   keys: string | null;
   shown: string;
+  /** Modifiers came and went with no key between them. */
+  missed?: boolean;
 }
 
 export const RECORDING: Recording = { main: null, keys: null, shown: "" };
@@ -167,7 +175,11 @@ export function recordStep(state: Recording, type: "keydown" | "keyup", e: KeyPr
     if (keys === null) return { do: "wait", state: { ...state, shown: state.keys === null ? heldText(e, mac) : state.shown } };
     return { do: "wait", state: { main: e.code !== "" ? e.code : e.key, keys, shown: shownKeys(keys, mac) } };
   }
-  if (state.main === null || state.keys === null) return { do: "wait", state: { ...state, shown: heldText(e, mac) } };
+  if (state.main === null || state.keys === null) {
+    const shown = heldText(e, mac);
+    // Two modifiers or more were a combination, let go with no key read: it says so. One tapped alone is nothing to explain.
+    return { do: "wait", state: { ...state, shown, missed: state.missed || state.shown.split("+").length > 2 } };
+  }
   const code = e.code !== "" ? e.code : e.key;
   const released = modifierName(e.key, mac);
   if (code === state.main || (released !== null && state.keys.split("+").slice(0, -1).includes(released))) return { do: "save", keys: state.keys };
@@ -277,13 +289,13 @@ export function parseTime(typed: string): string | null {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 }
 
-/** The setting for two typed times, or the words that say why not. */
-export function quietValue(from: string, to: string): { value: string } | { error: string; field: "from" | "to" } {
+/** The setting for two typed times, or the words that say why not and which field they are about. `edited` is the one typed in, when only one was. */
+export function quietValue(from: string, to: string, edited: "from" | "to" = "to"): { value: string } | { error: string; field: "from" | "to" } {
   const a = parseTime(from);
   if (a === null) return { error: QUIET_TYPED_ERROR, field: "from" };
   const b = parseTime(to);
   if (b === null) return { error: QUIET_TYPED_ERROR, field: "to" };
-  if (a === b) return { error: QUIET_SAME_ERROR, field: "to" };
+  if (a === b) return { error: QUIET_SAME_ERROR, field: edited };
   return { value: `${a}-${b}` };
 }
 

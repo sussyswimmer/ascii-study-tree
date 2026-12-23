@@ -232,6 +232,8 @@ export interface Intent {
   x: number;
   y: number;
   at: number;
+  /** Shut at once with the pointer on it: until the pointer moves away from that spot, it does not open again. */
+  still?: boolean;
 }
 
 export type IntentEvent =
@@ -250,6 +252,11 @@ export const CLOSED: Intent = { phase: "closed", since: 0, inside: false, x: 0, 
 
 /** The next state of the sidebar's hover intent. */
 export function intentStep(s: Intent, e: IntentEvent): Intent {
+  // The rail comes back under a pointer that never moved, and the browser says it entered: the user who pressed Escape has not asked for the sidebar.
+  if (s.still && (e.type === "enter" || e.type === "move")) {
+    if (Math.hypot(e.x - s.x, e.y - s.y) <= THROUGH_PX) return { ...s, inside: true };
+    s = { ...s, still: false };
+  }
   switch (e.type) {
     case "enter":
       if (s.phase === "closed") return { phase: "arming", since: e.t, inside: true, x: e.x, y: e.y, at: e.t };
@@ -269,9 +276,9 @@ export function intentStep(s: Intent, e: IntentEvent): Intent {
       if (s.phase === "open") return { ...s, phase: "closing", since: e.t, inside: false };
       return { ...s, inside: false };
     case "open":
-      return { ...s, phase: "open", since: e.t };
+      return { ...s, phase: "open", since: e.t, still: false };
     case "close":
-      return { ...s, phase: "closed", since: e.t };
+      return { ...s, phase: "closed", since: e.t, still: s.inside };
     case "release":
       return s.phase === "open" && !s.inside ? { ...s, phase: "closing", since: e.t } : s;
     case "time":

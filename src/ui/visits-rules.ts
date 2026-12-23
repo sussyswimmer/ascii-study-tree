@@ -308,8 +308,12 @@ export const TOUR: readonly TourStep[] = [
 /** The second step while a session the user started runs: the composer is then the timer bar, with no box to type in and no Start. */
 const TOUR_RUNNING: TourStep = { target: "composer", title: "Your session", text: "A session is running. The bar shows its time, and it runs until you press Stop. A session counts from 10 minutes." };
 
-/** The tour's steps as they are said now: with a session of the user's own running, the second is about the timer on screen. */
-export const tourSteps = (running: boolean): readonly TourStep[] => (running ? TOUR.map((step) => (step.target === "composer" ? TOUR_RUNNING : step)) : TOUR);
+/** The third step with the sidebar pinned: it is already out, so there is no rail to rest the pointer on. */
+const TOUR_PINNED: TourStep = { target: "rail", title: "Everything else", text: "The sidebar holds the Inbox, Stats, your Collection, Rules and Settings, then your sections and their subjects. Take the pin out and it folds to a rail." };
+
+/** The tour's steps as they are said now: with a session of the user's own running, the second is about the timer on screen; with the sidebar pinned, the third is about it. */
+export const tourSteps = (running: boolean, pinned = false): readonly TourStep[] =>
+  running || pinned ? TOUR.map((step) => (running && step.target === "composer" ? TOUR_RUNNING : pinned && step.target === "rail" ? TOUR_PINNED : step)) : TOUR;
 
 /** The setting that says whether the tour is still owed: "0" owed (onboarding writes it as it ends), "1" finished or skipped, unset in a garden from before P7. */
 export const TOUR_DONE = "tour.done";

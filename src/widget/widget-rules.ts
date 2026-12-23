@@ -192,6 +192,8 @@ export const UNREAD_TEXT = "Cannot read the garden.";
 export const EARLY_TEXT = "Counts from 10:00";
 export const EMPTY_TEXT = "No subjects yet";
 export const UNSTUDIED_TEXT = "Nothing studied yet";
+/** Studied, but in no subject that is still live (all archived or removed): Start opens the garden to pick one. */
+export const UNPICKED_TEXT = "Pick a subject";
 export const UNSORTED_TEXT = "Unsorted";
 
 /** The bar under the picture, in cells: a session's focused, idle and distracted time, or today's time against its goal. */
@@ -311,7 +313,7 @@ export function faceOf(garden: Garden | undefined, secs: number, cells: number =
   const met = !rest && (today.streakDay || today.focusedS >= today.goalS);
   return {
     mode: "rest",
-    name: seen?.name ?? (garden.subjects.some((s) => !s.archived) ? UNSTUDIED_TEXT : EMPTY_TEXT),
+    name: seen?.name ?? (garden.subjects.some((s) => !s.archived) ? (garden.totalPoints > 0 ? UNPICKED_TEXT : UNSTUDIED_TEXT) : EMPTY_TEXT),
     color: seen?.color,
     time: hmText(done),
     aside: rest ? "today" : met ? "Goal met" : hmText(done).length + hmText(goal).length > 9 ? `of ${hmText(goal)}` : `of ${hmText(goal)} today`,

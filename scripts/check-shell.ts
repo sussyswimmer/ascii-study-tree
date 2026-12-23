@@ -364,8 +364,14 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(s.phase, "open", "the keyboard or a pull from the edge opens it at once");
   s = run(s, { type: "enter", t: 5, x: 50, y: 50 }, { type: "close", t: 6 });
   assert.equal(s.phase, "closed", "Escape or the close button shuts it at once, pointer or not");
-  s = run(s, { type: "move", t: 7, x: 51, y: 50 });
-  assert.equal(s.phase, "arming", "after a close, a pointer still there must rest again");
+  s = run(s, { type: "leave", t: 7 }, { type: "enter", t: 8, x: 50, y: 50 }, { type: "move", t: 9, x: 51, y: 50 }, { type: "time", t: 9000, held: false });
+  assert.equal(s.phase, "closed", "after a close, a pointer still there does not open it again, though the browser says it came back");
+  s = run(s, { type: "move", t: 9010, x: 50 + THROUGH_PX + 1, y: 50 });
+  assert.equal(s.phase, "arming", "once it moves off that spot the hover works as before");
+  s = run(CLOSED, { type: "open", t: 0 }, { type: "close", t: 6 }, { type: "enter", t: 7, x: 0, y: 0 });
+  assert.equal(s.phase, "arming", "shut with the pointer elsewhere: nothing is held against it");
+  s = run(CLOSED, { type: "enter", t: 0, x: 5, y: 5 }, { type: "close", t: 6 }, { type: "open", t: 7 }, { type: "close", t: 8 }, { type: "open", t: 9 });
+  assert.equal(s.phase, "open", "the keyboard opens it whatever the pointer does");
   ok("hover intent: crossing stays shut, rest opens at 120 ms, 300 ms grace, held, release, open and close");
 
   // The sidebar slid out under a resting pointer: a click soon after, with the pointer still there, means the rail button beneath.
@@ -1417,6 +1423,14 @@ import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_
   const g = press("g", "KeyG", ctrlAlt);
   let r = run([["keydown", ctrl], ["keydown", alt]]);
   assert.deepEqual([r.last, r.state.shown, r.state.keys], ["wait", "Ctrl+Alt+", null], "modifiers alone show and save nothing");
+  assert.ok(!r.state.missed, "still held: the key may yet come");
+  const altUp = press("Alt", "AltLeft", { ctrlKey: true });
+  const ctrlUp = press("Control", "ControlLeft");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keyup", altUp], ["keyup", ctrlUp]]);
+  assert.deepEqual([r.last, r.state.missed], ["wait", true], "a combination whose key never came: another program has it, and the row says so");
+  assert.ok(!run([["keydown", ctrl], ["keyup", ctrlUp]]).state.missed, "one modifier tapped is not a combination");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keyup", altUp], ["keydown", alt], ["keydown", g]]);
+  assert.ok(!r.state.missed && r.state.keys !== null, "keys that come after it are recorded as ever");
   r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g]]);
   assert.deepEqual([r.last, r.state.shown, r.saved], ["wait", "Ctrl+Alt+G", []], "the key is shown on the way down and not saved yet");
   r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keydown", { ...g, repeat: true }], ["keydown", { ...g, repeat: true }]]);
@@ -1524,6 +1538,7 @@ import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_
   assert.deepEqual(quietValue("late", "8"), { error: QUIET_TYPED_ERROR, field: "from" });
   assert.deepEqual(quietValue("22", "soon"), { error: QUIET_TYPED_ERROR, field: "to" });
   assert.deepEqual(quietValue("22:00", "10pm"), { error: QUIET_SAME_ERROR, field: "to" });
+  assert.deepEqual(quietValue("8", "08:00", "from"), { error: QUIET_SAME_ERROR, field: "from" }, "the field that was typed in is the one marked");
   // Whatever the row would save, the store takes; and it refuses what the row refuses.
   for (const [a, b] of [["22", "8"], ["0", "23:59"], ["13", "14:30"], ["12am", "12pm"]] as const) {
     const made = quietValue(a, b);
@@ -1915,6 +1930,10 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual(during.filter((t, i) => t !== v.TOUR[i]).map((t) => t.target), ["composer"], "only the composer's step is said otherwise");
   assert.ok(!/\bStart\b|Type /.test(during[1].text) && /Stop/.test(during[1].text), "the timer bar has no box to type in and no Start");
   assert.ok(during[1].title.length <= 24 && during[1].text.length <= 180 && !/[\u2014\u2013]/.test(during[1].title + during[1].text));
+  const pinned = v.tourSteps(false, true);
+  assert.deepEqual(pinned.filter((t, i) => t !== v.TOUR[i]).map((t) => t.target), ["rail"], "a pinned sidebar is told of as it stands");
+  assert.ok(!/[Rr]est the pointer/.test(pinned[2].text) && pinned[2].text.length <= 180);
+  assert.equal(v.tourSteps(true, true).filter((t, i) => t !== v.TOUR[i]).length, 2);
   assert.equal(v.tourSaid(1, during), `Step 2 of 4. Your session. ${during[1].text}`);
   assert.equal(v.scrimShape(100, 80, []), "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px)", "nothing pointed at dims the whole window");
   assert.equal(
@@ -2034,7 +2053,8 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual([long.time, long.aside], ["10:00", "of 12:00"], "a line too long for the widget drops its last word");
   assert.equal(W.faceOf(garden({ subjects: [] }), 0).name, W.EMPTY_TEXT);
   assert.equal(W.faceOf(garden({ subjects: [old] }), 0).name, W.EMPTY_TEXT, "only archived subjects: none to start");
-  assert.equal(W.faceOf(garden({ subjects: [fresh] }), 0).name, W.UNSTUDIED_TEXT);
+  assert.equal(W.faceOf(garden({ subjects: [fresh], totalPoints: 0 }), 0).name, W.UNSTUDIED_TEXT);
+  assert.equal(W.faceOf(garden({ subjects: [fresh], totalPoints: 32 }), 0).name, W.UNPICKED_TEXT, "studied, but the subject is archived or gone");
   assert.equal(W.faceOf(garden({ subjects: [fresh] }), 0).picture, "The tree");
   ok("the widget at rest: the subject studied last, today against its goal, a met goal, a rest day, an empty garden");
 
@@ -2282,7 +2302,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual([unsorted.name, unsorted.button, unsorted.start, unsorted.press], ["Unsorted", "Start", null, "Start"], "no subject named: Start opens the composer");
   const shelved = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: old.id }) }), 0);
   assert.deepEqual([shelved.name, shelved.start, shelved.press], ["Latin", null, "Start"], "an archived subject cannot start");
-  const none = W.faceOf(garden({ subjects: [chem] }), 0);
+  const none = W.faceOf(garden({ subjects: [chem], totalPoints: 0 }), 0);
   assert.deepEqual([none.name, none.start, none.press], [W.UNSTUDIED_TEXT, null, "Start"], "nothing studied yet: nothing is named, so nothing is started");
   assert.deepEqual([W.faceOf(garden({ subjects: [] }), 0).start, W.faceOf(undefined, 0).start, W.faceOf(undefined, 0).press], [null, null, "Open garden"]);
   const running = W.faceOf(garden({ openSession: session() }), 0);

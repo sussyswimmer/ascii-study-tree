@@ -73,12 +73,12 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   if (open?.source === "manual") {
     return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} hotkey={hotkey} onStopped={onStopped} />;
   }
-  return <Picker subjects={garden.subjects} last={startSubject(garden)} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
+  return <Picker subjects={garden.subjects} grown={garden.totalPoints > 0} last={startSubject(garden)} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
 }
 
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
-function Picker({ subjects, last, tracking, hotkey }: { subjects: Subject[]; /** What Start starts with nothing picked. */ last?: Subject; tracking?: string; hotkey: string }) {
+function Picker({ subjects, grown, last, tracking, hotkey }: { subjects: Subject[]; /** Whether any study has grown the tree, in a subject since archived or removed too. */ grown: boolean; /** What Start starts with nothing picked. */ last?: Subject; tracking?: string; hotkey: string }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -103,7 +103,7 @@ function Picker({ subjects, last, tracking, hotkey }: { subjects: Subject[]; /**
   const showList = listOpen && options.length > 0;
   const activeAt = Math.min(active, options.length - 1);
   /** A garden nobody has studied in yet says how to begin, until something is typed or picked. */
-  const fresh = !target && text === "" && !showList && error === "" && !tracking;
+  const fresh = !grown && !target && text === "" && !showList && error === "" && !tracking;
   const hasLive = subjects.some((s) => !s.archived);
 
   const choose = async (option: Option): Promise<void> => {
