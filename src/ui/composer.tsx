@@ -5,8 +5,8 @@
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
 // P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
-// P7: the Start/Stop hotkey shows between the question and Start, while it is set and works (spec 2.8), and "tilth://compose" (the tray, a hotkey or
-// the widget asking for the composer) puts the caret in the question, whatever else is open.
+// P7: the Start/Stop hotkey shows between the question and Start, and while a session runs before Stop, while it is set and works (spec 2.8), and
+// "tilth://compose" (the tray, a hotkey or the widget asking for the composer) puts the caret in the question, whatever else is open.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
@@ -14,7 +14,7 @@ import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
 import "./settings.css";
 import { useDesktop } from "./settings-desktop";
-import { ariaShortcut, composerHotkey } from "./settings-rules";
+import { ariaShortcut, composerHotkey, runKeyFits } from "./settings-rules";
 import {
   addable,
   archivedNamed,
@@ -384,27 +384,38 @@ function Running({
   const aside = counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00";
   // The bar's room is what the state, the name, the timer and Stop leave. The bar is cut to the cells that fit there, and its figures show under it
   // only when they fit whole: a figure cut mid-word says less than none.
+  // The Start/Stop hotkey (P7) shows before Stop only where it costs the bar nothing: it is left out, and measured out of sight, wherever the bar
+  // would lose a cell or its figures to it.
   const room = useRef<HTMLParagraphElement>(null);
   const cellsEl = useRef<HTMLSpanElement>(null);
   const asideEl = useRef<HTMLSpanElement>(null);
-  const [fit, setFit] = useState({ cells: BAR_MOST, aside: true });
+  const keyEl = useRef<HTMLElement>(null);
+  const [fit, setFit] = useState({ cells: BAR_MOST, aside: true, key: false });
   const shown = useRef(fit.cells);
   shown.current = fit.cells;
+  const keyIn = useRef(fit.key);
+  keyIn.current = fit.key;
   useLayoutEffect(() => {
     const box = room.current;
     if (!box) return;
     const measure = (): void => {
-      const width = box.clientWidth;
       const cell = (cellsEl.current?.getBoundingClientRect().width ?? 0) / shown.current;
+      const figures = asideEl.current?.scrollWidth ?? 0;
+      // The hotkey's width with the gap beside it (0 when a narrow window has taken it out of the page), and the bar's room without it.
+      const keyWidth = keyEl.current?.offsetWidth ?? 0;
+      const key = keyWidth > 0 ? keyWidth + (parseFloat(getComputedStyle(box.parentElement ?? box).columnGap) || 0) : 0;
+      const open = box.clientWidth + (keyIn.current ? key : 0);
+      const keyFits = runKeyFits(open, key, Math.max(BAR_MOST * cell, figures));
+      const width = keyFits ? open - key : open;
       const cells = fitCells(width, cell, BAR_LEAST, BAR_MOST);
-      const fits = (asideEl.current?.scrollWidth ?? 0) <= width;
-      setFit((was) => (was.cells === cells && was.aside === fits ? was : { cells, aside: fits }));
+      const fits = figures <= width;
+      setFit((was) => (was.cells === cells && was.aside === fits && was.key === keyFits ? was : { cells, aside: fits, key: keyFits }));
     };
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(box);
     return () => watch.disconnect();
-  }, [aside]);
+  }, [aside, hotkey]);
   const [f, i, d] = barCells(secs, session.idleS, session.distractedS, fit.cells);
 
   const stop = async (): Promise<void> => {
@@ -446,6 +457,12 @@ function Running({
         <p class={word === null || word === "Focused" ? "run-time" : "run-time held"} role="timer" aria-label={`Time focused, ${mins} min`}>
           {clockText(secs)}
         </p>
+        {hotkey && (
+          // The way to stop without coming back to this window, for the eye; Stop carries it for screen readers (aria-keyshortcuts).
+          <kbd ref={keyEl} class={fit.key ? "composer-key" : "composer-key cut"} aria-hidden="true" title={`${hotkey} stops the session from anywhere on this computer.`}>
+            {hotkey}
+          </kbd>
+        )}
         <button type="button" class="btn-stop" disabled={busy} title={hotkey ? `Stop (${hotkey})` : undefined} aria-keyshortcuts={ariaShortcut(hotkey)} onClick={() => void stop()}>
           Stop
         </button>

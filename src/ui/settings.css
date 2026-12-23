@@ -371,3 +371,11 @@
     display: none;
   }
 }
+
+/* While a session runs the hotkey stands before Stop only where the bar keeps every cell and its figures (composer.tsx measures). Where it would
+   cost the bar anything it is out of the row, and kept in the page so that it can be measured; Stop still carries it as a title. */
+#shell .composer-key.cut {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
