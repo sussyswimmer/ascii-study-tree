@@ -1,5 +1,25 @@
 # Changelog
 
+## Fable's design pass (2026-12-23)
+
+The look of the shell, the Stats charts, the plants and the animals was redone on Fable, as decision 41 planned. Each part had its own reviewer, whose 29 findings all reproduced. Nothing about what is counted or stored changed.
+
+- **Shell**: the sidebar now opens out of the rail, with every icon, arrow and dot in the same place, so the rail reads as widening. One accent, the green of new growth, marks what grows the tree. The rail shows today's goal as a meter and a short name beside each subject's dot. The composer names the subject Start will start. The timer bar is cut to its room, so nothing in it is lost. Cards are solid and their heads stay put. Settings and Rules use one kind of row.
+- **Stats**: the range, filters and tabs stay put and the view scrolls under them. Charts shrink to fit a short window. A long Trend shows a 13-week line over quiet weeks. The ring names five slices at most.
+- **Plants and animals**: each of the 24 species has a form of its own, and legendaries stand out from the opening camera. Each animal has its own colour and mark.
+
+Fixed along the way:
+- Start and Stop dropped keyboard focus to the page. It now stays on the composer.
+- A bird or an owl could perch where nothing of it was seen, and with motion paused it stayed there. A perch now needs open air in the last drawn frame.
+
+Checked: typecheck, every check script (`check:world`'s speed gate included), and the production build, on the three parts merged. Looked at in Chromium only.
+
+Known limits:
+- A perched bird is still small and dim, and perching is rare in a fully leafed tree.
+- Rarity shows in the averages, not plant by plant: a fern still looks larger than a crystal fern from the opening camera.
+- The rail holds fewer subjects before it scrolls: 7 of 12 at 1100x720 (10 before).
+- With the sidebar pinned in a 760x520 window, a chart opens cut and needs a scroll.
+
 ## P6 closed (2026-12-22)
 
 The owner closed P6. P7 (desktop presence and release) is next. Fable's design pass over the shell, the charts, the plants and the animals (decision 41) comes first, from 2026-12-23, so P7's screens are built on its look.
