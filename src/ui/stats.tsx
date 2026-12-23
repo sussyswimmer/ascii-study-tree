@@ -570,7 +570,7 @@ function LockinView({ data, query, range, save }: ViewProps) {
         table={{ head: ["Minutes", "Runs"], rows: v.bins.map((b) => [b.label, String(b.count)]) }}
         csv={csvOf("run-lengths", range, () => runsCsv(v))}
         save={save}
-        rest={`Minutes without a break, and how many runs lasted that long. Runs of ${LOCKIN_MIN} minutes or more stand brighter.`}
+        rest={`Minutes without a break, and how many runs lasted that long. Runs of ${LOCKIN_MIN} minutes or more are solid.`}
       />
     </>
   );

@@ -43,8 +43,9 @@ export const LOOK = {
   quiet: 0.5,
   /** Columns that stand out among the quiet ones (a day that reached its goal): brighter, and still behind the line. */
   lit: 0.84,
-  /** The short bins of a histogram with a threshold, and a row's track from its value to what it is out of. */
-  faint: 0.5,
+  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on black. */
+  faint: 0.62,
+  /** A row's track from its value to what it is out of. */
   track: 0.34,
   /** A donut's slice of everything too small to name: it stands back behind the named ones. */
   rest: "#6c726b",
@@ -813,7 +814,7 @@ export interface HistogramSpec {
   height?: number;
   /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
   fit?: number;
-  /** The first bin that counts for more (runs long enough to be lock-in): it and the ones after stand at full strength, the ones before fainter and lighter. */
+  /** The first bin that counts for more (runs long enough to be lock-in): it and the ones after are solid at full strength, the ones before woven and fainter. */
   from?: number;
 }
 
@@ -1025,7 +1026,8 @@ export function histogram(spec: HistogramSpec): Chart {
   const colorOf = (i: number): string => spec.bins[i].color ?? spec.color ?? LOOK.accent;
   // Where columns stand for several bins none is told from the next.
   const told = f.places.group === 1;
-  columns(f, values, (i) => (told && i < from ? dim(colorOf(i), LOOK.faint) : colorOf(i)), true, (i) => (told && i < from ? LOOK.shades[1] : LOOK.bin));
+  // With a threshold, texture and strength both say which side a bin is on: woven and fainter under it, solid from it.
+  columns(f, values, (i) => (told && i < from ? dim(colorOf(i), LOOK.faint) : colorOf(i)), true, (i) => (told && from > 0 && i >= from ? LOOK.solid : LOOK.bin));
   columnValues(f, gather(values, f.places), spec.unit);
   placeHits(f, values.length);
   const noun = (v: number): string => (spec.noun ? ` ${spec.noun[v === 1 ? 0 : 1]}` : "");

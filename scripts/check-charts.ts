@@ -693,7 +693,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   assert.ok(!text(none).includes("goal met"), "no key for what is not drawn");
   assert.ok(LOOK.lit > LOOK.quiet * 1.5 && LOOK.lit < 1, "lit columns are clearly brighter, and still behind the line");
 
-  // A histogram from a threshold: the bins under it lighter in ink and fainter, the rest full.
+  // A histogram from a threshold: the bins under it woven and fainter, the rest solid and full.
   const h = histogram({ cols: 80, unit: "count", color: RED, from: 2, bins: [5, 9, 7, 3].map((value, i) => ({ label: `B${i}`, value })) });
   const faint = dim(RED, LOOK.faint);
   const bins = h.hits.filter((x) => x.row === h.hits[0].row);
@@ -701,8 +701,11 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     const [x0, x1] = [b.col * SX, (b.col + b.w) * SX];
     assert.ok(area(h, i < 2 ? faint : RED, x0, x1) > 0 && area(h, i < 2 ? RED : faint, x0, x1) === 0, `bin ${i} is ${i < 2 ? "faint" : "full"}`);
   });
-  const inkOf = (ch: string): number => LOOK.weave[ch].join("").split("#").length - 1;
-  assert.ok(inkOf(LOOK.shades[1]) * 1.5 <= inkOf(LOOK.bin), "the bins under the threshold are lighter in ink as well as colour");
+  const fillOf = (color: string): Set<string> => new Set(h.cells.flat().flatMap((cell) => layers(cell)).filter((l) => l.color === color && maskOf(l) === 0xffffffff).map((l) => l.ch));
+  assert.deepEqual([...fillOf(faint)], [LOOK.bin], "the bins under the threshold are woven");
+  assert.deepEqual([...fillOf(RED)], [LOOK.solid], "the bins from it are solid: texture as well as strength says which side a bin is on");
+  const plainBins = histogram({ cols: 80, unit: "count", color: RED, bins: [5, 9, 7, 3].map((value, i) => ({ label: `B${i}`, value })) });
+  assert.ok(plainBins.cells.flat().every((cell) => layers(cell).every((l) => l.color !== RED || maskOf(l) !== 0xffffffff || l.ch === LOOK.bin)), "no threshold: every bin is the histogram's own weave");
 
   // A meter under a tile: as long as its share, never past the whole, a track for the rest.
   const meterOf = (value: number, of: number): [number, number] => {
@@ -750,7 +753,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   assert.deepEqual(keyRows(12).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8], "twelve: five named, the rest one slice");
   const narrow = donutChart({ cols: 40, unit: "count", slices: Array.from({ length: 4 }, (_, i) => ({ label: `S${i}`, value: 4 - i, color: HUES[i] })) });
   assert.deepEqual(narrow.cells.flatMap((_, r) => (/S\d/.test(line(narrow, r)) ? [r] : [])).map((r, _i, a) => r - a[0]), [0, 1, 2, 3]);
-  ok("emphasis: goal days lit, bins past a threshold full, meters to their share, values on few columns, a mark between days, a key with air");
+  ok("emphasis: goal days lit, bins past a threshold solid, meters to their share, values on few columns, a mark between days, a key with air");
 }
 
 // 16. A short window: a chart with a height fits the rows it is given, its plot never under a few rows, and reads the same.
@@ -791,6 +794,36 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const heights = short.hits.slice(0, 3).map((hit) => area(short, RED, (hit.col + Math.floor(hit.w / 2)) * SX, (hit.col + Math.floor(hit.w / 2)) * SX + 1, sp.row * SY, (sp.row + sp.h) * SY));
   assert.ok(heights[2] > 0 && Math.abs(heights[0] * 4 - heights[2]) <= 2 && Math.abs(heights[1] * 2 - heights[2]) <= 2, `a short plot keeps its proportions (${heights.join(", ")})`);
   ok("fit: a chart with a height keeps to the rows it has, the plot alone gives way, never under a few rows, and it reads the same");
+}
+
+// 17. Contrast: every mark, quiet or not, is at least 3 to 1 on the black ground, and text 4.5 to 1.
+{
+  const channel = (v: number): number => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+  const rgbOf = (color: string): number[] => {
+    const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+    return hex ? hex.slice(1).map((v) => parseInt(v, 16)) : (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
+  };
+  const onBlack = (color: string): number => {
+    const [r, g, b] = rgbOf(color).map(channel);
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) / 0.05;
+  };
+  assert.ok(Math.abs(onBlack("#ffffff") - 21) < 0.01 && Math.abs(onBlack("#000000") - 1) < 0.01);
+  const marks: [string, string][] = [
+    ["a quiet column", dim(LOOK.accent, LOOK.quiet)],
+    ["a lit column", dim(LOOK.accent, LOOK.lit)],
+    ["a bin under the threshold", dim(LOOK.accent, LOOK.faint)],
+    ["the slice of the rest", LOOK.rest],
+    ["an empty heat cell", LOOK.none],
+    ["the goal", LOOK.goal],
+    ["the ground line", LOOK.base],
+    ...LOOK.heat.map((k, i): [string, string] => [`heat step ${i + 1}`, dim(LOOK.accent, k)]),
+  ];
+  for (const [what, color] of marks) assert.ok(onBlack(color) >= (what === "the ground line" ? 2 : 3), `${what} is ${onBlack(color).toFixed(2)} to 1 on black`);
+  assert.ok(onBlack(dim(LOOK.accent, LOOK.faint)) >= 4, "the short bins are no ghost");
+  for (const ink of [LOOK.ink, LOOK.ink2, LOOK.ink3]) assert.ok(onBlack(ink) >= 4.5, `text in ${ink} is ${onBlack(ink).toFixed(2)} to 1`);
+  // A lit column is told from a quiet one by more than a shade of difference.
+  assert.ok(onBlack(dim(LOOK.accent, LOOK.lit)) / onBlack(dim(LOOK.accent, LOOK.quiet)) >= 2);
+  ok("contrast: quiet marks stay 3 to 1 on black, text 4.5 to 1");
 }
 
 console.log("check:charts OK");
