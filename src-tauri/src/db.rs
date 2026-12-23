@@ -714,8 +714,7 @@ enum Feed {
 // it has the 10 minutes that make it count (the 600 below is `growth::MIN_SESSION_S`). A detected
 // one grows no leaves until the user plants it.
 const _: () = assert!(growth::MIN_SESSION_S == 600);
-const COUNTED_SESSION: &str =
-    "x.deleted_at IS NULL AND (x.status = 'planted'
+const COUNTED_SESSION: &str = "x.deleted_at IS NULL AND (x.status = 'planted'
   OR (x.status = 'open' AND x.source = 'manual' AND x.focused_s >= 600))";
 const SUBJECT_COLUMNS: &str =
     "s.id, s.section_id, s.name, s.color, s.sort, s.archived, s.points, s.deleted_at,
