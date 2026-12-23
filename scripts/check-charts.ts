@@ -351,7 +351,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const one = donutChart({ cols: 40, unit: "count", slices: [{ label: "A", value: 3, color: RED }] });
   assert.deepEqual(one.marks, ["A: 3, 100%."]);
   // Each share is rounded on its own, so the donut, its table and the bars beside it never disagree about a subject.
-  for (const v of [[1, 1, 1], [1, 2, 3, 4, 5, 6, 7], [999, 1], [1e9, 1, 1], [0, 5, 0], [335, 335, 330], [45, 45, 10, 1]]) {
+  for (const v of [[1, 1, 1], [1, 2, 3, 4, 5, 6], [999, 1], [1e9, 1, 1], [0, 5, 0], [335, 335, 330], [45, 45, 10, 1]]) {
     const total = v.reduce((a, b) => a + b, 0);
     const d = donutChart({ cols: 90, unit: "count", slices: v.map((value, i) => ({ label: `S${i}`, value, color: HUES[i] })) });
     const said = d.marks.map((m) => m.replace(/^S\d+: [^,]+, (.*)\.$/, "$1"));
@@ -359,8 +359,12 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     for (const s of said) assert.ok(text(d).includes(s.replace("under ", "<")), `${s} stands in the key`);
   }
   const many = donutChart({ cols: 90, unit: "count", slices: Array.from({ length: 11 }, (_, i) => ({ label: `S${i}`, value: 11 - i, color: HUES[i % 10] })) });
+  assert.equal(LOOK.slices, 6, "five named and the rest: with a row of air between two names the key is no taller than the ring");
+  assert.ok(LOOK.slices * 2 - 1 <= LOOK.donut.rows);
   assert.equal(many.marks.length, LOOK.slices);
-  assert.ok(many.marks[LOOK.slices - 1].startsWith("4 others: 10, 15%. S7, S8, S9, S10"), `the smallest are one slice (${many.marks[LOOK.slices - 1]})`);
+  assert.ok(many.marks[LOOK.slices - 1].startsWith("6 others: 21, 32%. S5, S6, S7, S8, S9, S10"), `the smallest are one slice (${many.marks[LOOK.slices - 1]})`);
+  // That slice stands back: its own grey, none of the named ones' colours.
+  assert.ok(area(many, LOOK.rest) > 0 && !HUES.includes(LOOK.rest));
   ok("donut: round to a square, slices within about a point of their share, each share rounded as the tables round it, the smallest folded together");
 }
 
@@ -711,14 +715,16 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   assert.equal(below(plain, plain.hits[0]), 0, "no groups, no marks");
   assert.deepEqual(line(g, gp.row + gp.h).replace(/[^0-9 ]/g, " ").trim().split(/\s+/), ["10", "11", "12", "13"]);
 
-  // The donut's key: every other row while it is no taller than the ring, row by row past that.
+  // The donut's key beside the ring: always a row of air between two names; under the ring of a narrow chart, row by row.
   const keyRows = (n: number): number[] => {
     const d = donutChart({ cols: 100, unit: "count", slices: Array.from({ length: n }, (_, i) => ({ label: `S${i}`, value: n - i, color: HUES[i] })) });
     return d.cells.flatMap((_, r) => (/S\d/.test(line(d, r)) ? [r] : []));
   };
   assert.deepEqual(keyRows(5).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8]);
   assert.deepEqual(keyRows(6).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8, 10]);
-  assert.deepEqual(keyRows(8).map((r, _i, a) => r - a[0]), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(keyRows(12).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8], "twelve: five named, the rest one slice");
+  const narrow = donutChart({ cols: 40, unit: "count", slices: Array.from({ length: 4 }, (_, i) => ({ label: `S${i}`, value: 4 - i, color: HUES[i] })) });
+  assert.deepEqual(narrow.cells.flatMap((_, r) => (/S\d/.test(line(narrow, r)) ? [r] : [])).map((r, _i, a) => r - a[0]), [0, 1, 2, 3]);
   ok("emphasis: goal days lit, bins past a threshold full, meters to their share, values on few columns, a mark between days, a key with air");
 }
 

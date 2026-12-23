@@ -47,6 +47,8 @@ export const LOOK = {
   /** The short bins of a histogram with a threshold, and a row's track from its value to what it is out of. */
   faint: 0.5,
   track: 0.34,
+  /** A donut's slice of everything too small to name: it stands back behind the named ones. */
+  rest: "#6c726b",
   /** Lines are one square thick. Each series' dashes and gaps, in squares, so lines that cross differ in more than colour. */
   lineDash: [
     [1, 0],
@@ -71,8 +73,8 @@ export const LOOK = {
   valued: 12,
   /** The donut: its height in rows, and its hole as a share of its radius. */
   donut: { rows: 12, hole: 0.6 },
-  /** Most slices a donut shows; the smallest past this are folded into one. */
-  slices: 8,
+  /** Most slices a donut shows; the smallest past this are folded into one. Six, so the key beside the ring always has a row of air between two names. */
+  slices: 6,
   /** The narrowest stat tile, in cells, and the widest; and the longest meter under one. */
   tile: { min: 18, max: 30, meter: 20 },
   /** Up to this many days along the bottom are each named by weekday; more, and only the Mondays are, by their number. */
@@ -1124,7 +1126,7 @@ export function donutChart(spec: DonutSpec): Chart {
   const slices = all.filter((s) => keep.has(s));
   const rest = all.filter((s) => !keep.has(s));
   if (rest.length) {
-    slices.push({ label: `${rest.length} others`, value: rest.reduce((a, s) => a + s.value, 0), color: LOOK.ink3, of: rest.map((s) => isolate(s.label)).join(", ") });
+    slices.push({ label: `${rest.length} others`, value: rest.reduce((a, s) => a + s.value, 0), color: LOOK.rest, of: rest.map((s) => isolate(s.label)).join(", ") });
   }
   const n = slices.length;
   const total = slices.reduce((a, s) => a + s.value, 0);
