@@ -215,6 +215,7 @@ function Widget() {
   useEffect(() => {
     if (!studying) return;
     const timer = setInterval(() => {
+      if (document.hidden) return; // nothing is drawn then; coming back reads the garden
       store.getSettings().then(
         (settings) => {
           if ((settings.motion === "paused") !== stilled) reload();
