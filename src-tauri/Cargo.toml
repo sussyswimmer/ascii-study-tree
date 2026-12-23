@@ -18,7 +18,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# "tray-icon" is the tray (CLAUDE.md 2.8, tray.rs).
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -30,6 +31,12 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 # Desktop only: the plugin does not build for mobile targets.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5"
+# P7, the plugins CLAUDE.md 1 names: hotkeys (hotkeys.rs), launch at login (desktop.rs), the main
+# window's and the widget's places (desktop.rs, widget.rs), notifications (notify.rs).
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-autostart = "2.7"
+tauri-plugin-window-state = "2.5"
+tauri-plugin-notification = "2.8"
 # P5 tracker (tracker.rs), the two crates CLAUDE.md 1 locks in. active-win-pos-rs reads the
 # foreground window's process and title (Win32, AppKit/CoreGraphics, X11 or KWin/Hyprland);
 # user-idle reads the seconds since the last keyboard or mouse input (GetLastInputInfo,
