@@ -47,6 +47,13 @@
   /* The rail's opener, then today's goal: the two rows the rail and the sidebar share before their lists start. */
   --top-h: 52px;
   --goal-h: 28px;
+  /* A nav entry, on the rail and in the sidebar. Then the sidebar's lists, which the rail draws slim on the same lines: the heading over them (its top line included), a section's head, a subject's
+     row, and the "No subjects yet" of an empty section. */
+  --nav-h: 44px;
+  --lists-head-h: 30px;
+  --head-h: 32px;
+  --row-h: 34px;
+  --none-h: 26px;
   --panel-w: 340px;
   --panel-wide: 384px;
   --slide: 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -56,6 +63,13 @@
   :root {
     --panel-w: 320px;
     --panel-wide: 340px;
+  }
+}
+
+/* A short window: the nav closes up, on the rail and in the sidebar alike, so more subjects show under it. */
+@media (max-height: 600px) {
+  :root {
+    --nav-h: 38px;
   }
 }
 
@@ -672,6 +686,11 @@ select.field,
   color: var(--ink);
 }
 
+/* The nav's buttons and Settings: the height the sidebar's rows of the same names have. The opener keeps the top row's. */
+.rail > .rail-btn:not(.opener) {
+  height: var(--nav-h);
+}
+
 /* What is open has a mark of new growth at its left edge, as in the sidebar: place as well as shade. */
 .rail-btn.current::before,
 .row-main.current::before {
@@ -700,14 +719,54 @@ select.field,
   padding-top: 4px;
 }
 
+/* The line the sidebar's lists start under, on the same height here. */
 .rail-rule {
   flex: none;
   width: 20px;
   height: 1px;
-  margin: 6px 0;
+  margin-top: 8px;
   background: var(--line-2);
 }
 
+/* The rail's list and the fades at its ends. The fades lie over the list rather than mask it: a mask would also hide the names that show beside it. */
+.rail-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+}
+
+.rail-list::before,
+.rail-list::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  right: 1px;
+  height: 26px;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.rail-list::before {
+  top: 0;
+  background: linear-gradient(#000, transparent);
+}
+
+.rail-list::after {
+  bottom: 0;
+  background: linear-gradient(transparent, #000);
+}
+
+/* More subjects than the rail is tall: the end that runs on fades, and only that end. */
+.rail-list.more-up::before,
+.rail-list.more-down::after {
+  opacity: 1;
+}
+
+/* The sidebar's lists, slim: the same heights from the same line (--lists-head-h, --head-h, --row-h, --none-h), so each mark here is where the sidebar
+   has it. Focus brought into sight stops clear of the fades. */
 .rail-dots {
   flex: 1 1 auto;
   min-height: 0;
@@ -715,36 +774,65 @@ select.field,
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
+  scroll-padding: 26px 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  /* More subjects than the rail is tall: the last one in sight fades, so the list reads as going on. */
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 22px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 22px), transparent);
+  /* The heading's room, less its line (the rule above). */
+  padding-top: calc(var(--lists-head-h) - 1px);
 }
 
 .rail-dots::-webkit-scrollbar {
   display: none;
 }
 
-/* Where the next section starts. */
-.rail-gap {
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line);
+.rail-dots > li {
+  flex: none;
 }
 
-/* A subject on the rail: its dot and a short name, so colour is not the only cue. */
+/* Where a section starts: its arrow, as the sidebar's head has it. Subjects in no section start under a short line. */
+.rail-sec {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--head-h);
+  color: var(--ink-3);
+}
+
+.rail-sec .ico-chev {
+  transform: rotate(90deg);
+}
+
+.rail-loose {
+  width: 12px;
+  height: 1px;
+  background: var(--line-2);
+}
+
+/* The sidebar's groups stand 4 px apart, the first under its heading too. */
+.rail-dots > li:first-child,
+.rail-sec {
+  margin-top: 4px;
+}
+
+/* A section with no subjects yet: the room its "No subjects yet" has. */
+.rail-none {
+  height: var(--none-h);
+}
+
+/* A subject on the rail: its dot on the icons' line, as in the sidebar, and a short name beside it, so colour is not the only cue. */
 .dot-btn {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 32px;
+  justify-content: flex-start;
+  gap: 3px;
+  /* A little wider than an icon's button, so the letters stand clear of its edge and its focus ring. */
+  width: 48px;
+  height: var(--row-h);
+  padding-left: 20px;
 }
 
 .dot-name {
-  min-width: 14px;
   font-size: var(--t-small);
   line-height: 1;
   white-space: nowrap;
@@ -883,7 +971,7 @@ select.field,
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 34px;
+  height: var(--row-h);
   /* A subject's dot stands on the icons' line (26 px from the window's edge). */
   padding: 0 10px 0 14px;
   border-radius: var(--r-ctl);
@@ -912,7 +1000,7 @@ select.field,
 
 /* The nav's rows are the rail's buttons with their names: the same height, the icon on the same spot. */
 .nav-row {
-  height: 44px;
+  height: var(--nav-h);
   gap: 13px;
   padding: 0 12px 0 9px;
   border-radius: 8px;
@@ -941,6 +1029,7 @@ select.field,
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  height: var(--lists-head-h);
   margin: 8px 0 2px;
   padding: 14px 10px 0 14px;
   border-top: 1px solid var(--line);
@@ -982,7 +1071,7 @@ select.field,
   display: flex;
   align-items: center;
   gap: 2px;
-  min-height: 32px;
+  min-height: var(--head-h);
 }
 
 .head-main {
@@ -1101,6 +1190,8 @@ select.field,
 }
 
 .empty {
+  height: var(--none-h);
+  line-height: 16px;
   padding: 4px 10px 6px 34px;
   color: var(--ink-3);
   font-size: var(--t-small);

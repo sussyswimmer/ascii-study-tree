@@ -4,6 +4,7 @@
 // never resizes): the same entries with names, each on the rail's own line so the rail reads as widening, then the sections and their subjects with
 // this week's minutes, drag to sort, and the inline adds. Moving off it slides it back after a short grace, unless a menu, an input or a drag inside it is active; the pin keeps it open.
 
+import { Fragment } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Section, Subject } from "../state/store";
 import { store } from "../state/store";
@@ -96,7 +97,7 @@ type RailAction = "opener" | "home" | "settings" | "collection" | "inbox" | "sta
 
 export function Side(p: SideProps) {
   const { garden } = p;
-  const { groups, archived, live } = useMemo(() => lists(garden.sections, garden.subjects), [garden]);
+  const { groups, archived } = useMemo(() => lists(garden.sections, garden.subjects), [garden]);
   // Only a session the user started holds its subject (an auto session's is a guess the inbox settles).
   const running = garden.openSession?.source === "manual" ? garden.openSession.subjectId : null;
   const badge = inboxBadge(garden.inboxCount);
@@ -299,6 +300,36 @@ export function Side(p: SideProps) {
   const setFocusAfter = (key: string | null, at?: FocusAfter["at"]): void => setFocusAfterState(key === null ? null : { key, at });
   const list = useRef<HTMLDivElement>(null);
   const mark = useRef<HTMLDivElement>(null);
+
+  // ---- the rail's own list ----
+  const dots = useRef<HTMLUListElement>(null);
+  /** Whether the rail's list runs on above or below what shows: each end fades only then, so a faded end always means more. */
+  const [more, setMore] = useState({ up: false, down: false });
+  const seeMore = useCallback(() => {
+    const el = dots.current;
+    if (!el) return;
+    const up = el.scrollTop > 1;
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setMore((was) => (was.up === up && was.down === down ? was : { up, down }));
+  }, []);
+  useLayoutEffect(() => {
+    const el = dots.current;
+    if (!el) return;
+    seeMore();
+    const watch = new ResizeObserver(seeMore);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [seeMore, garden.subjects, garden.sections]);
+  // The sidebar opens with its lists where the rail's are. Its rows have the rail's heights, so scrolled as far as the rail's list they stand on the
+  // rail's lines; that holds what the pointer rests on in place. Opened from anywhere else (an icon, the keyboard, a pull) it starts at the top, where
+  // its icons stand on the rail's.
+  useLayoutEffect(() => {
+    if (!open || !list.current || !dots.current) return;
+    const at = opened.current;
+    const box = dots.current.getBoundingClientRect();
+    const onDots = at !== undefined && at.y >= box.top && at.y < box.bottom;
+    list.current.scrollTop = onDots ? dots.current.scrollTop : 0;
+  }, [open]);
   const [markY, setMarkY] = useState<number | null>(null);
   const drag = useRef<Drag | undefined>(undefined);
   const justDragged = useRef(false);
@@ -753,34 +784,50 @@ export function Side(p: SideProps) {
           </span>
         </button>
         <span class="rail-rule" aria-hidden="true" />
-        <ul class="rail-dots" aria-label="Subjects">
-          {live.map((s, i) => (
-            // A thin gap where the next section starts, as the sidebar's lists have.
-            <li key={s.id} class={i > 0 && live[i - 1].sectionId !== s.sectionId ? "rail-gap" : undefined}>
-              <button
-                type="button"
-                class={[
-                  "rail-btn dot-btn",
-                  running === s.id ? "now" : "",
-                  p.panel?.kind === "subject" && p.panel.id === s.id ? "current" : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                aria-label={running === s.id ? `${s.name}, studying now` : s.name}
-                data-rail={`subject:${s.id}`}
-                onClick={() => p.openSubject(s.id)}
-              >
-                <Dot color={s.color} />
-                <span class="dot-name" aria-hidden="true">
-                  {shortName(s.name)}
-                </span>
-                <span class="tip" aria-hidden="true">
-                  {s.name}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {/* The sidebar's lists, drawn slim: each section's arrow and each subject's dot stand on the line they have there (shell.css keeps the heights
+            in step), so the sidebar opens with every name beside a mark that did not move. A section shut in the sidebar still shows its subjects here. */}
+        <div class={["rail-list", more.up ? "more-up" : "", more.down ? "more-down" : ""].filter(Boolean).join(" ")}>
+          <ul class="rail-dots" aria-label="Subjects" ref={dots} onScroll={seeMore}>
+            {groups.map((g) => {
+              if (g.section === null && g.subjects.length === 0) return null;
+              return (
+                <Fragment key={g.section?.id ?? ""}>
+                  {hasSections && (
+                    <li class="rail-sec" aria-hidden="true">
+                      {g.section ? <Icon name="chev" /> : <span class="rail-loose" />}
+                    </li>
+                  )}
+                  {g.subjects.map((s) => (
+                    <li key={s.id}>
+                      <button
+                        type="button"
+                        class={[
+                          "rail-btn dot-btn",
+                          running === s.id ? "now" : "",
+                          p.panel?.kind === "subject" && p.panel.id === s.id ? "current" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        aria-label={running === s.id ? `${s.name}, studying now` : s.name}
+                        data-rail={`subject:${s.id}`}
+                        onClick={() => p.openSubject(s.id)}
+                      >
+                        <Dot color={s.color} />
+                        <span class="dot-name" aria-hidden="true">
+                          {shortName(s.name)}
+                        </span>
+                        <span class="tip" aria-hidden="true">
+                          {s.name}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  {g.section && g.subjects.length === 0 && <li class="rail-none" aria-hidden="true" />}
+                </Fragment>
+              );
+            })}
+          </ul>
+        </div>
         <button type="button" class={p.panel?.kind === "settings" ? "rail-btn current" : "rail-btn"} aria-label="Settings" data-rail="settings" onClick={p.openSettings}>
           <Icon name="settings" />
           <span class="tip" aria-hidden="true">
