@@ -29,6 +29,7 @@ import {
   shadeFor,
   stackedBarChart,
   statTiles,
+  timeAxis,
 } from "../src/render/charts.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -120,6 +121,12 @@ const LATIN = ["Economics", "Physics", "SAT", "World history and politics of the
 const WIDE = ["中文 B", "Tiếng Việt", "اللغة العربية", "हिन्दी साहित्य", "日本語の授業と文学の長い名前です", "עברית", "한국어", "Ế\u0302", "🌿 plants", "ภาษาไทย"];
 
 /** Every kind of chart over the same numbers. */
+const span = (from: number, days: number): { from: string; to: string } => ({ from: iso(from), to: iso(from + days - 1) });
+/** n days from 20 December 2025, so they cross a month and a year. */
+const dayAxis = (n: number): ReturnType<typeof timeAxis> => timeAxis(Array.from({ length: n }, (_, i) => span(FIRST - 12 + i, 1)), "day");
+/** n weeks from Monday 29 December 2025. */
+const weekAxis = (n: number): ReturnType<typeof timeAxis> => timeAxis(Array.from({ length: n }, (_, i) => span(FIRST - 3 + i * 7, 7)), "week");
+
 function all(cols: number, values: readonly number[], names: readonly string[]): [string, Chart][] {
   const label = (i: number): string => names[i % names.length];
   const points = values.map((_, i) => ({ label: `${label(i)} ${i}` }));
@@ -138,6 +145,14 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     ["hours", hourHeatmap({ cols, unit: "minutes", values: Array.from({ length: 7 }, (_, d) => Array.from({ length: 24 }, (_h, h) => values[(d * 24 + h) % Math.max(1, values.length)] ?? 0)) })],
     ["histogram", histogram({ cols, unit: "count", bins: bars, noun: ["run", "runs"] })],
     ["tiles", statTiles({ cols, tiles: values.slice(0, 9).map((v, i) => ({ label: label(i), value: i % 3 === 2 ? label(i) : amount(v, "minutes"), note: label(i + 1) })) })],
+    // The same forms as the Stats panel asks for them: along time, grouped by day, out of a whole, with a threshold, with meters.
+    ["days", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...dayAxis(values.length)[i] })), series: [{ ...series[0], as: "columns", lit: values.map((v, i) => v >= goal.values[i]), litName: "goal met" }, series[1]], goal })],
+    ["weeks", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...weekAxis(values.length)[i] })), series: [{ ...series[0], as: "area" }], goal })],
+    ["columns along time", barChart({ cols, unit: "count", direction: "columns", bars: bars.map((b, i) => ({ ...b, ...weekAxis(values.length)[i] })) })],
+    ["grouped columns", stackedBarChart({ cols, unit: "minutes", direction: "columns", series, points: points.map((p, i) => ({ ...p, group: String(Math.floor(i / 3)), tick: String(Math.floor(i / 3) + 1), major: i % 6 === 0 ? label(i) : undefined })) })],
+    ["bars out of", barChart({ cols, unit: "count", bars: bars.map((b, i) => ({ ...b, of: Math.max(0, Math.round(Number.isFinite(b.value) ? b.value : 0)) + (i % 3) })) })],
+    ["histogram from", histogram({ cols, unit: "count", bins: bars.map(({ color: _c, ...b }) => b), color: RED, from: 2 })],
+    ["tiles with meters", statTiles({ cols, tiles: values.slice(0, 4).map((v, i) => ({ label: label(i), value: amount(v, "minutes"), note: label(i + 1), meter: i % 2 ? undefined : { value: v, of: 120 } })) })],
   ];
 }
 
@@ -172,7 +187,9 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
 {
   for (const values of [[], [0], [0, 0, 0], [Number.NaN, -1]]) {
     for (const [kind, chart] of all(60, values, LATIN)) {
-      if (kind === "tiles" && values.length) continue;
+      // Tiles say their words whatever the number, and a row that is out of something keeps its track ("0 of 3").
+      if ((kind === "tiles" || kind === "tiles with meters") && values.length) continue;
+      if (kind === "bars out of" && values.length > 1) continue;
       assert.equal(chart.rows, 1, `${kind}: one line`);
       assert.equal(line(chart, 0).trim(), LOOK.empty);
       assert.equal(chart.hits.length + chart.marks.length, 0);
@@ -181,22 +198,37 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   ok("empty: no numbers, or only zeros, is one line that says so");
 }
 
-// 3. Bars: as long as their numbers, to a quarter of a cell, from one line; the value follows the bar.
+// 3. Bars: as long as their numbers, to a quarter of a cell, from one line, half a row thick; the value follows the bar.
 {
+  const thick = LOOK.bar;
+  assert.ok(thick > 0 && thick < SY && (SY - thick) % 2 === 0, "a bar is thinner than its row and level with its middle");
   for (const cols of [36, 61, 110, 160]) {
     const values = [240, 120, 60, 30, 1, 0];
     const c = barChart({ cols, unit: "minutes", bars: values.map((value, i) => ({ label: LATIN[i % 3], value, color: HUES[i] })) });
-    const long = area(c, HUES[0]) / SY;
+    const long = area(c, HUES[0]) / thick;
     values.forEach((v, i) => {
-      const got = area(c, HUES[i]) / SY;
+      const got = area(c, HUES[i]) / thick;
       assert.ok(v === 0 ? got === 0 : Math.abs(got - Math.max(1, (long * v) / 240)) <= 0.5 + 1e-9, `a bar of ${v} is ${got} squares of ${long}`);
       assert.ok(line(c, i * 2).trimEnd().endsWith(v === 0 ? "0" : amount(v, "minutes")), "its value stands at its end");
-      if (v) assert.ok(shows(c, (cellsOf("Economics") + 1) * SX, i * 2 * SY, HUES[i]), "every bar starts on the same line");
+      const y = i * 2 * SY + (SY - thick) / 2;
+      assert.equal(area(c, HUES[i], 0, c.cols * SX, y, y + thick), area(c, HUES[i]), "all of a bar lies in the middle of its row");
+      if (v) assert.ok(shows(c, (cellsOf("Economics") + 2) * SX, y, HUES[i]), "every bar starts on the same line, two cells after the longest name");
     });
   }
-  const c = barChart({ cols: 60, unit: "count", bars: [{ label: "A", value: 8, color: RED }, { label: "B", value: 3, color: BLUE }] });
-  assert.ok(/█▎|█▌|█▊|█ /.test(line(c, 2)), "a bar ends in one of the font's part blocks");
-  ok("bars: lengths in proportion to a quarter of a cell, one base line, values at the ends");
+  // A row that is out of something: its track runs on to the whole, fainter and lighter, and it reads "4 of 5". Nothing found yet still draws the track.
+  for (const cols of [36, 60, 110]) {
+    const c = barChart({ cols, unit: "count", color: RED, bars: [{ label: "Common", value: 6, of: 6 }, { label: "Rare", value: 4, of: 5 }, { label: "Legendary", value: 0, of: 3 }] });
+    const track = dim(RED, LOOK.track);
+    const [full, part, none] = [0, 2, 4].map((r) => [area(c, RED, 0, c.cols * SX, r * SY, (r + 1) * SY) / thick, area(c, track, 0, c.cols * SX, r * SY, (r + 1) * SY)]);
+    assert.ok(full[1] === 0 && part[1] > 0 && none[0] === 0 && none[1] > 0, "a track only where something is still to come");
+    assert.ok(Math.abs(part[0] - (full[0] * 4) / 6) <= 0.5 && part[0] < full[0], "the part found is in proportion");
+    assert.deepEqual(c.marks, ["Common: 6 of 6.", "Rare: 4 of 5.", "Legendary: 0 of 3."]);
+    for (const [r, said] of [[0, "6 of 6"], [2, "4 of 5"], [4, "0 of 3"]] as const) assert.ok(line(c, r).trimEnd().endsWith(said), `row ${r} says ${said}`);
+    // The track is the lightest shade, the bar full: told apart without colour.
+    const cells = c.cells[2].filter((cell) => cell.color === track);
+    assert.ok(cells.length > 0 && cells.every((cell) => cell.ch === LOOK.shades[0] || cell.ch === LOOK.solid), "the track is woven light");
+  }
+  ok("bars: lengths in proportion to a quarter of a cell, one base line, half a row thick, values at the ends; a track to what a row is out of");
 }
 
 // 4. Stacked bars: each part in proportion, the total whole, and columns the same.
@@ -210,7 +242,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   parts.forEach((p, i) => {
     // Along the bar's middle, away from the key. A part gives one square to the gap before the next.
     const along = p.map((_, k) => area(rows, HUES[k], 0, rows.cols * SX, (top + i * 2) * SY + 4, (top + i * 2) * SY + 5));
-    const scale = (100 - 4 - cellsOf("1h 40m") - 1) * SX / 100;
+    const scale = (100 - (cellsOf("Mon") + 2) - cellsOf("1h 40m") - 1) * SX / 100;
     p.forEach((v, k) => assert.ok(v === 0 ? along[k] === 0 : along[k] <= v * scale + 1 && along[k] >= v * scale - 2, `row ${i}: ${v} is ${along[k]} of ${v * scale}`));
     const hit = cols.hits.find((h) => h.index === i);
     assert.ok(hit);
@@ -547,6 +579,141 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     }
   }
   ok("histogram: columns and gaps are even at every width and density");
+}
+
+// 14. Along time: what stands under the days and weeks, and how it gives way when the chart is narrow.
+{
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const dayOf = (y: number, m: number, d: number): number => Date.UTC(y, m - 1, d) / 86_400_000;
+  const days = (from: number, n: number): { from: string; to: string }[] => Array.from({ length: n }, (_, i) => span(from + i, 1));
+  // A week: every day by its weekday and number, the month once.
+  const week = timeAxis(days(dayOf(2026, 12, 17), 7), "day");
+  assert.deepEqual(week.map((p) => p.tick), ["Thu 17", "Fri 18", "Sat 19", "Sun 20", "Mon 21", "Tue 22", "Wed 23"]);
+  assert.deepEqual(week.map((p) => p.major), ["Dec", undefined, undefined, undefined, undefined, undefined, undefined]);
+  // A month: the Mondays by their number, and each month where it starts.
+  const month = timeAxis(days(dayOf(2026, 11, 24), 30), "day");
+  assert.deepEqual(month.flatMap((p) => (p.tick ? [p.tick] : [])), ["30", "7", "14", "21"]);
+  assert.deepEqual(month.flatMap((p, i) => (p.major ? [`${i} ${p.major}`] : [])), ["0 Nov", "7 Dec"]);
+  // Across New Year the first month and each January carry their year.
+  const turn = timeAxis(days(dayOf(2026, 12, 20), 30), "day");
+  assert.deepEqual(turn.flatMap((p) => (p.major ? [p.major] : [])), ["Dec 2026", "Jan 2027"]);
+  // Weeks: the week a month starts in names it, the years stand below, and January gives way last.
+  const weeks = timeAxis(Array.from({ length: 129 }, (_, i) => span(dayOf(2024, 7, 8) + i * 7, 7)), "week");
+  assert.equal(weeks[0].major, "2024");
+  assert.deepEqual(weeks.flatMap((p) => (p.major ? [p.major] : [])), ["2024", "2025", "2026"]);
+  assert.deepEqual(weeks.flatMap((p) => (p.tick ? [p.tick] : [])).slice(0, 8), ["Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]);
+  for (const p of weeks) if (p.tick) assert.equal(p.rank, p.tick === "Jan" ? 0 : p.tick === "Jul" ? 1 : ["Apr", "Oct"].includes(p.tick) ? 2 : 3, `${p.tick} gives way in its turn`);
+  assert.ok(weeks.every((p) => !p.major || p.tick === "Jan" || p === weeks[0]), "a year is named on the week 1 January falls in");
+  assert.deepEqual(timeAxis([], "week"), []);
+
+  const values = weeks.map((_, i) => 60 + ((i * 37) % 90));
+  let thinned = 0;
+  for (let cols = 36; cols <= 160; cols += 4) {
+    const c = lineChart({ cols, unit: "minutes", points: weeks.map((w, i) => ({ label: `Week ${i + 1}`, ...w })), series: [{ name: "average a day", as: "area", color: RED, values }] });
+    const plot = c.hits[0];
+    // The ground line runs along the top of the first of these rows; the words are what is asked about here.
+    const under = [plot.row + plot.h, plot.row + plot.h + 1].map((r) => line(c, r).replace(/[^A-Za-z0-9 ]/g, " "));
+    // The months on one line, the years on the next; nothing else.
+    const named = under[0].trim().split(/\s+/).filter(Boolean);
+    assert.ok(named.length > 0 && named.every((m) => MONTHS.includes(m)), `only months stand under the weeks at ${cols} columns (${under[0].trim()})`);
+    for (const y of ["2025", "2026"]) assert.ok(under[1].includes(y), `${y} is named at ${cols} columns`);
+    assert.ok(/^(\s*\d{4})+\s*$/.test(under[1]), `only years on the line below at ${cols} columns (${under[1].trim()})`);
+    // Those that stay are the heavier ones: no quarter month while a January is missing, no other month while a quarter is.
+    const count = (m: string): number => named.filter((x) => x === m).length;
+    const rankOf = (m: string): number => (m === "Jan" ? 0 : m === "Jul" ? 1 : m === "Apr" || m === "Oct" ? 2 : 3);
+    const full = (r: number): boolean => MONTHS.filter((m) => rankOf(m) === r).every((m) => count(m) === weeks.filter((w) => w.tick === m).length);
+    const any = (r: number): boolean => MONTHS.some((m) => rankOf(m) === r && count(m) > 0);
+    for (let r = 1; r <= 3; r++) if (any(r)) assert.ok(full(r - 1) && full(r), `rank ${r} stands whole, after rank ${r - 1}, at ${cols} columns (${under[0].trim()})`);
+    if (!any(3)) thinned++;
+    // A year's hairline runs up the plot, behind the marks.
+    const places = c.hits.filter((h) => h.row === plot.row);
+    const jan = weeks.findIndex((w) => w.major === "2026");
+    const hit = places.find((h) => h.index === jan) ?? places.filter((h) => h.index <= jan).pop();
+    assert.ok(hit !== undefined && area(c, LOOK.grid, hit.col * SX - SX, (hit.col + hit.w) * SX + SX, plot.row * SY, plot.row * SY + 2 * SY) >= 2 * SY, `2026 has its line at ${cols} columns`);
+    // The ground under the line is its own, fainter colour, and reaches the floor.
+    const floor = (plot.row + plot.h) * SY;
+    assert.ok(area(c, dim(RED, LOOK.under), 0, c.cols * SX, floor - 1, floor) > (plot.h > 0 ? 8 : 0), "the ground under the line is filled to the floor");
+    assert.ok(area(c, RED) > 0 && dim(RED, LOOK.under) !== RED);
+  }
+  assert.ok(thinned > 0, "a narrow chart drops months");
+  ok("time: a week by its days, a month by its Mondays, years by their months; months give way by rank, the years stay, each year has its line");
+}
+
+// 15. Emphasis: days that met the goal, bins past a threshold, meters, values on columns, groups, and the donut's key.
+{
+  // Columns lit where the caller says so, quiet elsewhere, both in the key only when both are drawn.
+  const values = [30, 150, 60, 200, 120, 10];
+  const points = values.map((_, i) => ({ label: `Day ${i + 1}`, tick: String(i + 1) }));
+  const lit = values.map((v) => v >= 120);
+  const c = lineChart({ cols: 80, unit: "minutes", points, series: [{ name: "focused", as: "columns", color: RED, values, lit, litName: "goal met" }, { name: "average", color: LIME, values: values.map(() => 100) }] });
+  const [bright, quiet] = [dim(RED, LOOK.lit), dim(RED, LOOK.quiet)];
+  const places = c.hits.filter((h) => h.row === c.hits[0].row);
+  values.forEach((_, i) => {
+    const [x0, x1] = [places[i].col * SX, (places[i].col + places[i].w) * SX];
+    const top = c.hits[0].row * SY;
+    assert.ok(area(c, lit[i] ? bright : quiet, x0, x1, top) > 0 && area(c, lit[i] ? quiet : bright, x0, x1, top) === 0, `day ${i + 1} is ${lit[i] ? "lit" : "quiet"}`);
+  });
+  assert.ok(text(c).includes("goal met") && text(c).includes("focused"));
+  const none = lineChart({ cols: 80, unit: "minutes", points, series: [{ name: "focused", as: "columns", color: RED, values, lit: values.map(() => false), litName: "goal met" }, { name: "average", color: LIME, values }] });
+  assert.ok(!text(none).includes("goal met"), "no key for what is not drawn");
+  assert.ok(LOOK.lit > LOOK.quiet * 1.5 && LOOK.lit < 1, "lit columns are clearly brighter, and still behind the line");
+
+  // A histogram from a threshold: the bins under it lighter in ink and fainter, the rest full.
+  const h = histogram({ cols: 80, unit: "count", color: RED, from: 2, bins: [5, 9, 7, 3].map((value, i) => ({ label: `B${i}`, value })) });
+  const faint = dim(RED, LOOK.faint);
+  const bins = h.hits.filter((x) => x.row === h.hits[0].row);
+  bins.forEach((b, i) => {
+    const [x0, x1] = [b.col * SX, (b.col + b.w) * SX];
+    assert.ok(area(h, i < 2 ? faint : RED, x0, x1) > 0 && area(h, i < 2 ? RED : faint, x0, x1) === 0, `bin ${i} is ${i < 2 ? "faint" : "full"}`);
+  });
+  const inkOf = (ch: string): number => LOOK.weave[ch].join("").split("#").length - 1;
+  assert.ok(inkOf(LOOK.shades[1]) * 1.5 <= inkOf(LOOK.bin), "the bins under the threshold are lighter in ink as well as colour");
+
+  // A meter under a tile: as long as its share, never past the whole, a track for the rest.
+  const meterOf = (value: number, of: number): [number, number] => {
+    const t = statTiles({ cols: 80, tiles: [{ label: "Today", value: "1h 00m", meter: { value, of, color: RED } }, { label: "Streak", value: "5" }] });
+    assert.equal(t.rows, 6, "a meter adds one row");
+    return [area(t, RED) / LOOK.bar, area(t, dim(RED, LOOK.track))];
+  };
+  const long = LOOK.tile.meter * SX;
+  assert.deepEqual(meterOf(0, 120), [0, meterOf(0, 120)[1]]);
+  assert.ok(meterOf(0, 120)[1] > 0, "nothing yet is all track");
+  assert.equal(meterOf(60, 120)[0], long / 2);
+  assert.equal(meterOf(120, 120)[0], long);
+  assert.equal(meterOf(120, 120)[1], 0);
+  assert.equal(meterOf(500, 120)[0], long, "past the goal is a full meter");
+  assert.equal(meterOf(1, 12000)[0], 1, "any time at all shows");
+  assert.equal(meterOf(60, 0)[0], 0, "no goal, no fill");
+  assert.equal(statTiles({ cols: 80, tiles: [{ label: "A", value: "5" }] }).rows, 5);
+
+  // Columns say their values while they are few; past that only the tallest does.
+  const said = (n: number): number => {
+    const b = barChart({ cols: 140, unit: "count", direction: "columns", color: RED, bars: Array.from({ length: n }, (_, i) => ({ label: `D${i}`, value: 11 + i })) });
+    const plot = b.hits[0];
+    return Array.from({ length: plot.h }, (_, r) => line(b, plot.row + r).slice(plot.col).replace(/[^0-9]/g, " ")).join(" ").split(/\s+/).filter((w) => /^\d+$/.test(w) && Number(w) >= 11 && Number(w) < 11 + n).length;
+  };
+  assert.equal(said(LOOK.valued), LOOK.valued, "a few columns each say their value");
+  assert.equal(said(LOOK.valued + 1), 1, "many columns: the tallest alone");
+
+  // Groups: a mark on the ground line between two days, each day named once.
+  const group = [0, 0, 0, 1, 2, 2, 3, 3, 3, 3];
+  const g = stackedBarChart({ cols: 100, unit: "minutes", direction: "columns", series: [{ name: "Idle", color: RED, values: group.map(() => 5) }], points: group.map((d, i) => ({ label: `S${i}`, group: `d${d}`, tick: String(d + 10) })) });
+  const plain = stackedBarChart({ cols: 100, unit: "minutes", direction: "columns", series: [{ name: "Idle", color: RED, values: group.map(() => 5) }], points: group.map((_, i) => ({ label: `S${i}`, tick: String(i) })) });
+  const gp = g.hits[0];
+  const below = (ch: Chart, p: { row: number; h: number }): number => area(ch, LOOK.base, 0, ch.cols * SX, (p.row + p.h) * SY + 1, (p.row + p.h) * SY + SY / 2);
+  assert.equal(below(g, gp), 5 * (SY / 2 - 1), "four days have five marks");
+  assert.equal(below(plain, plain.hits[0]), 0, "no groups, no marks");
+  assert.deepEqual(line(g, gp.row + gp.h).replace(/[^0-9 ]/g, " ").trim().split(/\s+/), ["10", "11", "12", "13"]);
+
+  // The donut's key: every other row while it is no taller than the ring, row by row past that.
+  const keyRows = (n: number): number[] => {
+    const d = donutChart({ cols: 100, unit: "count", slices: Array.from({ length: n }, (_, i) => ({ label: `S${i}`, value: n - i, color: HUES[i] })) });
+    return d.cells.flatMap((_, r) => (/S\d/.test(line(d, r)) ? [r] : []));
+  };
+  assert.deepEqual(keyRows(5).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8]);
+  assert.deepEqual(keyRows(6).map((r, _i, a) => r - a[0]), [0, 2, 4, 6, 8, 10]);
+  assert.deepEqual(keyRows(8).map((r, _i, a) => r - a[0]), [0, 1, 2, 3, 4, 5, 6, 7]);
+  ok("emphasis: goal days lit, bins past a threshold full, meters to their share, values on few columns, a mark between days, a key with air");
 }
 
 console.log("check:charts OK");
