@@ -243,7 +243,7 @@ function targetsOf(target: TourTarget, host: GardenHost, win: { w: number; h: nu
     return side && cut ? [cut] : [];
   }
   // The Inbox's entry: on the rail, or in the sidebar while that is open over it.
-  const inbox = framed(boxOf(document.querySelector(".sidebar.open .nav-row:has(.ico-inbox)") ?? document.querySelector('[data-rail="inbox"]')), 3);
+  const inbox = framed(boxOf(document.querySelector(".sidebar.open .nav-row .ico-inbox")?.closest(".nav-row") ?? document.querySelector('[data-rail="inbox"]')), 3);
   return [...inbox, ...framed(host.footBox(), FRAME_PAD, FRAME_MIN)];
 }
 
