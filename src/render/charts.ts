@@ -1347,7 +1347,7 @@ const bigWidth = (value: string): number => numerals(value).reduce((n, p) => n +
 export function statTiles(spec: { cols: number; tiles: readonly Tile[] }): Chart {
   const cols = wideEnough(spec.cols);
   if (spec.tiles.length === 0) return nothing(cols);
-  const need = Math.max(...spec.tiles.map((t) => (/\d/.test(t.value) ? bigWidth(t.value) : 0)), 0) + 3;
+  const need = Math.max(...spec.tiles.map((t) => (/\d/.test(t.value) ? bigWidth(t.value) : 0)), 0) + 2;
   const least = Math.min(cols, Math.max(LOOK.tile.min, Math.min(LOOK.tile.max, need)));
   const across = Math.max(1, Math.min(spec.tiles.length, Math.floor(cols / least)));
   const w = Math.min(LOOK.tile.max, Math.floor(cols / across));
