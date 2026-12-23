@@ -1278,7 +1278,47 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 41 }), false, "study is the same garden growing");
   assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 8, totalPoints: 40 }), true, "another seed is another garden");
   assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 39 }), true, "a total never drops in one garden");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 90 }), false, "a newer export of this garden reads as growth");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 90 }, true), true, "so an import that was seen to end says it is another garden");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 40 }, true), true, "even the same export over again");
+  assert.equal(v.replaced(undefined, { seed: 7, totalPoints: 0 }, true), false, "a first read replaces nothing, whatever was imported before it");
+  assert.equal(v.outlives("settings"), true, "Settings stays through an import: it is asked for there, and says there how it ended");
+  for (const kind of ["subject", "inbox", "stats", "collection", "rules", undefined]) assert.equal(v.outlives(kind), false, `${kind} is of the garden before`);
   ok("another garden is told from the same one growing");
+
+  // The import watch (visits-swaps.ts): each import that ends well is counted, and the garden is read once more after the count.
+  {
+    const life = await import("../src/ui/visits-swaps.ts");
+    const calls: string[] = [];
+    let fail = false;
+    const client = {
+      async importJson(text: string): Promise<void> {
+        calls.push(`import ${text}`);
+        if (fail) throw new Error("Stop the session first.");
+      },
+      notify(): void {
+        calls.push(`notify at ${life.gardenSwaps()}`);
+      },
+    };
+    const before = life.gardenSwaps();
+    life.watchImports(client);
+    life.watchImports(client);
+    await client.importJson("a");
+    assert.equal(life.gardenSwaps(), before + 1, "watched twice, an import still counts once");
+    assert.deepEqual(calls, ["import a", `notify at ${before + 1}`], "the garden is read again after the count, not before");
+    fail = true;
+    await assert.rejects(client.importJson("b"), /Stop the session first/, "a refusal comes through in the store's words");
+    assert.equal(life.gardenSwaps(), before + 1, "an import that is refused replaces nothing");
+    assert.equal(calls.length, 3, "and asks for no read of its own");
+    ok("an import that ends well is counted as another garden, a refused one is not");
+  }
+
+  // Whether the window is up as the page loads.
+  assert.equal(v.shownAtLoad(true, undefined), true);
+  assert.equal(v.shownAtLoad(false, undefined), false, "a start at login: hidden, and no event says so");
+  assert.equal(v.shownAtLoad(false, true), true, "opened from the tray while the page loaded: the event is newer than the answer");
+  assert.equal(v.shownAtLoad(true, false), false, "closed to the tray while the page loaded");
+  ok("the window's own answer stands until an event says otherwise");
 
   // When the garden counts as seen.
   assert.deepEqual(v.seenSteps(false, true), ["ask", "mark"], "coming into sight asks what is new before marking it seen");
@@ -1307,6 +1347,17 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(v.branchText("Economics", 100, 121, 0.2), "Economics branch grew 1 cell.");
   assert.equal(v.branchText("Economics", 100, 112, 0.2), "Economics branch grew for 12m.", "under one cell it is told in minutes");
   assert.equal(v.branchText("Economics", 60_000, 60_090, 0.2), "Economics branch grew for 1h 30m.", "a branch near its full length grows in minutes too");
+  // Points are minutes weighed by the multipliers: the minutes said are never more than were studied on the days since the garden was seen.
+  assert.equal(v.minutesGrown(50, [45, 0, 0, 0, 0, 0, 0], 0), 45, "a 45 minute session that earned 50 points grew the branch for 45m");
+  assert.equal(v.minutesGrown(50, [45, 30, 0, 0, 0, 0, 0], 1), 50, "never more than the points");
+  assert.equal(v.minutesGrown(50, [20, 25, 90, 0, 0, 0, 0], 1), 45, "the days since it was seen, the day it was seen included");
+  assert.equal(v.minutesGrown(50, [75, 0, 0, 0, 0, 0, 0], 0), 50, "study already seen that day cannot be told apart: the points stand");
+  assert.equal(v.minutesGrown(50, undefined, 0), 50, "a subject the garden no longer has: its points");
+  assert.equal(v.minutesGrown(50, [0, 0, 0, 0, 0, 0, 0], 7), 50, "seen more than a week ago: its points");
+  assert.equal(v.minutesGrown(50, [0, 0, 0, 0, 0, 0, 0], 0), 1, "never no time at all");
+  assert.equal(v.minutesGrown(0.4, [10, 0, 0, 0, 0, 0, 0], 0), 1);
+  assert.equal(v.branchText("Economics", 1000, 1050, 0.2, 45), "Economics branch grew for 45m.");
+  assert.equal(v.branchText("Economics", 100, 400, UNITS, 45), "Economics branch grew 20 cells.", "a cell or more is told in cells, whatever the minutes");
 
   const empty = v.newsOf(base, UNITS, now);
   assert.deepEqual(empty, { since: "Since yesterday 21:40", lines: [], more: 0, inbox: "" });
@@ -1356,6 +1407,21 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(v.moreText(3), "and 3 more");
   assert.equal(v.newsSaid(card), "What's new: 8 things. Escape closes it.");
   assert.equal(v.newsSaid(v.newsOf({ ...base, inbox: 1 }, UNITS, now)), "What's new: 1 thing. Escape closes it.");
+  // A branch that grew less than a cell is told by the subject's real minutes since the garden was seen (yesterday 21:40: yesterday and today).
+  const slow: News = { ...base, branches: [{ subjectId: "b", name: "Chinese B", color: "#2F4A8A", from: 1000, to: 1050 }] };
+  assert.equal(v.newsOf(slow, 0.2, now).lines[0].text, "Chinese B branch grew for 50m.", "with no minutes to go by, its points");
+  assert.equal(v.newsOf(slow, 0.2, now, 6, { b: [30, 15, 60, 0, 0, 0, 0] }).lines[0].text, "Chinese B branch grew for 45m.");
+  assert.equal(v.newsOf(slow, 0.2, now, 6, { a: [5, 0, 0, 0, 0, 0, 0] }).lines[0].text, "Chinese B branch grew for 50m.", "another subject's minutes are not its own");
+  // How the card makes itself known.
+  assert.equal(v.newsEntrance(true, false, false), "focus", "able to show as the news comes, it takes focus and is read out");
+  assert.equal(v.newsEntrance(true, false, true), "say", "someone typing keeps their place and is told");
+  assert.equal(v.newsEntrance(false, false, false), "wait", "no room yet (a panel, a small window): told at once that it waits");
+  assert.equal(v.newsEntrance(false, false, true), "wait");
+  assert.equal(v.newsEntrance(false, true, false), "say", "a card that shows later never takes focus from what the user is doing");
+  assert.equal(v.newsEntrance(true, true, false), "say");
+  assert.equal(v.newsWaiting(card), "What's new: 8 things. They show when there is room.");
+  assert.equal(v.newsWaiting(v.newsOf({ ...base, inbox: 1 }, UNITS, now)), "What's new: 1 thing. It shows when there is room.");
+  assert.equal(v.newsWaiting(v.newsOf(full, UNITS, now, 3)), v.newsWaiting(card), "a card cut short for room still counts everything");
   assert.deepEqual(v.NEWS_SHAPES[0], { size: 0, cap: v.NEWS_LINES }, "the first shape tried is the whole card");
   for (let i = 1; i < v.NEWS_SHAPES.length; i++) {
     const a = v.NEWS_SHAPES[i - 1];
@@ -1435,6 +1501,14 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(v.tourSaid(0), `Step 1 of 4. Your tree. ${v.TOUR[0].text}`);
   assert.equal(v.tourSaid(3), `Step 4 of 4. Plants and the Inbox. ${v.TOUR[3].text}`);
   assert.equal(v.tourSaid(4), "");
+  // With a session of the user's own running the composer is its timer: the second step says so, and says nothing of typing or Start.
+  assert.equal(v.tourSteps(false), v.TOUR);
+  const during = v.tourSteps(true);
+  assert.deepEqual(during.map((t) => t.target), v.TOUR.map((t) => t.target), "the same 4 things are pointed at");
+  assert.deepEqual(during.filter((t, i) => t !== v.TOUR[i]).map((t) => t.target), ["composer"], "only the composer's step is said otherwise");
+  assert.ok(!/\bStart\b|Type /.test(during[1].text) && /Stop/.test(during[1].text), "the timer bar has no box to type in and no Start");
+  assert.ok(during[1].title.length <= 24 && during[1].text.length <= 180 && !/[\u2014\u2013]/.test(during[1].title + during[1].text));
+  assert.equal(v.tourSaid(1, during), `Step 2 of 4. Your session. ${during[1].text}`);
   assert.equal(v.scrimShape(100, 80, []), "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px)", "nothing pointed at dims the whole window");
   assert.equal(
     v.scrimShape(100, 80, [{ x: 10.4, y: 20, w: 30, h: 40 }]),
@@ -1480,6 +1554,11 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.equal(view.choices[0].action, "quit", "Quit is always there, first");
     for (const text of [view.title, ...view.notes, ...view.choices.map((c) => c.label)]) assert.ok(!/[\u2014\u2013]/.test(text), "no dashes on the recovery page");
   }
+  // Once the page has opened the garden, which garden it is, is said: the page itself goes without a word.
+  assert.equal(v.openedText("restore", { kind: "damaged", reason: "The garden's file is damaged.", backup: { date: "2026-12-22" } }), "The backup from 22 Dec 2026 is open.");
+  assert.equal(v.openedText("again", { kind: "busy", reason: "Another program is using the garden's file.", backup: null }), "Your garden is open.");
+  assert.equal(v.openedText("restore", { kind: "damaged", reason: "The garden's file is damaged.", backup: null }), "Your garden is open.", "no backup named, none claimed");
+  assert.equal(v.openedText("new", { kind: "damaged", reason: "The garden's file is damaged.", backup: null }), "", "a new garden's first question speaks for itself");
   assert.equal(v.workingText("restore"), "Restoring the backup. This can take a few seconds.");
   assert.equal(v.workingText("new"), "Starting a new garden. This can take a few seconds.");
   assert.equal(v.workingText("again"), "Trying again. This can take a few seconds.");

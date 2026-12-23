@@ -11,12 +11,26 @@ import { animalsNote, countText, dayText, minutesText, plantNote, timeText } fro
 
 /**
  * Whether the garden just read is another garden than the one shown (an import, a restored backup, a new garden after a recovery), so that nothing of
- * the old one may linger. A garden keeps its seed for life and its total never drops (spec 2.5), so either of those changing says so. Nothing before
- * is a first read, not a change.
+ * the old one may linger. A garden keeps its seed for life and its total never drops (spec 2.5), so either of those changing says so. They cannot say
+ * it every time: a newer export of this same garden has its seed and more points, just as a garden that only grew has. So an import is also watched as
+ * it is made (visits-swaps.ts watchImports), and `swapped` says one has ended since the garden shown was read. Nothing before is a first read, not a
+ * change.
  */
-export function replaced(before: { seed: number; totalPoints: number } | undefined, next: { seed: number; totalPoints: number }): boolean {
-  return before !== undefined && (before.seed !== next.seed || next.totalPoints < before.totalPoints);
+export function replaced(before: { seed: number; totalPoints: number } | undefined, next: { seed: number; totalPoints: number }, swapped = false): boolean {
+  return before !== undefined && (swapped || before.seed !== next.seed || next.totalPoints < before.totalPoints);
 }
+
+/** The shell's panels that outlive a garden replaced under them: Settings alone, where the import was asked for and where it says how it ended. */
+export const outlives = (panel: string | undefined): boolean => panel === "settings";
+
+// ---- whether the window is up as the page loads ----
+
+/**
+ * Whether the main window is up once the page has loaded. `asked` is the window's own answer (after a start at login it is hidden and no event says
+ * so). `said` is what "tilth://shown" has said since the page began to listen, which it does before it asks: an event is newer than the answer, so
+ * it wins, and a window opened from the tray while the page was still loading is not left undrawn.
+ */
+export const shownAtLoad = (asked: boolean, said: boolean | undefined): boolean => said ?? asked;
 
 // ---- when the garden counts as seen ----
 
@@ -67,13 +81,27 @@ export function cellsGrown(from: number, to: number, cellUnits: number): number 
 }
 
 /**
- * "Economics branch grew 4 cells.", or by its minutes when that is under one cell: "Economics branch grew for 12m.". The minutes are its points, as
- * the hours on a branch's label are.
+ * The focused minutes behind a branch's growth, for a branch that grew less than a cell. The store counts growth in points, which are minutes weighed
+ * by the multipliers (spec 2.5), so `points` alone says up to half as much again as was studied. `week` is the subject's real minutes on each of the
+ * last 7 local days, today first, and `days` how many days ago the garden was last seen: no more was studied since then than on those days together.
+ * The smaller of the two is said. It is exact when nothing else was studied on the day the garden was last seen, and never more than the points.
  */
-export function branchText(name: string, from: number, to: number, cellUnits: number): string {
+export function minutesGrown(points: number, week: readonly number[] | undefined, days: number): number {
+  const grown = Math.max(1, Math.floor(points));
+  if (!week || !(days >= 0) || days >= week.length) return grown;
+  let studied = 0;
+  for (let d = 0; d <= days; d++) studied += Math.max(0, week[d] ?? 0);
+  return Math.max(1, Math.min(grown, Math.floor(studied)));
+}
+
+/**
+ * "Economics branch grew 4 cells.", or by its minutes when that is under one cell: "Economics branch grew for 12m.". `minutes` are minutesGrown's;
+ * left out, its points stand for them, as on a branch's label.
+ */
+export function branchText(name: string, from: number, to: number, cellUnits: number, minutes: number = Math.max(1, to - from)): string {
   const cells = cellsGrown(from, to, cellUnits);
   if (cells >= 1) return `${name} branch grew ${countText(cells, "cell")}.`;
-  return `${name} branch grew for ${minutesText(Math.max(1, to - from))}.`;
+  return `${name} branch grew for ${minutesText(minutes)}.`;
 }
 
 const SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -92,12 +120,16 @@ export function sinceText(since: number, now: number): string {
  * What the card lists (spec 2.11), in this order: each new plant (the store gives new species first), each branch that grew (most grown first), the
  * animals that came (one line for them all), a freeze that was used, a streak that ended. At most `cap` lines (NEWS_LINES, or fewer where the window
  * leaves the card less room), then how many more there are. The line that opens the inbox stands apart, after them, and counts as one of the lines,
- * so a long list never hides the one line that can be acted on.
+ * so a long list never hides the one line that can be acted on. `weeks`: each subject's real minutes a day (Subject.week), for a branch that grew
+ * less than a cell.
  */
-export function newsOf(news: WhatsNew, cellUnits: number, now: number, cap: number = NEWS_LINES): News {
+export function newsOf(news: WhatsNew, cellUnits: number, now: number, cap: number = NEWS_LINES, weeks: Readonly<Record<string, readonly number[]>> = {}): News {
   const all: NewsLine[] = [];
+  const days = daysBetween(news.since, now);
   for (const p of news.plants) all.push({ kind: "plant", text: plantNote(p), fresh: p.isNew });
-  for (const b of news.branches) all.push({ kind: "branch", text: branchText(b.name, b.from, b.to, cellUnits), color: b.color });
+  for (const b of news.branches) {
+    all.push({ kind: "branch", text: branchText(b.name, b.from, b.to, cellUnits, minutesGrown(b.to - b.from, weeks[b.subjectId], days)), color: b.color });
+  }
   if (news.animals.length > 0) all.push({ kind: "animals", text: animalsNote(news.animals) });
   if (news.freezesUsed === 1) all.push({ kind: "freeze", text: "A streak freeze covered a missed day." });
   else if (news.freezesUsed > 1) all.push({ kind: "freeze", text: `${news.freezesUsed} streak freezes covered missed days.` });
@@ -126,10 +158,26 @@ export const NEWS_SHAPES: readonly { size: 0 | 1 | 2 | 3; cap: number }[] = [
 /** "and 3 more". */
 export const moreText = (n: number): string => `and ${n} more`;
 
+const newsCount = (view: News): number => view.lines.length + view.more + (view.inbox ? 1 : 0);
+
 /** What a screen reader hears when the card shows without taking focus. */
-export function newsSaid(view: News): string {
-  const n = view.lines.length + view.more + (view.inbox ? 1 : 0);
-  return `What's new: ${countText(n, "thing")}. Escape closes it.`;
+export const newsSaid = (view: News): string => `What's new: ${countText(newsCount(view), "thing")}. Escape closes it.`;
+
+/** What is said, and shown under the top line, when there is news and no room for its card yet (a panel in the way, a small window). */
+export function newsWaiting(view: News): string {
+  const n = newsCount(view);
+  return `What's new: ${countText(n, "thing")}. ${n === 1 ? "It shows" : "They show"} when there is room.`;
+}
+
+/**
+ * How the card makes itself known (spec 2.11). It takes focus only when it can show the moment the news comes and nobody is typing: then it is read
+ * out, and Escape and Tab start from it. Someone typing keeps their place and is told. News that must wait for room is told at once, and its card,
+ * when it shows later, is told again and never takes focus: by then the user is in the middle of something else.
+ */
+export function newsEntrance(arrivedClear: boolean, later: boolean, typing: boolean): "focus" | "say" | "wait" {
+  if (later) return "say";
+  if (!arrivedClear) return "wait";
+  return typing ? "say" : "focus";
 }
 
 // ---- where a card may stand ----
@@ -257,6 +305,12 @@ export const TOUR: readonly TourStep[] = [
   { target: "plants", title: "Plants and the Inbox", text: "Every session that counts plants one plant by the tree. Study that Tilth notices on its own waits in the Inbox until you plant it." },
 ];
 
+/** The second step while a session the user started runs: the composer is then the timer bar, with no box to type in and no Start. */
+const TOUR_RUNNING: TourStep = { target: "composer", title: "Your session", text: "A session is running. The bar shows its time, and it runs until you press Stop. A session counts from 10 minutes." };
+
+/** The tour's steps as they are said now: with a session of the user's own running, the second is about the timer on screen. */
+export const tourSteps = (running: boolean): readonly TourStep[] => (running ? TOUR.map((step) => (step.target === "composer" ? TOUR_RUNNING : step)) : TOUR);
+
 /** The setting that says whether the tour is still owed: "0" owed (onboarding writes it as it ends), "1" finished or skipped, unset in a garden from before P7. */
 export const TOUR_DONE = "tour.done";
 
@@ -348,6 +402,16 @@ export function recoveryView(r: Recovery): RecoveryView {
     ],
     choices: r.backup ? [quit, fresh, { action: "restore", label: `Restore the backup from ${day}`, primary: true }] : [quit, fresh],
   };
+}
+
+/**
+ * What is said once the page has opened the garden, since the page goes and the garden stands in its place with no word: which backup it is, or that
+ * the garden is open. A new garden says nothing here: its first question (onboarding) is read out as it shows.
+ */
+export function openedText(action: Recover, recovery: Recovery): string {
+  if (action === "new") return "";
+  if (action === "restore" && recovery.backup) return `The backup from ${dayText(recovery.backup.date)} is open.`;
+  return "Your garden is open.";
 }
 
 /** What the page says while the store works, which can take 10 seconds or more. */
