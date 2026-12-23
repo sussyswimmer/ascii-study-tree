@@ -63,9 +63,10 @@ export const LOOK = {
   colMax: 3,
   labelMax: 40,
   labelShare: 0.36,
-  /** Empty rows between horizontal bars, and a bar's thickness in squares: half a row, level with the middle of its name. */
+  /** Empty rows between horizontal bars, and a bar's thickness in squares: half a row, level with the middle of its name. A bar in parts is thicker, so each part's shade reads as a shade and not as a dotted rule. */
   barGap: 1,
   bar: 4,
+  barParts: 6,
   /** Most columns that each carry their value; past this only the tallest does. */
   valued: 12,
   /** The donut: its height in rows, and its hole as a share of its radius. */
@@ -848,7 +849,7 @@ interface Row {
 const rowText = (r: Row, unit: Unit): string => (r.of !== undefined ? `${amount(r.total, unit)} of ${amount(r.of, unit)}` : r.total > 0 ? amount(r.total, unit) : "0");
 
 /** Names on the left, bars from one line, each total at its bar's end. */
-function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly Key[]): Grid {
+function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly Key[], thick: number = LOOK.bar): Grid {
   const legend = legendRows(keys, cols);
   const top = legend.length + (legend.length ? 1 : 0);
   const pitch = 1 + LOOK.barGap;
@@ -859,7 +860,7 @@ function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly K
   const left = name + 2;
   const room = (cols - left - value - 1) * SX;
   const max = Math.max(...rows.map((r) => Math.max(r.total, r.of ?? 0)));
-  const [y0, y1] = [(SY - LOOK.bar) / 2, (SY + LOOK.bar) / 2];
+  const [y0, y1] = [(SY - thick) / 2, (SY + thick) / 2];
   rows.forEach((r, i) => {
     const y = top + i * pitch;
     g.write(0, y, r.label, LOOK.ink2, name);
@@ -959,7 +960,7 @@ export function stackedBarChart(spec: StackedSpec): Chart {
     g = f.g;
   } else {
     const rows = points.map((p, i) => ({ label: p.label, total: totals[i], parts: series.map((_, s) => ({ value: at(s, i), color: colorOf(s), shade: shades[s] })) }));
-    g = rowsOf(cols, rows, unit, keys);
+    g = rowsOf(cols, rows, unit, keys, series.length > 1 ? LOOK.barParts : LOOK.bar);
   }
   g.marks.push(
     ...points.map((p, i) => {

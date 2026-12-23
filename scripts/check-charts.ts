@@ -250,12 +250,18 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     const up = p.map((_, k) => area(cols, HUES[k], x, x + 1, top * SY));
     p.forEach((v, k) => assert.ok(v === 0 ? up[k] === 0 : Math.abs(up[k] - (v * 12 * SY) / 120) <= 2, `column ${i}: ${v} is ${up[k]} squares`));
   });
+  // A bar in parts is thicker than a plain one, so its shades read; still in the middle of its row.
+  const thickAt = (c: Chart, color: string, x: number, row: number): number => area(c, color, x, x + 1, row * SY, (row + 1) * SY);
+  assert.equal(thickAt(rows, HUES[0], (cellsOf("Mon") + 2) * SX + 1, top), LOOK.barParts, "a bar in parts is LOOK.barParts thick");
+  assert.ok(LOOK.barParts > LOOK.bar && LOOK.barParts < SY && (SY - LOOK.barParts) % 2 === 0);
+  const lone = stackedBarChart({ cols: 100, unit: "minutes", points, series: series.slice(0, 1) });
+  assert.equal(thickAt(lone, HUES[0], (cellsOf("Mon") + 2) * SX + 1, top), LOOK.bar, "one series is a plain bar");
   assert.deepEqual(rows.marks[0], "Mon: 1h 40m. Economics 1h 00m, Physics 30m, SAT 10m.");
   for (const cols of [36, 41, 50, 77]) {
     const c = stackedBarChart({ cols, unit: "minutes", points, series: LATIN.filter((n) => n.length < 24).map((name, k) => ({ name, color: HUES[k], values: [1, 1, 1] })) });
     for (const name of LATIN.filter((n) => n.length < 24)) assert.ok(text(c).includes(` ${name}`), `the key names ${name} in full at ${cols} columns`);
   }
-  ok("stacks: every part in proportion, a square's gap between two, zero draws nothing");
+  ok("stacks: every part in proportion, a square's gap between two, thicker than a plain bar, zero draws nothing");
 }
 
 // 5. Columns, the goal and the line: each at its height, to a square.
