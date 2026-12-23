@@ -6,7 +6,8 @@
 // window.__tilth.track(minutes, {app, title, idleS}) moves the dev clock on in 5 s samples.
 // P7 adds the desktop (tray, hotkeys, launch at login, the widget, notifications), what's new, imports and recovery, and the events "tilth://desktop",
 // "tilth://compose", "tilth://shown" and "tilth://changed". In a plain browser the desktop is made up (dev-store.ts), and these flags act out what is
-// rare: ?recovery=damaged or ?recovery=newer (the garden cannot be opened; a backup is on offer once the garden was opened on this browser before),
+// rare: ?recovery=damaged or ?recovery=newer (the garden cannot be opened; a backup is on offer once a garden with a subject
+// in it was opened again on this browser),
 // ?tray=0 (no tray icon) and ?installed=0 (cannot open at login). With ?dev, window.__tilth.shown(false) hides the window and shown(true) shows it.
 // P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
 // fills an empty dev store with a made-up history to look at.
