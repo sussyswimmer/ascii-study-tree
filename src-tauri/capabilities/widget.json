@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget",
+  "description": "The mini widget (widget.rs): it hears the garden's events and is dragged by its picture (data-tauri-drag-region). Its commands are the app's own.",
+  "windows": ["widget"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging"
+  ]
+}
