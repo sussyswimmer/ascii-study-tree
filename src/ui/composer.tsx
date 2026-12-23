@@ -60,6 +60,8 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const [active, setActive] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** A pick said aloud: it shows on the chip and leaves the box empty, so nothing else would tell a screen reader it was taken. */
+  const [said, setSaid] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
 
@@ -83,6 +85,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
       setPicked(option.subject.id);
       setText("");
       setListOpen(false);
+      setSaid(`${option.subject.name} chosen. Start studies it.`);
       return;
     }
     setBusy(true);
@@ -95,6 +98,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
       setPicked(made.id);
       setText("");
       setListOpen(false);
+      setSaid(`${made.name} added and chosen. Start studies it.`);
     }
     input.current?.focus();
   };
@@ -207,6 +211,9 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
             Start studies {target.name}.
           </span>
         )}
+        <span class="unseen" role="status">
+          {said}
+        </span>
         <input
           ref={input}
           type="text"
@@ -225,6 +232,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           onInput={(e) => {
             const value = e.currentTarget.value;
             setText(value);
+            setSaid("");
             setPicked(null);
             setListOpen(true);
             setActive(0);
@@ -249,6 +257,8 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
               setListOpen(false);
             } else if (e.key === "Backspace" && text === "" && picked !== null) {
               // Backspace in the empty box lets the pick go, as it would a word.
+              const back = mostRecent(subjects);
+              setSaid(back ? `Choice cleared. Start studies ${back.name}.` : "Choice cleared.");
               setPicked(null);
             }
           }}
