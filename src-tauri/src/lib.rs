@@ -95,6 +95,11 @@ pub fn run() {
                 commands::shutdown(app);
                 desktop::quitting(app);
             }
+            // Opening Tilth again on macOS (the Dock, Finder) starts no second copy: the system
+            // tells this one.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => desktop::open_garden(app, false),
+            _ => {}
         });
 }
 
