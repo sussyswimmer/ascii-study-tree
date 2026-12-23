@@ -550,7 +550,7 @@ export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened()
             </>
           ) : (
             view.choices.map((c) => (
-              <button key={c.action} type="button" data-action={c.action} class={c.primary ? "btn primary" : c.action === "quit" ? "btn quiet" : "btn"} disabled={waiting} onClick={() => choose(c)}>
+              <button key={c.action} type="button" data-action={c.action} class={c.primary ? "btn primary" : c.action === "quit" && view.choices.length > 1 ? "btn quiet" : "btn"} disabled={waiting} onClick={() => choose(c)}>
                 {c.label}
               </button>
             ))
