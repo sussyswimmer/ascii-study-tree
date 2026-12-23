@@ -5,7 +5,10 @@
 // Rules can). Skip leaves them as they are.
 // P7 adds a last step, "Launch Tilth at login?" (spec 2.8): its box starts ticked, and nothing is registered with the system before Done. It is left
 // out where the system cannot register it. The steps this computer has are known before the first one shows, so "Step 1 of 3" is right from the start.
-// However onboarding ends, it writes the setting tour.done "0": the tour is still to be shown, and the shell shows it (tour-signal.ts).
+// It writes the setting tour.done "0": the tour is still to be shown, and the shell shows it once onboarding is gone (tour-signal.ts). That is written
+// as the first step is left (by Next or by Skip), together with 'onboarded', so a garden that is quit before the last step is still owed its tour;
+// and once more as onboarding ends, should the first write have failed.
+// A button that waits for the store is aria-disabled, not disabled: it keeps focus, so a failure is said with the keyboard still on the button.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import templateFile from "../../assets/templates.json";
@@ -40,12 +43,22 @@ interface StepProps {
   onFinish(): void;
 }
 
+/** aria-disabled for a button that waits for the store: set while it waits, left out otherwise. The press itself is turned away in the handler. */
+const waits = (busy: boolean): true | undefined => (busy ? true : undefined);
+
 export function Onboarding({ onFinish }: { onFinish(): void }) {
   const [step, setStep] = useState<OnboardStep>("subjects");
   /** What this computer's onboarding holds: read once, before the first step shows. A read that fails leaves the apps step in (it says why) and the
    * login step out. */
   const [found, setFound] = useState<{ apps: boolean; desktop: Desktop | null } | undefined>(undefined);
   const ended = useRef(false);
+  /** The write of tour.done "0": made once, and made again only if it failed. */
+  const owed = useRef<Promise<void> | null>(null);
+  const oweTour = (): Promise<void> =>
+    (owed.current ??= store.setSetting(TOUR_KEY, "0").catch((e: unknown) => {
+      owed.current = null;
+      console.error("Tilth: the tour could not be asked for.", e);
+    }));
   useEffect(() => {
     let alive = true;
     const rules = store.listRules().then(
@@ -68,19 +81,17 @@ export function Onboarding({ onFinish }: { onFinish(): void }) {
     if (next !== null) return setStep(next);
     if (ended.current) return;
     ended.current = true;
-    // The tour is still to be shown. Written before the shell reads the garden again, and onboarding ends whether or not it could be.
-    void store
-      .setSetting(TOUR_KEY, "0")
-      .catch((e: unknown) => console.error("Tilth: the tour could not be asked for.", e))
-      .then(onFinish);
+    // The tour is still to be shown. It is written before the shell reads the garden again, and onboarding ends whether or not it could be.
+    void oweTour().then(onFinish);
   };
   const at = { at: steps.indexOf(step) + 1, of: steps.length, word: forwardWord(steps, step), onFinish: forward };
   if (step === "apps") return <AppsStep {...at} />;
   if (step === "login" && found.desktop) return <LoginStep {...at} desktop={found.desktop} />;
-  return <SubjectsStep {...at} />;
+  return <SubjectsStep {...at} onLeave={oweTour} />;
 }
 
-function SubjectsStep({ at, of, word, onFinish }: StepProps) {
+/** Step 1. `onLeave` is called as the step is left, before anything is made: from then on the garden is owed its tour. */
+function SubjectsStep({ at, of, word, onFinish, onLeave }: StepProps & { onLeave(): Promise<void> }) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [entry, setEntry] = useState("");
   /** The draft section new subjects go into: none, or a section's key. */
@@ -128,6 +139,7 @@ function SubjectsStep({ at, of, word, onFinish }: StepProps) {
     setBusy(true);
     setError("");
     try {
+      await onLeave();
       for (const g of final.sections) {
         if (!created.current.has(g.key)) created.current.set(g.key, (await store.createSection(g.name)).id);
       }
@@ -145,7 +157,9 @@ function SubjectsStep({ at, of, word, onFinish }: StepProps) {
   };
 
   const skip = async (): Promise<void> => {
+    if (busy) return;
     setBusy(true);
+    await onLeave();
     await store.setSetting("onboarded", "1").catch((e: unknown) => console.error("Tilth: onboarding could not be marked done.", e));
     onFinish();
   };
@@ -347,10 +361,10 @@ function SubjectsStep({ at, of, word, onFinish }: StepProps) {
           </p>
         )}
         <footer class="card-foot">
-          <button type="button" class="btn quiet" disabled={busy} onClick={() => void skip()}>
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => void skip()}>
             Skip
           </button>
-          <button type="button" class="btn primary" disabled={busy || count === 0} onClick={() => void done()}>
+          <button type="button" class="btn primary" disabled={count === 0} aria-disabled={waits(busy)} onClick={() => void done()}>
             {word}
           </button>
         </footer>
@@ -446,10 +460,10 @@ function AppsStep({ at, of, word, onFinish }: StepProps) {
           </p>
         )}
         <footer class="card-foot">
-          <button type="button" class="btn quiet" disabled={busy} onClick={onFinish}>
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => !busy && onFinish()}>
             Skip
           </button>
-          <button type="button" class="btn primary" disabled={busy || !rules} onClick={() => void done()}>
+          <button type="button" class="btn primary" disabled={!rules} aria-disabled={waits(busy)} onClick={() => void done()}>
             {word}
           </button>
         </footer>
@@ -510,10 +524,10 @@ function LoginStep({ at, of, word, desktop, onFinish }: StepProps & { desktop: D
           </p>
         )}
         <footer class="card-foot">
-          <button type="button" class="btn quiet" disabled={busy} onClick={onFinish}>
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => !busy && onFinish()}>
             Skip
           </button>
-          <button type="button" class="btn primary" disabled={busy} onClick={() => void done()}>
+          <button type="button" class="btn primary" aria-disabled={waits(busy)} onClick={() => void done()}>
             {word}
           </button>
         </footer>

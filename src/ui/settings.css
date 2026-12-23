@@ -312,7 +312,24 @@
   margin-top: 10px;
 }
 
-/* ---------- Onboarding's last step: launch at login ---------- */
+/* ---------- Onboarding: a button that waits, and the last step ---------- */
+
+/* While a step waits for the store its buttons look unavailable but keep focus (aria-disabled), so a failure is said with the keyboard still there. */
+#shell .onboard .btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#shell .onboard .btn.quiet[aria-disabled="true"]:hover {
+  background: none;
+  color: var(--ink-3);
+}
+
+#shell .onboard .btn.primary[aria-disabled="true"]:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
 
 #shell .ob-login {
   padding: 2px 0 4px;
