@@ -24,6 +24,7 @@ import {
   HOTKEY_NOTES,
   HOTKEY_UNSET,
   hotkeySaid,
+  hotkeyTrouble,
   IMPORT_ASK,
   IMPORT_DONE,
   IMPORT_NOTE,
@@ -40,6 +41,7 @@ import {
   type Recording,
   RECORDING,
   recordStep,
+  retrySaid,
   type SectionId,
   sectionAt,
   SETTINGS_SECTIONS,
@@ -462,6 +464,8 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
   const busy = useRef(false);
   const alive = useRef(true);
   const box = useRef<HTMLDivElement>(null);
+  /** The row whose Try again was last pressed. When the keys work again the button goes, and focus goes to the row's field, not to the page. */
+  const retried = useRef<HotkeyAction | null>(null);
 
   const record = (next: { action: HotkeyAction; state: Recording } | null): void => {
     live.current = next;
@@ -479,22 +483,33 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
     store.recordHotkey(false).catch(quiet);
   }, [say]);
 
-  const save = async (action: HotkeyAction, keys: string): Promise<void> => {
+  const save = async (action: HotkeyAction, keys: string, again = false): Promise<void> => {
     if (busy.current) return;
     busy.current = true;
     // setHotkey ends the recording itself, saved or refused.
     record(null);
     fail(action, "");
+    // A second refusal in the same words is still news to someone who cannot see the row.
+    if (again) say("");
     try {
       const next = await store.setHotkey(action, keys);
       set(next);
       say(hotkeySaid(action, next.hotkeys.find((h) => h.action === action)?.keys ?? ""));
     } catch (e) {
       fail(action, words(e));
+      if (again) say(retrySaid(action, keys, words(e)));
     } finally {
       busy.current = false;
     }
   };
+
+  // Try again goes when its keys work. Focus that was on it goes to the row's field, as it does from Clear.
+  useLayoutEffect(() => {
+    const action = retried.current;
+    if (action === null || box.current?.querySelector(`[data-retry="${action}"]`)) return;
+    retried.current = null;
+    if (document.activeElement === null || document.activeElement === document.body) recorder(action)?.focus();
+  });
 
   const begin = async (action: HotkeyAction): Promise<void> => {
     if (live.current?.action === action) return cancel();
@@ -560,9 +575,8 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
       {desktop.hotkeys.map((row) => {
         const { action } = row;
         const on = rec?.action === action;
-        const error = errors[action];
-        // Saved keys that did not register at launch: the row says why, until a change here says something newer.
-        const problem = !on && error === "" ? row.problem : null;
+        // What the store said to the last change tried here, and why the saved keys do not work: the second stays, with Try again, until they do.
+        const trouble = hotkeyTrouble(on, errors[action], row.problem);
         const id = `hotkey-${action}`;
         return (
           <div key={action} class={on ? "set-row hotkey recording" : "set-row hotkey"}>
@@ -580,7 +594,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
                   data-hotkey={action}
                   aria-label={recorderLabel(action, row.keys, on)}
                   aria-pressed={on}
-                  aria-describedby={[`${id}-note`, error || problem ? `${id}-err` : ""].filter(Boolean).join(" ")}
+                  aria-describedby={[`${id}-note`, trouble.error ? `${id}-err` : "", trouble.problem ? `${id}-problem` : ""].filter(Boolean).join(" ")}
                   onClick={() => void begin(action)}
                 >
                   {on ? rec.state.shown || "Press keys" : row.keys || HOTKEY_UNSET}
@@ -623,11 +637,25 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
             <p class={on ? "set-note set-wide hint" : "set-note set-wide"} id={`${id}-note`}>
               {on ? RECORD_HINT : HOTKEY_NOTES[action]}
             </p>
-            {(error || problem) && (
-              <p class="panel-error set-wide" id={`${id}-err`} role={error ? "alert" : undefined}>
-                <span>{error || problem}</span>
-                {problem && (
-                  <button type="button" class="btn small" aria-label={`Try ${row.keys} again for ${HOTKEY_NAMES[action]}`} onClick={() => void save(action, row.keys)}>
+            {trouble.error && (
+              <p class="panel-error set-wide" id={`${id}-err`} role="alert">
+                {trouble.error}
+              </p>
+            )}
+            {trouble.problem && (
+              <p class="panel-error set-wide" id={`${id}-problem`}>
+                <span>{trouble.problem}</span>
+                {trouble.retry && (
+                  <button
+                    type="button"
+                    class="btn small"
+                    data-retry={action}
+                    aria-label={`Try ${row.keys} again for ${HOTKEY_NAMES[action]}`}
+                    onClick={() => {
+                      retried.current = action;
+                      void save(action, row.keys, true);
+                    }}
+                  >
                     Try again
                   </button>
                 )}
