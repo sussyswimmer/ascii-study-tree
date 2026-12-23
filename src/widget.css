@@ -1,28 +1,374 @@
-/* The mini widget's placeholder page (widget.html). The real one comes with P7's interface. */
+/* The mini widget (widget.html, src-tauri/src/widget.rs): 240 x 200, no frame, always on top. The tree's newest growth in the garden's own glyphs,
+   a bar of glyphs under it (a session's focus, or today against its goal), then the subject, the time and Start or Stop.
+   It is the shell's look at a small size: black, the garden's font, thin lines, and the one accent for what grows the tree. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+/* The shell's own tokens (src/ui/shell.css), the few this page uses. */
+:root {
+  --ink: #eceee9;
+  --ink-2: #b1b6ae;
+  /* 6.6:1 on black: muted text that still reads. */
+  --ink-3: #8e958c;
+  /* 3.3:1 on black: a control at rest, an unlit cell. Never text. */
+  --ink-4: #5b615a;
+  --hover: #161816;
+  --press: #1f221f;
+  --line-2: #3d423c;
+  --edge-line: #646b63;
+  --focus-ring: #eceee9;
+  --accent: #b4e2a8;
+  --accent-hover: #c9efbf;
+  --on-accent: #0a1408;
+  --warn: #e9a06c;
+  color-scheme: dark;
+}
+
 html,
 body {
   height: 100%;
   margin: 0;
   overflow: hidden;
   background: #000000;
-  color: #c4c8d2;
-  font: 12px/1.5 monospace;
+  color: var(--ink-2);
+  font: 12px/1.4 "JetBrains Mono", monospace;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-body {
+#widget,
+#widget * {
+  box-sizing: border-box;
+}
+
+/* The window is exactly this size. In a browser tab, where the page is tried out, it keeps it. */
+#widget {
+  position: relative;
   display: flex;
   flex-direction: column;
+  width: 100vw;
+  max-width: 240px;
+  height: 100vh;
+  max-height: 200px;
+  overflow: hidden;
+  background: #000000;
 }
 
-.picture {
-  flex: 1;
-  display: grid;
-  place-items: center;
+/* A window with no frame needs an edge of its own: the line every card has. Over the picture, and never in the pointer's way. */
+#widget::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--line-2);
+  pointer-events: none;
+}
+
+#widget :is(p, b) {
+  margin: 0;
+  font-weight: 400;
+}
+
+#widget button {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+#widget :focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Read by screen readers, not shown. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.dot {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c, var(--ink-3));
+}
+
+.ico {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- The picture: 12 rows of the garden's 6 x 12 cells ---------- */
+
+.w-picture {
+  position: relative;
+  flex: none;
+  height: 144px;
+  overflow: hidden;
+}
+
+.w-picture canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* A soft copy of the frame under the glyphs, so colour blooms on black, as in the garden (styles.css #glow). */
+.w-glow {
+  filter: blur(9px) saturate(1.5);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* The picture is the window's handle. */
+.w-view {
+  touch-action: none;
   cursor: grab;
 }
 
-.actions {
+.w-view:active {
+  cursor: grabbing;
+}
+
+/* A garden that cannot be read has no tree to show: the mark alone, unlit. */
+.w-mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-4);
+  font-size: 22px;
+  white-space: pre;
+  pointer-events: none;
+}
+
+/* Open garden and Close, over the picture's corner: quiet until the pointer or the keyboard comes to the widget. */
+.w-tools {
+  position: absolute;
+  top: 5px;
+  right: 5px;
   display: flex;
-  gap: 4px;
-  padding: 6px;
+  background: rgba(0, 0, 0, 0.78);
+  border-radius: 7px;
+}
+
+#widget .w-tool {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  color: var(--ink-4);
+  transition: background-color 120ms, color 120ms;
+}
+
+#widget:is(:hover, :focus-within) .w-tool {
+  color: var(--ink-2);
+}
+
+#widget .w-tool:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+#widget .w-tool:active {
+  background: var(--press);
+}
+
+#widget .w-tool:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ---------- The bar: one more row of glyphs under the picture ---------- */
+
+/* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. */
+.w-bar {
+  flex: none;
+  height: 10px;
+  padding: 0 12px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 10px;
+  letter-spacing: -0.6px;
+  white-space: pre;
+}
+
+.w-bar-on {
+  color: var(--accent);
+}
+
+.w-bar-off {
+  color: var(--ink-4);
+}
+
+.w-bar-f {
+  color: var(--c, var(--ink-2));
+}
+
+.w-bar-i {
+  color: var(--ink-2);
+}
+
+.w-bar-d {
+  color: var(--warn);
+}
+
+/* ---------- The words and the one button ---------- */
+
+.w-foot {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 2px 12px;
+}
+
+.w-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.w-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-2);
+  line-height: 16px;
+}
+
+/* Words that are not a subject's name. */
+.w-name.plain {
+  color: var(--ink-3);
+  line-height: 15px;
+}
+
+.w-name b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Two lines, when the words are not a name to cut short. */
+.w-name.plain b {
+  white-space: normal;
+}
+
+.w-time {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.w-time b {
+  color: var(--ink);
+  font-size: 17px;
+  line-height: 21px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Idle or distracted, the timer stands still, and looks it. */
+.w-time.held b {
+  color: var(--ink-3);
+}
+
+.w-aside {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+/* A session's first ten minutes: the composer's own words, a size smaller so they fit beside Stop. Gone at 10:00. */
+.w-aside.small {
+  font-size: 10px;
+}
+
+/* Time pulled away: its colour beside its word. */
+.w-aside.warn {
+  color: var(--warn);
+}
+
+/* A problem said in place: a bright line at its left and bright text, never colour alone. */
+.w-note {
+  padding-left: 8px;
+  border-left: 2px solid var(--warn);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 14px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Start grows the tree: the accent. Stop is a line. */
+#widget .w-go {
+  flex: none;
+  min-width: 56px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--accent);
+  border-radius: 15px;
+  background: var(--accent);
+  color: var(--on-accent);
+  white-space: nowrap;
+  transition: background-color 120ms, border-color 120ms;
+}
+
+#widget .w-go:hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+}
+
+#widget .w-go.stop {
+  border-color: var(--edge-line);
+  background: none;
+  color: var(--ink);
+}
+
+#widget .w-go.stop:hover {
+  border-color: var(--ink-2);
+  background: var(--hover);
+}
+
+#widget .w-go[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Motion paused, or the system asking for less: nothing fades. */
+:root[data-still] :is(.w-tool, .w-go) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #widget * {
+    transition: none !important;
+  }
 }

@@ -2004,4 +2004,343 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   ok("the recovery page offers what each fault allows, and asks before a new garden");
 }
 
+// ---- P7: the mini widget (src/widget/widget-rules.ts) ----
+{
+  const W = await import("../src/widget/widget-rules.ts");
+  const { treeShape } = await import("../src/render/tree.ts");
+  type Garden = import("../src/state/types.ts").Garden;
+  type Session = import("../src/state/types.ts").Session;
+  const NOW = Date.UTC(2026, 11, 23, 15, 0, 0);
+  const econ = subject("Economics", { color: "#D9604C", points: 400, lastStudiedAt: NOW - 3 * 3600_000 });
+  const phys = subject("Physics", { color: "#4C7BD9", points: 900, lastStudiedAt: NOW - 3600_000 });
+  const old = subject("Latin", { archived: true, points: 50, lastStudiedAt: NOW - 60_000 });
+  const fresh = subject("History");
+  const garden = (more: Partial<Garden> = {}): Garden => ({
+    seed: 7,
+    totalPoints: 1350,
+    sections: [],
+    subjects: [econ, phys, old, fresh],
+    openSession: null,
+    settings: {},
+    today: { date: "2026-12-23", focusedS: 72 * 60, goalS: 7200, streakDay: false },
+    streak: { current: 6, best: 9, freezeLeft: 1 },
+    goals: [120, 120, 120, 120, 120, 60, 60],
+    plants: [],
+    unlocks: [],
+    animalsMax: 3,
+    inboxCount: 0,
+    tracker: { on: true, available: true },
+    ...more,
+  });
+  const session = (more: Partial<Session> = {}): Session => ({ id: "x1", subjectId: econ.id, startedAt: NOW, focusedS: 0, points: 0, source: "manual", idleS: 0, distractedS: 0, state: null, ...more });
+
+  // Whose growth the picture shows.
+  assert.equal(W.watched(garden())?.id, phys.id, "at rest: the live subject studied last, never an archived one");
+  assert.equal(W.watched(garden({ openSession: session() }))?.id, econ.id, "in a session: its subject");
+  assert.equal(W.watched(garden({ openSession: session({ subjectId: fresh.id }) }))?.id, fresh.id, "a subject never studied before is watched from its first second");
+  assert.equal(W.watched(garden({ openSession: session({ source: "auto", subjectId: null }) }))?.id, phys.id, "an unsorted tracked session leaves the one studied last");
+  assert.equal(W.watched(garden({ subjects: [fresh] })), undefined, "nothing studied yet: none");
+  ok("the widget watches the subject being studied, else the one studied last");
+
+  // What it says.
+  const rest = W.faceOf(garden(), 0);
+  assert.deepEqual(
+    [rest.mode, rest.name, rest.color, rest.time, rest.aside, rest.button, rest.spoken, rest.picture],
+    ["rest", "Physics", phys.color, "1:12", "of 2:00 today", "Start", "1h 12m of 2h 00m today", "The tree's newest growth in Physics"],
+  );
+  assert.deepEqual(rest.bar, { kind: "goal", cells: [21, 15], label: "" }, "the day's meter, 36 cells");
+  const met = W.faceOf(garden({ today: { date: "2026-12-23", focusedS: 7300, goalS: 7200, streakDay: true } }), 0);
+  assert.deepEqual([met.time, met.aside, met.bar.cells, met.spoken], ["2:01", "Goal met", [36, 0], "2h 01m today. Goal met."]);
+  const off = W.faceOf(garden({ today: { date: "2026-12-26", focusedS: 45 * 60, goalS: 0, streakDay: false } }), 0);
+  assert.deepEqual([off.time, off.aside, off.bar.cells, off.spoken], ["0:45", "today", [0, 36], "45m today. Rest day."]);
+  const long = W.faceOf(garden({ today: { date: "2026-12-23", focusedS: 10 * 3600, goalS: 12 * 3600, streakDay: false } }), 0);
+  assert.deepEqual([long.time, long.aside], ["10:00", "of 12:00"], "a line too long for the widget drops its last word");
+  assert.equal(W.faceOf(garden({ subjects: [] }), 0).name, W.EMPTY_TEXT);
+  assert.equal(W.faceOf(garden({ subjects: [old] }), 0).name, W.EMPTY_TEXT, "only archived subjects: none to start");
+  assert.equal(W.faceOf(garden({ subjects: [fresh] }), 0).name, W.UNSTUDIED_TEXT);
+  assert.equal(W.faceOf(garden({ subjects: [fresh] }), 0).picture, "The tree");
+  ok("the widget at rest: the subject studied last, today against its goal, a met goal, a rest day, an empty garden");
+
+  const early = W.faceOf(garden({ openSession: session({ focusedS: 120 }), tracker: { on: false, available: false } }), 125);
+  assert.deepEqual(
+    [early.mode, early.name, early.time, early.aside, early.held, early.button, early.spoken],
+    ["session", "Economics", "2:05", "Counts from 10:00", false, "Stop", "Time focused, 2 min. Counts from 10:00."],
+  );
+  assert.equal(early.small, true, "the first ten minutes' note is the one set a size smaller");
+  assert.deepEqual(early.bar, { kind: "focus", cells: [36, 0, 0], label: "2 min focused \u00b7 0 idle \u00b7 0 distracted" });
+  const counted = W.faceOf(garden({ openSession: session({ focusedS: 4200, idleS: 720, distractedS: 660, state: "study" }) }), 4200);
+  assert.deepEqual([counted.time, counted.aside, counted.held, counted.bar.cells], ["1:10:00", "", false, [27, 5, 4]]);
+  const idle = W.faceOf(garden({ openSession: session({ focusedS: 840, idleS: 300, state: "idle" }) }), 840);
+  assert.deepEqual([idle.time, idle.aside, idle.held, idle.spoken], ["14:00", "Idle", true, "Time focused, 14 min. Idle."]);
+  const away = W.faceOf(garden({ openSession: session({ focusedS: 840, distractedS: 300, state: "distract" }) }), 840);
+  assert.deepEqual([away.aside, away.held], ["Distracted", true]);
+  const clocked = W.faceOf(garden({ openSession: session({ focusedS: 840, state: "idle" }), tracker: { on: false, available: true } }), 840);
+  assert.deepEqual([clocked.aside, clocked.held], ["", false], "with the tracker off the clock drives the session, whatever a last sample said");
+  assert.equal(W.faceOf(garden({ openSession: session({ subjectId: "gone" }) }), 0).name, "Your subject", "a session whose subject cannot be found still shows");
+  const auto = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: null, focusedS: 17 * 60 + 40 }) }), 17 * 60 + 40);
+  assert.deepEqual([auto.mode, auto.name, auto.color, auto.time, auto.aside, auto.button, auto.spoken], ["tracking", "Unsorted", undefined, "17 min", "tracked", "Start", "17 min tracked"]);
+  assert.equal(W.faceOf(garden({ openSession: session({ source: "auto", subjectId: phys.id }) }), 0).name, "Physics");
+  const shut = W.faceOf(undefined, 0);
+  assert.deepEqual([shut.mode, shut.name, shut.time, shut.button], ["shut", "The garden is not open.", "", "Open garden"]);
+  ok("the widget in a session you start, one the tracker noticed, and with the garden shut");
+
+  // The figure and its words fit the line beside the button: 150 px, at 10.2 px a figure and 6.6 px a letter (6 px in the smaller note) with 6 px between.
+  const fits = (f: { time: string; aside: string; small: boolean }): boolean => f.time.length * 10.2 + (f.aside ? 6 + f.aside.length * (f.small ? 6 : 6.6) : 0) <= 150;
+  for (const [done, goal] of [[0, 120], [72, 120], [599, 600], [600, 720], [1439, 1440], [1439, 5]]) {
+    const f = W.faceOf(garden({ today: { date: "2026-12-23", focusedS: done * 60, goalS: goal * 60, streakDay: false } }), 0);
+    assert.ok(fits(f), `${f.time} ${f.aside}`);
+  }
+  for (const s of [0, 599, 600, 35_999]) {
+    for (const state of ["study", "idle", "distract"] as const) {
+      const f = W.faceOf(garden({ openSession: session({ focusedS: s, state }) }), s);
+      assert.ok(fits(f), `${s} ${state}`);
+      assert.equal(f.small, state === "study" && s < 600, "only the first ten minutes' note is set smaller");
+    }
+  }
+  ok("the widget's time line fits beside its button, up to a ten-hour session and a full day's goal");
+
+  // When the picture moves.
+  assert.equal(W.swaying(garden(), false), false, "no session: still");
+  assert.equal(W.swaying(undefined, false), false);
+  assert.equal(W.swaying(garden({ openSession: session({ state: "study" }) }), false), true);
+  assert.equal(W.swaying(garden({ openSession: session({ state: "neutral" }) }), false), true);
+  assert.equal(W.swaying(garden({ openSession: session({ state: null }) }), false), true, "before the first sample the session counts as it runs");
+  assert.equal(W.swaying(garden({ openSession: session({ state: "idle" }) }), false), false);
+  assert.equal(W.swaying(garden({ openSession: session({ state: "distract" }) }), false), false);
+  assert.equal(W.swaying(garden({ openSession: session({ state: "idle" }), tracker: { on: false, available: true } }), false), true, "the clock drives it");
+  assert.equal(W.swaying(garden({ openSession: session({ source: "auto", state: "study" }) }), false), true);
+  assert.equal(W.swaying(garden({ openSession: session({ state: "study" }) }), true), false, "motion paused: never");
+  ok("the widget's leaves sway only while study is going on, and never with motion paused");
+
+  assert.deepEqual([W.frameWait(-Infinity, 5000), W.frameWait(1000, 1000), W.frameWait(1000, 1040), W.frameWait(1000, 1100), W.frameWait(1000, 9000), W.frameWait(1000, 900)], [0, 100, 60, 0, 0, 100]);
+  {
+    // Frames asked for as fast as a 60 Hz display allows, for a minute: none follows another by under a tenth of a second.
+    let last = -Infinity, drawn = 0;
+    for (let t = 0; t < 60_000; t += 1000 / 60) {
+      if (W.frameWait(last, t) > 0) continue;
+      assert.ok(t - last >= W.FRAME_MS);
+      last = t;
+      drawn++;
+    }
+    assert.ok(drawn <= 600 && drawn >= 500, `${drawn} frames in a minute`);
+  }
+  ok("the widget draws 10 frames a second at most");
+
+  // Where it looks.
+  const A = 240 / 144;
+  const grown = (points: number[], seed = 7) => treeShape({ seed, subjects: points.map((p, i) => ({ key: `k${i}`, points: p, leaf: 1 })), total: points.reduce((a, b) => a + b, 0) });
+  const near = (a: readonly number[], b: readonly number[], eps: number): boolean => a.every((v, k) => Math.abs(v - b[k]) <= eps);
+  {
+    const shape = grown([900, 400, 0]);
+    const bough = shape.limbs.find((l) => l.subject === 0 && l.depth === 0);
+    assert.ok(bough && bough.len > 2 * W.TIP_BACK);
+    const tip = bough.nodes[bough.nodes.length - 1].p;
+    const focus = W.focusOf(shape, 0, 3);
+    const back = Math.hypot(focus[0] - tip[0], focus[1] - tip[1], focus[2] - tip[2]);
+    assert.ok(back <= W.TIP_BACK + 1e-9 && back > W.TIP_BACK * 0.8, `the place is a little back from the tip, along the branch (${back})`);
+    // A subject with no branch yet: on the trunk, where its branch will leave. No subject: the trunk's tip.
+    const bare = W.focusOf(shape, 2, 3);
+    assert.ok(Math.abs(bare[0]) < 0.6 && Math.abs(bare[2]) < 0.6 && bare[1] > 0 && bare[1] < shape.height, "a subject with no points: on the trunk");
+    const top = shape.trunk[shape.trunk.length - 1].p;
+    assert.ok(near(W.focusOf(shape, undefined, 3), top, 0) && near(W.focusOf(shape, 9, 3), top, 0), "no subject: the trunk's tip");
+    // A short branch: its middle, so the first minutes do not start beyond it.
+    const young = grown([12]);
+    const twig = young.limbs.find((l) => l.subject === 0 && l.depth === 0);
+    assert.ok(twig && twig.len < 2 * W.TIP_BACK);
+    const mid = W.focusOf(young, 0, 1);
+    const a = twig.nodes[0].p, b = twig.nodes[twig.nodes.length - 1].p;
+    assert.ok(Math.hypot(mid[0] - a[0], mid[1] - a[1], mid[2] - a[2]) <= twig.len / 2 + 1e-9 && Math.hypot(mid[0] - b[0], mid[1] - b[1], mid[2] - b[2]) <= twig.len / 2 + 1e-9);
+  }
+  ok("the widget looks a little back from the tip of the subject's branch, or at the trunk when it has none");
+
+  {
+    // A young tree shows whole and in the middle; a grown one fills the most the picture shows and the frame stays on the tree.
+    const sprout = grown([0]);
+    const first = W.frameOf(sprout, W.focusOf(sprout, 0, 1), A);
+    assert.ok(first.tall >= W.VIEW_MIN && first.tall < 2.2 && Math.abs(first.at[0]) < 0.05, `a new garden's sprout fills the picture (${first.tall})`);
+    assert.ok(first.at[1] + first.tall / 2 >= sprout.top + W.TOP_ROOM - 1e-9 && first.at[1] - first.tall / 2 <= 0, "from the ground to over its tuft");
+    for (const points of [[30], [150], [150, 60, 20], [2000, 900, 400], [9000, 6000, 3000, 1200, 40]]) {
+      const shape = grown(points);
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity;
+      for (const n of [...shape.trunk, ...shape.limbs.flatMap((l) => l.nodes)]) {
+        x0 = Math.min(x0, n.p[0]);
+        x1 = Math.max(x1, n.p[0]);
+        y0 = Math.min(y0, n.p[1]);
+      }
+      for (let k = 0; k < points.length; k++) {
+        const focus = W.focusOf(shape, k, points.length);
+        const f = W.frameOf(shape, focus, A);
+        const halfW = (f.tall * A) / 2, halfH = f.tall / 2;
+        assert.ok(f.tall >= W.VIEW_MIN && f.tall <= W.VIEW_MAX);
+        const whole = shape.top + W.TOP_ROOM - (y0 - W.FOOT_ROOM) <= f.tall + 1e-9 && x1 - x0 + 2 * W.LEAF_ROOM <= f.tall * A + 1e-9;
+        if (whole) {
+          assert.ok(f.at[1] + halfH >= shape.top + W.TOP_ROOM - 1e-9 && f.at[1] - halfH <= y0 - W.FOOT_ROOM + 1e-9, "a tree that fits shows from foot to top");
+          assert.ok(f.at[0] - halfW <= x0 - W.LEAF_ROOM + 1e-9 && f.at[0] + halfW >= x1 + W.LEAF_ROOM - 1e-9, "and from side to side");
+        } else {
+          // The frame never reaches past the tree's top, nor under its foot.
+          assert.ok(f.at[1] + halfH <= shape.top + W.TOP_ROOM + 1e-9 || f.tall > shape.top + W.TOP_ROOM - (y0 - W.FOOT_ROOM), `top ${points} ${k}`);
+          assert.ok(f.at[1] - halfH >= y0 - W.FOOT_ROOM - 1e-9 || f.tall > shape.top + W.TOP_ROOM - (y0 - W.FOOT_ROOM), `foot ${points} ${k}`);
+        }
+        // The place it follows is in the picture, away from its edge, whenever the subject has a branch.
+        if (points[k] > 0) assert.ok(Math.abs(focus[0] - f.at[0]) <= halfW - 0.5 && Math.abs(focus[1] - f.at[1]) <= halfH - 0.3, `the newest growth is in the picture (${points} ${k})`);
+        assert.equal(f.at[2], focus[2]);
+      }
+    }
+    assert.equal(W.frameOf(grown([9000, 6000]), [0, 5, 0], A).tall, W.VIEW_MAX);
+  }
+  ok("the widget's frame: a young tree whole, a grown one's newest growth inside the picture and the frame on the tree");
+
+  {
+    // A growing tree must not jump about in the frame: each point of study moves the frame by under a row of glyphs (12 rows), and after the first
+    // hour by under a third of one (the most is a new limb's first length, a quarter of a row), whatever the other subjects hold. The 10 points
+    // credited at once at minute 10 are the largest step there is, and the frame glides through it.
+    const ROWS = 12;
+    for (const seed of [1, 7, 987654321]) {
+      for (const others of [[0, 0], [300, 900], [4000, 2500]]) {
+        let before: ReturnType<typeof W.frameOf> | undefined;
+        let worst = 0, late = 0;
+        for (let pts = 0; pts <= 2400; pts++) {
+          const shape = grown([pts, ...others], seed);
+          const f = W.frameOf(shape, W.focusOf(shape, 0, 3), A);
+          if (before) {
+            const step = Math.max(Math.abs(f.at[0] - before.at[0]), Math.abs(f.at[1] - before.at[1]), Math.abs(f.tall - before.tall)) / (f.tall / ROWS);
+            worst = Math.max(worst, step);
+            if (pts > 60) late = Math.max(late, step);
+          }
+          before = f;
+        }
+        assert.ok(worst < 1, `seed ${seed}, others ${others}: one point moved the frame ${worst.toFixed(2)} rows`);
+        assert.ok(late < 1 / 3, `seed ${seed}, others ${others}: after the first hour one point moved the frame ${late.toFixed(2)} rows`);
+        const zero = grown([0, ...others], seed), ten = grown([10, ...others], seed);
+        const f0 = W.frameOf(zero, W.focusOf(zero, 0, 3), A), f10 = W.frameOf(ten, W.focusOf(ten, 0, 3), A);
+        const first = Math.max(Math.abs(f10.at[0] - f0.at[0]), Math.abs(f10.at[1] - f0.at[1]), Math.abs(f10.tall - f0.tall)) / (f10.tall / ROWS);
+        assert.ok(first < 4, `seed ${seed}, others ${others}: the first 10 points moved the frame ${first.toFixed(2)} rows`);
+      }
+    }
+  }
+  ok("a growing tree does not jump in the widget's frame: under a row of glyphs a point, 2,400 points in 9 gardens");
+
+  {
+    // The glide: closes on its goal without passing it, at any frame length, and ends exactly on it.
+    for (const ms of [16, 100, 250, 1000]) {
+      const at: [number, number, number, number] = [0, 0, 0, 2], speed: [number, number, number, number] = [0, 0, 0, 0];
+      const goal = [3, -2, 0.5, 4.2] as const;
+      let arrived = false, time = 0, gap = Infinity;
+      while (!arrived && time < 5000) {
+        arrived = W.glideStep(at, speed, goal, ms);
+        time += ms;
+        const now = Math.hypot(at[0] - goal[0], at[1] - goal[1], at[2] - goal[2], at[3] - goal[3]);
+        assert.ok(now <= gap + 1e-12, `the glide never moves away (${ms} ms frames)`);
+        assert.ok(at[0] <= 3 + 1e-9 && at[1] >= -2 - 1e-9 && at[3] <= 4.2 + 1e-9, "nor past its goal");
+        gap = now;
+      }
+      assert.ok(arrived && time <= 2000, `arrived in ${time} ms with ${ms} ms frames`);
+      assert.deepEqual(at, [...goal]);
+      assert.deepEqual(speed, [0, 0, 0, 0]);
+    }
+    const at: [number, number, number, number] = [1, 1, 1, 3], speed: [number, number, number, number] = [0, 0, 0, 0];
+    assert.equal(W.glideStep(at, speed, [1, 1, 1, 3], 100), true, "already there");
+    const moved: [number, number, number, number] = [0, 0, 0, 2];
+    W.glideStep(moved, [0, 0, 0, 0], [3, 3, 3, 4], 0);
+    assert.deepEqual(moved, [0, 0, 0, 2], "no time, no move");
+  }
+  ok("the widget's frame glides to a new place in under 2 s, never past it, at any frame length");
+
+  {
+    const subjects = [{ key: "a", points: 10, leaf: 1, color: "#D9604C" }, { key: "b", points: 0, leaf: 0.4, color: "#4C7BD9" }];
+    const key = W.treeKey(7, 10, subjects);
+    assert.equal(W.treeKey(7, 10, subjects.map((s) => ({ ...s }))), key, "the same tree, the same key");
+    const others = [
+      W.treeKey(8, 10, subjects),
+      W.treeKey(7, 11, subjects),
+      W.treeKey(7, 10, [{ ...subjects[0], points: 11 }, subjects[1]]),
+      W.treeKey(7, 10, [{ ...subjects[0], color: "#000000" }, subjects[1]]),
+      W.treeKey(7, 10, [subjects[0], { ...subjects[1], leaf: 0.7 }]),
+      W.treeKey(7, 10, [subjects[1], subjects[0]]),
+      W.treeKey(7, 10, [subjects[0]]),
+    ];
+    assert.equal(new Set([key, ...others]).size, others.length + 1, "seed, total, points, colour, leaves, order and count each change it");
+  }
+  ok("the widget rebuilds its tree only when the seed, the points, a colour, the leaves or the order changed");
+}
+
+// ---- P7: the mini widget, after review: what Start starts, who stands back, a read that fails, the composer's words ----
+{
+  const W = await import("../src/widget/widget-rules.ts");
+  type Garden = import("../src/state/types.ts").Garden;
+  type Session = import("../src/state/types.ts").Session;
+  const NOW = Date.UTC(2026, 11, 23, 15, 0, 0);
+  const econ = subject("Economics", { points: 40, lastStudiedAt: NOW - 3 * 3600_000 });
+  const phys = subject("Physics", { points: 31, lastStudiedAt: NOW - 3600_000 });
+  const chem = subject("Chemistry");
+  const old = subject("Latin", { archived: true, points: 50, lastStudiedAt: NOW - 60_000 });
+  const garden = (more: Partial<Garden> = {}): Garden => ({
+    seed: 7,
+    totalPoints: 121,
+    sections: [],
+    subjects: [econ, phys, chem, old],
+    openSession: null,
+    settings: {},
+    today: { date: "2026-12-23", focusedS: 31 * 60, goalS: 7200, streakDay: false },
+    streak: { current: 0, best: 0, freezeLeft: 1 },
+    goals: [120, 120, 120, 120, 120, 60, 60],
+    plants: [],
+    unlocks: [],
+    animalsMax: 3,
+    inboxCount: 0,
+    tracker: { on: true, available: true },
+    ...more,
+  });
+  const session = (more: Partial<Session> = {}): Session => ({ id: "x1", subjectId: econ.id, startedAt: NOW, focusedS: 0, points: 0, source: "manual", idleS: 0, distractedS: 0, state: null, ...more });
+
+  // Start starts the subject named over it, and nothing else. (Physics for 31 minutes, then 4 discarded minutes of Economics: the garden's contract
+  // does not carry the short session, and the widget does not start what it cannot name.)
+  const rest = W.faceOf(garden(), 0);
+  assert.deepEqual([rest.name, rest.button, rest.start, rest.press], ["Physics", "Start", phys.id, "Start Physics"]);
+  assert.equal(W.startOf(garden())?.id, phys.id);
+  const tracked = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: chem.id, focusedS: 660 }) }), 660);
+  assert.deepEqual([tracked.name, tracked.button, tracked.start, tracked.press], ["Chemistry", "Start", chem.id, "Start Chemistry"], "a tracked session's Start starts its subject, not the one studied last");
+  const unsorted = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: null, focusedS: 660 }) }), 660);
+  assert.deepEqual([unsorted.name, unsorted.button, unsorted.start, unsorted.press], ["Unsorted", "Start", null, "Start"], "no subject named: Start opens the composer");
+  const shelved = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: old.id }) }), 0);
+  assert.deepEqual([shelved.name, shelved.start, shelved.press], ["Latin", null, "Start"], "an archived subject cannot start");
+  const none = W.faceOf(garden({ subjects: [chem] }), 0);
+  assert.deepEqual([none.name, none.start, none.press], [W.UNSTUDIED_TEXT, null, "Start"], "nothing studied yet: nothing is named, so nothing is started");
+  assert.deepEqual([W.faceOf(garden({ subjects: [] }), 0).start, W.faceOf(undefined, 0).start, W.faceOf(undefined, 0).press], [null, null, "Open garden"]);
+  const running = W.faceOf(garden({ openSession: session() }), 0);
+  assert.deepEqual([running.button, running.start, running.press], ["Stop", null, "Stop"]);
+  assert.equal(W.startOf(undefined), undefined);
+  // Whatever the garden, a Start that starts a subject names that subject over it, and its full name says so.
+  for (const g of [garden(), garden({ subjects: [phys, econ] }), garden({ openSession: session({ source: "auto", subjectId: econ.id }) }), garden({ openSession: session({ source: "auto", subjectId: null }) }), garden({ subjects: [old] })]) {
+    const f = W.faceOf(g, 0);
+    const starts = g.subjects.find((s) => s.id === f.start);
+    if (f.start === null) assert.equal(f.press, f.button);
+    else assert.deepEqual([starts?.name, starts?.archived, f.press], [f.name, false, `Start ${f.name}`]);
+  }
+  ok("the widget's Start starts the subject named over it, and opens the composer when none is named");
+
+  // The picture's name does not promise a branch that is not there yet.
+  assert.equal(W.faceOf(garden({ openSession: session({ subjectId: chem.id }) }), 0).picture, "The tree");
+  assert.equal(W.faceOf(garden({ openSession: session({ subjectId: econ.id }) }), 0).picture, "The tree's newest growth in Economics");
+  // The other branches stand back only from a branch that is there.
+  assert.deepEqual([W.standsBack(0, 1, true), W.standsBack(1, 1, true), W.standsBack(2, 1, true)], [true, false, true]);
+  assert.deepEqual([W.standsBack(0, 1, false), W.standsBack(1, 1, false), W.standsBack(0, -1, false), W.standsBack(0, -1, true)], [false, false, false, false]);
+  ok("no branch stands back while the watched subject has none of its own");
+
+  // A read that fails.
+  assert.deepEqual(W.readFailed(W.SHUT_TEXT, 1), { shut: true, retryMs: null }, "a shut garden shows as shut at once; tilth://changed tells when it opens");
+  const busy = "Another program is using the garden's file.";
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 40].map((n) => W.readFailed(busy, n).retryMs), [2000, 4000, 8000, 16000, 30000, 30000, 30000]);
+  assert.deepEqual([1, 2, 3, 4].map((n) => W.readFailed(busy, n).shut), [false, false, true, true], "one failed read does not take the garden down; three in a row do");
+  assert.equal(W.readFailed(busy, 0).retryMs, 2000);
+  const unread = W.faceOf(undefined, 0, W.BAR_CELLS, W.UNREAD_TEXT);
+  assert.deepEqual([unread.mode, unread.name, unread.button], ["shut", "Cannot read the garden.", "Open garden"]);
+  ok("a read that fails is tried again after 2 s, doubling to 30 s, and keeps the garden last read until the third failure");
+
+  // One state, one set of words: the first ten minutes read as the composer's do.
+  assert.equal(W.EARLY_TEXT, "Counts from 10:00");
+  assert.ok(readFileSync(new URL("../src/ui/composer.tsx", import.meta.url), "utf8").includes(`"${W.EARLY_TEXT}"`), "the composer says the same words");
+  ok("the widget's first ten minutes say what the composer's say");
+}
+
 console.log("check:shell passed");

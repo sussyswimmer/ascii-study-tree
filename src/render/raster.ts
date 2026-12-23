@@ -416,6 +416,7 @@ export class Raster {
     const lx = (-0.5 * cy + 0.55 * sn) / ll, ly = 0.7 / ll, lz = (0.5 * sn + 0.55 * cy) / ll;
     const tx = cam.target[0], ty = cam.target[1], tz = cam.target[2];
     const { dist, focal, farFrom, farDepth } = cam;
+    const near = cam.near ?? 1;
     const subX = SSX / cw, subY = SSY / ch;
     const SW = cols * SSX, SH = rows * SSY;
     const halfW = (cols * cw) / 2;
@@ -464,7 +465,7 @@ export class Raster {
 
       const dx = x - tx, dy = y - ty, dz = z - tz;
       const zc = dist - (dx * bx + dy * by + dz * bz);
-      if (zc < 1) {
+      if (zc < near) {
         sz[i] = 0;
         continue;
       }
@@ -512,6 +513,11 @@ export class Raster {
         shade -= gone * (shade + FADE);
       }
       sl[i] = shade + young * 0.6 + lift; // new growth flashes as it arrives
+    }
+    // A mesh that stands back keeps only a share of its light. No garden mesh does (the widget's picture: the branches it is not looking at).
+    const dim = mesh.dim;
+    if (dim !== undefined && dim !== 1) {
+      for (let i = 0; i < verts; i++) if (sl[i] > 0) sl[i] *= dim;
     }
     // The newest growth of a tree that has just grown glints once.
     const fresh = mesh.fresh;

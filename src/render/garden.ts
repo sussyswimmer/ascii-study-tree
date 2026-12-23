@@ -75,6 +75,11 @@ export interface Mesh {
    * numbers are outlined against each other too.
    */
   halo?: number;
+  /**
+   * The share of its light this mesh is drawn with (under 1: it stands back). Without it, all of it. The widget's picture draws the branches it is not
+   * looking at this way; the garden never sets it.
+   */
+  dim?: number;
 }
 
 /** Steps in the wind's sine table. A vertex only looks up its own. */
@@ -993,6 +998,11 @@ export class TreeMeshes {
       parts.push(finish());
     }
     return parts;
+  }
+
+  /** The mesh the last build gave the subject at this place in the shape, if it has a branch. */
+  meshOf(subject: number): Mesh | undefined {
+    return this.kept.get(subject)?.mesh;
   }
 }
 

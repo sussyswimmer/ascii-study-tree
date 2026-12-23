@@ -1,6 +1,7 @@
 // The camera: what it looks at, how far it may travel, and how the scene is fitted to the window.
 
-const FOV = 30 * (Math.PI / 180);
+/** The camera's field of view, top to bottom. */
+export const FOV = 30 * (Math.PI / 180);
 /** How far the idle camera drifts to each side, in radians. */
 export const DRIFT = 0.3;
 /** Height the camera settles on when it comes close: the flower heads. */
@@ -34,6 +35,11 @@ export interface Camera {
   /** The world thins out to black from this depth, and is gone farDepth further on. That bounds what a frame can show. */
   farFrom: number;
   farDepth: number;
+  /**
+   * What stands nearer the eye than this is not drawn. Left out it is 1, as the garden draws. The widget's close view sets it further out, so a limb
+   * between the eye and the branch it looks at does not cover the picture.
+   */
+  near?: number;
 }
 
 /** The camera's axes for one frame: b points from the target back to the eye, r is screen right, u is screen up. */

@@ -6,15 +6,10 @@
     <meta name="color-scheme" content="dark" />
     <title>Tilth widget</title>
     <link rel="stylesheet" href="/src/widget.css" />
-    <script type="module" src="/src/widget.ts"></script>
+    <script type="module" src="/src/widget.tsx"></script>
   </head>
 
   <body>
-    <div id="widget-picture" class="picture" data-tauri-drag-region>Tilth</div>
-    <div class="actions">
-      <button type="button" id="widget-toggle">Start or stop</button>
-      <button type="button" id="widget-open">Open garden</button>
-      <button type="button" id="widget-close">Close</button>
-    </div>
+    <main id="widget" aria-label="Tilth widget"></main>
   </body>
 </html>
