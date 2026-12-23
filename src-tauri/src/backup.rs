@@ -460,15 +460,21 @@ pub fn launch(dir: &Path, now: i64) -> Result<Db, Recovery> {
         eprintln!("tilth: a half-made garden could not be cleared away: {e}");
     }
     let (db, new) = open(dir, now)?;
+    if !new {
+        daily(&db, dir, now);
+    }
+    Ok(db)
+}
+
+/// Makes the day's backup of a garden just opened, if the day has none yet.
+fn daily(db: &Db, dir: &Path, now: i64) {
     let today = local_date(now);
     let made = |b: &Backup| b.why == Why::Daily && b.date == today;
-    if !new
-        && !backups(dir).iter().any(made)
+    if !backups(dir).iter().any(made)
         && let Err(e) = make(db.conn(), dir, Why::Daily, now)
     {
         eprintln!("tilth: today's backup was not made: {e}");
     }
-    Ok(db)
 }
 
 /// Sets the garden's file aside under a name of its own, with what lies beside it. Nothing to do
@@ -521,7 +527,12 @@ fn not_restored(why: &str) -> String {
 /// fault is not in it, nothing is done at all.
 pub fn recover(dir: &Path, choice: Choice, now: i64) -> Result<Db, String> {
     match open(dir, now) {
-        Ok((db, _)) => return Ok(db),
+        Ok((db, new)) => {
+            if !new {
+                daily(&db, dir, now);
+            }
+            return Ok(db);
+        }
         Err(r) if r.kind != Trouble::Damaged || choice == Choice::Again => return Err(r.reason),
         Err(_) => {}
     }
@@ -547,7 +558,11 @@ pub fn recover(dir: &Path, choice: Choice, now: i64) -> Result<Db, String> {
         // Answered above, one way or the other.
         Choice::Again => return Err(SHUT.to_string()),
     }
-    settle(&dir.join(DB_FILE), now)
+    let db = settle(&dir.join(DB_FILE), now)?;
+    if choice == Choice::Restore {
+        daily(&db, dir, now);
+    }
+    Ok(db)
 }
 
 /// How the garden stands after a `recover` that failed partway.

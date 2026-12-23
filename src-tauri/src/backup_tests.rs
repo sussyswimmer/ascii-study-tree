@@ -242,6 +242,8 @@ fn a_damaged_garden_is_restored_from_its_newest_good_backup_and_kept() {
     let db = recover(&f.0, Choice::Restore, now).unwrap();
     assert_eq!(subjects(&db), ["Econ"]);
     drop(db);
+    let made = |list: &[String]| list.iter().filter(|n| n.contains(&on(now))).count();
+    assert_eq!(made(&f.backups("daily")), 1, "the day has its backup");
     let aside = f.aside();
     assert_eq!(aside, [format!("tilth-damaged-{}-{now}.db", on(now))]);
     assert_eq!(fs::read(f.0.join(&aside[0])).unwrap(), bytes);
@@ -406,9 +408,17 @@ fn a_garden_another_program_holds_is_left_where_it_is() {
         assert_eq!(f.names(INCOMING), Vec::<String>::new());
     }
     // Let go, any choice opens the garden there is.
+    let today = |f: &Folder| {
+        let all = f.backups("daily");
+        all.iter().filter(|n| n.contains(&on(now))).count()
+    };
+    for name in f.backups("daily") {
+        fs::remove_file(f.0.join(FOLDER).join(name)).unwrap();
+    }
     let db = recover(&f.0, Choice::Again, now).unwrap();
     assert_eq!(subjects(&db), ["Econ", "Newer work"]);
     drop(db);
+    assert_eq!(today(&f), 1, "opened late, backed up all the same");
     let db = recover(&f.0, Choice::Restore, now).unwrap();
     assert_eq!(subjects(&db), ["Econ", "Newer work"]);
 }
