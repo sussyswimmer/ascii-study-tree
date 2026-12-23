@@ -1,4 +1,4 @@
-// The P2 to P6 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
+// The P2 to P7 data contract as the frontend sees it. The Rust half (src-tauri commands.rs) sends the same shapes, serde rename_all = "camelCase" on every
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
 
 import type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
@@ -291,6 +291,76 @@ export interface StatsSession {
   blocks: { ruleId: string; at: number; response: "back" | "allow5" | "ignored" | null; respondedAt: number | null }[];
 }
 
+// ---- P7 ----
+
+/** What a global hotkey does, in the order Settings lists them. */
+export type HotkeyAction = "toggle" | "open" | "widget";
+
+export interface Hotkey {
+  action: HotkeyAction;
+  /** As saved ("Ctrl+Alt+G"); "" when unset. */
+  keys: string;
+  /** Why the saved keys do not work, in words for its row; null when they do, or are unset. */
+  problem: string | null;
+}
+
+/** How Tilth sits on this desktop (spec 2.8 "How P7 puts Tilth on the desktop"): get_desktop, and the payload of "tilth://desktop". */
+export interface Desktop {
+  /** Whether there is a tray icon. Without one, closing the window quits. */
+  tray: boolean;
+  autostart: { on: boolean; available: boolean };
+  /** toggle, open, widget, in that order. */
+  hotkeys: Hotkey[];
+  widgetOn: boolean;
+  closeToTray: boolean;
+  notify: {
+    plant: boolean;
+    goal: boolean;
+    streak: boolean;
+    /** Quiet hours, "HH:MM-HH:MM", or "" for none. */
+    quiet: string;
+  };
+}
+
+/** What changed while the garden was out of sight (get_whats_new; seen.rs and seen-rules.ts). */
+export interface WhatsNew {
+  /** When the main window was last visible, Unix ms. */
+  since: number;
+  /** Plants planted since: new species first, then in the order they were planted. */
+  plants: { species: string; rarity: Rarity; isNew: boolean }[];
+  /** Branches that grew, in points, most grown first. */
+  branches: { subjectId: string; name: string; color: string; from: number; to: number }[];
+  /** Ids of the animals that came, in order. */
+  animals: string[];
+  freezesUsed: number;
+  /** How long the streak that ended was, in streak days (the longest, if more than one did); null when none did. */
+  streakEnded: number | null;
+  /** Sessions waiting in the inbox now, whether or not any of them is new. */
+  inbox: number;
+}
+
+/** What is in an export (check_import). */
+export interface ImportSummary {
+  /** The local date it was exported, "YYYY-MM-DD". */
+  exportedOn: string;
+  /** Subjects not removed, archived ones included. */
+  subjects: number;
+  /** Planted sessions. */
+  sessions: number;
+  /** All counted focused time, in seconds. */
+  focusedS: number;
+}
+
+/** Why the garden could not be opened (get_recovery). */
+export interface Recovery {
+  /** "newer": it was made by a newer Tilth, so nothing here can open it and it is left alone. */
+  kind: "damaged" | "newer";
+  /** One plain sentence. */
+  reason: string;
+  /** The newest backup that opens, by its local date; null when there is none. */
+  backup: { date: string } | null;
+}
+
 /** One async function per IPC command (spec 3.2). Every failure rejects with an Error whose message is short and plain. */
 export interface Store {
   getGarden(legacySeed?: number): Promise<Garden>;
@@ -317,6 +387,8 @@ export interface Store {
    * goal.1 (Monday) to goal.7 (Sunday) take whole minutes from 0 to 1440 as ASCII digits, else "A goal is 0 to 1440 minutes."; changing today's weekday's
    * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row. animals.max takes 0 to 5 the same way, else
    * "The animal limit is 0 to 5.". P6: stats.term takes a date "YYYY-MM-DD" not after today, or "" to clear it, else "Pick a date up to today.".
+   * P7: tour.done, close.tray, notify.plant, notify.goal and notify.streak take "1" or "0"; notify.quiet "HH:MM-HH:MM", two different times, or "" for
+   * none. hotkey.* and widget.on change through setHotkey and setWidget only.
    */
   setSetting(key: string, value: string): Promise<void>;
   listTrash(): Promise<Trash>;
@@ -369,4 +441,44 @@ export interface Store {
   exportJson(): Promise<string>;
   /** Saves `text` as UTF-8 with a byte order mark (so `text` has none). `name` is a bare "tilth-*.csv" of a to z, 0 to 9 and "-", else "Not a valid file name.". */
   saveCsv(name: string, text: string): Promise<string>;
+
+  // ---- P7: the desktop. Each change resolves to the desktop as it then stands. ----
+
+  getDesktop(): Promise<Desktop>;
+  /**
+   * Sets a hotkey, or unsets it with "". One that cannot be had is not saved and the old one keeps working: "Toggle widget already uses it." (the other
+   * action's name), "Another app is using it.", or, for keys that are none, "Use a letter, digit, function key or named key with Ctrl, Alt or Win.".
+   */
+  setHotkey(action: HotkeyAction, keys: string): Promise<Desktop>;
+  /** Fails where `autostart.available` is false. */
+  setAutostart(on: boolean): Promise<Desktop>;
+  setWidget(on: boolean): Promise<Desktop>;
+  /** Stops the manual session, or starts the last manual subject. With none to start it opens the garden at the composer, and `started` is false. */
+  toggleFocus(): Promise<{ started: boolean }>;
+  /** Brings the main window forward; with `compose`, to the composer. */
+  openGarden(compose: boolean): Promise<void>;
+  quitApp(): Promise<void>;
+  /** "tilth://desktop": any of the desktop changed. Resolves to the function that stops listening, as every on... does. */
+  onDesktop(handler: (desktop: Desktop) => void): Promise<() => void>;
+  /** "tilth://compose": put the caret in the composer. */
+  onCompose(handler: () => void): Promise<() => void>;
+  /** "tilth://shown": the main window was hidden (stop drawing) or shown. */
+  onShown(handler: (event: { shown: boolean }) => void): Promise<() => void>;
+  /** "tilth://changed": a session was started or stopped, maybe outside this page. The client's onChange listeners hear it too. */
+  onChanged(handler: () => void): Promise<() => void>;
+
+  // ---- P7: the data ----
+
+  /** The main window is visible now. Ask getWhatsNew first: this is what it counts from. */
+  markSeen(): Promise<void>;
+  /** null within 4 hours of the last markSeen, before the first one, and when nothing changed. Writes nothing. */
+  getWhatsNew(): Promise<WhatsNew | null>;
+  /** Checks an export whole and says what is in it, changing nothing. Fails in plain words on one that cannot be imported. */
+  checkImport(text: string): Promise<ImportSummary>;
+  /** Replaces the garden with the export's, once the one here is backed up. Refused while a session is open. */
+  importJson(text: string): Promise<void>;
+  /** null when the garden is open. Until then every other call about the garden fails with "The garden is not open.". */
+  getRecovery(): Promise<Recovery | null>;
+  /** "restore" the newest backup that opens, or start a "new" garden. The file that would not open is kept. */
+  recover(action: "restore" | "new"): Promise<void>;
 }

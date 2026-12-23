@@ -1,9 +1,13 @@
-// The app's store: a typed client for the P2 to P6 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
+// The app's store: a typed client for the P2 to P7 data contract (types.ts). Inside Tauri every call is an IPC command to the Rust half (src-tauri
 // commands.rs), ticks come as the "tilth://tick" event, a reached goal as "tilth://goal" and the plant Stop plants as "tilth://planted". In a plain browser (the Vite dev server, where the renderer
 // is checked in Chromium) the dev store (dev-store.ts) keeps the same contract in localStorage.
 // P5 adds the rules, the Review inbox and lock-in, and the events "tilth://sample", "tilth://lockin" and "tilth://inbox". In the dev store a simulated
 // tracker stands in for the Rust one: with ?dev, window.__tilth.sample({app, title, idleS}) gives it one sample at the dev clock, and
 // window.__tilth.track(minutes, {app, title, idleS}) moves the dev clock on in 5 s samples.
+// P7 adds the desktop (tray, hotkeys, launch at login, the widget, notifications), what's new, imports and recovery, and the events "tilth://desktop",
+// "tilth://compose", "tilth://shown" and "tilth://changed". In a plain browser the desktop is made up (dev-store.ts), and these flags act out what is
+// rare: ?recovery=damaged or ?recovery=newer (the garden cannot be opened; a backup is on offer once the garden was opened on this browser before),
+// ?tray=0 (no tray icon) and ?installed=0 (cannot open at login). With ?dev, window.__tilth.shown(false) hides the window and shown(true) shows it.
 // P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
 // fills an empty dev store with a made-up history to look at.
 //
@@ -13,17 +17,21 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { DB_KEY, type DemoFilled, DevStore, type KeyValue } from "./dev-store";
+import { DB_KEY, type DemoFilled, DevStore, type DevStoreOptions, type KeyValue } from "./dev-store";
 import { ANIMALS_MAX_KEY } from "./plant-rules";
 import type {
+  Desktop,
   Garden,
   Goal,
+  HotkeyAction,
+  ImportSummary,
   InboxAction,
   InboxEvent,
   InboxSession,
   Kind,
   LockinEvent,
   Planted,
+  Recovery,
   Resolved,
   Rule,
   RuleInput,
@@ -38,10 +46,13 @@ import type {
   SubjectPatch,
   Tick,
   Trash,
+  WhatsNew,
 } from "./types";
 import type { Classed, Sample } from "./classify";
 
 export type * from "./types";
+/** The most text an import holds: look at the file's size first, so a huge one is refused ("That file is too big for Tilth.") before it is read. */
+export { IMPORT_MAX_BYTES, TOO_BIG as IMPORT_TOO_BIG } from "./import-rules";
 
 export const TICK_EVENT = "tilth://tick";
 /** Sent once when a tick makes today a streak day (spec 2.5). */
@@ -54,6 +65,14 @@ export const SAMPLE_EVENT = "tilth://sample";
 export const LOCKIN_EVENT = "tilth://lockin";
 /** P5: the Review inbox's size changed. */
 export const INBOX_EVENT = "tilth://inbox";
+/** P7: the desktop settings changed; the payload is all of them. */
+export const DESKTOP_EVENT = "tilth://desktop";
+/** P7: focus the composer. */
+export const COMPOSE_EVENT = "tilth://compose";
+/** P7: the main window was hidden or shown. */
+export const SHOWN_EVENT = "tilth://shown";
+/** P7: a session was started or stopped, maybe outside this page. */
+export const CHANGED_EVENT = "tilth://changed";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -167,6 +186,57 @@ class TauriStore implements Store {
   async onInbox(handler: (inbox: InboxEvent) => void): Promise<() => void> {
     return listen<InboxEvent>(INBOX_EVENT, (event) => handler(event.payload));
   }
+  getDesktop(): Promise<Desktop> {
+    return call("get_desktop");
+  }
+  setHotkey(action: HotkeyAction, keys: string): Promise<Desktop> {
+    return call("set_hotkey", { action, keys });
+  }
+  setAutostart(on: boolean): Promise<Desktop> {
+    return call("set_autostart", { on });
+  }
+  setWidget(on: boolean): Promise<Desktop> {
+    return call("set_widget", { on });
+  }
+  toggleFocus(): Promise<{ started: boolean }> {
+    return call("toggle_focus");
+  }
+  openGarden(compose: boolean): Promise<void> {
+    return call("open_garden", { compose });
+  }
+  quitApp(): Promise<void> {
+    return call("quit_app");
+  }
+  async onDesktop(handler: (desktop: Desktop) => void): Promise<() => void> {
+    return listen<Desktop>(DESKTOP_EVENT, (event) => handler(event.payload));
+  }
+  async onCompose(handler: () => void): Promise<() => void> {
+    return listen(COMPOSE_EVENT, () => handler());
+  }
+  async onShown(handler: (event: { shown: boolean }) => void): Promise<() => void> {
+    return listen<{ shown: boolean }>(SHOWN_EVENT, (event) => handler(event.payload));
+  }
+  async onChanged(handler: () => void): Promise<() => void> {
+    return listen(CHANGED_EVENT, () => handler());
+  }
+  markSeen(): Promise<void> {
+    return call("mark_seen");
+  }
+  getWhatsNew(): Promise<WhatsNew | null> {
+    return call("get_whats_new");
+  }
+  checkImport(text: string): Promise<ImportSummary> {
+    return call("check_import", { text });
+  }
+  importJson(text: string): Promise<void> {
+    return call("import_json", { text });
+  }
+  getRecovery(): Promise<Recovery | null> {
+    return call("get_recovery");
+  }
+  recover(action: "restore" | "new"): Promise<void> {
+    return call("recover", { action });
+  }
 }
 
 /** localStorage, each touch of it able to throw (blocked storage throws on the getter itself; a full one on setItem). The dev store catches them. */
@@ -198,12 +268,16 @@ function download(name: string, text: string, type: string): string {
 /** The dev store over localStorage. It never throws for want of storage, but should anything else go wrong it falls back to one in memory, so the garden
  * always draws (P1 drew it with storage blocked). */
 function makeDevStore(): DevStore {
-  const options = {
+  const flags = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const trouble = flags.get("recovery");
+  const options: Omit<DevStoreOptions, "storage"> = {
     clock: () => Date.now(),
     random: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
     every: (fn: () => void, ms: number) => setInterval(fn, ms),
     clear: (handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>),
     saveFile: download,
+    trouble: trouble === "damaged" || trouble === "newer" ? trouble : undefined,
+    desktop: { tray: flags.get("tray") !== "0", installed: flags.get("installed") !== "0", mac: typeof navigator !== "undefined" && navigator.userAgent.includes("Mac") },
   };
   try {
     return new DevStore({ ...options, storage: local });
@@ -295,6 +369,25 @@ export const store: Client = {
   onSample: (handler) => backend.onSample(handler),
   onLockin: (handler) => backend.onLockin(handler),
   onInbox: (handler) => backend.onInbox(handler),
+  getDesktop: () => backend.getDesktop(),
+  setHotkey: (action, keys) => backend.setHotkey(action, keys),
+  setAutostart: (on) => backend.setAutostart(on),
+  setWidget: (on) => backend.setWidget(on),
+  // The garden hears of a session started or stopped from "tilth://changed".
+  toggleFocus: () => backend.toggleFocus(),
+  openGarden: (compose) => backend.openGarden(compose),
+  quitApp: () => backend.quitApp(),
+  onDesktop: (handler) => backend.onDesktop(handler),
+  onCompose: (handler) => backend.onCompose(handler),
+  onShown: (handler) => backend.onShown(handler),
+  onChanged: (handler) => backend.onChanged(handler),
+  markSeen: () => backend.markSeen(),
+  getWhatsNew: () => backend.getWhatsNew(),
+  checkImport: (text) => backend.checkImport(text),
+  // Another garden takes this one's place.
+  importJson: after((text: string) => backend.importJson(text)),
+  getRecovery: () => backend.getRecovery(),
+  recover: after((action: "restore" | "new") => backend.recover(action)),
   now: () => (devStore ? devStore.now() : Date.now()),
   notify() {
     for (const listener of changed) listener();
@@ -306,6 +399,9 @@ export const store: Client = {
     };
   },
 };
+
+// A session started or stopped from the tray, a hotkey or the widget: the garden reads again, as after a call made here.
+backend.onChanged(() => store.notify()).catch((e: unknown) => console.error("Tilth: changes made outside this page are not heard", e));
 
 // Dev only, with ?dev: the simulated tracker on window.__tilth, beside what main.ts puts there (it assigns the object; this adds to it whenever it is
 // set, so the order the modules run in does not matter). sample() gives one sample at the dev clock; track() moves the clock on in 5 s samples;
@@ -328,6 +424,7 @@ if (devStore && typeof window !== "undefined" && new URLSearchParams(window.loca
       store.notify();
       return filled;
     },
+    shown: (shown: boolean): void => dev.shown(shown),
   };
   let held: object = { ...tracker };
   Object.defineProperty(window, "__tilth", {
