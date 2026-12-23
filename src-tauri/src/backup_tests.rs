@@ -511,6 +511,36 @@ fn while_the_garden_is_shut_every_command_says_so_and_recover_opens_it() {
     assert_eq!(state.recover("restore", now).unwrap_err(), NOT_SHUT);
 }
 
+/// Keeps the names of the events sent.
+struct Heard(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl crate::commands::EventSink for Heard {
+    fn emit(&self, event: &db::Event) {
+        self.0.lock().unwrap().push(event.name().to_string());
+    }
+}
+
+#[test]
+fn another_garden_in_its_place_is_told() {
+    let f = Folder::new();
+    grow(&f.0, "Econ");
+    damage(&f.db());
+    let state = AppState::open(&f.0, T0).unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    state.set_sink(Box::new(Heard(heard.clone())));
+    let told = || std::mem::take(&mut *heard.lock().unwrap());
+    assert!(state.recover("restore", T0).is_err());
+    assert_eq!(told(), Vec::<String>::new());
+    state.recover("new", T0).unwrap();
+    assert_eq!(told(), ["tilth://changed"]);
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../scripts/fixtures/p7-import.json")).unwrap();
+    assert!(state.import("{}", T0).is_err());
+    assert_eq!(told(), Vec::<String>::new());
+    state.import(&fixture["export"].to_string(), T0).unwrap();
+    assert_eq!(told(), ["tilth://changed", "tilth://inbox"]);
+}
+
 #[test]
 fn a_recovery_that_fails_leaves_the_garden_shut() {
     let f = Folder::new();

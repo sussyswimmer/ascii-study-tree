@@ -464,7 +464,8 @@ export interface Store {
   onCompose(handler: () => void): Promise<() => void>;
   /** "tilth://shown": the main window was hidden (stop drawing) or shown. */
   onShown(handler: (event: { shown: boolean }) => void): Promise<() => void>;
-  /** "tilth://changed": a session was started or stopped, maybe outside this page. The client's onChange listeners hear it too. */
+  /** "tilth://changed": a session was started or stopped, maybe outside this page, or an import or a recovery put another garden in this one's place. The
+   * client's onChange listeners hear it too. */
   onChanged(handler: () => void): Promise<() => void>;
 
   // ---- P7: the data ----

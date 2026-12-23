@@ -456,10 +456,11 @@ impl AppState {
         out
     }
 
-    /// Puts another garden in the place of the one held.
+    /// Puts another garden in the place of the one held, and says so once the lock is let go.
     fn replace(inner: &mut Inner, db: Db) {
         let old = std::mem::replace(&mut inner.db, db);
         inner.db.take_over(old);
+        inner.db.queue(Event::Replaced);
         inner.clock = None;
         inner.shut = None;
     }

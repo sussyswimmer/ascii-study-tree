@@ -45,6 +45,8 @@ use crate::engine::{ALLOW5_QUIET_MS, BACK_QUIET_MS, Span, ended_by};
 pub const SAMPLE_EVENT: &str = "tilth://sample";
 pub const LOCKIN_EVENT: &str = "tilth://lockin";
 pub const INBOX_EVENT: &str = "tilth://inbox";
+/// `tilth://changed`: the garden changed outside the page, so it is read again.
+pub const CHANGED_EVENT: &str = "tilth://changed";
 
 pub const TRACKER_KEY: &str = "tracker.on";
 pub const LOCKIN_KEY: &str = "lockin.on";
@@ -138,6 +140,9 @@ pub enum Event {
     Planted(Planted),
     Goal(GoalReached),
     Tick(Tick),
+    /// Another garden is open: an import, or one opened by a recovery (P7). All its settings are
+    /// new, so whatever acts on them outside the page (hotkeys, the widget) reads them again.
+    Replaced,
 }
 
 impl Event {
@@ -150,6 +155,7 @@ impl Event {
             Event::Planted(_) => "tilth://planted",
             Event::Goal(_) => "tilth://goal",
             Event::Tick(_) => "tilth://tick",
+            Event::Replaced => CHANGED_EVENT,
         }
     }
 
@@ -162,6 +168,7 @@ impl Event {
             Event::Planted(e) => serde_json::to_value(e),
             Event::Goal(e) => serde_json::to_value(e),
             Event::Tick(e) => serde_json::to_value(e),
+            Event::Replaced => return serde_json::Value::Null,
         };
         v.unwrap_or(serde_json::Value::Null)
     }

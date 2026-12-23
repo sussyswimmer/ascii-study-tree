@@ -3800,11 +3800,14 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   full = false;
   const counts: number[] = [];
   await guarded.onInbox((e) => counts.push(e.count));
+  let replaced = 0;
+  await guarded.onChanged(() => replaced++);
   const device = (await guarded.getSettings()).device_id;
   await guarded.importJson(text);
   const garden = await open(disk).getGarden();
   assert.deepEqual([garden.seed, garden.totalPoints, garden.subjects.map((s) => [s.name, s.points]).sort(), garden.inboxCount, garden.plants.map((p) => p.species)], [424242, 92, [["History", 0], ["\u7ecf\u6d4e", 72]], 1, ["clover", "fern"]]);
   assert.deepEqual(counts, [1], "the inbox badge is told");
+  assert.equal(replaced, 1, "and every window that another garden is open");
   const { settings } = garden;
   assert.deepEqual([settings.device_id, settings["hotkey.toggle"], settings["hotkey.open"], settings["widget.on"], settings["tour.done"], settings["goal.2"], settings.motion], [device, undefined, "Ctrl+Alt+O", "1", "1", "20", "on"], "this device's own settings stay, the rest come");
   t += DAY;
@@ -3905,7 +3908,10 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.equal((await shut.getDesktop()).closeToTray, true, "the desktop still answers");
   assert.equal(JSON.stringify([...disk.map]), rows, "nothing is written");
   await saying(shut.recover("later" as "new"), "Unknown action.", "no such choice");
+  let opened = 0;
+  await shut.onChanged(() => opened++);
   await shut.recover("restore");
+  assert.equal(opened, 1, "every window is told");
   assert.equal(await shut.getRecovery(), null);
   assert.deepEqual((await shut.getGarden()).subjects.map((s) => s.name), ["Econ"], "as the backup has it");
   assert.equal(JSON.parse(disk.getItem(`${ASIDE_KEY}${t}`) ?? "").subjects.length, 2, "what was there is kept");

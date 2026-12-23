@@ -1462,6 +1462,12 @@ export class DevStore implements Store {
     this.db = backup?.db ?? empty();
     this.mark = null;
     this.open();
+    this.replaced();
+  }
+
+  /** Another garden is open: everything about it is new, the desktop's settings too (db_p5.rs Event::Replaced). */
+  private replaced(): void {
+    this.emit(this.changedListeners, {}, "changed");
     this.desktopChanged();
   }
 
@@ -1498,7 +1504,7 @@ export class DevStore implements Store {
     this.seen(this.now());
     this.save();
     this.emit(this.inboxListeners, { count: this.inboxRows().length }, "inbox");
-    this.desktopChanged();
+    this.replaced();
   }
 
   // ---- P6: stats and exports ----

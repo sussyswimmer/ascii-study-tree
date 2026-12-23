@@ -72,7 +72,7 @@ export const DESKTOP_EVENT = "tilth://desktop";
 export const COMPOSE_EVENT = "tilth://compose";
 /** P7: the main window was hidden or shown. */
 export const SHOWN_EVENT = "tilth://shown";
-/** P7: a session was started or stopped, maybe outside this page. */
+/** P7: a session was started or stopped, maybe outside this page, or another garden was opened (an import, a recovery). */
 export const CHANGED_EVENT = "tilth://changed";
 
 /** Whether the page runs inside Tauri. */
