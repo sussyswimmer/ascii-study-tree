@@ -3813,6 +3813,59 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   t += DAY;
   assert.equal(await guarded.getWhatsNew(), null, "an import is not news");
   assert.equal(JSON.parse(disk.getItem(`${BACKUPS_KEY}-import-0`) ?? "").subjects[0].name, "Mine", "the garden that was here is kept");
+  // Damaged after an import, it is the imported garden that comes back.
+  const other = new Fake();
+  await open(other).createSubject("Mine", null);
+  await open(other).importJson(text);
+  assert.equal(JSON.parse(other.getItem(BACKUPS_KEY) ?? "").length, 2, "the day's backup is the new garden's");
+  const hurt = openWith(other, { trouble: "damaged" });
+  await hurt.recover("restore");
+  assert.equal((await hurt.getGarden()).seed, 424242, "not the garden the import replaced");
+
+  // Storage with room for the backup and not for the new rows: the import fails, and the old garden is there, with its backup.
+  const tight = new Fake();
+  t += 1;
+  await open(tight).createSubject("Mine", null);
+  const size = (): number => [...tight.map.values()].reduce((sum, v) => sum + v.length, 0);
+  const names = async (s: Store): Promise<string[]> => (await s.getGarden()).subjects.map((x) => x.name);
+  let room = Infinity;
+  const small: KeyValue = {
+    getItem: (k) => tight.getItem(k),
+    setItem: (k, v) => {
+      if (size() - (tight.getItem(k) ?? "").length + v.length > room) throw new Error("full");
+      tight.setItem(k, v);
+    },
+  };
+  const cramped = openWith(small, {});
+  const whole = tight.getItem(DB_KEY) as string;
+  // The daily backup of that opening takes the backup's room, so that there is no other to give way.
+  tight.map.set(BACKUPS_KEY, "[]");
+  tight.map.set(`${BACKUPS_KEY}-daily-0`, "");
+  room = size() + whole.length + 200;
+  console.warn = () => warned++;
+  try {
+    await saying(cramped.importJson(text), "The file could not be imported (there is no room for it).", "no room for the rows");
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(tight.getItem(DB_KEY), whole);
+  assert.ok(tight.getItem(`${BACKUPS_KEY}-import-0`) === whole, "the backup just made is kept");
+  assert.ok(cramped.persistent);
+  assert.deepEqual(await names(cramped), ["Mine"]);
+  // With room once a daily backup gives way, it is taken.
+  room = Infinity;
+  const later = openWith(small, {});
+  const kept = tight.getItem(DB_KEY);
+  assert.ok(tight.getItem(`${BACKUPS_KEY}-daily-0`) === kept);
+  room = size() + (kept ?? "").length + 200;
+  console.warn = () => warned++;
+  try {
+    await later.importJson(text);
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual((await names(open(tight))).sort(), ["History", "\u7ecf\u6d4e"]);
+  assert.ok(tight.getItem(`${BACKUPS_KEY}-import-0`) === kept, "never the import's own backup");
   ok(`p7 import: the shared export is taken and ${vectors.refused.length} changes to it are refused, changing nothing; the columns are the migrations'; this device's settings stay`);
 
   // A made-up year goes out and comes back the same, and what comes back goes into the Rust half's schema.

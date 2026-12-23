@@ -81,7 +81,8 @@
 // - Backups are copies of the rows in localStorage, listed in BACKUPS_KEY: at the first opening of a day, and before an import. A browser has little room,
 //   so 2 daily ones and 1 from before an import are kept (the app: 7 and 3), and rows over BACKUP_MAX characters get no daily one. An import whose backup
 //   cannot be written changes nothing. In memory only (no storage), there are none.
-// - importJson checks the file whole (import-rules.ts), builds the new rows beside the old and puts them in place in one write.
+// - importJson checks the file whole (import-rules.ts), builds the new rows beside the old and puts them in place in one write, for which the daily backups
+//   give way if need be, never the one just made. With no room even so it fails and nothing is changed. The new garden then gets the day's backup.
 // - Recovery is only acted out: with the option `trouble` the store opens as if the garden could not be ("damaged", or from a "newer" Tilth), every call
 //   about the garden fails with the app's words, and recover() really does restore the newest backup, or starts a new garden, with the rows that were
 //   there kept under ASIDE_KEY. Rows that truly cannot be read are still copied aside and started afresh, as P2 decided.
@@ -1398,15 +1399,17 @@ export class DevStore implements Store {
     }
   }
 
-  /** Copies the rows as stored to a backup, over the oldest of its kind once there are enough. Throws when storage refuses. */
+  /** Copies the rows as stored to a backup, over the day's own if it is a daily one, else over the oldest of its kind once there are enough. Throws when
+   * storage refuses. */
   private backUp(why: BackupEntry["why"]): void {
     const raw = this.storage.getItem(DB_KEY);
     if (raw === null) return;
     const list = this.backups();
     const same = list.filter((b) => b.why === why);
     const free = Array.from({ length: BACKUPS_KEPT[why] }, (_, i) => `${why}-${i}`).find((slot) => !same.some((b) => b.slot === slot));
-    const slot = free ?? same[same.length - 1].slot;
     const now = this.now();
+    const today = why === "daily" ? same.find((b) => b.date === this.localDate(now)) : undefined;
+    const slot = today?.slot ?? free ?? same[same.length - 1].slot;
     // Off the list first, so a copy cut short is never offered.
     const rest = list.filter((b) => b.slot !== slot);
     this.storage.setItem(BACKUPS_KEY, JSON.stringify(rest));
@@ -1417,9 +1420,13 @@ export class DevStore implements Store {
   /** The day's backup, at the first opening of a garden with something in it. One that cannot be made is passed over. */
   private dailyBackup(): void {
     if (!this.stored) return;
+    const today = this.localDate(this.now());
+    if (!this.backups().some((b) => b.why === "daily" && b.date === today)) this.copyToday();
+  }
+
+  /** Makes the day's backup, in the place of one already made. */
+  private copyToday(): void {
     try {
-      const today = this.localDate(this.now());
-      if (this.backups().some((b) => b.why === "daily" && b.date === today)) return;
       if ((this.storage.getItem(DB_KEY) ?? "").length > BACKUP_MAX) return;
       this.backUp("daily");
     } catch (e) {
@@ -1465,6 +1472,21 @@ export class DevStore implements Store {
     this.replaced();
   }
 
+  /** Writes the imported rows, over the daily backups if there is no room beside them. Throws, with storage as it was but for those, when there is none. */
+  private writeImport(): void {
+    try {
+      this.write();
+    } catch {
+      try {
+        this.dropBackups("daily");
+        this.write();
+      } catch (e) {
+        console.warn("Tilth dev store: an import could not be stored.", e);
+        throw new Error("The file could not be imported (there is no room for it).");
+      }
+    }
+  }
+
   /** Another garden is open: everything about it is new, the desktop's settings too (db_p5.rs Event::Replaced). */
   private replaced(): void {
     this.emit(this.changedListeners, {}, "changed");
@@ -1493,16 +1515,24 @@ export class DevStore implements Store {
     this.tickDay = null;
     this.demoIds = null;
     const old = this.db;
+    const stored = this.stored;
     this.db = rows;
     try {
-      this.open();
+      // Nothing is saved until the new rows are whole.
+      this.stored = false;
+      try {
+        this.open();
+        this.seen(this.now());
+      } finally {
+        this.stored = stored;
+      }
+      if (stored) this.writeImport();
     } catch (e) {
+      // Storage still holds the old rows: a write that fails leaves them.
       this.db = old;
-      this.save();
       throw e;
     }
-    this.seen(this.now());
-    this.save();
+    if (stored) this.copyToday();
     this.emit(this.inboxListeners, { count: this.inboxRows().length }, "inbox");
     this.replaced();
   }
@@ -2216,12 +2246,13 @@ export class DevStore implements Store {
     this.mark = markOf(raw);
   }
 
-  /** Empties every backup. False when there was none. */
-  private dropBackups(): boolean {
+  /** Empties every backup, or every one of a kind. False when there was none. */
+  private dropBackups(why?: BackupEntry["why"]): boolean {
     const list = this.backups();
-    for (const b of list) this.storage.setItem(`${BACKUPS_KEY}-${b.slot}`, "");
-    if (list.length > 0) this.storage.setItem(BACKUPS_KEY, "[]");
-    return list.length > 0;
+    const gone = list.filter((b) => why === undefined || b.why === why);
+    for (const b of gone) this.storage.setItem(`${BACKUPS_KEY}-${b.slot}`, "");
+    if (gone.length > 0) this.storage.setItem(BACKUPS_KEY, JSON.stringify(list.filter((b) => !gone.includes(b))));
+    return gone.length > 0;
   }
 
   /** From now on, memory only: storage is neither read nor written again, so older rows there never replace newer ones here. Warns once. */
