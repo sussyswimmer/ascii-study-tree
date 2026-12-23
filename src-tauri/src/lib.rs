@@ -4,6 +4,7 @@ pub mod commands;
 pub mod db;
 pub mod engine;
 pub mod growth;
+pub mod import;
 pub mod lockin;
 pub mod plants;
 pub mod seen;
@@ -85,6 +86,8 @@ pub fn run() {
             commands::save_csv,
             commands::mark_seen,
             commands::get_whats_new,
+            commands::check_import,
+            commands::import_json,
             commands::get_recovery,
             commands::recover,
         ])

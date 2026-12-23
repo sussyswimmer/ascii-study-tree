@@ -124,6 +124,7 @@ use crate::streak::{self, Day, Streak};
 
 #[path = "db_p5.rs"]
 mod p5;
+pub(crate) use p5::is_rule;
 pub use p5::{
     Drive, Event, InboxCount, InboxSession, LockinEvent, Resolved, Rule, RuleInput, RulePatch,
     SampleEvent, Tracker,

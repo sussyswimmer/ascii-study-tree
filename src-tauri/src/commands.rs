@@ -21,8 +21,8 @@
 //!
 //! P7: the garden may not be open (`Inner::shut`, a file that would not open). An empty database
 //! in memory then stands in for it, so the ticker and the tracker find nothing to do, and every
-//! data command goes through `held`, which fails with `backup::SHUT`. `recover` then
-//! puts a garden in its place under the same lock.
+//! data command goes through `held`, which fails with `backup::SHUT`. `import` and `recover`
+//! replace the open database under the same lock.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -41,7 +41,9 @@ use crate::db::{
     Resolved, Rule, RuleInput, RulePatch, Section, Session, StopResult, Subject, SubjectPatch,
     Tick, Trash,
 };
+use crate::engine::Source;
 use crate::growth;
+use crate::import;
 use crate::seen::{self, WhatsNew};
 use crate::stats::{self, StatsData};
 
@@ -134,6 +136,8 @@ pub struct AppState {
     inner: Mutex<Inner>,
     /// The app data folder. None in tests over a database in memory.
     dir: Option<PathBuf>,
+    /// Held through an import, so two never write the same new file.
+    importing: Mutex<()>,
     sink: OnceLock<Box<dyn EventSink>>,
 }
 
@@ -148,6 +152,7 @@ impl AppState {
                 shut: None,
             }),
             dir: None,
+            importing: Mutex::new(()),
             sink: OnceLock::new(),
         }
     }
@@ -458,6 +463,96 @@ impl AppState {
         inner.clock = None;
         inner.shut = None;
     }
+
+    /// Checks an export and says what is in it. Changes nothing.
+    pub fn check_import(&self, text: &str, now: i64) -> Res<import::Summary> {
+        drop(self.held()?);
+        import::read(text)
+            .and_then(|file| file.check(now))
+            .map_err(|e| e.0)
+    }
+
+    /// Replaces the garden with the one an export holds. The new garden is made whole in a file
+    /// of its own while the old one is still in use; then, under the lock, the old one is backed
+    /// up and the new file takes its place in one rename. Refused while a session is open.
+    pub fn import(&self, text: &str, now: i64) -> Res<()> {
+        let _one = self.importing.lock().unwrap_or_else(|e| e.into_inner());
+        let device = {
+            let inner = self.held()?;
+            no_session(&inner.db)?;
+            inner.db.device_id().to_string()
+        };
+        let dir = self.dir.as_deref().ok_or(backup::SHUT)?;
+        let file = import::read(text).map_err(|e| e.0)?;
+        let path = backup::incoming(dir).map_err(not_imported)?;
+        let out = rusqlite::Connection::open(&path)
+            .map_err(db::DbError::from)
+            .and_then(|conn| file.build(conn, &device, now))
+            .map_err(|e| e.0)
+            .and_then(|new| self.take_in(new, dir, now));
+        if out.is_err()
+            && let Err(e) = backup::incoming(dir)
+        {
+            eprintln!("tilth: a half-made garden could not be cleared away: {e}");
+        }
+        out
+    }
+
+    /// The end of an import: `new`, whole in `tilth-incoming.db`, becomes the garden.
+    fn take_in(&self, mut new: Db, dir: &Path, now: i64) -> Res<()> {
+        let mut inner = self.held()?;
+        // One may have been opened while the new garden was made.
+        no_session(&inner.db)?;
+        import::settle_in(&mut new, &inner.db, now).map_err(|e| e.0)?;
+        new.to_one_file().map_err(|e| e.0)?;
+        drop(new);
+        if let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Import, now) {
+            eprintln!("tilth: no backup was made before the import: {e}");
+            return Err("The backup failed, so nothing was changed.".to_string());
+        }
+        let out = Self::swap(&mut inner, dir, now);
+        if let Ok(count) = inner.db.inbox_count() {
+            inner.db.queue(Event::Inbox(db::InboxCount { count }));
+        }
+        self.send(inner);
+        out
+    }
+
+    /// Closes the garden, puts `tilth-incoming.db` in its place and opens that. When the rename
+    /// fails, the garden that was there is opened again.
+    fn swap(inner: &mut Inner, dir: &Path, now: i64) -> Res<()> {
+        let empty = Db::open_in_memory(now).map_err(|e| e.0)?;
+        inner.db.to_one_file().map_err(|e| e.0)?;
+        // The file is closed before it is replaced: Windows would refuse otherwise.
+        let old = std::mem::replace(&mut inner.db, empty);
+        inner.db.take_over(old);
+        inner.clock = None;
+        let swapped = backup::swap_in(dir).map_err(not_imported);
+        match backup::look_again(dir, now) {
+            Ok(db) => {
+                Self::replace(inner, db);
+                swapped
+            }
+            Err(why) => {
+                let reason = why.reason.clone();
+                inner.shut = Some(why);
+                Err(reason)
+            }
+        }
+    }
+}
+
+/// An import waits until no session is open, manual or detected.
+fn no_session(db: &Db) -> Res<()> {
+    match db.open_session().map_err(|e| e.0)? {
+        None => Ok(()),
+        Some(s) if s.source == Source::Manual => Err("Stop the session first.".to_string()),
+        Some(_) => Err("Wait for the tracked session to end.".to_string()),
+    }
+}
+
+fn not_imported(e: std::io::Error) -> String {
+    format!("The file could not be imported ({e}).")
 }
 
 /// The ticker thread and the way to stop it.
@@ -770,6 +865,18 @@ pub fn mark_seen(state: State<'_, AppState>) -> Res<()> {
 #[tauri::command]
 pub fn get_whats_new(state: State<'_, AppState>) -> Res<Option<WhatsNew>> {
     state.with_db(|db| seen::whats_new(db, now_ms()))
+}
+
+/// What is in an export's text. Fails, in plain words, on one that could not be imported.
+#[tauri::command(async)]
+pub fn check_import(state: State<'_, AppState>, text: String) -> Res<import::Summary> {
+    state.check_import(&text, now_ms())
+}
+
+/// Replaces the garden with the one in an export's text, once the garden here is backed up.
+#[tauri::command(async)]
+pub fn import_json(state: State<'_, AppState>, text: String) -> Res<()> {
+    state.import(&text, now_ms())
 }
 
 /// Why the garden could not be opened, and the backup there is; null when it is open.

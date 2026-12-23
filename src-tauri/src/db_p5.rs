@@ -315,6 +315,18 @@ fn clean_rule(
     ))
 }
 
+/// Whether a stored rule is one `create_rule` could have kept, its subject aside (an import, P7).
+pub(crate) fn is_rule(
+    kind: &str,
+    match_on: &str,
+    pattern: &str,
+    label: &str,
+    flag: Option<&str>,
+) -> bool {
+    clean_rule(kind, match_on, pattern, label, flag)
+        .is_ok_and(|(_, _, p, l, _)| p == pattern && l == label)
+}
+
 /// A map rule's subject: one that is not deleted.
 fn rule_subject(tx: &Connection, kind: RuleKind, subject: Option<&str>) -> Result<Option<String>> {
     if kind != RuleKind::Map {

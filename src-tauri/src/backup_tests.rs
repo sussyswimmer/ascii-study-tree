@@ -418,6 +418,8 @@ fn while_the_garden_is_shut_every_command_says_so_and_recover_opens_it() {
         SHUT
     );
     assert_eq!(state.with_db(|db| db.tracker_on()).unwrap_err(), SHUT);
+    assert_eq!(state.check_import("{}", now).unwrap_err(), SHUT);
+    assert_eq!(state.import("{}", now).unwrap_err(), SHUT);
     assert!(state.stats(now).is_err() && state.export(now).is_err());
     assert!(state.classifier().is_err() && state.lockin_showing(now).is_err());
     // The threads run on over nothing.
