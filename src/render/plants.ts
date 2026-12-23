@@ -466,7 +466,7 @@ function bells(k: Kit, c: Ctx): void {
   const stems = stemOf(k, L);
   const leaves = leafOf(k, L);
   const tall = L.tall * S;
-  const reach = 0.25 * S;
+  const reach = 0.21 * S;
   const at = (u: number): V3 => add(add(add(c.base, UP, tall * Math.sin(2.05 * u)), c.side, reach * u * u), c.away, 0.02 * u);
   stem(k, [0, 0.2, 0.4, 0.6, 0.8, 1].map(at), 0.02, stems, c.start, 0.05, 0.45);
   for (let j = 0; j < 5; j++) {
@@ -1027,13 +1027,13 @@ export function plantStart(p: PlantIn): number {
 /** Levels of detail: 0 is the whole plant, 1 a stem and one shape in its colours for the middle distance. */
 export type PlantDetail = 0 | 1;
 
-/** Far shapes: a cup or ball on a stem, a cone of blades from the ground, or a cap. */
-const FAR_SHAPE: Record<Form, "cup" | "cone" | "cap"> = {
-  daisy: "cup", clover: "cap", tulip: "cup", tuft: "cone", mushroom: "cap", cup: "cup",
-  bell: "cup", lavender: "cone", fern: "cone", sunflower: "cup", poppy: "cup", foxglove: "cone",
-  trumpet: "cup", lily: "cup", crystal: "cone", glowcap: "cap", iris: "cup",
-  star: "cup", orchid: "cup", rose: "cup", lotus: "cup",
-  phoenix: "cup", sapling: "cap", vine: "cup",
+/** Far shapes: a dish on a stem turned to the eye, a cone of blades from the ground, or a dome on a stalk. And how far each spreads, as its whole plant does. */
+const FAR: Record<Form, [shape: "cup" | "cone" | "cap", r: number]> = {
+  daisy: ["cup", 0.2], clover: ["cap", 0.16], tulip: ["cup", 0.13], tuft: ["cone", 0.2], mushroom: ["cap", 0.2], cup: ["cup", 0.14],
+  bell: ["cup", 0.16], lavender: ["cone", 0.2], fern: ["cone", 0.26], sunflower: ["cup", 0.25], poppy: ["cup", 0.2], foxglove: ["cone", 0.1],
+  trumpet: ["cup", 0.26], lily: ["cup", 0.24], crystal: ["cone", 0.22], glowcap: ["cap", 0.15], iris: ["cup", 0.2],
+  star: ["cup", 0.28], orchid: ["cone", 0.13], rose: ["cup", 0.2], lotus: ["cup", 0.26],
+  phoenix: ["cone", 0.16], sapling: ["cap", 0.26], vine: ["cup", 0.2],
 };
 
 /**
@@ -1049,18 +1049,18 @@ function farColours(petals: readonly string[]): string[] {
 function farPlant(k: Kit, c: Ctx): void {
   const L = c.look;
   const tones = k.ramp(farColours(L.petals));
-  const shape = FAR_SHAPE[L.form];
+  const [shape, spread] = FAR[L.form];
   const tall = L.tall * c.s;
-  // Smaller than the whole plant's spread: at a distance a plant is a knot of colour among the grass, not a disc (it is built dimmer too, see buildPlant).
-  const R = Math.min(0.26, Math.max(0.09, L.size * c.s * 0.9));
+  // At a distance a plant is a knot of its colour among the grass, as wide as its whole plant spreads (it is built dimmer too, see buildPlant).
+  const R = spread * c.s;
   if (shape === "cone") {
-    const top = tall * 1.05;
+    const top = tall * (L.form === "phoenix" ? 1.4 : 1.05);
     k.sheet((u, v) => add(c.base, [R * 0.8 * Math.sin(v * Math.PI) * (1 - u * 0.7), top * u, R * 0.8 * Math.cos(v * Math.PI) * (1 - u * 0.7)]), 2, 6, tones, (u) => [0.2 + 0.7 * u, 0.6 + 0.5 * u], { origin: c.base, birth: c.start, span: 0.2, sway: 0.03, closed: true });
     return;
   }
   const top = add(c.base, UP, shape === "cap" ? tall * 0.9 : tall);
-  if (shape === "cup") k.tube([c.base, top].map((p, i) => ({ p, t: UP, r: 0.02, birth: c.start + 0.13 * i, sway: 0.03 * i })), stemOf(k, L), { span: 0.06, sides: 3 });
-  const h = shape === "cap" ? UP : facing(c.face, L.nod ?? 30);
+  k.tube([c.base, top].map((p, i) => ({ p, t: UP, r: 0.02, birth: c.start + 0.13 * i, sway: 0.03 * i })), shape === "cap" && L.accent ? k.ramp(L.accent) : stemOf(k, L), { span: 0.06, sides: 3 });
+  const h = shape === "cap" ? UP : facing(c.face, Math.max(30, L.nod ?? 30));
   const rho = perp(h);
   const tau = cross(h, rho);
   const lift = shape === "cap" ? 0.6 : 0.5;
