@@ -39,8 +39,16 @@ export const LOOK = {
   heat: [0.75, 0.82, 0.9, 1],
   /** A heatmap cell with nothing in it. */
   none: "#5b615a",
-  /** How bright a line chart's columns are, so the line in front of them leads. */
-  quiet: 0.42,
+  /** How bright a line chart's columns and the ground behind its line are: quiet, so the line in front leads, and still 3 to 1 on black, as marks must be. */
+  quiet: 0.5,
+  /** Columns that stand out among the quiet ones (a day that reached its goal): brighter, and still behind the line. */
+  lit: 0.84,
+  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on black. */
+  faint: 0.62,
+  /** A row's track from its value to what it is out of. */
+  track: 0.34,
+  /** A donut's slice of everything too small to name: it stands back behind the named ones. */
+  rest: "#6c726b",
   /** Lines are one square thick. Each series' dashes and gaps, in squares, so lines that cross differ in more than colour. */
   lineDash: [
     [1, 0],
@@ -50,21 +58,28 @@ export const LOOK = {
   /** A line's last point, in squares. */
   dot: [" ## ", "####", "####", " ## "],
   ellipsis: "…",
-  /** Rows of plot in a chart with a height, and the most ticks above zero. */
+  /** Rows of plot in a chart with a height, the fewest when it has to fit a short window, and the most ticks above zero. */
   plotRows: 12,
+  plotMin: 5,
   ticks: 4,
   /** The widest column, and the widest legend and bar label, in cells; labels also stay under this share of the chart. */
   colMax: 3,
-  labelMax: 24,
+  labelMax: 40,
   labelShare: 0.36,
-  /** Empty rows between horizontal bars. */
+  /** Empty rows between horizontal bars, and a bar's thickness in squares: half a row, level with the middle of its name. A bar in parts is thicker, so each part's shade reads as a shade and not as a dotted rule. */
   barGap: 1,
+  bar: 4,
+  barParts: 6,
+  /** Most columns that each carry their value; past this only the tallest does. */
+  valued: 12,
   /** The donut: its height in rows, and its hole as a share of its radius. */
   donut: { rows: 12, hole: 0.6 },
-  /** Most slices a donut shows; the smallest past this are folded into one. */
-  slices: 8,
-  /** The narrowest stat tile, in cells, and the widest. */
-  tile: { min: 18, max: 30 },
+  /** Most slices a donut shows; the smallest past this are folded into one. Six, so the key beside the ring always has a row of air between two names. */
+  slices: 6,
+  /** The narrowest stat tile, in cells, and the widest; and the longest meter under one. */
+  tile: { min: 18, max: 30, meter: 20 },
+  /** Up to this many days along the bottom are each named by weekday; more, and only the Mondays are, by their number. */
+  fewDays: 10,
   /** Around the picked mark. */
   pick: "#eceee9",
   empty: "Nothing in this range yet.",
@@ -213,6 +228,16 @@ class Grid {
       for (let col = Math.floor(x0 / SX); col * SX < x1; col++) {
         const mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY);
         if (mask) this.put(col, row, cut(ch, color, mask));
+      }
+    }
+  }
+
+  /** Takes the fills off squares x0 to x1, y0 to y1; text stays. The air round a line that crosses a filled mark. */
+  clear(x0: number, x1: number, y0: number, y1: number): void {
+    for (let row = Math.max(0, Math.floor(y0 / SY)); row < this.rows && row * SY < y1; row++) {
+      for (let col = Math.max(0, Math.floor(x0 / SX)); col < this.cols && col * SX < x1; col++) {
+        const mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY);
+        if (mask) this.cells[row][col] = behind(this.cells[row][col], mask) ?? blank();
       }
     }
   }
@@ -445,6 +470,12 @@ export interface Point {
   label: string;
   /** Short text under the plot. When some points have one and some do not, only those are marked (the Mondays, say). Left out everywhere: `label` is used. */
   tick?: string;
+  /** Which ticks give way first when they do not all fit: those of the highest rank. 0, or left out, stays longest. */
+  rank?: number;
+  /** A longer stretch that starts here, on a line of its own under the ticks: the month under its days, the year under its months. A hairline up the plot marks where. */
+  major?: string;
+  /** Points side by side with the same group are named once, by the first one's tick, between two marks on the ground line: a day's sessions. */
+  group?: string;
 }
 
 interface Axis {
@@ -457,7 +488,8 @@ interface Axis {
 }
 
 function axisFor(max: number, unit: Unit, rows: number): Axis {
-  const step = stepFor(max, unit, LOOK.ticks);
+  // A short plot has fewer ticks: two rows at least from one to the next.
+  const step = stepFor(max, unit, Math.max(1, Math.min(LOOK.ticks, Math.floor(rows / 2))));
   const n = Math.max(1, Math.ceil(max / step - 1e-9));
   const left = Math.max(...Array.from({ length: n + 1 }, (_, i) => cellsOf(tickText(i * step, unit)))) + 1;
   // A whole number of rows to a tick, so a tick's line falls between two rows.
@@ -475,9 +507,9 @@ interface Places {
   count: number;
 }
 
-/** Spreads n points over `cols` cells. A place is never under three squares, two for a mark and one for the gap. */
-function placesFor(n: number, cols: number): Places {
-  const group = Math.max(1, Math.ceil((n * 3) / (cols * SX)));
+/** Spreads n points over `cols` cells. A place is never under `least` squares: three for a column, two for the mark and one for the gap. */
+function placesFor(n: number, cols: number, least = 3): Places {
+  const group = Math.max(1, Math.ceil((n * least) / (cols * SX)));
   const count = Math.ceil(n / group);
   return { slot: (cols * SX) / count, group, count };
 }
@@ -514,60 +546,137 @@ interface Frame {
   width: number;
 }
 
-/** Ticks under the plot: one row when they all fit, two by turns when that is enough, else as many as fit at even steps. */
-function bottomTicks(points: readonly Point[], p: Places, width: number): { row: number; col: number; text: string }[] {
+interface Under {
+  /** Rows under the plot. */
+  rows: number;
+  texts: { row: number; col: number; text: string }[];
+  /** Marks down from the ground line where one group of places ends and the next starts, in squares from the plot's left edge. */
+  marks: number[];
+  /** Hairlines up the plot where a longer stretch starts, in squares from the plot's left edge. */
+  lines: number[];
+}
+
+/**
+ * What stands under the plot. Ticks: one row when they all fit; when they do not, those of the highest rank give way, rank by rank, and then as many as fit
+ * at even steps; a few named places with no rank (bins) may take two rows by turns instead. Groups: a mark on the ground line between two, and each
+ * group's name between its marks, where it fits.
+ * Longer stretches (months, years): a row of their own at the bottom, each name starting where its stretch does.
+ */
+function under(points: readonly Point[], p: Places, width: number): Under {
+  const placeOf = (i: number): number => Math.floor(i / p.group);
+  const grouped = points.some((q) => q.group !== undefined);
   const marked = points.some((q) => q.tick !== undefined);
-  const all = points.flatMap((q, i) => {
-    const text = marked ? q.tick : q.label;
-    return text ? [{ text, at: middle(p, Math.floor(i / p.group)) / SX }] : [];
-  });
-  const lay = (every: number, rows: number): { row: number; col: number; text: string }[] | undefined => {
+  const ranked = points.some((q) => q.rank !== undefined || q.major !== undefined);
+  const marks: number[] = [];
+  const all: { text: string; at: number; rank: number }[] = [];
+  if (grouped) {
+    for (let i = 0, end = 0; i < points.length; i = end) {
+      for (end = i + 1; end < points.length && points[end].group === points[i].group; ) end++;
+      const x0 = Math.round(placeOf(i) * p.slot);
+      const x1 = Math.round((placeOf(end - 1) + 1) * p.slot);
+      if (marks[marks.length - 1] !== x0) marks.push(x0);
+      marks.push(x1);
+      const text = points[i].tick;
+      if (text) all.push({ text, at: (x0 + x1) / 2 / SX, rank: points[i].rank ?? 0 });
+    }
+  } else {
+    points.forEach((q, i) => {
+      const text = marked ? q.tick : q.label;
+      if (text) all.push({ text, at: middle(p, placeOf(i)) / SX, rank: q.rank ?? 0 });
+    });
+  }
+  type Laid = { row: number; col: number; text: string }[];
+  const lay = (some: readonly { text: string; at: number }[], rows: number, skip = false): Laid | undefined => {
     const ends = Array.from({ length: rows }, () => -1);
-    const out: { row: number; col: number; text: string }[] = [];
-    const some = all.filter((_, i) => i % every === 0);
+    const out: Laid = [];
     for (let i = 0; i < some.length; i++) {
       const text = clip(some[i].text, width);
       const w = cellsOf(text);
       const col = Math.min(width - w, Math.max(0, Math.round(some[i].at - w / 2)));
-      if (col < ends[i % rows]) return undefined;
+      if (col < ends[i % rows]) {
+        if (skip) continue;
+        return undefined;
+      }
       ends[i % rows] = col + w + 1;
       out.push({ row: i % rows, col, text });
     }
     return out;
   };
-  // Two rows only for a few named places (bins); a long row of dates is thinned instead.
-  const few = points.length <= 12 ? lay(1, 2) : undefined;
-  let out = lay(1, 1) ?? few;
-  for (let every = 2; !out; every++) out = lay(every, 1);
-  return out;
+  let ticks: Laid | undefined;
+  if (grouped) ticks = lay(all, 1, true);
+  else {
+    // Two rows only for a few named places (bins); a long row of dates is thinned instead.
+    const few = points.length <= 12 && !ranked ? lay(all, 2) : undefined;
+    ticks = lay(all, 1) ?? few;
+    for (let rank = Math.max(0, ...all.map((t) => t.rank)) - 1; !ticks && rank >= 0; rank--) ticks = lay(all.filter((t) => t.rank <= rank), 1);
+    const first = all.filter((t) => t.rank === 0);
+    for (let every = 2; !ticks; every++) ticks = lay(first.filter((_, i) => i % every === 0), 1);
+  }
+  const texts = ticks ?? [];
+  const tickRows = Math.max(1, ...texts.map((t) => t.row + 1));
+  const lines: number[] = [];
+  const majors: { col: number; text: string; first: boolean }[] = [];
+  points.forEach((q, i) => {
+    if (!q.major) return;
+    const x = Math.round(placeOf(i) * p.slot);
+    const text = clip(q.major, width);
+    const col = Math.min(width - cellsOf(text), Math.floor(x / SX));
+    const last = majors[majors.length - 1];
+    if (last && last.col + cellsOf(last.text) + 1 > col) {
+      // The stretch the plot opens in the middle of gives way to the first whole one; any other keeps its place and the next goes unnamed.
+      if (!last.first) return void (x > 0 && lines.push(x));
+      majors.pop();
+    }
+    majors.push({ col, text, first: x === 0 });
+    if (x > 0) lines.push(x);
+  });
+  for (const m of majors) texts.push({ row: tickRows, col: m.col, text: m.text });
+  return { rows: tickRows + (majors.length ? 1 : 0), texts, marks, lines };
 }
 
-/**
- * The grid with its ticks and ground line, before any mark: legend on top, a row for the top tick's label, the plot, then the places' names. `even` steps
- * the places by whole cells and ends the plot with the last of them, so the few cells left over do not look like one more empty place.
- */
-function frame(cols: number, points: readonly Point[], max: number, unit: Unit, height: number, keys: readonly Key[], right: number, even = false): Frame {
-  const axis = axisFor(max, unit, height);
+/** How a frame differs from the plain one. */
+interface FrameLook {
+  /** Steps the places by whole cells and ends the plot with the last of them, so the few cells left over do not look like one more empty place. */
+  even?: boolean;
+  /** The least squares a place may have: 3 for columns (the default), 1 where only a line or the ground under it is drawn. */
+  least?: number;
+  /** The most rows the whole chart may take. The plot gives way, row by row, down to LOOK.plotMin. */
+  fit?: number;
+}
+
+/** The grid with its ticks and ground line, before any mark: legend on top, a row for the top tick's label, the plot, then the places' names. */
+function frame(cols: number, points: readonly Point[], max: number, unit: Unit, height: number, keys: readonly Key[], right: number, look: FrameLook = {}): Frame {
   const legend = legendRows(keys, cols);
-  const room = cols - axis.left - right;
-  const spread = placesFor(points.length, room);
-  const places = even ? evenPlaces(spread) : spread;
-  const width = even ? Math.ceil((places.slot * places.count) / SX) : room;
-  const ticks = bottomTicks(points, places, width);
   const top = legend.length + (legend.length ? 1 : 0) + 1;
-  const under = Math.max(1, ...ticks.map((t) => t.row + 1));
-  const note = places.group > 1 ? 1 : 0;
-  const g = new Grid(cols, top + axis.rows + under + note);
+  const lay = (rows: number) => {
+    const axis = axisFor(max, unit, rows);
+    const room = cols - axis.left - right;
+    const spread = placesFor(points.length, room, look.least);
+    const places = look.even ? evenPlaces(spread) : spread;
+    const width = look.even ? Math.ceil((places.slot * places.count) / SX) : room;
+    const below = under(points, places, width);
+    const note = places.group > 1 ? 1 : 0;
+    return { axis, places, width, below, note, rows: top + axis.rows + below.rows + note };
+  };
+  let laid = lay(height);
+  // A short window: the plot is as tall as leaves the whole chart in sight.
+  for (let rows = height - 1; look.fit !== undefined && laid.rows > look.fit && rows >= LOOK.plotMin; rows--) laid = lay(rows);
+  const { axis, places, width, below, note } = laid;
+  const g = new Grid(cols, laid.rows);
   writeLegend(g, legend, 0);
   const x0 = axis.left * SX;
   const x1 = (axis.left + width) * SX;
+  const floor = (top + axis.rows) * SY;
+  for (const x of below.lines) g.fill(x0 + x, x0 + x + 1, top * SY, floor, LOOK.solid, LOOK.grid);
   for (let v = 0, i = 0; v <= axis.top + 1e-9; v = ++i * axis.step) {
     // The tick's line runs along the top edge of the row below it; its label stands on the line.
     const row = top + axis.rows - Math.round((v / axis.top) * axis.rows);
     g.fill(x0, x1, row * SY, row * SY + 1, LOOK.solid, i === 0 ? LOOK.base : LOOK.grid);
     g.right(axis.left - 1, row - 1, tickText(v, unit), LOOK.ink3, axis.left - 1);
   }
-  for (const t of ticks) g.write(axis.left + t.col, top + axis.rows + t.row, t.text, LOOK.ink3, width - t.col, true);
+  // Half a row down from the ground line, between the names.
+  for (const x of below.marks) g.fill(x0 + Math.min(x, width * SX - 1), x0 + Math.min(x, width * SX - 1) + 1, floor, floor + SY / 2, LOOK.solid, LOOK.base);
+  for (const t of below.texts) g.write(axis.left + t.col, top + axis.rows + t.row, t.text, LOOK.ink3, width - t.col, true);
   if (note) g.write(0, g.rows - 1, `Shown as averages of ${places.group}.`, LOOK.ink3);
   return { g, axis, places, top, left: axis.left, width };
 }
@@ -585,29 +694,32 @@ function placeHits(f: Frame, points: number): void {
 /** Writes each column's value on top of it: all of them when they fit side by side, else only the tallest. */
 function columnValues(f: Frame, totals: readonly (number | null)[], unit: Unit, onlyTallest = false): void {
   const texts = totals.map((v) => (clean(v) > 0 ? amount(clean(v), unit) : ""));
-  const all = !onlyTallest && Math.max(...texts.map(cellsOf)) * SX < f.places.slot;
+  const all = !onlyTallest && texts.length <= LOOK.valued && Math.max(...texts.map(cellsOf)) * SX < f.places.slot;
   const tallest = totals.reduce<number>((best, v, i) => (clean(v) > clean(totals[best]) ? i : best), 0);
   texts.forEach((text, i) => {
     if (!text || (!all && i !== tallest)) return;
     const w = cellsOf(text);
-    const row = f.top + f.axis.rows - Math.ceil(heightOf(clean(totals[i]), f.axis) / SY) - 1;
     const col = f.left + Math.min(f.width - w, Math.max(0, Math.round(middle(f.places, i) / SX - w / 2)));
-    // On top of a tick's line, never on another mark.
-    const clear = f.g.cells[row]?.slice(col, col + w).every((c) => isBlank(c) || c.color === LOOK.grid);
-    if (clear) f.g.write(col, row, text, LOOK.ink, w);
+    // On top of a tick's line, never on another mark: where its neighbours stand as tall, the row above them.
+    const clear = (row: number): boolean => f.g.cells[row]?.slice(col, col + w).every((c) => isBlank(c) || c.color === LOOK.grid) ?? false;
+    for (let row = f.top + f.axis.rows - Math.ceil(heightOf(clean(totals[i]), f.axis) / SY) - 1, tries = 0; row >= f.top - 1 && tries < 3; row--, tries++) {
+      if (!clear(row)) continue;
+      f.g.write(col, row, text, LOOK.ink, w);
+      break;
+    }
   });
 }
 
 // ---- specs ----
 
-export interface Bar {
-  label: string;
+export interface Bar extends Point {
   value: number;
   /** Left out: the chart's own colour. */
   color?: string;
-  tick?: string;
   /** Added to the bar's sentence, as in "Best day". */
   note?: string;
+  /** What the value is out of, for a row: the rest of the way there is drawn as a faint track, and the value reads "4 of 5". */
+  of?: number;
 }
 
 export interface BarSpec {
@@ -619,6 +731,8 @@ export interface BarSpec {
   color?: string;
   /** Rows of plot, for columns. */
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface Series {
@@ -635,11 +749,17 @@ export interface StackedSpec {
   series: readonly Series[];
   direction?: "rows" | "columns";
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface LineSeries extends Series {
-  /** A line (default), or quiet columns behind the lines. */
-  as?: "line" | "columns";
+  /** A line (default), quiet columns behind the lines, or the quiet ground under where a line would run, with no line of its own (many points, where columns would be slivers). */
+  as?: "line" | "columns" | "ground";
+  /** For columns: the points whose column is drawn at full strength, as the days that reached their goal. */
+  lit?: readonly boolean[];
+  /** The key's name for those columns. */
+  litName?: string;
 }
 
 export interface LineSpec {
@@ -650,6 +770,8 @@ export interface LineSpec {
   /** The goal at each point, drawn as steps. Null or 0: none there. */
   goal?: { name: string; values: readonly (number | null)[] };
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface Slice {
@@ -690,6 +812,10 @@ export interface HistogramSpec {
   bins: readonly Bar[];
   color?: string;
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
+  /** The first bin that counts for more (runs long enough to be lock-in): it and the ones after are solid at full strength, the ones before woven and fainter. */
+  from?: number;
 }
 
 export interface Tile {
@@ -697,6 +823,58 @@ export interface Tile {
   /** "14h 20m", "82%", "6 days": the digits are drawn large. */
   value: string;
   note?: string;
+  /** How far along the value is: a bar under the note, filled to `value` of `of`. */
+  meter?: { value: number; of: number; color?: string };
+}
+
+// ---- time along the bottom ----
+
+/** A day or a week of a chart along time: local dates, YYYY-MM-DD, ends included. */
+export interface Span {
+  from: string;
+  to: string;
+}
+
+/**
+ * What stands under a chart along time, for each of its days or weeks. A few days: each by its weekday and number ("Mon 21"). More: the Mondays by their
+ * number, with the months on the line below. Weeks: the months, with the years on the line below; when the months do not all fit the quarters stay, then
+ * the half years, then each January. The first month or year is named where the chart starts, and with its year when the days cross into another.
+ */
+export function timeAxis(spans: readonly Span[], unit: "day" | "week"): Pick<Point, "tick" | "rank" | "major">[] {
+  const monthOf = (day: string): number => Number(day.slice(5, 7)) - 1;
+  const years = spans.length > 0 && spans[0].from.slice(0, 4) !== spans[spans.length - 1].to.slice(0, 4);
+  if (unit === "day") {
+    const few = spans.length <= LOOK.fewDays;
+    return spans.map(({ from }, i) => {
+      const weekday = (dayNumber(from) + 3) % 7; // 1 January 1970 was a Thursday
+      const number = String(Number(from.slice(8)));
+      const month = MONTHS[monthOf(from)];
+      const starts = i === 0 || number === "1";
+      const named = years && (i === 0 || monthOf(from) === 0) ? `${month} ${from.slice(0, 4)}` : month;
+      return { tick: few ? `${WEEKDAYS[weekday]} ${number}` : weekday === 0 ? number : undefined, major: starts ? named : undefined };
+    });
+  }
+  return spans.map(({ from, to }, i) => {
+    // The week the first of a month falls in names the month, and the week 1 January falls in the year.
+    const starts = from.slice(8) === "01" || from.slice(0, 7) !== to.slice(0, 7);
+    const month = monthOf(to);
+    const tick = starts ? MONTHS[month] : undefined;
+    return { tick, rank: month % 12 === 0 ? 0 : month % 6 === 0 ? 1 : month % 3 === 0 ? 2 : 3, major: starts && month === 0 ? to.slice(0, 4) : i === 0 ? from.slice(0, 4) : undefined };
+  });
+}
+
+/**
+ * For each stretch of days (a week, say), the mean of the values from `window` days back to its last day: a smoothed line through a jagged one. `ends[i]` is
+ * the index in `values` of stretch i's last day. Null where fewer than `least` days lie that far back, so the line starts once it means something.
+ */
+export function trailingMean(values: readonly number[], ends: readonly number[], window: number, least: number): (number | null)[] {
+  const sums = [0];
+  for (const v of values) sums.push(sums[sums.length - 1] + clean(v));
+  return ends.map((end) => {
+    const to = Math.min(values.length, end + 1);
+    const from = Math.max(0, to - window);
+    return to - from >= Math.max(1, least) ? (sums[to] - sums[from]) / (to - from) : null;
+  });
 }
 
 // ---- bars ----
@@ -708,20 +886,26 @@ interface Row {
   label: string;
   total: number;
   parts: readonly { value: number; color: string; shade: string }[];
+  /** What the total is out of. */
+  of?: number;
 }
 
+/** A row's amount: "4 of 5" where it is out of something. */
+const rowText = (r: Row, unit: Unit): string => (r.of !== undefined ? `${amount(r.total, unit)} of ${amount(r.of, unit)}` : r.total > 0 ? amount(r.total, unit) : "0");
+
 /** Names on the left, bars from one line, each total at its bar's end. */
-function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly Key[]): Grid {
+function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly Key[], thick: number = LOOK.bar): Grid {
   const legend = legendRows(keys, cols);
   const top = legend.length + (legend.length ? 1 : 0);
   const pitch = 1 + LOOK.barGap;
   const g = new Grid(cols, top + rows.length * pitch - LOOK.barGap);
   writeLegend(g, legend, 0);
   const name = Math.min(LOOK.labelMax, Math.floor(cols * LOOK.labelShare), Math.max(...rows.map((r) => cellsOf(r.label))));
-  const value = Math.max(...rows.map((r) => cellsOf(amount(r.total, unit))));
-  const left = name + 1;
+  const value = Math.max(...rows.map((r) => cellsOf(rowText(r, unit))));
+  const left = name + 2;
   const room = (cols - left - value - 1) * SX;
-  const max = Math.max(...rows.map((r) => r.total));
+  const max = Math.max(...rows.map((r) => Math.max(r.total, r.of ?? 0)));
+  const [y0, y1] = [(SY - thick) / 2, (SY + thick) / 2];
   rows.forEach((r, i) => {
     const y = top + i * pitch;
     g.write(0, y, r.label, LOOK.ink2, name);
@@ -733,10 +917,17 @@ function rowsOf(cols: number, rows: readonly Row[], unit: Unit, keys: readonly K
       const end = Math.min(room, Math.max(at + 1, Math.round((sum / max) * room)));
       // Two parts that touch keep a gap of one square.
       const more = r.parts.slice(k + 1).some((q) => q.value > 0);
-      g.fill(left * SX + at, left * SX + (more && end - at > 1 ? end - 1 : end), y * SY, (y + 1) * SY, p.shade, p.color);
+      g.fill(left * SX + at, left * SX + (more && end - at > 1 ? end - 1 : end), y * SY + y0, y * SY + y1, p.shade, p.color);
       at = end;
     });
-    g.write(left + Math.ceil(at / SX) + (at > 0 ? 1 : 0), y, r.total > 0 ? amount(r.total, unit) : "0", r.total > 0 ? LOOK.ink : LOOK.ink3);
+    if (r.of !== undefined) {
+      // The rest of the way: a faint track, a square clear of the bar.
+      const end = Math.min(room, Math.round((r.of / max) * room));
+      const from = at > 0 ? at + 1 : 0;
+      if (end - from >= 2) g.fill(left * SX + from, left * SX + end, y * SY + y0, y * SY + y1, LOOK.shades[0], dim(r.parts[0]?.color ?? LOOK.accent, LOOK.track));
+      at = Math.max(at, end);
+    }
+    g.write(left + Math.ceil(at / SX) + (at > 0 ? 1 : 0), y, rowText(r, unit), r.total > 0 ? LOOK.ink : LOOK.ink3);
     g.hit(0, y, cols, 1, i);
   });
   return g;
@@ -746,30 +937,36 @@ export function barChart(spec: BarSpec): Chart {
   const cols = wideEnough(spec.cols);
   const values = spec.bars.map((b) => clean(b.value));
   const max = Math.max(0, ...values);
-  if (max === 0) return nothing(cols);
+  // A row that is out of something has a track to show even when nothing of it is there yet.
+  if (max === 0 && !(spec.direction !== "columns" && spec.bars.some((b) => clean(b.of) > 0))) return nothing(cols);
   const colorOf = (b: Bar): string => b.color ?? spec.color ?? LOOK.accent;
   let g: Grid;
   if (spec.direction === "columns") {
-    const f = frame(cols, spec.bars, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0);
+    const f = frame(cols, spec.bars, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, { fit: spec.fit });
     columns(f, values, (i) => colorOf(spec.bars[i * f.places.group]), false);
     columnValues(f, gather(values, f.places), spec.unit);
     placeHits(f, values.length);
     g = f.g;
   } else {
-    const rows = spec.bars.map((b, i) => ({ label: b.label, total: values[i], parts: [{ value: values[i], color: colorOf(b), shade: LOOK.solid }] }));
+    const rows = spec.bars.map((b, i): Row => {
+      const row = { label: b.label, total: values[i], parts: [{ value: values[i], color: colorOf(b), shade: LOOK.solid }] };
+      return b.of === undefined ? row : { ...row, of: Math.max(values[i], clean(b.of)) };
+    });
     g = rowsOf(cols, rows, spec.unit, []);
+    g.marks.push(...rows.map((r, i) => sentence(r.label, rowText(r, spec.unit), spec.bars[i].note)));
+    return g.done();
   }
   g.marks.push(...spec.bars.map((b, i) => sentence(b.label, amount(values[i], spec.unit), b.note)));
   return g.done();
 }
 
 /** One column a place, standing on the ground line. */
-function columns(f: Frame, values: readonly (number | null)[], color: (place: number) => string, touching: boolean, ch: string = LOOK.solid): void {
+function columns(f: Frame, values: readonly (number | null)[], color: (place: number) => string, touching: boolean, ch: (place: number) => string = () => LOOK.solid): void {
   const floor = (f.top + f.axis.rows) * SY;
   gather(values, f.places).forEach((v, i) => {
     const h = heightOf(clean(v), f.axis);
     const [x, w] = markIn(f.places, i, touching);
-    if (h > 0) f.g.fill(f.left * SX + x, f.left * SX + x + w, floor - h, floor, ch, color(i));
+    if (h > 0) f.g.fill(f.left * SX + x, f.left * SX + x + w, floor - h, floor, ch(i), color(i));
   });
 }
 
@@ -785,7 +982,7 @@ export function stackedBarChart(spec: StackedSpec): Chart {
   const keys = series.map((s, i) => swatch(s.name, shades[i], colorOf(i)));
   let g: Grid;
   if (spec.direction === "columns") {
-    const f = frame(cols, points, max, unit, spec.height ?? LOOK.plotRows, keys, 0);
+    const f = frame(cols, points, max, unit, spec.height ?? LOOK.plotRows, keys, 0, { fit: spec.fit });
     const floor = (f.top + f.axis.rows) * SY;
     const parts = series.map((s) => gather(points.map((_, i) => clean(s.values[i])), f.places));
     const sums = Array.from({ length: f.places.count }, (_, i) => parts.reduce((a, p) => a + clean(p[i]), 0));
@@ -808,7 +1005,7 @@ export function stackedBarChart(spec: StackedSpec): Chart {
     g = f.g;
   } else {
     const rows = points.map((p, i) => ({ label: p.label, total: totals[i], parts: series.map((_, s) => ({ value: at(s, i), color: colorOf(s), shade: shades[s] })) }));
-    g = rowsOf(cols, rows, unit, keys);
+    g = rowsOf(cols, rows, unit, keys, series.length > 1 ? LOOK.barParts : LOOK.bar);
   }
   g.marks.push(
     ...points.map((p, i) => {
@@ -824,8 +1021,13 @@ export function histogram(spec: HistogramSpec): Chart {
   const values = spec.bins.map((b) => clean(b.value));
   const max = Math.max(0, ...values);
   if (max === 0) return nothing(cols);
-  const f = frame(cols, spec.bins, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, true);
-  columns(f, values, (i) => spec.bins[i].color ?? spec.color ?? LOOK.accent, true, LOOK.bin);
+  const f = frame(cols, spec.bins, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, { even: true, fit: spec.fit });
+  const from = spec.from ?? 0;
+  const colorOf = (i: number): string => spec.bins[i].color ?? spec.color ?? LOOK.accent;
+  // Where columns stand for several bins none is told from the next.
+  const told = f.places.group === 1;
+  // With a threshold, texture and strength both say which side a bin is on: woven and fainter under it, solid from it.
+  columns(f, values, (i) => (told && i < from ? dim(colorOf(i), LOOK.faint) : colorOf(i)), true, (i) => (told && from > 0 && i >= from ? LOOK.solid : LOOK.bin));
   columnValues(f, gather(values, f.places), spec.unit);
   placeHits(f, values.length);
   const noun = (v: number): string => (spec.noun ? ` ${spec.noun[v === 1 ? 0 : 1]}` : "");
@@ -836,14 +1038,12 @@ export function histogram(spec: HistogramSpec): Chart {
 // ---- lines ----
 
 /**
- * One series as a line a square thick, straight from point to point and broken where a value is missing. The font has no braille and its box glyphs would
- * put a value up to half a row off, so the line is cut from full blocks, as exact as the columns behind it. Gives the square it ends in.
+ * Where a series' line runs: the square it is in for every square across the plot, straight from point to point and missing where a value is. The font has
+ * no braille and its box glyphs would put a value up to half a row off, so lines are cut from full blocks, as exact as the columns behind them.
  */
-function trace(f: Frame, values: readonly (number | null)[], [on, off]: readonly number[], color: string): { x: number; y: number } | undefined {
+function pathOf(f: Frame, values: readonly (number | null)[]): (number | undefined)[] {
   const floor = (f.top + f.axis.rows) * SY;
-  let was: number | undefined;
-  let end: { x: number; y: number } | undefined;
-  for (let x = 0; x < f.width * SX; x++) {
+  return Array.from({ length: f.width * SX }, (_, x) => {
     const at = (x + 0.5) / f.places.slot - 0.5;
     // The square nearest a point shows the point, so a lone value and the last one are drawn.
     const near = Math.round(at);
@@ -851,17 +1051,34 @@ function trace(f: Frame, values: readonly (number | null)[], [on, off]: readonly
     const i = Math.floor(u);
     const a = values[i] ?? null;
     const b = u === i ? a : (values[i + 1] ?? null);
-    if (a === null || b === null) {
-      was = undefined;
-      continue;
-    }
-    const y = floor - 1 - Math.round(((a + (b - a) * (u - i)) / f.axis.top) * f.axis.rows * SY);
-    // Down or up to the square beside the one before, so a steep line has no holes.
-    const from = was === undefined || was === y ? y : was < y ? was + 1 : was - 1;
-    if (x % (on + off) < on) f.g.fill(f.left * SX + x, f.left * SX + x + 1, Math.min(y, from), Math.max(y, from) + 1, LOOK.solid, color);
-    was = y;
-    end = { x: f.left * SX + x, y };
+    if (a === null || b === null) return undefined;
+    return floor - 1 - Math.round(((a + (b - a) * (u - i)) / f.axis.top) * f.axis.rows * SY);
+  });
+}
+
+/** A path drawn a square thick, in dashes. Gives the square it ends in. */
+function trace(f: Frame, path: readonly (number | undefined)[], [on, off]: readonly number[], color: string, cased = false): { x: number; y: number } | undefined {
+  let end: { x: number; y: number } | undefined;
+  /** Each square across: the squares the line takes there, top and bottom. */
+  const each = (draw: (x: number, y0: number, y1: number) => void): void => {
+    let was: number | undefined;
+    path.forEach((y, x) => {
+      if (y === undefined) return void (was = undefined);
+      // Down or up to the square beside the one before, so a steep line has no holes.
+      const from = was === undefined || was === y ? y : was < y ? was + 1 : was - 1;
+      if (x % (on + off) < on) draw(f.left * SX + x, Math.min(y, from), Math.max(y, from) + 1);
+      was = y;
+      end = { x: f.left * SX + x, y };
+    });
+  };
+  // The air first, all along, so it never takes a square of the line itself.
+  if (cased) {
+    const floor = (f.top + f.axis.rows) * SY;
+    each((x, y0, y1) => f.g.clear(x - 1, x + 2, Math.max(f.top * SY, y0 - 1), Math.min(floor, y1 + 1)));
+    // And round the dot the line ends in.
+    if (end) f.g.clear(end.x - 2, end.x + 4, end.y - 2, Math.min(floor, end.y + 4));
   }
+  each((x, y0, y1) => f.g.fill(x, x + 1, y0, y1, LOOK.solid, color));
   return end;
 }
 
@@ -873,24 +1090,45 @@ export function lineChart(spec: LineSpec): Chart {
   const most = Math.max(0, ...known.flat().map(clean));
   if (most === 0) return nothing(cols);
   const colorOf = (s: LineSeries): string => s.color ?? LOOK.accent;
-  const lines = series.filter((s) => s.as !== "columns");
+  const drawn = (s: LineSeries): boolean => s.as !== "columns" && s.as !== "ground";
+  const lines = series.filter(drawn);
   const dashOf = (s: LineSeries): readonly number[] => LOOK.lineDash[lines.indexOf(s) % LOOK.lineDash.length];
   const goalName = goals.some((v) => v > 0) ? spec.goal?.name : undefined;
-  const keys = series.map((s) => (s.as === "columns" ? swatch(s.name, "▆", dim(colorOf(s), LOOK.quiet)) : lineKey(s.name, colorOf(s), dashOf(s))));
+  const keys = series.flatMap((s) => {
+    if (drawn(s)) return [lineKey(s.name, colorOf(s), dashOf(s))];
+    const quiet = swatch(s.name, "▆", dim(colorOf(s), LOOK.quiet));
+    return s.litName && points.some((_, i) => s.lit?.[i]) ? [quiet, swatch(s.litName, "▆", dim(colorOf(s), LOOK.lit))] : [quiet];
+  });
   if (goalName) keys.push(lineKey(goalName, LOOK.goal, LOOK.goalDash));
   // What the lines end at is written beside their ends.
   const lastOf = (values: readonly (number | null)[]): number | null => values[points.length - 1] ?? null;
-  const ends = series.map((s, k) => (s.as === "columns" ? null : lastOf(known[k])));
+  const ends = series.map((s, k) => (drawn(s) ? lastOf(known[k]) : null));
   const goalEnd = goalName ? goals[points.length - 1] : 0;
   const endTexts = [...ends.map((v) => (v === null ? "" : amount(v, unit))), goalEnd > 0 ? tickText(goalEnd, unit) : ""];
   const right = Math.max(...endTexts.map(cellsOf)) + 1;
-  const f = frame(cols, points, Math.max(most, ...goals), unit, spec.height ?? LOOK.plotRows, keys.length > 1 ? keys : [], right > 1 ? right : 0);
+  // Columns need room to stand apart; a line needs a square a point.
+  const least = series.some((s) => s.as === "columns") ? 3 : 1;
+  const f = frame(cols, points, Math.max(most, ...goals), unit, spec.height ?? LOOK.plotRows, keys.length > 1 ? keys : [], right > 1 ? right : 0, { least, fit: spec.fit });
+  // A line that crosses a filled mark keeps a square of air round it.
+  const cased = series.some((s) => !drawn(s));
+  const floor = (f.top + f.axis.rows) * SY;
+  const paths = series.map((s, k) => (s.as === "columns" ? [] : pathOf(f, gather(known[k], f.places))));
   series.forEach((s, k) => {
-    if (s.as !== "columns") return;
-    columns(f, known[k], () => dim(colorOf(s), LOOK.quiet), false);
+    if (s.as === "columns") {
+      // A place that stands for several days is lit only when all of them are.
+      const lit = (place: number): boolean => {
+        const from = place * f.places.group;
+        return s.lit !== undefined && points.slice(from, from + f.places.group).every((_, i) => s.lit?.[from + i] === true);
+      };
+      columns(f, known[k], (place) => dim(colorOf(s), lit(place) ? LOOK.lit : LOOK.quiet), false);
+    } else if (s.as === "ground") {
+      // Everything from where the line would run down to the floor.
+      paths[k].forEach((y, x) => {
+        if (y !== undefined && y + 1 < floor) f.g.fill(f.left * SX + x, f.left * SX + x + 1, y + 1, floor, LOOK.solid, dim(colorOf(s), LOOK.quiet));
+      });
+    }
   });
   // The goal's steps lie exactly at their height, on top of the columns that reach them.
-  const floor = (f.top + f.axis.rows) * SY;
   const steps = goalName ? gather(goals, f.places).map((v) => heightOf(clean(v), f.axis)) : [];
   for (let i = 0, end = 0; i < steps.length; i = end) {
     for (end = i + 1; end < steps.length && steps[end] === steps[i]; ) end++;
@@ -901,11 +1139,10 @@ export function lineChart(spec: LineSpec): Chart {
       for (let x = Math.round(i * f.places.slot); x < x1; x += on + off) f.g.fill(f.left * SX + x, f.left * SX + Math.min(x1, x + on), floor - steps[i] - 1, floor - steps[i], LOOK.solid, LOOK.goal);
     }
   }
-  for (const [k, s] of series.entries()) if (s.as === "columns") columnValues(f, gather(known[k], f.places), unit, true);
   const labels: { row: number; text: string; color: string }[] = [];
   series.forEach((s, k) => {
-    if (s.as === "columns") return;
-    const end = trace(f, gather(known[k], f.places), dashOf(s), colorOf(s));
+    if (!drawn(s)) return;
+    const end = trace(f, paths[k], dashOf(s), colorOf(s), cased);
     if (!end || ends[k] === null) return;
     LOOK.dot.forEach((line, dy) => {
       [...line].forEach((on, dx) => {
@@ -914,6 +1151,8 @@ export function lineChart(spec: LineSpec): Chart {
     });
     labels.push({ row: Math.floor(end.y / SY), text: endTexts[k], color: LOOK.ink });
   });
+  // The highest column says what it is: once the lines are drawn, so it never lands on one.
+  for (const [k, s] of series.entries()) if (s.as === "columns") columnValues(f, gather(known[k], f.places), unit, true);
   if (goalEnd > 0) labels.push({ row: Math.floor((floor - heightOf(goalEnd, f.axis) - 1) / SY), text: endTexts[series.length], color: LOOK.goal });
   const taken = new Set<number>();
   for (const l of labels) {
@@ -945,7 +1184,7 @@ export function donutChart(spec: DonutSpec): Chart {
   const slices = all.filter((s) => keep.has(s));
   const rest = all.filter((s) => !keep.has(s));
   if (rest.length) {
-    slices.push({ label: `${rest.length} others`, value: rest.reduce((a, s) => a + s.value, 0), color: LOOK.ink3, of: rest.map((s) => isolate(s.label)).join(", ") });
+    slices.push({ label: `${rest.length} others`, value: rest.reduce((a, s) => a + s.value, 0), color: LOOK.rest, of: rest.map((s) => isolate(s.label)).join(", ") });
   }
   const n = slices.length;
   const total = slices.reduce((a, s) => a + s.value, 0);
@@ -955,7 +1194,10 @@ export function donutChart(spec: DonutSpec): Chart {
   const size = LOOK.donut.rows;
   const wide = size * 2; // a cell is twice as tall as it is wide
   const beside = cols - wide - 3 >= 24;
-  const g = new Grid(cols, beside ? Math.max(size, n) : size + 1 + n);
+  // Beside the ring the key takes every other row while it is no taller than the ring for it.
+  const pitch = beside && n * 2 - 1 <= size ? 2 : 1;
+  const keyRows = (n - 1) * pitch + 1;
+  const g = new Grid(cols, beside ? Math.max(size, keyRows) : size + 1 + keyRows);
   const ringTop = beside ? Math.floor((g.rows - size) / 2) : 0;
   const ringLeft = beside ? 0 : Math.floor((cols - wide) / 2);
   const share = (part: string): string => part.replace("under ", "<");
@@ -1006,14 +1248,15 @@ export function donutChart(spec: DonutSpec): Chart {
 
   // The key: shade and colour, the name, its amount and its share.
   const left = beside ? wide + 3 : 0;
-  const top = beside ? Math.floor((g.rows - n) / 2) : size + 1;
+  const top = beside ? Math.floor((g.rows - keyRows) / 2) : size + 1;
   const amounts = slices.map((s) => amount(s.value, spec.unit));
   const valueW = Math.max(...amounts.map(cellsOf));
   const shareW = Math.max(...parts.map((p) => cellsOf(share(p))));
   const nameW = Math.min(LOOK.labelMax, Math.max(...slices.map((s) => cellsOf(s.label))), g.cols - left - 3 - 2 - valueW - 2 - shareW);
   slices.forEach((s, i) => {
-    const row = top + i;
-    for (let c = 0; c < 2; c++) g.put(left + c, row, { ch: shade[i], color: s.color });
+    const row = top + i * pitch;
+    // A square of air above and below, so the swatches of two rows never run together.
+    for (let c = 0; c < 2; c++) g.put(left + c, row, cut(shade[i], s.color, squares(0, SX, 1, SY - 1)));
     g.write(left + 3, row, s.label, LOOK.ink2, nameW);
     g.right(left + 3 + nameW + 2 + valueW, row, amounts[i], LOOK.ink, valueW);
     g.right(left + 3 + nameW + 2 + valueW + 2 + shareW, row, share(parts[i]), LOOK.ink3, shareW);
@@ -1166,7 +1409,8 @@ export function statTiles(spec: { cols: number; tiles: readonly Tile[] }): Chart
   const least = Math.min(cols, Math.max(LOOK.tile.min, Math.min(LOOK.tile.max, need)));
   const across = Math.max(1, Math.min(spec.tiles.length, Math.floor(cols / least)));
   const w = Math.min(LOOK.tile.max, Math.floor(cols / across));
-  const tall = 1 + 3 + 1;
+  // A label, three rows of digits, a note, and a meter where any tile has one.
+  const tall = 1 + 3 + 1 + (spec.tiles.some((t) => t.meter) ? 1 : 0);
   const lines = Math.ceil(spec.tiles.length / across);
   const g = new Grid(cols, lines * (tall + 1) - 1);
   spec.tiles.forEach((t, i) => {
@@ -1193,6 +1437,17 @@ export function statTiles(spec: { cols: number; tiles: readonly Tile[] }): Chart
       }
     } else g.write(col, row + 3, t.value, LOOK.ink, room);
     if (t.note) g.write(col, row + 4, t.note, LOOK.ink3, room);
+    if (t.meter) {
+      // As thick as a bar: filled as far as the value has come, a faint track the rest of the way.
+      const of = clean(t.meter.of);
+      const long = Math.min(room, LOOK.tile.meter) * SX;
+      const done = of > 0 ? Math.min(long, Math.max(clean(t.meter.value) > 0 ? 1 : 0, Math.round((clean(t.meter.value) / of) * long))) : 0;
+      const color = t.meter.color ?? LOOK.accent;
+      const [y0, y1] = [(row + 5) * SY + (SY - LOOK.bar) / 2, (row + 5) * SY + (SY + LOOK.bar) / 2];
+      if (done > 0) g.fill(col * SX, col * SX + done, y0, y1, LOOK.solid, color);
+      const from = done > 0 ? done + 1 : 0;
+      if (long - from >= 2) g.fill(col * SX + from, col * SX + long, y0, y1, LOOK.shades[0], dim(color, LOOK.track));
+    }
     g.hit(col, row, w, tall, i);
     g.marks.push(sentence(t.label, t.value, t.note));
   });

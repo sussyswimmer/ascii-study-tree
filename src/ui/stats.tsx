@@ -2,8 +2,8 @@
 // again as the garden changes; every number is worked out in state/stats-rules.ts and every chart is laid out and drawn by render/charts.ts. This file
 // joins the two: which numbers go in which chart, its readout, its table for screen readers and its CSV.
 
-import type { ComponentChildren, InputHTMLAttributes } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { type ComponentChildren, createContext, type InputHTMLAttributes } from "preact";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   amount,
   barChart,
@@ -21,6 +21,8 @@ import {
   LOOK,
   stackedBarChart,
   type Tile,
+  timeAxis,
+  trailingMean,
 } from "../render/charts";
 import { mondayOf } from "../state/garden-rules";
 import { TERM_KEY } from "../state/engine-rules";
@@ -52,6 +54,7 @@ import {
   resolveRange,
   rhythm,
   rhythmCsv,
+  RUN_BINS,
   runsCsv,
   sectionsCsv,
   speciesCsv,
@@ -81,7 +84,6 @@ import {
   type StatsTab,
   stepMark,
   stepTab,
-  timeTicks,
   termOpened,
   termSettle,
   termTyped,
@@ -96,6 +98,12 @@ const SESSIONS_SHOWN = 30;
 /** Idle and distracted time, as the composer's bar colours them. */
 const IDLE_COLOR = LOOK.ink2;
 const DISTRACTED_COLOR = "#e08a6a";
+/** The weekly trend's smooth line: the mean of this many days back from a week's last day (13 weeks), drawn once it has this many to stand on. */
+const SMOOTH = { days: 91, least: 28, name: "13-week average" };
+/** A run this many minutes long counts as lock-in: the first of the three marks the view counts runs from. */
+const LOCKIN_MIN = 25;
+/** Sections have no colour of their own: in a ring they take the charts' two plain ones by turns, and the shades tell them apart. */
+const SECTION_COLORS = [LOOK.accent, LOOK.ink];
 /** The answers to the lock-in overlay. */
 const BACK_COLOR = LOOK.accent;
 const ALLOW_COLOR = DISTRACTED_COLOR;
@@ -179,10 +187,11 @@ type Save = (name: string, text: string) => void;
 interface FigureProps {
   id: string;
   title: string;
-  /** Lays the chart out in this many columns. A new function means a new chart. */
-  build(cols: number): Chart;
+  /** Lays the chart out in this many columns, and for a chart with a height in at most `fit` rows. A new function means a new chart. */
+  build(cols: number, fit: number | undefined): Chart;
   table: Table;
-  csv?: { name: string; text(): string };
+  /** `what` is what the button saves, when that is more than this chart's title says. */
+  csv?: { name: string; text(): string; what?: string };
   save: Save;
   layout?: MarkLayout;
   /** Said under the chart while nothing is picked: what stands out in it. */
@@ -190,17 +199,31 @@ interface FigureProps {
   note?: string;
 }
 
-/** The width a chart may take, in CSS px, and the density it is drawn at. */
-function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: number; dpr: number } {
+/** The tallest the view can be in this window, in CSS px: what the panel may take, less its head, filters and tabs. 0 until it is measured. */
+const ViewRoom = createContext(0);
+/** The line that reads a mark out, under every chart, in CSS px; and a chart's name with the space round it. */
+const READ_PX = 28;
+const HEAD_PX = 52;
+
+/** The width a chart may take, in CSS px, the density it is drawn at, and how far down the view it starts. */
+function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: number; dpr: number; top: number } {
   const ref = useRef<T>(null);
-  const [room, setRoom] = useState({ width: 0, dpr: window.devicePixelRatio || 1 });
+  const [room, setRoom] = useState({ width: 0, dpr: window.devicePixelRatio || 1, top: 0 });
+  // After every render: what stands above a chart may have changed its height without the chart's own box changing.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const view = el?.closest(".stats-body");
+    if (!el || !view) return;
+    const top = Math.round(el.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop);
+    setRoom((r) => (r.top === top ? r : { ...r, top }));
+  });
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = (): void => {
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const next = { width: el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight), dpr: window.devicePixelRatio || 1 };
-      setRoom((r) => (r.width === next.width && r.dpr === next.dpr ? r : next));
+      setRoom((r) => (r.width === next.width && r.dpr === next.dpr ? r : { ...r, ...next }));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -217,12 +240,16 @@ function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: 
 
 /** A chart on its canvas, with its CSV button, the line that reads the picked mark out in words, and its numbers as a table for screen readers. */
 function Figure(p: FigureProps) {
-  const { ref, width, dpr } = useRoom<HTMLDivElement>();
+  const { ref, width, dpr, top } = useRoom<HTMLDivElement>();
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(fontReady);
   const [picked, setPicked] = useState<number | undefined>(undefined);
   const cols = colsFor(width, dpr);
-  const chart = useMemo(() => (width > 0 ? p.build(cols) : undefined), [p.build, cols, width > 0]);
+  // A chart with a height is kept whole in sight with its readout: under what stands above it when it starts on the first screen, else on a screen of its own.
+  const room = useContext(ViewRoom);
+  const least = (LOOK.plotMin + 4) * LOOK.cell.h;
+  const fit = room > 0 ? Math.floor((room - (top + least + READ_PX <= room ? top : HEAD_PX) - READ_PX) / LOOK.cell.h) : undefined;
+  const chart = useMemo(() => (width > 0 ? p.build(cols, fit) : undefined), [p.build, cols, fit, width > 0]);
   // A mark that is gone (a shorter range) is let go.
   const at = picked !== undefined && chart && picked < chart.marks.length ? picked : undefined;
 
@@ -268,7 +295,7 @@ function Figure(p: FigureProps) {
       <header class="chart-head">
         <h3 id={`chart-${p.id}`}>{p.title}</h3>
         {csv && (
-          <button type="button" class="btn small" aria-label={`Save ${p.title} as CSV`} title="Save as CSV" onClick={() => p.save(csv.name, csv.text())}>
+          <button type="button" class="btn small" aria-label={`Save ${csv.what ?? p.title} as CSV`} title="Save as CSV" onClick={() => p.save(csv.name, csv.text())}>
             CSV
           </button>
         )}
@@ -365,6 +392,9 @@ interface ViewProps {
 /** A chart's CSV: its name for the range or the day, and its text, made only when it is asked for. */
 const csvOf = (chart: CsvChart, when: StatsRange | string, text: () => string): { name: string; text(): string } => ({ name: csvName(chart, when), text });
 
+/** What the first tiles of the Overview are headed: the range they count. */
+const RANGE_TITLES: Readonly<Record<StatsQuery["range"], string>> = { today: "Today", "7d": "The last 7 days", "30d": "The last 30 days", term: "This term", all: "All time", custom: "The days picked" };
+
 /** A tile's table: the measures in words. */
 const tileTable = (tiles: readonly Tile[]): Table => ({ head: ["Measure", "Value", "Note"], rows: tiles.map((t) => [t.label, t.value, t.note ?? ""]) });
 
@@ -372,24 +402,41 @@ function OverviewView({ data, query, range, save }: ViewProps) {
   const v = overview(data, query, range);
   if (v.empty) return NOTHING;
   const { today, streak } = v;
-  const tiles: Tile[] = [
+  // What the range and the filters give, then what stands whatever is picked.
+  const picked: Tile[] = [
     { label: "Focused time", value: time(v.totalS) },
     { label: "Sessions", value: String(v.sessions) },
     { label: "Average session", value: v.averageS === null ? "None" : time(v.averageS) },
-    { label: "Focus", value: v.ratio === null ? "None" : amount(v.ratio * 100, "percent"), note: "of session time" },
-    { label: "Today", value: time(today.focusedS), note: today.goalS <= 0 ? "Rest day" : `of ${time(today.goalS)}${today.streakDay ? ", met" : ""}` },
+    { label: "Focus", value: v.ratio === null ? "None" : amount(v.ratio * 100, "percent"), note: "of session time", meter: v.ratio === null ? undefined : { value: v.ratio, of: 1 } },
+  ];
+  const now: Tile[] = [
+    {
+      label: "Today",
+      value: time(today.focusedS),
+      note: today.goalS <= 0 ? "Rest day" : `of ${time(today.goalS)}${today.streakDay ? ", met" : ""}`,
+      meter: today.goalS > 0 ? { value: today.focusedS, of: today.goalS, color: today.streakDay ? LOOK.goal : undefined } : undefined,
+    },
     { label: "Streak", value: countText(streak.current, "day"), note: `Best ${countText(streak.best, "day")}` },
   ];
   return (
-    <Figure
-      id="overview"
-      title="Overview"
-      build={(cols) => evenTiles(cols, tiles)}
-      table={tileTable(tiles)}
-      csv={csvOf("overview", range, () => overviewCsv(v))}
-      save={save}
-      rest={isFiltered(query) || query.range !== "today" ? "Today and the streak count everything, whatever is picked above." : undefined}
-    />
+    <>
+      <Figure
+        id="overview"
+        title={RANGE_TITLES[query.range]}
+        build={(cols) => evenTiles(cols, picked)}
+        table={tileTable(picked)}
+        csv={{ ...csvOf("overview", range, () => overviewCsv(v)), what: "Overview" }}
+        save={save}
+      />
+      <Figure
+        id="now"
+        title="Goal and streak"
+        build={(cols) => evenTiles(cols, now)}
+        table={tileTable(now)}
+        save={save}
+        rest={isFiltered(query) || query.range !== "today" ? "These count everything, whatever is picked above." : undefined}
+      />
+    </>
   );
 }
 
@@ -400,6 +447,9 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
   const percent = (share: number): string => amount(share * 100, "percent");
   const table: Table = { head: ["Subject", "Section", "Time", "Share"], rows: v.subjects.map((s) => [s.label, s.section, time(s.focusedS), percent(s.share)]) };
   const inSections = v.sections.length > 1 || (topSection !== null && topSection.id !== "");
+  const sectionTable: Table = { head: ["Section", "Time", "Share"], rows: v.sections.map((s) => [s.label, time(s.focusedS), percent(s.share)]) };
+  // More subjects than a ring can name: it shows the sections instead, a few parts of the whole, and the bars above keep every subject.
+  const ringOfSections = v.subjects.length > LOOK.slices && v.sections.length > 1;
   return (
     <>
       <Figure
@@ -411,20 +461,32 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
         save={save}
         rest={topSubject ? `Most studied: ${isolate(topSubject.label)}, ${time(topSubject.focusedS)}.` : undefined}
       />
-      <Figure
-        id="share"
-        title="Share of the time"
-        build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color) })) })}
-        table={table}
-        csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
-        save={save}
-      />
-      {inSections && (
+      {ringOfSections ? (
+        <Figure
+          id="share"
+          title="Share of the time by section"
+          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.sections.map((s, i) => ({ label: s.label, value: mins(s.focusedS), color: SECTION_COLORS[i % SECTION_COLORS.length] })) })}
+          table={sectionTable}
+          csv={csvOf("time-by-section", range, () => sectionsCsv(v))}
+          save={save}
+          rest={topSection ? `Most studied: ${isolate(topSection.label)}, ${time(topSection.focusedS)}.` : undefined}
+        />
+      ) : (
+        <Figure
+          id="share"
+          title="Share of the time"
+          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color) })) })}
+          table={table}
+          csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
+          save={save}
+        />
+      )}
+      {inSections && !ringOfSections && (
         <Figure
           id="sections"
           title="Time by section"
           build={(cols) => barChart({ cols, unit: "minutes", bars: v.sections.map((s) => ({ label: s.label, value: mins(s.focusedS), note: `${percent(s.share)} of the time` })) })}
-          table={{ head: ["Section", "Time", "Share"], rows: v.sections.map((s) => [s.label, time(s.focusedS), percent(s.share)]) }}
+          table={sectionTable}
           csv={csvOf("time-by-section", range, () => sectionsCsv(v))}
           save={save}
           rest={topSection ? `Most studied: ${isolate(topSection.label)}, ${time(topSection.focusedS)}.` : undefined}
@@ -438,13 +500,25 @@ function TrendView({ data, query, range, save }: ViewProps) {
   const v = trend(data, query, range);
   if (v.empty) return NOTHING;
   const daily = v.unit === "day";
-  const ticks = timeTicks(v.points, v.unit);
-  const points = v.points.map((p, i) => ({ label: bucketText(p, v.unit), tick: ticks[i] }));
+  const axis = timeAxis(v.points, v.unit);
+  const points = v.points.map((p, i) => ({ label: bucketText(p, v.unit), ...axis[i] }));
   const focused = v.points.map((p) => mins(p.focusedS));
+  // A day's column stands out once the day reached its goal.
+  const met = v.points.map((p) => p.goalS !== null && p.goalS > 0 && p.focusedS >= p.goalS);
   const goals = v.points.map((p) => (p.goalS === null ? null : mins(p.goalS)));
   const hasGoal = goals.some((g) => g !== null && g > 0);
   const top = v.days.reduce((a, d) => (d.focusedS > a.focusedS ? d : a));
   const known = (n: number | null): string => (n === null ? "" : time(n));
+  // Week by week the line is smoothed over 13 weeks, from the days themselves: single weeks jump about too much to show a direction.
+  const dayAt = new Map(v.days.map((d, i) => [d.date, i]));
+  const smooth = daily
+    ? []
+    : trailingMean(
+        v.days.map((d) => mins(d.focusedS)),
+        v.points.map((p) => dayAt.get(p.to) ?? -1),
+        SMOOTH.days,
+        SMOOTH.least,
+      );
   // The calendar as weeks down and weekdays across, so its table stays short enough to walk through.
   const weeks = new Map<string, string[]>();
   for (const d of v.days) {
@@ -459,28 +533,36 @@ function TrendView({ data, query, range, save }: ViewProps) {
       <Figure
         id="trend"
         title={daily ? "Focused time each day" : "Focused time a day, week by week"}
-        build={(cols) =>
+        build={(cols, fit) =>
           lineChart({
             cols,
+            fit,
             unit: "minutes",
             points,
+            // The same three in both: the measure itself stands quiet, its smoothed line leads in white, and the goal is the dashed gold line.
             series: daily
               ? [
-                  { name: "focused", as: "columns", values: focused },
-                  { name: "7-day average", values: v.points.map((p) => (p.average === null ? null : mins(p.average))) },
+                  { name: "focused", as: "columns", values: focused, lit: met, litName: "goal met" },
+                  { name: "7-day average", color: LOOK.ink, values: v.points.map((p) => (p.average === null ? null : mins(p.average))) },
                 ]
-              : [{ name: "average a day", values: focused }],
+              : [
+                  { name: "week's average", as: "ground", values: focused },
+                  { name: SMOOTH.name, color: LOOK.ink, values: smooth },
+                ],
             goal: hasGoal ? { name: daily ? "goal" : "goal a day", values: goals } : undefined,
           })
         }
         table={
           daily
             ? { head: ["Day", "Focused", "7-day average", "Goal"], rows: v.points.map((p) => [dayWords(p.from), time(p.focusedS), known(p.average), known(p.goalS)]) }
-            : { head: ["Week", "Focused a day", "Goal a day"], rows: v.points.map((p) => [spanText(p.from, p.to), time(p.focusedS), known(p.goalS)]) }
+            : {
+                head: ["Week", "Focused a day", "13-week average a day", "Goal a day"],
+                rows: v.points.map((p, i) => [spanText(p.from, p.to), time(p.focusedS), smooth[i] === null ? "" : amount(smooth[i] ?? 0, "minutes"), known(p.goalS)]),
+              }
         }
         csv={csvOf("trend", range, () => trendCsv(v))}
         save={save}
-        rest={isFiltered(query) ? "The goal is for the whole day, so it is hidden while a filter is on." : undefined}
+        rest={isFiltered(query) ? "The goal is for the whole day, so it is hidden while a filter is on." : daily ? undefined : "Each week's average a day, and the line through the 13 weeks up to it."}
       />
       <Figure
         id="calendar"
@@ -512,18 +594,20 @@ function LockinView({ data, query, range, save }: ViewProps) {
       <Figure
         id="runs"
         title="How long your runs last"
-        build={(cols) =>
+        build={(cols, fit) =>
           histogram({
             cols,
+            fit,
             unit: "count",
             noun: ["run", "runs"],
+            from: RUN_BINS.findIndex((b) => b.min >= LOCKIN_MIN),
             bins: v.bins.map((b) => ({ label: `${b.label} min`, tick: b.label.replace(" to ", "-").replace(" or more", "+").replace("Under ", "<"), value: b.count })),
           })
         }
         table={{ head: ["Minutes", "Runs"], rows: v.bins.map((b) => [b.label, String(b.count)]) }}
         csv={csvOf("run-lengths", range, () => runsCsv(v))}
         save={save}
-        rest="Minutes without a break, and how many runs lasted that long."
+        rest={`Minutes without a break, and how many runs lasted that long. Runs of ${LOCKIN_MIN} minutes or more are solid.`}
       />
     </>
   );
@@ -532,7 +616,7 @@ function LockinView({ data, query, range, save }: ViewProps) {
 function BlockedView({ data, query, range, save }: ViewProps) {
   const v = blocked(data, query, range);
   if (v.empty) return NOTHING;
-  const ticks = timeTicks(v.byDay, v.unit);
+  const axis = timeAxis(v.byDay, v.unit);
   const answered = v.reclaimedS > 0 || v.givenAwayS > 0;
   return (
     <>
@@ -564,8 +648,8 @@ function BlockedView({ data, query, range, save }: ViewProps) {
       <Figure
         id="blocked-days"
         title={v.unit === "day" ? "Attempts each day" : "Attempts each week"}
-        build={(cols) =>
-          barChart({ cols, unit: "count", direction: "columns", height: 8, color: ALLOW_COLOR, bars: v.byDay.map((d, i) => ({ label: bucketText(d, v.unit), tick: ticks[i], value: d.attempts })) })
+        build={(cols, fit) =>
+          barChart({ cols, fit, unit: "count", direction: "columns", height: 8, color: ALLOW_COLOR, bars: v.byDay.map((d, i) => ({ label: bucketText(d, v.unit), ...axis[i], value: d.attempts })) })
         }
         table={{ head: [v.unit === "day" ? "Day" : "Week", "Attempts"], rows: v.byDay.map((d) => [bucketText(d, v.unit), String(d.attempts)]) }}
         csv={csvOf("blocked-by-day", range, () => blockedDaysCsv(v))}
@@ -631,26 +715,35 @@ function DistractionView({ data, query, range, save }: ViewProps) {
   if (v.empty) return <Empty>No idle or distracted time in this range.</Empty>;
   const shown = v.sessions.slice(-SESSIONS_SHOWN);
   const name = (s: (typeof shown)[number]): string => `${dayWords(s.day)} ${clockText(s.startedAt)}, ${isolate(s.subject)}`;
+  const severalYears = shown.length > 0 && shown[0].day.slice(0, 4) !== shown[shown.length - 1].day.slice(0, 4);
   return (
     <>
       <Facts
         facts={[
           { label: "Idle", value: time(v.idleS) },
           { label: "Distracted", value: time(v.distractedS) },
-          ...v.worst.map((w, i) => ({ label: ["Worst slot", "Second", "Third"][i], value: w.label, note: time(w.lostS) })),
+          // The weekday in short, so the three stand on one line beside the two totals.
+          ...v.worst.map((w, i) => ({ label: ["Worst hour", "Second", "Third"][i], value: `${WEEKDAYS[w.weekday - 1].short} ${hourText(w.hour)}`, note: time(w.lostS) })),
         ]}
       />
       <Figure
         id="lost-sessions"
         title="Idle and distracted time each session"
         note={v.sessions.length > shown.length ? `The latest ${shown.length} of ${v.sessions.length} sessions that lost time. The CSV has them all.` : undefined}
-        build={(cols) =>
+        build={(cols, fit) =>
           stackedBarChart({
             cols,
+            fit,
             unit: "minutes",
             direction: "columns",
             height: 10,
-            points: shown.map((s, i) => ({ label: name(s), tick: i === 0 || shown[i - 1].day !== s.day ? dayText(s.day).split(" ").slice(0, 2).join(" ") : undefined })),
+            // A day's sessions stand between two marks on the ground line, named once by the day's number; the months run on the line below.
+            points: shown.map((s, i) => {
+              const [number, month, year] = dayText(s.day).split(" ");
+              const before = i > 0 ? shown[i - 1].day : "";
+              const major = before.slice(0, 7) === s.day.slice(0, 7) ? undefined : severalYears ? `${month} ${year}` : month;
+              return { label: name(s), group: s.day, tick: number, major };
+            }),
             series: [
               { name: "Distracted", color: DISTRACTED_COLOR, values: shown.map((s) => mins(s.distractedS)) },
               { name: "Idle", color: IDLE_COLOR, values: shown.map((s) => mins(s.idleS)) },
@@ -712,7 +805,7 @@ function GardenView({ garden, save }: { garden: Garden; save: Save }) {
         <Figure
           id="species"
           title="Species found by rarity"
-          build={(cols) => barChart({ cols, unit: "count", bars: v.species.map((s) => ({ label: `${rarityTitle(s.rarity)} (of ${s.total})`, value: s.found })) })}
+          build={(cols) => barChart({ cols, unit: "count", bars: v.species.map((s) => ({ label: rarityTitle(s.rarity), value: s.found, of: s.total })) })}
           table={{ head: ["Rarity", "Found", "Species"], rows: v.species.map((s) => [rarityTitle(s.rarity), String(s.found), String(s.total)]) }}
           csv={csvOf("species", day, () => speciesCsv(v))}
           save={save}
@@ -788,7 +881,29 @@ function DateField({ label, value, ...rest }: DateFieldProps) {
   );
 }
 
-function Filters(p: { data: StatsData; query: StatsQuery; range: StatsRange | null; term: string; change(next: StatsQuery): void }) {
+/** The range, beside the panel's name: the one filter every visit uses. */
+function Ranges({ query, shown, change }: { query: StatsQuery; shown: StatsRange | null; change(next: StatsQuery): void }) {
+  const pickRange = (range: StatsQuery["range"]): void => {
+    const next: StatsQuery = { ...query, range };
+    // Custom starts from the days that were showing.
+    if (range === "custom" && !query.from && !query.to && shown) Object.assign(next, shown);
+    change(next);
+  };
+  return (
+    <fieldset class="ranges">
+      <legend class="unseen">Range</legend>
+      {STATS_RANGES.map((r) => (
+        <label key={r.id} class={query.range === r.id ? "range on" : "range"}>
+          <input class="unseen" type="radio" name="stats-range" value={r.id} checked={query.range === r.id} onChange={() => pickRange(r.id)} />
+          {r.label}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The range's own dates where it has any to set, what narrows the rows, and the days counted, in words. */
+function Filters(p: { data: StatsData; query: StatsQuery; days: string; term: string; change(next: StatsQuery): void }) {
   const { data, query } = p;
   const choices = filterChoices(data, query);
   const [termDraft, setTermDraft] = useState<string | null>(null);
@@ -809,26 +924,8 @@ function Filters(p: { data: StatsData; query: StatsQuery; range: StatsRange | nu
   };
   // The typed date stands until the garden has it.
   useEffect(() => setTermDraft((draft) => (draft === p.term ? null : draft)), [p.term]);
-  const pickRange = (range: StatsQuery["range"]): void => {
-    const next: StatsQuery = { ...query, range };
-    // Custom starts from the days that were showing.
-    if (range === "custom" && !query.from && !query.to && p.range) Object.assign(next, p.range);
-    p.change(next);
-  };
   return (
     <div class="filters" role="group" aria-label="Filters">
-      <div class="filter-row">
-        <fieldset class="ranges">
-          <legend class="unseen">Range</legend>
-          {STATS_RANGES.map((r) => (
-            <label key={r.id} class={query.range === r.id ? "range on" : "range"}>
-              <input class="unseen" type="radio" name="stats-range" value={r.id} checked={query.range === r.id} onChange={() => pickRange(r.id)} />
-              {r.label}
-            </label>
-          ))}
-        </fieldset>
-        {p.range && <span class="range-days">{spanText(p.range.from, p.range.to)}</span>}
-      </div>
       {query.range === "term" && (
         <div class="filter-row">
           <DateField
@@ -919,6 +1016,8 @@ function Filters(p: { data: StatsData; query: StatsQuery; range: StatsRange | nu
             Clear
           </button>
         )}
+        {/* The days the range comes to, for the views that count by it. */}
+        {p.days && <p class="range-days">{p.days}</p>}
       </div>
     </div>
   );
@@ -935,7 +1034,32 @@ export function StatsPanel({ garden, onClose }: { garden: Garden; onClose(): voi
   const busy = useRef(false);
   const tabs = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
   const term = garden.settings[TERM_KEY] ?? "";
+
+  // The tallest the view can be: the panel's own limit, less what stands above the view. Charts with a height fit themselves to it.
+  useLayoutEffect(() => {
+    const view = body.current;
+    const panel = view?.closest<HTMLElement>(".stats-panel");
+    if (!view || !panel) return;
+    const measure = (): void => {
+      const style = getComputedStyle(panel);
+      const most = parseFloat(style.maxHeight);
+      if (!Number.isFinite(most)) return;
+      const next = Math.max(0, Math.floor(most - (view.getBoundingClientRect().top - panel.getBoundingClientRect().top) - parseFloat(style.borderBottomWidth)));
+      setRoom((r) => (r === next ? r : next));
+    };
+    measure();
+    // The panel may stay as tall as it may be while a row of filters comes or goes: then the view is what changes.
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(view);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
 
   const setTab = (next: StatsTab): void => {
     kept.tab = next;
@@ -1001,13 +1125,15 @@ export function StatsPanel({ garden, onClose }: { garden: Garden; onClose(): voi
       title={
         <div class="stats-title">
           <h2 class="panel-title">Stats</h2>
+          {data && <Ranges query={query} shown={range} change={change} />}
           <button type="button" class="btn small" aria-disabled={saving} onClick={() => void run(() => store.exportJson())}>
             Export everything (JSON)
           </button>
         </div>
       }
     >
-      {data && <Filters data={data} query={query} range={range} term={term} change={change} />}
+      {/* Garden and Records do not count by the range, so its days are not said over them. */}
+      {data && <Filters data={data} query={query} days={range && tab !== "garden" && tab !== "records" ? spanText(range.from, range.to) : ""} term={term} change={change} />}
       <div ref={tabs} class="tabs" role="tablist" aria-label="Views" onKeyDown={onTabKey}>
         {STATS_TABS.map((t) => (
           <button
@@ -1031,7 +1157,7 @@ export function StatsPanel({ garden, onClose }: { garden: Garden; onClose(): voi
             {error}
           </p>
         )}
-        {view}
+        <ViewRoom.Provider value={room}>{view}</ViewRoom.Provider>
       </div>
       <div class="stats-foot" role="status">
         {saved && !saved.failed && <p class="stats-saved">{saved.text}</p>}

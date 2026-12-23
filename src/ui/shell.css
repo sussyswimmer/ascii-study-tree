@@ -2250,14 +2250,15 @@ select.field,
 
 /* ---------- P6: Stats (spec 2.10) ---------- */
 
-/* Wide, over the garden: the filters and tabs stay put and the view scrolls under them. Solid black, the charts' own ground. */
+/* Wide, over the garden. Solid black, the charts' own ground. The range beside its name, one row of filters and the tabs stay put, and the view scrolls
+   under them: three short rows, so a short window keeps its height for the charts, and what is picked always shows. */
 .stats-panel {
   width: min(840px, calc(100vw - var(--rail) - 32px));
   max-width: none;
   max-height: calc(100vh - 32px - 72px);
   display: flex;
   flex-direction: column;
-  padding: 6px 0 0 16px;
+  padding: 4px 0 0 16px;
   overflow: hidden;
   background: #000000;
 }
@@ -2282,11 +2283,21 @@ select.field,
   margin-right: 8px;
 }
 
+/* Its name, the range, and at the far end the export. Where they do not fit on one line (beside a pinned sidebar) the export goes under them. */
 .stats-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 6px 14px;
+  padding: 5px 0;
+}
+
+.stats-title .panel-title {
+  flex: none;
+}
+
+.stats-title > .btn {
+  margin-left: auto;
 }
 
 .filters {
@@ -2294,7 +2305,14 @@ select.field,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 4px 16px 10px 0;
+  padding: 0 16px 10px 0;
+}
+
+/* The days the range comes to, at the end of the filters' row; on a line of its own where the row is full, and never cut short. */
+.range-days {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11px;
 }
 
 .filter-row {
@@ -2334,11 +2352,6 @@ select.field,
   outline-offset: 1px;
 }
 
-.range-days {
-  color: var(--ink-3);
-  font-size: 11px;
-}
-
 .date {
   display: flex;
   align-items: center;
@@ -2370,9 +2383,11 @@ select.field,
   color: var(--ink);
 }
 
+/* They give way before the days at the row's end go to a line of their own. */
 .selects .field {
-  flex: 0 1 180px;
-  max-width: 220px;
+  flex: 1 1 132px;
+  min-width: 0;
+  max-width: 180px;
   text-overflow: ellipsis;
 }
 
@@ -2405,6 +2420,7 @@ select.field,
   outline-offset: -3px;
 }
 
+/* The view is the one part that scrolls. The room on its left and right is where its focus ring shows whole, clear of the charts. */
 .stats-body {
   position: relative;
   flex: 0 1 auto;
@@ -2422,7 +2438,7 @@ select.field,
 }
 
 .stats-empty {
-  padding: 6px 0 14px;
+  padding: 2px 0 18px;
   color: var(--ink-2);
 }
 
@@ -2443,28 +2459,53 @@ select.field,
   overflow-wrap: anywhere;
 }
 
-/* One chart: its name and CSV button, the canvas, and the line that reads a mark out. */
+/* One chart: its name on a hairline that runs to its CSV button, the canvas, and the line that reads a mark out. */
 .chart {
   position: relative;
-  padding-bottom: 22px;
+  padding-bottom: 12px;
 }
 
 .chart-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
+  min-height: 28px;
+  margin: 0 0 10px;
 }
 
 .chart-head h3 {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
   font-size: 13px;
   font-weight: 400;
   color: var(--ink);
 }
 
+.chart-head h3::after {
+  flex: 1 1 24px;
+  height: 1px;
+  background: var(--line);
+  content: "";
+}
+
+/* Quiet until it is wanted: the chart leads, not its button. */
+.chart-head .btn {
+  flex: none;
+  border-color: var(--line);
+  color: var(--ink-3);
+}
+
+.chart-head .btn:hover:not(:disabled),
+.chart-head .btn:focus-visible {
+  border-color: var(--edge-line);
+  color: var(--ink);
+}
+
 .chart-note {
-  margin-bottom: 10px;
+  margin: -4px 0 10px;
   color: var(--ink-3);
   font-size: 11px;
 }
@@ -2485,11 +2526,13 @@ select.field,
   position: static;
 }
 
-/* Its line is kept when it is empty, so nothing jumps. */
+/* Its line is kept when it is empty, and is as tall at rest as when it reads a mark out, so nothing jumps. */
 .chart-read {
   min-height: 28px;
   padding: 8px 0 3px;
   color: var(--ink-3);
+  font-size: 11px;
+  line-height: 17px;
 }
 
 /* While it reads a mark out it stays in sight at the bottom of a chart taller than the panel. */
@@ -2498,18 +2541,21 @@ select.field,
   bottom: 0;
   background: #000000;
   color: var(--ink);
+  font-size: 13px;
   /* It may lie over the mark it reads: the pointer goes through it, so it never takes its own mark away. */
   pointer-events: none;
 }
 
+/* A view's few numbers in words, over its charts. */
 .stat-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 28px;
-  padding-bottom: 18px;
+  gap: 10px 32px;
+  padding-bottom: 20px;
 }
 
 .stat-facts dt {
+  margin-bottom: 2px;
   color: var(--ink-3);
   font-size: 11px;
 }
@@ -2536,6 +2582,17 @@ select.field,
 
 .stat-animals .here {
   color: var(--ink);
+}
+
+/* A narrow window: the nine tabs keep to one line, and the range stays beside the panel's name. */
+@media (max-width: 800px) {
+  .tab {
+    padding: 0 7px;
+  }
+
+  .range {
+    padding: 4px 8px;
+  }
 }
 
 .topline.beside.stats {
