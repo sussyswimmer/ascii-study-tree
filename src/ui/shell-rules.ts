@@ -77,6 +77,51 @@ export function mostRecent(subjects: readonly Subject[]): Subject | undefined {
   return best;
 }
 
+// ---- the rail's short names and the day's meter ----
+
+/** A letter with an upper and a lower case: Latin, Greek, Cyrillic and the like. Scripts without case (CJK, Arabic, Devanagari) are told apart by it. */
+const cased = (ch: string): boolean => ch.toLowerCase() !== ch.toUpperCase();
+
+/** A text's first grapheme: a letter with its marks, as a reader counts letters. */
+function firstGrapheme(text: string): string {
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    for (const part of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) return part.segment;
+  }
+  return Array.from(text)[0] ?? "";
+}
+
+/**
+ * A subject's short name beside its dot on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
+ * Knowledge" TK), or the first two letters of a single word ("Economics" gives EC), in capitals. A script without case gives its first letter alone,
+ * since two letters cut out of a word there may join or read as another word, and a wide letter fills the room of two. Words are runs of letters and
+ * digits. A name with none gives its first character. The dot's colour and the full name (the button's name, and beside it on hover) tell two alike apart.
+ */
+export function shortName(name: string): string {
+  const words = name.normalize("NFC").match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+  if (words.length === 0) return firstGrapheme(name.trim());
+  const head = words[0] ?? "";
+  const first = firstGrapheme(head);
+  if (!cased(first) && !/\p{N}/u.test(first)) return first;
+  if (words.length === 1) {
+    const second = firstGrapheme(head.slice(first.length));
+    return (first + (cased(second) || /\p{N}/u.test(second) ? second : "")).toUpperCase();
+  }
+  const last = firstGrapheme(words[words.length - 1] ?? "");
+  return (first + (cased(last) || /\p{N}/u.test(last) ? last : "")).toUpperCase();
+}
+
+/**
+ * How many of a goal meter's `cells` are lit: today's counted time against its goal. All of them only once the goal is met, at least one once any time
+ * is counted, and none on a rest day.
+ */
+export function meterCells(today: Pick<Today, "focusedS" | "goalS" | "streakDay">, cells: number): number {
+  const n = Math.max(0, Math.floor(cells));
+  if (n === 0 || today.goalS <= 0) return 0;
+  if (today.streakDay || today.focusedS >= today.goalS) return n;
+  if (!(today.focusedS > 0)) return 0;
+  return Math.max(1, Math.min(n - 1, Math.floor((today.focusedS / today.goalS) * n)));
+}
+
 // ---- the sidebar's lists ----
 
 export interface Group {
@@ -971,6 +1016,15 @@ export function barCells(focusedS: number, idleS: number, distractedS: number, c
     }
   }
   return out;
+}
+
+/**
+ * How many cells a bar has in `room` px of width when a cell is `cell` px wide: as many as fit, never under `least` (the bar's room is never made
+ * narrower than that) nor over `most`. An unmeasured room or cell gives `most`.
+ */
+export function fitCells(room: number, cell: number, least: number, most: number): number {
+  if (!(room > 0) || !(cell > 0)) return most;
+  return Math.max(least, Math.min(most, Math.floor(room / cell + 0.01)));
 }
 
 /** The bar's legend: "42 min focused · 3 idle · 1 distracted", whole minutes. */

@@ -1,4 +1,7 @@
-// Small parts every panel uses: the colour dot, icons, the Escape stack, an inline name input and the popup menu.
+// Small parts every panel uses: the colour dot, icons, the glyph meter, the Escape stack, an inline name input, the popup menu, and the three patterns
+// later screens build on: the card beside the garden (Card), a settings row (SetRow, with Switch) and a step of a short sequence (Steps).
+// A card that stands on its own (onboarding now; a tour step or a what's-new card later) is plain markup on shell.css's .card: a .card-head (the mark,
+// then Steps or a Close), the body, and a .card-foot with the quiet way out first and the primary button last.
 // CSP: nothing here writes a style attribute. A subject's colour and a menu's place go in through CSS custom properties set with the CSSOM.
 
 import type { ComponentChildren } from "preact";
@@ -45,6 +48,22 @@ export function Icon({ name }: { name: keyof typeof PATHS }) {
     <svg class={`ico ico-${name}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d={PATHS[name]} />
     </svg>
+  );
+}
+
+// ---- the glyph meter ----
+
+/**
+ * A meter drawn in characters, as the garden is: heavy cells for the part done, light ones for the rest. It is decoration (hidden from screen readers):
+ * the figure it stands for is always written beside it or named by whatever holds it.
+ */
+export function Meter({ cells, on, class: extra }: { cells: number; on: number; class?: string }) {
+  const lit = Math.max(0, Math.min(cells, Math.floor(on)));
+  return (
+    <span class={extra ? `meter ${extra}` : "meter"} aria-hidden="true">
+      <span class="meter-on">{"\u2501".repeat(lit)}</span>
+      <span class="meter-off">{"\u2500".repeat(cells - lit)}</span>
+    </span>
   );
 }
 
@@ -261,3 +280,83 @@ export function Card(p: { label: string; title: ComponentChildren; onClose(): vo
   );
 }
 
+// ---- a settings row ----
+
+/**
+ * One setting: its name and an optional note on the left, its control on the right (a Switch, a stepper, a value with a button). Every setting in a
+ * panel is one of these, so a panel reads as one column of names and one of controls. The note's id lets the control point at it (aria-describedby).
+ */
+export function SetRow(p: { label: ComponentChildren; labelFor?: string; labelId?: string; note?: ComponentChildren; noteId?: string; class?: string; children: ComponentChildren }) {
+  return (
+    <div class={p.class ? `set-row ${p.class}` : "set-row"}>
+      <div class="set-text">
+        {p.labelFor ? (
+          <label class="set-label" id={p.labelId} for={p.labelFor}>
+            {p.label}
+          </label>
+        ) : (
+          <p class="set-label" id={p.labelId}>
+            {p.label}
+          </p>
+        )}
+        {p.note !== undefined && p.note !== null && p.note !== "" && (
+          <p class="set-note" id={p.noteId}>
+            {p.note}
+          </p>
+        )}
+      </div>
+      <div class="set-ctl">{p.children}</div>
+    </div>
+  );
+}
+
+/**
+ * An on/off switch for a settings row: a track and a knob, with its state in a word beside it, so colour and place are never the only cue. Its name
+ * comes from the row's label (labelledBy), or from `label` when it stands alone.
+ */
+export function Switch(p: { id: string; on: boolean; label?: string; labelledBy?: string; describedBy?: string; disabled?: boolean; onToggle(): void }) {
+  return (
+    <button
+      type="button"
+      id={p.id}
+      class={p.on ? "switch on" : "switch"}
+      role="switch"
+      aria-checked={p.on}
+      aria-label={p.label}
+      aria-labelledby={p.labelledBy}
+      aria-describedby={p.describedBy}
+      disabled={p.disabled}
+      onClick={p.onToggle}
+    >
+      <span class="switch-word" aria-hidden="true">
+        {p.on ? "On" : "Off"}
+      </span>
+      <span class="switch-track" aria-hidden="true">
+        <span class="switch-knob" />
+      </span>
+    </button>
+  );
+}
+
+// ---- a step of a short sequence ----
+
+/**
+ * Where a short sequence stands (onboarding's two steps, and a tour later): one mark a step, the current one lit, with "Step 1 of 2" in words for
+ * everyone. The marks are decoration.
+ */
+export function Steps({ at, of }: { at: number; of: number }) {
+  return (
+    <p class="steps">
+      <span class="steps-marks" aria-hidden="true">
+        {Array.from({ length: of }, (_, i) => (
+          <span key={i} class={i + 1 === at ? "steps-mark on" : i + 1 < at ? "steps-mark done" : "steps-mark"}>
+            {i + 1 <= at ? "\u25cf" : "\u25cb"}
+          </span>
+        ))}
+      </span>
+      <span class="steps-text">
+        Step {at} of {of}
+      </span>
+    </p>
+  );
+}

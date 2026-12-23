@@ -7,14 +7,19 @@
   font-display: block;
 }
 
+/* The same few tokens as the shell (src/ui/shell.css): near-white ink on black, and the one accent, new growth, for the way back to work. */
 :root {
-  --sheet: #000000;
-  --text: #c4c8d2;
-  --muted: #8a8f9c;
-  --edge: #5a5f6c;
-  --press: #4a4f5c;
-  --focus: #ffd66b;
-  --leaf: #9fd28a;
+  --ink: #eceee9;
+  --ink-2: #b1b6ae;
+  --ink-3: #8e958c;
+  --ink-4: #5b615a;
+  --hover: #161816;
+  --press: #1f221f;
+  --edge-line: #646b63;
+  --focus-ring: #eceee9;
+  --accent: #b4e2a8;
+  --accent-hover: #c9efbf;
+  --on-accent: #0a1408;
   color-scheme: dark;
 }
 
@@ -23,9 +28,9 @@ body {
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: var(--sheet);
-  color: var(--text);
-  font: 14px/1.5 "JetBrains Mono", monospace;
+  background: #000000;
+  color: var(--ink-2);
+  font: 13px/1.5 "JetBrains Mono", monospace;
 }
 
 .lockin {
@@ -35,38 +40,30 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 10px;
   padding: 24px;
   text-align: center;
 }
 
+/* The banner's strokes join: its letters are pulled a hair together so the underscores meet, and its lines so the bars do. */
 .banner {
-  margin: 0 0 12px;
-  color: var(--leaf);
+  margin: 0 0 26px;
+  color: var(--accent);
   font: inherit;
-  line-height: 1.15;
+  font-size: 16px;
+  line-height: 1.02;
+  letter-spacing: -0.09em;
   /* The lines share one width; the block is centred, the lines are not. */
   text-align: left;
   white-space: pre;
 }
 
 h1 {
-  margin: 0;
+  margin: 0 0 6px;
+  color: var(--ink);
   font-size: 22px;
   font-weight: 400;
-}
-
-h1::before,
-h1::after {
-  color: var(--muted);
-}
-
-h1::before {
-  content: "\2500\2500  ";
-}
-
-h1::after {
-  content: "  \2500\2500";
+  line-height: 1.3;
 }
 
 p {
@@ -74,50 +71,55 @@ p {
 }
 
 .rule {
-  color: var(--text);
+  color: var(--ink);
 }
 
 .goal {
-  color: var(--muted);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
-  margin-top: 14px;
+  gap: 10px;
+  margin-top: 22px;
 }
 
 button {
-  min-width: 160px;
+  min-width: 168px;
   height: 40px;
   padding: 0 20px;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--edge-line);
   border-radius: 20px;
   background: none;
-  color: var(--text);
+  color: var(--ink);
   font: inherit;
-  font-size: 13px;
   cursor: pointer;
+  transition: background-color 120ms, border-color 120ms;
 }
 
 button:hover {
-  background: #15171b;
+  background: var(--hover);
+  border-color: var(--ink-2);
 }
 
 button:active {
   background: var(--press);
 }
 
+/* Back to work: the choice that grows the tree. */
 button.primary {
-  border-color: #e3e6df;
-  background: #e3e6df;
-  color: #0a0b0a;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
 }
 
-button.primary:hover {
-  background: #ffffff;
+button.primary:hover,
+button.primary:active {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
 }
 
 button:disabled {
@@ -126,18 +128,26 @@ button:disabled {
 }
 
 button:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
 
 .note {
   min-height: 1.5em;
-  color: var(--muted);
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .lockin {
     animation: fade-in 0.2s ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
   }
 }
 

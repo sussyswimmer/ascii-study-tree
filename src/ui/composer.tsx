@@ -1,13 +1,15 @@
 // The composer (spec 2.11): floats at the bottom centre over the garden. At rest it asks "What are you studying?", finds a subject as you type and offers
-// to add a new one; Start starts it. While a session runs it is the Focus overlay: the subject, a live timer, the focused/idle/distracted bar and Stop.
+// to add a new one; Start starts it. The subject Start will start shows as a chip at its left (the one picked, the one typed in full, or with nothing
+// typed the one studied last), so Start never starts something unseen. While a session runs it is the Focus overlay: the tracker's state, the
+// subject, the focused/idle/distracted bar, a live timer and Stop.
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
 // P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
-import { attempt, Dot, useColor } from "./bits";
+import { attempt, Dot, Icon, useColor } from "./bits";
 import {
   addable,
   archivedNamed,
@@ -15,6 +17,7 @@ import {
   barAside,
   barLegend,
   clockText,
+  fitCells,
   COUNTS_FROM_S,
   exactSubject,
   findSubjects,
@@ -33,6 +36,17 @@ const SHOWN = 7;
 export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
+  const manual = open?.source === "manual";
+  // Start and Stop swap everything in the composer, and what had focus goes with it. Focus that was inside stays on the composer (its box shows it,
+  // and Tab goes on to Stop or the question) rather than fall to the page. It does not land on a button, so a held Enter cannot press the next one.
+  const was = useRef(manual);
+  const inside = useRef(false);
+  if (was.current !== manual) inside.current = document.activeElement instanceof Element && document.activeElement.closest(".composer") !== null;
+  useLayoutEffect(() => {
+    if (was.current === manual) return;
+    was.current = manual;
+    if (inside.current) document.querySelector<HTMLElement>(".composer")?.focus({ preventScroll: true });
+  }, [manual]);
   if (open?.source === "manual") return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} onStopped={onStopped} />;
   return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} />;
 }
@@ -46,10 +60,14 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const [active, setActive] = useState(0);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** A pick said aloud: it shows on the chip and leaves the box empty, so nothing else would tell a screen reader it was taken. */
+  const [said, setSaid] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
 
   const chosen = picked ? subjects.find((s) => s.id === picked && !s.archived) : undefined;
+  /** What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one studied last. */
+  const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? mostRecent(subjects) : undefined);
   const options = useMemo((): Option[] => {
     const found: Option[] = findSubjects(subjects, text)
       .slice(0, SHOWN)
@@ -59,13 +77,18 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   }, [subjects, text]);
   const showList = listOpen && options.length > 0;
   const activeAt = Math.min(active, options.length - 1);
+  /** A garden nobody has studied in yet says how to begin, until something is typed or picked. */
+  const fresh = !target && text === "" && !showList && error === "" && !tracking;
+  const hasLive = subjects.some((s) => !s.archived);
 
   const choose = async (option: Option): Promise<void> => {
     setError("");
     if (option.kind === "subject") {
+      // The chip shows the pick; the box is free for the next search.
       setPicked(option.subject.id);
-      setText(option.subject.name);
+      setText("");
       setListOpen(false);
+      setSaid(`${option.subject.name} chosen. Start studies it.`);
       return;
     }
     setBusy(true);
@@ -76,8 +99,9 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
     setBusy(false);
     if (ok && made) {
       setPicked(made.id);
-      setText(made.name);
+      setText("");
       setListOpen(false);
+      setSaid(`${made.name} added and chosen. Start studies it.`);
     }
     input.current?.focus();
   };
@@ -96,7 +120,6 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const submit = (): void => {
     if (busy) return;
     setError("");
-    const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? mostRecent(subjects) : undefined);
     if (target) {
       void start(target.id);
       return;
@@ -115,6 +138,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
       ref={form}
       class="composer"
       aria-label="Start a session"
+      tabIndex={-1}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -130,6 +154,14 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           </span>
           {tracking}
           <span class="unseen">. Start a session to take over.</span>
+        </p>
+      )}
+      {fresh && (
+        <p class="composer-hint" id="composer-hint">
+          <b>Nothing planted yet</b>
+          {hasLive ? "Choose a subject, then press Start." : "Type a subject to add it, then press Start."}
+          <br />
+          The tree grows while you study.
         </p>
       )}
       {showList && (
@@ -165,7 +197,34 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
         </ul>
       )}
       <div class="composer-box">
-        {chosen ? <Dot color={chosen.color} class="lead" /> : <span class="dot lead ring" aria-hidden="true" />}
+        {target ? (
+          // A pointer's way to the list; the keyboard's is the arrow keys in the box, so this is no tab stop of its own. What it says is read with the box.
+          <span
+            class="target"
+            aria-hidden="true"
+            title={`Start studies ${target.name}. Click to choose another.`}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              input.current?.focus();
+              setListOpen(true);
+              setActive(0);
+            }}
+          >
+            <Dot color={target.color} />
+            <span class="target-name">{target.name}</span>
+            <Icon name="chev" />
+          </span>
+        ) : (
+          <span class="dot lead ring" aria-hidden="true" />
+        )}
+        {target && (
+          <span class="unseen" id="composer-target">
+            Start studies {target.name}.
+          </span>
+        )}
+        <span class="unseen" role="status">
+          {said}
+        </span>
         <input
           ref={input}
           type="text"
@@ -175,7 +234,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           aria-controls="composer-list"
           aria-autocomplete="list"
           aria-activedescendant={showList ? `composer-opt-${activeAt}` : undefined}
-          aria-describedby={error ? "composer-error" : undefined}
+          aria-describedby={[error ? "composer-error" : "", target ? "composer-target" : "", fresh ? "composer-hint" : ""].filter(Boolean).join(" ") || undefined}
           placeholder="What are you studying?"
           value={text}
           maxLength={80}
@@ -184,6 +243,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           onInput={(e) => {
             const value = e.currentTarget.value;
             setText(value);
+            setSaid("");
             setPicked(null);
             setListOpen(true);
             setActive(0);
@@ -206,6 +266,11 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
               e.preventDefault();
               e.stopPropagation();
               setListOpen(false);
+            } else if (e.key === "Backspace" && text === "" && picked !== null) {
+              // Backspace in the empty box lets the pick go, as it would a word.
+              const back = mostRecent(subjects);
+              setSaid(back ? `Choice cleared. Start studies ${back.name}.` : "Choice cleared.");
+              setPicked(null);
             }
           }}
         />
@@ -239,8 +304,12 @@ function pointerMoved(e: PointerEvent): boolean {
   return `${e.screenX},${e.screenY}` !== pointerBefore;
 }
 
-/** The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. */
-const BAR_CELLS = 14;
+/**
+ * The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. It has as many cells as its room holds,
+ * so no part of it is ever cut off: the full count beside a short name in a wide window, fewer beside a long one or with the sidebar out.
+ */
+const BAR_MOST = 20;
+const BAR_LEAST = 8;
 const BAR_GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573" } as const;
 
 function Running({
@@ -278,8 +347,32 @@ function Running({
   const mins = Math.floor(secs / 60);
   const name = subject?.name ?? "Your subject";
   const counting = secs >= COUNTS_FROM_S;
-  const [f, i, d] = barCells(secs, session.idleS, session.distractedS, BAR_CELLS);
   const legend = barLegend(secs, session.idleS, session.distractedS);
+  const aside = counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00";
+  // The bar's room is what the state, the name, the timer and Stop leave. The bar is cut to the cells that fit there, and its figures show under it
+  // only when they fit whole: a figure cut mid-word says less than none.
+  const room = useRef<HTMLParagraphElement>(null);
+  const cellsEl = useRef<HTMLSpanElement>(null);
+  const asideEl = useRef<HTMLSpanElement>(null);
+  const [fit, setFit] = useState({ cells: BAR_MOST, aside: true });
+  const shown = useRef(fit.cells);
+  shown.current = fit.cells;
+  useLayoutEffect(() => {
+    const box = room.current;
+    if (!box) return;
+    const measure = (): void => {
+      const width = box.clientWidth;
+      const cell = (cellsEl.current?.getBoundingClientRect().width ?? 0) / shown.current;
+      const cells = fitCells(width, cell, BAR_LEAST, BAR_MOST);
+      const fits = (asideEl.current?.scrollWidth ?? 0) <= width;
+      setFit((was) => (was.cells === cells && was.aside === fits ? was : { cells, aside: fits }));
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [aside]);
+  const [f, i, d] = barCells(secs, session.idleS, session.distractedS, fit.cells);
 
   const stop = async (): Promise<void> => {
     setBusy(true);
@@ -292,31 +385,32 @@ function Running({
   };
 
   return (
-    <div class="composer running" role="group" aria-label="Session running">
+    <div class="composer running" role="group" aria-label="Session running" tabIndex={-1}>
       <div class="composer-box">
-        <p class="run-what">
+        {word && (
+          <p class={`run-state state-${word.toLowerCase()}`}>
+            <span class="live" aria-hidden="true" />
+            {word}
+            <span class="unseen">, </span>
+          </p>
+        )}
+        <p class="run-what" title={name}>
           {subject && <Dot color={subject.color} />}
           <b class="run-name">{name}</b>
-          {word && (
-            <span class={`run-state state-${word.toLowerCase()}`}>
-              <span class="unseen">, </span>
-              {word}
-            </span>
-          )}
         </p>
-        <p class="run-bar">
-          <span class="bar" role="img" aria-label={legend}>
+        <p class="run-bar" ref={room}>
+          <span class="bar" role="img" aria-label={legend} title={legend} ref={cellsEl}>
             <span class="bar-f" ref={bar}>
               {BAR_GLYPH.focused.repeat(f)}
             </span>
             <span class="bar-i">{BAR_GLYPH.idle.repeat(i)}</span>
             <span class="bar-d">{BAR_GLYPH.distracted.repeat(d)}</span>
           </span>
-          <span class="run-legend" aria-hidden="true">
-            {counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00"}
+          <span class={fit.aside ? "run-legend" : "run-legend cut"} aria-hidden="true" ref={asideEl}>
+            {aside}
           </span>
         </p>
-        <p class="run-time" role="timer" aria-label={`Time focused, ${mins} min`}>
+        <p class={word === null || word === "Focused" ? "run-time" : "run-time held"} role="timer" aria-label={`Time focused, ${mins} min`}>
           {clockText(secs)}
         </p>
         <button type="button" class="btn-stop" disabled={busy} onClick={() => void stop()}>

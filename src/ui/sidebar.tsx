@@ -1,13 +1,15 @@
-// The rail and the sidebar (decision 40, spec 2.11). At rest a slim rail of icons sits on the left over the garden: the opener, Garden (back to the tree),
-// Inbox (with its count, P5), Collection, Rules (P5), a dot per live subject and Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the
-// garden (the canvas never resizes): the same entries with names, then the sections and their subjects with this week's minutes, drag to sort, and the
-// inline adds. Moving off it slides it back after a short grace, unless a menu, an input or a drag inside it is active; the pin keeps it open.
+// The rail and the sidebar (decision 40, spec 2.11). At rest a slim rail of icons sits on the left over the garden: the opener, today's goal as a
+// few cells, Garden (back to the tree), Inbox (with its count, P5), Stats, Collection, Rules (P5), a dot and a short name per live subject and
+// Settings. Resting the pointer on the rail, or dragging out from the window's left edge, slides the full sidebar out over the garden (the canvas
+// never resizes): the same entries with names, each on the rail's own line so the rail reads as widening, then the sections and their subjects with
+// this week's minutes, drag to sort, and the inline adds. Moving off it slides it back after a short grace, unless a menu, an input or a drag inside it is active; the pin keeps it open.
 
+import { Fragment } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Section, Subject } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
-import { attempt, Dot, Icon, InlineInput, Menu, useEscape } from "./bits";
+import { attempt, Dot, Icon, InlineInput, Menu, Meter, useEscape } from "./bits";
 import type { Panel } from "./shell";
 import {
   CLOSED,
@@ -21,12 +23,15 @@ import {
   intentOpen,
   intentStep,
   lists,
+  meterCells,
   minutesText,
   placeAt,
   PULL_PX,
+  shortName,
   type Span,
   stepSection,
   stepSubject,
+  topLine,
   uiColor as uiColorOf,
 } from "./shell-rules";
 
@@ -36,6 +41,9 @@ const DRAG_PX = 4;
 /** Within this many px of the list's top or bottom edge a drag scrolls the list, faster nearer the edge. */
 const SCROLL_EDGE = 36;
 const SCROLL_MAX = 14;
+/** The day's meter: a few cells on the rail, more beside the figures in the sidebar. */
+const RAIL_CELLS = 5;
+const SIDE_CELLS = 12;
 
 interface SideProps {
   garden: Garden;
@@ -89,7 +97,7 @@ type RailAction = "opener" | "home" | "settings" | "collection" | "inbox" | "sta
 
 export function Side(p: SideProps) {
   const { garden } = p;
-  const { groups, archived, live } = useMemo(() => lists(garden.sections, garden.subjects), [garden]);
+  const { groups, archived } = useMemo(() => lists(garden.sections, garden.subjects), [garden]);
   // Only a session the user started holds its subject (an auto session's is a guess the inbox settles).
   const running = garden.openSession?.source === "manual" ? garden.openSession.subjectId : null;
   const badge = inboxBadge(garden.inboxCount);
@@ -292,6 +300,36 @@ export function Side(p: SideProps) {
   const setFocusAfter = (key: string | null, at?: FocusAfter["at"]): void => setFocusAfterState(key === null ? null : { key, at });
   const list = useRef<HTMLDivElement>(null);
   const mark = useRef<HTMLDivElement>(null);
+
+  // ---- the rail's own list ----
+  const dots = useRef<HTMLUListElement>(null);
+  /** Whether the rail's list runs on above or below what shows: each end fades only then, so a faded end always means more. */
+  const [more, setMore] = useState({ up: false, down: false });
+  const seeMore = useCallback(() => {
+    const el = dots.current;
+    if (!el) return;
+    const up = el.scrollTop > 1;
+    const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+    setMore((was) => (was.up === up && was.down === down ? was : { up, down }));
+  }, []);
+  useLayoutEffect(() => {
+    const el = dots.current;
+    if (!el) return;
+    seeMore();
+    const watch = new ResizeObserver(seeMore);
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [seeMore, garden.subjects, garden.sections]);
+  // The sidebar opens with its lists where the rail's are. Its rows have the rail's heights, so scrolled as far as the rail's list they stand on the
+  // rail's lines; that holds what the pointer rests on in place. Opened from anywhere else (an icon, the keyboard, a pull) it starts at the top, where
+  // its icons stand on the rail's.
+  useLayoutEffect(() => {
+    if (!open || !list.current || !dots.current) return;
+    const at = opened.current;
+    const box = dots.current.getBoundingClientRect();
+    const onDots = at !== undefined && at.y >= box.top && at.y < box.bottom;
+    list.current.scrollTop = onDots ? dots.current.scrollTop : 0;
+  }, [open]);
   const [markY, setMarkY] = useState<number | null>(null);
   const drag = useRef<Drag | undefined>(undefined);
   const justDragged = useRef(false);
@@ -539,7 +577,7 @@ export function Side(p: SideProps) {
     const studying = running === s.id;
     const menuOpen = menu?.kind === "subject" && menu.id === s.id;
     return (
-      <li key={s.id} class={dragging && drag.current?.id === s.id ? "srow lifted" : "srow"} data-row={s.id}>
+      <li key={s.id} class={["srow", dragging && drag.current?.id === s.id ? "lifted" : "", studying ? "now" : ""].filter(Boolean).join(" ")} data-row={s.id}>
         <button
           type="button"
           class={p.panel?.kind === "subject" && p.panel.id === s.id ? "row-main current" : "row-main"}
@@ -672,6 +710,7 @@ export function Side(p: SideProps) {
 
   const loose = groups[groups.length - 1];
   const hasSections = groups.length > 1;
+  const day = topLine(garden.today, garden.streak);
 
   return (
     <>
@@ -692,6 +731,11 @@ export function Side(p: SideProps) {
             \|/
           </span>
         </button>
+        {/* Today against its goal, as a few cells: the same slot the sidebar's own line takes, so the rows under it never move as it slides out. The
+            top line and the sidebar say the figures. */}
+        <span class={garden.today.streakDay ? "rail-goal met" : "rail-goal"} aria-hidden="true">
+          <Meter cells={RAIL_CELLS} on={meterCells(garden.today, RAIL_CELLS)} />
+        </span>
         <button type="button" id="home" class="rail-btn" aria-label="Back to the tree" data-rail="home" onClick={p.home}>
           <Icon name="garden" />
           <span class="tip" aria-hidden="true">
@@ -740,24 +784,50 @@ export function Side(p: SideProps) {
           </span>
         </button>
         <span class="rail-rule" aria-hidden="true" />
-        <ul class="rail-dots" aria-label="Subjects">
-          {live.map((s) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                class={running === s.id ? "rail-btn dot-btn now" : "rail-btn dot-btn"}
-                aria-label={running === s.id ? `${s.name}, studying now` : s.name}
-                data-rail={`subject:${s.id}`}
-                onClick={() => p.openSubject(s.id)}
-              >
-                <Dot color={s.color} />
-                <span class="tip" aria-hidden="true">
-                  {s.name}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {/* The sidebar's lists, drawn slim: each section's arrow and each subject's dot stand on the line they have there (shell.css keeps the heights
+            in step), so the sidebar opens with every name beside a mark that did not move. A section shut in the sidebar still shows its subjects here. */}
+        <div class={["rail-list", more.up ? "more-up" : "", more.down ? "more-down" : ""].filter(Boolean).join(" ")}>
+          <ul class="rail-dots" aria-label="Subjects" ref={dots} onScroll={seeMore}>
+            {groups.map((g) => {
+              if (g.section === null && g.subjects.length === 0) return null;
+              return (
+                <Fragment key={g.section?.id ?? ""}>
+                  {hasSections && (
+                    <li class="rail-sec" aria-hidden="true">
+                      {g.section ? <Icon name="chev" /> : <span class="rail-loose" />}
+                    </li>
+                  )}
+                  {g.subjects.map((s) => (
+                    <li key={s.id}>
+                      <button
+                        type="button"
+                        class={[
+                          "rail-btn dot-btn",
+                          running === s.id ? "now" : "",
+                          p.panel?.kind === "subject" && p.panel.id === s.id ? "current" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        aria-label={running === s.id ? `${s.name}, studying now` : s.name}
+                        data-rail={`subject:${s.id}`}
+                        onClick={() => p.openSubject(s.id)}
+                      >
+                        <Dot color={s.color} />
+                        <span class="dot-name" aria-hidden="true">
+                          {shortName(s.name)}
+                        </span>
+                        <span class="tip" aria-hidden="true">
+                          {s.name}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                  {g.section && g.subjects.length === 0 && <li class="rail-none" aria-hidden="true" />}
+                </Fragment>
+              );
+            })}
+          </ul>
+        </div>
         <button type="button" class={p.panel?.kind === "settings" ? "rail-btn current" : "rail-btn"} aria-label="Settings" data-rail="settings" onClick={p.openSettings}>
           <Icon name="settings" />
           <span class="tip" aria-hidden="true">
@@ -830,6 +900,13 @@ export function Side(p: SideProps) {
           </button>
         </div>
 
+        {/* Today against its goal (the mockup's sidebar): the figures in words, and the meter that the rail shows alone. */}
+        <p class={garden.today.streakDay ? "side-goal met" : "side-goal"}>
+          <span class="side-goal-label">Today</span>
+          <span class="side-goal-fig">{day.day}</span>
+          <Meter cells={SIDE_CELLS} on={meterCells(garden.today, SIDE_CELLS)} />
+        </p>
+
         <div class="side-scroll" ref={list}>
           <ul class="nav">
             <li>
@@ -848,8 +925,8 @@ export function Side(p: SideProps) {
                 <Icon name="inbox" />
                 <span class="row-label">Inbox</span>
                 {badge && (
-                  <span class="row-fig" aria-hidden="true">
-                    {garden.inboxCount}
+                  <span class="count" aria-hidden="true">
+                    {badge}
                   </span>
                 )}
               </button>

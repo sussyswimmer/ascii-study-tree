@@ -1,6 +1,6 @@
 // The small panels beside the garden: a subject's (spec 2.11 Subject panel, P2's part of it), Settings (the daily goal per weekday, the animal limit,
 // motion, replay, recently removed) and the Collection (P4, spec 2.3: the herbarium of species found and not yet found).
-// Each is a translucent-black card at the top right; the garden stays the picture. P5 adds a subject's keyword rules (rules.tsx) and deleted rules in
+// Each is a near-black card at the top right (bits.tsx Card), its settings laid out as rows (SetRow); the garden stays the picture. P5 adds a subject's keyword rules (rules.tsx) and deleted rules in
 // Recently removed. Last sessions come with their phase.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -9,7 +9,7 @@ import { hoursText } from "../render/labels";
 import type { Garden, Trash } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
-import { attempt, Card, Dot, InlineInput } from "./bits";
+import { attempt, Card, Dot, InlineInput, SetRow, Switch } from "./bits";
 import { KeywordRules } from "./rules";
 import type { GardenHost } from "./host";
 import { goalKey, localDateOf, weekdayOf } from "../state/garden-rules";
@@ -138,16 +138,16 @@ export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: stri
               Start
             </button>
           )}
-          <button type="button" class="btn" onClick={() => setMode(mode === "rename" ? "main" : "rename")}>
+          <button type="button" class="btn small" onClick={() => setMode(mode === "rename" ? "main" : "rename")}>
             Rename
           </button>
-          <button type="button" class="btn" aria-expanded={mode === "colour"} onClick={() => setMode(mode === "colour" ? "main" : "colour")}>
+          <button type="button" class="btn small" aria-expanded={mode === "colour"} onClick={() => setMode(mode === "colour" ? "main" : "colour")}>
             Colour
           </button>
-          <button type="button" class="btn" disabled={isRunning && !s.archived} onClick={() => void act(() => store.archiveSubject(s.id, !s.archived))}>
+          <button type="button" class="btn small" disabled={isRunning && !s.archived} onClick={() => void act(() => store.archiveSubject(s.id, !s.archived))}>
             {s.archived ? "Unarchive" : "Archive"}
           </button>
-          <button type="button" class="btn" disabled={isRunning} onClick={() => setMode("delete")}>
+          <button type="button" class="btn small" disabled={isRunning} onClick={() => setMode("delete")}>
             Delete
           </button>
         </div>
@@ -227,23 +227,26 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
   return (
     <Card label="Settings" class="settings-panel" rail="settings" onClose={onClose} title={<h2 class="panel-title">Settings</h2>}>
       <Goals garden={garden} />
-      <AnimalsLimit max={garden.animalsMax} />
 
-      <section class="panel-block" aria-labelledby="set-motion">
-        <h3 id="set-motion">Motion</h3>
-        <div class="set-row">
-          <button type="button" id="motion" class="btn" aria-describedby={motion.calm ? "motion-note" : undefined} disabled={motion.calm} onClick={() => host.toggleMotion()}>
-            {motion.paused ? "Motion: paused" : "Motion: on"}
-          </button>
-          {motion.canReplay && (
-            <button type="button" id="replay" class="btn" onClick={() => host.replay()}>
-              Replay growth
+      {/* Each section is a heading and a column of settings rows (SetRow): a name and a note on the left, the control on the right. */}
+      <section class="panel-block" aria-labelledby="set-garden">
+        <h3 id="set-garden">Garden</h3>
+        <AnimalsLimit max={garden.animalsMax} />
+        <SetRow
+          label="Pause motion"
+          labelId="motion-label"
+          noteId="motion-note"
+          note={motion.calm ? "Motion is paused because your system asks for reduced motion." : "Leaves, animals and the camera hold still."}
+        >
+          <Switch id="motion" on={motion.paused} labelledBy="motion-label" describedBy="motion-note" disabled={motion.calm} onToggle={() => host.toggleMotion()} />
+        </SetRow>
+        {motion.canReplay && (
+          <SetRow label="Replay growth" labelId="replay-label" note="Watch the garden grow in again.">
+            <button type="button" id="replay" class="btn small" aria-labelledby="replay-label" onClick={() => host.replay()}>
+              Replay
             </button>
-          )}
-        </div>
-        <p id="motion-note" class="panel-note" hidden={!motion.calm}>
-          Motion is paused because your system asks for reduced motion.
-        </p>
+          </SetRow>
+        )}
       </section>
 
       <section class="panel-block" aria-labelledby="set-trash">
@@ -349,50 +352,52 @@ function GoalRow(p: { weekday: number; short: string; long: string; minutes: num
   return (
     <li class={p.today ? "goal today" : "goal"}>
       <label class="goal-day" for={`${id}-in`} title={p.long}>
-        {p.short}
+        <span aria-hidden="true">{p.short}</span>
         <span class="unseen">{p.today ? `${p.long}, today` : p.long}</span>
       </label>
-      <button type="button" class="step" aria-label={`15 minutes less on ${p.long}`} aria-disabled={!canStep(shown, -1)} onClick={() => step(-1)}>
-        <span aria-hidden="true">-</span>
-      </button>
-      <input
-        id={`${id}-in`}
-        class="goal-in"
-        type="text"
-        inputMode="text"
-        autoComplete="off"
-        spellcheck={false}
-        maxLength={12}
-        value={typed ?? goalText(shown)}
-        aria-invalid={error !== ""}
-        aria-describedby={error ? `${id}-err goal-hint` : "goal-hint"}
-        onFocus={(e) => e.currentTarget.select()}
-        onInput={(e) => {
-          setTyped(e.currentTarget.value);
-          setError("");
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Escape" && (typed !== null || error !== "")) {
-            // The edit is dropped; the panel stays open (its Escape is the next one).
-            e.preventDefault();
-            e.stopPropagation();
-            setTyped(null);
-            setError("");
-          }
-        }}
-        onBlur={commit}
-      />
-      <button type="button" class="step" aria-label={`15 minutes more on ${p.long}`} aria-disabled={!canStep(shown, 1)} onClick={() => step(1)}>
-        <span aria-hidden="true">+</span>
-      </button>
       {p.today && (
         <span class="goal-today" aria-hidden="true">
           today
         </span>
       )}
+      <div class="stepper">
+        <button type="button" class="step" aria-label={`15 minutes less on ${p.long}`} aria-disabled={!canStep(shown, -1)} onClick={() => step(-1)}>
+          <span aria-hidden="true">-</span>
+        </button>
+        <input
+          id={`${id}-in`}
+          class="goal-in"
+          type="text"
+          inputMode="text"
+          autoComplete="off"
+          spellcheck={false}
+          maxLength={12}
+          value={typed ?? goalText(shown)}
+          aria-invalid={error !== ""}
+          aria-describedby={error ? `${id}-err goal-hint` : "goal-hint"}
+          onFocus={(e) => e.currentTarget.select()}
+          onInput={(e) => {
+            setTyped(e.currentTarget.value);
+            setError("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape" && (typed !== null || error !== "")) {
+              // The edit is dropped; the panel stays open (its Escape is the next one).
+              e.preventDefault();
+              e.stopPropagation();
+              setTyped(null);
+              setError("");
+            }
+          }}
+          onBlur={commit}
+        />
+        <button type="button" class="step" aria-label={`15 minutes more on ${p.long}`} aria-disabled={!canStep(shown, 1)} onClick={() => step(1)}>
+          <span aria-hidden="true">+</span>
+        </button>
+      </div>
       {error && (
         <p class="goal-error" id={`${id}-err`} role="alert">
           {error}
@@ -424,9 +429,8 @@ function AnimalsLimit({ max }: { max: number }) {
     if (!ok && n === sent.current) setShown(max);
   };
   return (
-    <section class="panel-block" aria-labelledby="set-animals">
-      <h3 id="set-animals">Animals on screen</h3>
-      <div class="animals-row">
+    <SetRow label="Animals on screen" note={`At most this many roam at once, up to ${ANIMALS_LIMIT}. 0 shows none.`}>
+      <div class="stepper">
         <button type="button" class="step" aria-label="One animal fewer" aria-disabled={!canStepAnimals(shown, -1)} onClick={() => void step(-1)}>
           <span aria-hidden="true">-</span>
         </button>
@@ -436,17 +440,13 @@ function AnimalsLimit({ max }: { max: number }) {
         <button type="button" class="step" aria-label="One animal more" aria-disabled={!canStepAnimals(shown, 1)} onClick={() => void step(1)}>
           <span aria-hidden="true">+</span>
         </button>
-        <span class="animals-of" aria-hidden="true">
-          of {ANIMALS_LIMIT}
-        </span>
       </div>
-      <p class="panel-note">At most this many roam at once. 0 shows none.</p>
       {error && (
         <p class="panel-error" role="alert">
           {error}
         </p>
       )}
-    </section>
+    </SetRow>
   );
 }
 
