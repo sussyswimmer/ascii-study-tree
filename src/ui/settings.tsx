@@ -111,9 +111,9 @@ export function SettingsPanel({ motion, host, garden, onClose }: { motion: Motio
         {desktop ? <Hotkeys desktop={desktop} set={set} say={setSaid} /> : <Waiting failed={failed} />}
       </Block>
 
-      <Block id="desktop">{desktop ? <DesktopRows desktop={desktop} set={set} /> : <Waiting failed={failed} />}</Block>
+      <Block id="desktop">{desktop ? <DesktopRows desktop={desktop} set={set} /> : <Waiting failed={failed} again />}</Block>
 
-      <Block id="notify">{desktop ? <Notifications desktop={desktop} /> : <Waiting failed={failed} />}</Block>
+      <Block id="notify">{desktop ? <Notifications desktop={desktop} /> : <Waiting failed={failed} again />}</Block>
 
       <Block id="data">
         <YourData garden={garden} stage={stage} />
@@ -157,10 +157,10 @@ function Block({ id, children }: { id: SectionId; children: ComponentChildren })
   );
 }
 
-/** The desktop has not been read yet, or could not be. */
-function Waiting({ failed }: { failed: string }) {
+/** The desktop has not been read yet, or could not be. Three sections wait on it and each shows why; `again` marks the later two, so it is read out once. */
+function Waiting({ failed, again }: { failed: string; again?: boolean }) {
   return failed ? (
-    <p class="panel-error" role="alert">
+    <p class="panel-error" role={again ? undefined : "alert"}>
       {failed}
     </p>
   ) : null;
