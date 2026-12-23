@@ -93,6 +93,7 @@ pub fn run() {
                 // No sample lands after the last tick.
                 tracker::stop(app);
                 commands::shutdown(app);
+                desktop::quitting(app);
             }
         });
 }

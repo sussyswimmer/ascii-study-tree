@@ -21,6 +21,7 @@
 //! Everything here still runs: the tray says so, closing the window quits, no hotkey is
 //! registered and the widget stays away. `garden_opened` brings them in once it is open.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -312,6 +313,8 @@ pub struct Desk {
     tray: Mutex<Option<Tray>>,
     /// Whether there is a tray, once setup knows.
     has_tray: OnceLock<bool>,
+    /// The window-state file as it was when the main window was last seen, while it is hidden.
+    place: Mutex<Option<Vec<u8>>>,
     widget: Widget,
 }
 
@@ -448,6 +451,7 @@ pub fn setup(app: &AppHandle) {
         keys: Mutex::new(Table::default()),
         tray: Mutex::new(None),
         has_tray: OnceLock::new(),
+        place: Mutex::new(None),
         widget: Widget::new(app.clone(), dir, |app| {
             // The widget could not open: off again, rather than a tick with no window.
             if let Err(e) = keep_widget(app, false) {
@@ -472,7 +476,9 @@ pub fn setup(app: &AppHandle) {
     std::thread::spawn(move || work(to, rx));
     // With no tray icon a hidden window could not be found again.
     let hidden = desk.has_tray() && std::env::args().any(|arg| arg == HIDDEN_ARG);
-    if !hidden {
+    if hidden {
+        remember_place(app);
+    } else {
         show_main(app);
     }
 }
@@ -510,7 +516,35 @@ pub fn launched_again(app: &AppHandle, args: &[String]) {
 
 // ---- the main window ----
 
+/// The window-state plugin's file.
+fn place_file(app: &AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join(app.filename()))
+}
+
+/// Keeps the main window's saved place as it is for as long as the window is hidden.
+fn remember_place(app: &AppHandle) {
+    if let Some(desk) = app.try_state::<Desk>() {
+        *locked(&desk.place) = place_file(app).and_then(|file| std::fs::read(file).ok());
+    }
+}
+
+/// The app is ending, and the window-state plugin has just saved the main window. A hidden
+/// window can say it is where it is not (one never shown on Linux gives its default size), so a
+/// quit from the tray puts the last seen place back.
+pub fn quitting(app: &AppHandle) {
+    if let Some(desk) = app.try_state::<Desk>()
+        && let Some(place) = locked(&desk.place).take()
+        && let Some(file) = place_file(app)
+        && let Err(e) = std::fs::write(file, place)
+    {
+        eprintln!("tilth: the window's place was not kept: {e}");
+    }
+}
+
 fn show_main(app: &AppHandle) {
+    if let Some(desk) = app.try_state::<Desk>() {
+        *locked(&desk.place) = None;
+    }
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
@@ -543,7 +577,6 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 return;
             }
             api.prevent_close();
-            // A quit while it is hidden saves the same place again.
             if let Err(e) = app.save_window_state(window_parts()) {
                 eprintln!("tilth: the window's place was not kept: {e}");
             }
@@ -551,6 +584,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 eprintln!("tilth: the window was not hidden: {e}");
                 return;
             }
+            remember_place(app);
             emit(app, SHOWN_EVENT, Shown { shown: false });
             tell(app, Note::Hidden);
         }
