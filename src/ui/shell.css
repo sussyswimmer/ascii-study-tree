@@ -1257,14 +1257,14 @@ select.field,
   z-index: 15;
   left: 50%;
   bottom: 16px;
-  width: min(640px, calc(100vw - 2 * var(--rail) - 32px));
+  width: min(680px, calc(100vw - 2 * var(--rail) - 32px));
   transform: translateX(-50%);
   transition: transform var(--slide);
 }
 
 /* With the sidebar out, the composer moves right just enough to clear it (and narrows if it must), so it is never cut mid-word. The canvas stays put. */
 :root[data-side-open] .composer {
-  --cw: min(640px, calc(100vw - var(--side) - 32px));
+  --cw: min(680px, calc(100vw - var(--side) - 32px));
   width: var(--cw);
   transform: translateX(calc(-50% + max(0px, calc(var(--side) + 16px + var(--cw) / 2 - 50vw))));
 }
@@ -1525,7 +1525,7 @@ select.field,
   animation: none;
 }
 
-/* The subject's name keeps its room; the legend gives way first. */
+/* The subject's name keeps its room: it gives way only once the bar is down to its fewest cells. */
 .run-what {
   flex: 0 1 auto;
   min-width: 0;
@@ -1543,12 +1543,15 @@ select.field,
   font-size: var(--t-row);
 }
 
+/* The bar and, under it, its figures. It takes the room the rest leave, never less than the bar's fewest cells (composer.tsx BAR_LEAST), and the
+   composer cuts the bar to the cells that fit (BAR_MOST at most) and drops the figures when they do not fit whole. Nothing here is ever clipped. */
 .run-bar {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 54px;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
   overflow: hidden;
 }
 
@@ -1556,6 +1559,7 @@ select.field,
 .bar {
   flex: none;
   letter-spacing: -0.6px;
+  line-height: 12px;
   white-space: pre;
   color: var(--c, var(--ink-2));
   user-select: none;
@@ -1574,11 +1578,21 @@ select.field,
 }
 
 .run-legend {
+  flex: none;
+  max-width: 100%;
+  margin-top: 4px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-3);
   font-size: var(--t-small);
+  line-height: 13px;
+}
+
+/* No room for the figures whole: the bar stands alone (it still says them to a screen reader, and on hover). Kept in the page so it can be measured. */
+.run-legend.cut {
+  height: 0;
+  margin-top: 0;
+  visibility: hidden;
 }
 
 .run-time {
@@ -1594,12 +1608,17 @@ select.field,
   color: var(--ink-3);
 }
 
-@media (max-width: 820px) {
-  .run-legend {
-    display: none;
+/* The sidebar out in a narrow window leaves the composer little: its parts close up, so the name and the bar keep what there is. */
+@media (max-width: 900px) {
+  :root[data-side-open] .composer.running .composer-box {
+    gap: 8px;
+    padding-left: 14px;
   }
-  .run-what {
-    max-width: 170px;
+  :root[data-side-open] .run-state {
+    padding-right: 8px;
+  }
+  :root[data-side-open] .btn-stop {
+    padding: 0 14px;
   }
 }
 

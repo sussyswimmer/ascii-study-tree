@@ -1018,6 +1018,15 @@ export function barCells(focusedS: number, idleS: number, distractedS: number, c
   return out;
 }
 
+/**
+ * How many cells a bar has in `room` px of width when a cell is `cell` px wide: as many as fit, never under `least` (the bar's room is never made
+ * narrower than that) nor over `most`. An unmeasured room or cell gives `most`.
+ */
+export function fitCells(room: number, cell: number, least: number, most: number): number {
+  if (!(room > 0) || !(cell > 0)) return most;
+  return Math.max(least, Math.min(most, Math.floor(room / cell + 0.01)));
+}
+
 /** The bar's legend: "42 min focused · 3 idle · 1 distracted", whole minutes. */
 export function barLegend(focusedS: number, idleS: number, distractedS: number): string {
   const m = (s: number): number => Math.floor(Math.max(0, s) / 60);

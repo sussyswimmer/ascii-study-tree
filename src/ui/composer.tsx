@@ -17,6 +17,7 @@ import {
   barAside,
   barLegend,
   clockText,
+  fitCells,
   COUNTS_FROM_S,
   exactSubject,
   findSubjects,
@@ -282,8 +283,12 @@ function pointerMoved(e: PointerEvent): boolean {
   return `${e.screenX},${e.screenY}` !== pointerBefore;
 }
 
-/** The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. */
-const BAR_CELLS = 18;
+/**
+ * The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. It has as many cells as its room holds,
+ * so no part of it is ever cut off: the full count beside a short name in a wide window, fewer beside a long one or with the sidebar out.
+ */
+const BAR_MOST = 20;
+const BAR_LEAST = 8;
 const BAR_GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573" } as const;
 
 function Running({
@@ -321,8 +326,32 @@ function Running({
   const mins = Math.floor(secs / 60);
   const name = subject?.name ?? "Your subject";
   const counting = secs >= COUNTS_FROM_S;
-  const [f, i, d] = barCells(secs, session.idleS, session.distractedS, BAR_CELLS);
   const legend = barLegend(secs, session.idleS, session.distractedS);
+  const aside = counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00";
+  // The bar's room is what the state, the name, the timer and Stop leave. The bar is cut to the cells that fit there, and its figures show under it
+  // only when they fit whole: a figure cut mid-word says less than none.
+  const room = useRef<HTMLParagraphElement>(null);
+  const cellsEl = useRef<HTMLSpanElement>(null);
+  const asideEl = useRef<HTMLSpanElement>(null);
+  const [fit, setFit] = useState({ cells: BAR_MOST, aside: true });
+  const shown = useRef(fit.cells);
+  shown.current = fit.cells;
+  useLayoutEffect(() => {
+    const box = room.current;
+    if (!box) return;
+    const measure = (): void => {
+      const width = box.clientWidth;
+      const cell = (cellsEl.current?.getBoundingClientRect().width ?? 0) / shown.current;
+      const cells = fitCells(width, cell, BAR_LEAST, BAR_MOST);
+      const fits = (asideEl.current?.scrollWidth ?? 0) <= width;
+      setFit((was) => (was.cells === cells && was.aside === fits ? was : { cells, aside: fits }));
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, [aside]);
+  const [f, i, d] = barCells(secs, session.idleS, session.distractedS, fit.cells);
 
   const stop = async (): Promise<void> => {
     setBusy(true);
@@ -344,20 +373,20 @@ function Running({
             <span class="unseen">, </span>
           </p>
         )}
-        <p class="run-what">
+        <p class="run-what" title={name}>
           {subject && <Dot color={subject.color} />}
           <b class="run-name">{name}</b>
         </p>
-        <p class="run-bar">
-          <span class="bar" role="img" aria-label={legend}>
+        <p class="run-bar" ref={room}>
+          <span class="bar" role="img" aria-label={legend} title={legend} ref={cellsEl}>
             <span class="bar-f" ref={bar}>
               {BAR_GLYPH.focused.repeat(f)}
             </span>
             <span class="bar-i">{BAR_GLYPH.idle.repeat(i)}</span>
             <span class="bar-d">{BAR_GLYPH.distracted.repeat(d)}</span>
           </span>
-          <span class="run-legend" aria-hidden="true">
-            {counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00"}
+          <span class={fit.aside ? "run-legend" : "run-legend cut"} aria-hidden="true" ref={asideEl}>
+            {aside}
           </span>
         </p>
         <p class={word === null || word === "Focused" ? "run-time" : "run-time held"} role="timer" aria-label={`Time focused, ${mins} min`}>
