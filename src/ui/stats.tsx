@@ -102,6 +102,8 @@ const DISTRACTED_COLOR = "#e08a6a";
 const SMOOTH = { days: 91, least: 28, name: "13-week average" };
 /** A run this many minutes long counts as lock-in: the first of the three marks the view counts runs from. */
 const LOCKIN_MIN = 25;
+/** Sections have no colour of their own: in a ring they take the charts' two plain ones by turns, and the shades tell them apart. */
+const SECTION_COLORS = [LOOK.accent, LOOK.ink];
 /** The answers to the lock-in overlay. */
 const BACK_COLOR = LOOK.accent;
 const ALLOW_COLOR = DISTRACTED_COLOR;
@@ -428,6 +430,9 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
   const percent = (share: number): string => amount(share * 100, "percent");
   const table: Table = { head: ["Subject", "Section", "Time", "Share"], rows: v.subjects.map((s) => [s.label, s.section, time(s.focusedS), percent(s.share)]) };
   const inSections = v.sections.length > 1 || (topSection !== null && topSection.id !== "");
+  const sectionTable: Table = { head: ["Section", "Time", "Share"], rows: v.sections.map((s) => [s.label, time(s.focusedS), percent(s.share)]) };
+  // More subjects than a ring can name: it shows the sections instead, a few parts of the whole, and the bars above keep every subject.
+  const ringOfSections = v.subjects.length > LOOK.slices && v.sections.length > 1;
   return (
     <>
       <Figure
@@ -439,20 +444,32 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
         save={save}
         rest={topSubject ? `Most studied: ${isolate(topSubject.label)}, ${time(topSubject.focusedS)}.` : undefined}
       />
-      <Figure
-        id="share"
-        title="Share of the time"
-        build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color) })) })}
-        table={table}
-        csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
-        save={save}
-      />
-      {inSections && (
+      {ringOfSections ? (
+        <Figure
+          id="share"
+          title="Share of the time by section"
+          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.sections.map((s, i) => ({ label: s.label, value: mins(s.focusedS), color: SECTION_COLORS[i % SECTION_COLORS.length] })) })}
+          table={sectionTable}
+          csv={csvOf("time-by-section", range, () => sectionsCsv(v))}
+          save={save}
+          rest={topSection ? `Most studied: ${isolate(topSection.label)}, ${time(topSection.focusedS)}.` : undefined}
+        />
+      ) : (
+        <Figure
+          id="share"
+          title="Share of the time"
+          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color) })) })}
+          table={table}
+          csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
+          save={save}
+        />
+      )}
+      {inSections && !ringOfSections && (
         <Figure
           id="sections"
           title="Time by section"
           build={(cols) => barChart({ cols, unit: "minutes", bars: v.sections.map((s) => ({ label: s.label, value: mins(s.focusedS), note: `${percent(s.share)} of the time` })) })}
-          table={{ head: ["Section", "Time", "Share"], rows: v.sections.map((s) => [s.label, time(s.focusedS), percent(s.share)]) }}
+          table={sectionTable}
           csv={csvOf("time-by-section", range, () => sectionsCsv(v))}
           save={save}
           rest={topSection ? `Most studied: ${isolate(topSection.label)}, ${time(topSection.focusedS)}.` : undefined}
