@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Makes the app icon and the tray icons (src-tauri/icons).
+
+The drawing is src-tauri/icons/tray.py's: Tilth's mark, \\|/ in new-growth green on a black tile.
+This script draws it once at 1024 px, standing on its row of dashes, and hands that to the Tauri
+CLI (`tauri icon`), which makes every size tauri.conf.json lists: 32x32.png, 128x128.png,
+128x128@2x.png, icon.icns and icon.ico (16 to 256 px inside), and icon.png beside them. Then it
+draws the two tray icons.
+
+`tauri icon` also writes files nothing here reads, and they are removed again: the Android and
+iOS folders (no mobile target), 64x64.png (not in tauri.conf.json's list), and Square*Logo.png and
+StoreLogo.png (for an AppX package, which Tauri 2 does not build: no Tauri build crate names them).
+
+Needs Pillow and the project's node_modules, at build time only. Run it only to change the icons:
+  python3 scripts/gen-icon.py        (py -3 scripts/gen-icon.py on Windows)"""
+import importlib.util
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ICONS = ROOT / "src-tauri" / "icons"
+# What `tauri icon` writes that nothing uses.
+UNUSED_DIRS = ("android", "ios")
+UNUSED_FILES = ("64x64.png", "StoreLogo.png", "Square*Logo.png")
+
+
+def main() -> int:
+    sys.dont_write_bytecode = True  # no __pycache__ beside the icons
+    spec = importlib.util.spec_from_file_location("tray", ICONS / "tray.py")
+    if spec is None or spec.loader is None:
+        print("src-tauri/icons/tray.py is missing", file=sys.stderr)
+        return 1
+    tray = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tray)
+
+    npx = shutil.which("npx")
+    if npx is None:
+        print("npx is not on the path: install Node, then npm install", file=sys.stderr)
+        return 1
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "tilth-icon.png"
+        tray.draw(1024, soil=True, up=2).save(source)
+        done = subprocess.run([npx, "tauri", "icon", str(source), "--output", str(ICONS)], cwd=ROOT)
+    if done.returncode != 0:
+        return done.returncode
+    for name in UNUSED_DIRS:
+        shutil.rmtree(ICONS / name, ignore_errors=True)
+    for pattern in UNUSED_FILES:
+        for path in ICONS.glob(pattern):
+            path.unlink()
+
+    tray.draw(32).save(ICONS / "tray.png", optimize=True)
+    tray.draw(32, running=True).save(ICONS / "tray-running.png", optimize=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
