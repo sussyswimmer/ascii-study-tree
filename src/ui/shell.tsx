@@ -3,10 +3,11 @@
 // P7 (spec 2.11 "How P7 fills Settings and the first and returning visits"): a garden that cannot be opened shows the recovery page in the shell's
 // place; after onboarding, or when Settings asks, the tour; and when the garden comes back into sight with news, the what's-new card, never over
 // onboarding or the tour. When another garden takes this one's place (an import, a recovery) the shell starts afresh on it: no panel, note or
-// half-typed subject of the old one is kept.
+// half-typed subject of the old one is kept. Settings alone stays open through an import, since that is where it was asked for and where it says
+// how it ended.
 
 import { render } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type Garden, type Planted, type Stopped, store, type Unlock, type WhatsNew } from "../state/store";
 import { useEscape } from "./bits";
 import { Composer } from "./composer";
@@ -20,7 +21,8 @@ import { Side } from "./sidebar";
 import { StatsPanel } from "./stats";
 import { onTourAsked } from "./tour-signal";
 import { NewsCard, RecoveryPage, Tour } from "./visits";
-import { replaced, TOUR_DONE, tourWanted } from "./visits-rules";
+import { gardenSwaps } from "./visits-swaps";
+import { openedText, outlives, replaced, TOUR_DONE, tourWanted } from "./visits-rules";
 
 /** The panel showing beside the garden, if any: one at a time. */
 export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { kind: "collection" } | { kind: "inbox" } | { kind: "stats" } | { kind: "rules" };
@@ -58,10 +60,11 @@ function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "pa
  * The garden as the store has it, read again after every change and every tick, and (P5) after each tracker sample while a session is open and each
  * change to the inbox. Reads never overlap; a burst of changes costs at most two.
  * P7: while the garden is `shut` (it could not be opened, and the recovery page is up) nothing is read. `epoch` counts the gardens that have stood
- * here: it goes up when the garden read is another one than the last (visits-rules.ts replaced).
+ * here: it goes up when the garden read is another one than the last (visits-rules.ts replaced), which an import that ended since the last read
+ * always makes it (`swaps`, the count of imports at that read).
  */
 function useGarden(shut: boolean): { garden: Garden | undefined; epoch: number; failed: boolean; reload: () => void } {
-  const [{ garden, epoch }, setRead] = useState<{ garden: Garden | undefined; epoch: number }>({ garden: undefined, epoch: 0 });
+  const [{ garden, epoch }, setRead] = useState<{ garden: Garden | undefined; epoch: number; swaps: number }>({ garden: undefined, epoch: 0, swaps: gardenSwaps() });
   const [failed, setFailed] = useState(false);
   const state = useRef({ reading: false, again: false, alive: true, shut });
   state.current.shut = shut;
@@ -78,8 +81,9 @@ function useGarden(shut: boolean): { garden: Garden | undefined; epoch: number; 
         s.again = false;
         try {
           const next = await store.getGarden();
+          const swaps = gardenSwaps();
           if (s.alive) {
-            setRead((r) => ({ garden: next, epoch: r.garden && replaced(r.garden, next) ? r.epoch + 1 : r.epoch }));
+            setRead((r) => ({ garden: next, swaps, epoch: replaced(r.garden, next, swaps !== r.swaps) ? r.epoch + 1 : r.epoch }));
             setFailed(false);
           }
         } catch (e) {
@@ -131,6 +135,8 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
   const [recovery, setRecovery] = useState(host.recovery);
   const { garden, epoch, failed, reload } = useGarden(recovery !== null);
   const motion = useMotion(host);
+  /** What to say once the recovery page has opened the garden: the page goes without a word of its own, and focus with it. */
+  const [opened, setOpened] = useState<string | null>(null);
 
   // With motion paused (or the OS asking for less), the sidebar and panels open and close without sliding or fading.
   useEffect(() => {
@@ -138,20 +144,99 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
   }, [motion.paused]);
 
   // Once the page has opened the garden, the garden (main.ts) reads the store again by itself, and so does the shell.
-  if (recovery) return <RecoveryPage recovery={recovery} still={motion.paused} onOpened={() => setRecovery(null)} />;
-  if (!garden) {
-    return failed ? (
-      <p class="shell-note" role="alert">
-        Tilth could not read your garden. Your study is safe; try opening Tilth again.
+  const open = !recovery && garden !== undefined;
+  return (
+    <>
+      {recovery ? (
+        <RecoveryPage
+          recovery={recovery}
+          still={motion.paused}
+          onOpened={(action, was) => {
+            setOpened(openedText(action, was));
+            setRecovery(null);
+          }}
+        />
+      ) : garden ? (
+        <Shell host={host} api={api} garden={garden} epoch={epoch} motion={motion} reload={reload} arrived={opened !== null} />
+      ) : failed ? (
+        <p class="shell-note" role="alert">
+          Tilth could not read your garden. Your study is safe; try opening Tilth again.
+        </p>
+      ) : null}
+      {/* Here from the start, so what it comes to say is heard: the garden a recovery opened, by name. */}
+      <p class="unseen" role="status">
+        {open && opened}
       </p>
-    ) : null;
-  }
-  // Another garden in this one's place starts the shell afresh: its panels, notes, tour and what was typed belong to the garden before.
-  return <Shell key={epoch} host={host} api={api} garden={garden} motion={motion} reload={reload} />;
+    </>
+  );
 }
 
-function Shell({ host, api, garden, motion, reload }: { host: GardenHost; api: { open?: (id: string) => boolean }; garden: Garden; motion: Motion; reload: () => void }) {
-  const [panel, setPanel] = useState<Panel | null>(null);
+type ShellProps = { host: GardenHost; api: { open?: (id: string) => boolean }; garden: Garden; epoch: number; motion: Motion; reload: () => void; arrived: boolean };
+type SetPanel = (next: Panel | null | ((now: Panel | null) => Panel | null)) => void;
+
+/**
+ * The shell on the garden that is here. What belongs to one garden (its notes, its tour, its news, what was typed, every panel but Settings) lives
+ * in Stage, which starts afresh when another garden takes this one's place (`epoch`). The panel that is open is kept here with the garden it was
+ * opened on, so Settings can outlive that garden (visits-rules.ts outlives): an import is asked for there, and says there how it ended.
+ */
+function Shell({ host, api, garden, epoch, motion, reload, arrived }: ShellProps) {
+  const [held, setHeld] = useState<{ panel: Panel; epoch: number } | null>(null);
+  const now = useRef(epoch);
+  now.current = epoch;
+  const panelOf = (h: { panel: Panel; epoch: number } | null): Panel | null => (h && (h.epoch === now.current || outlives(h.panel.kind)) ? h.panel : null);
+  const panel = panelOf(held);
+  const setPanel: SetPanel = useCallback((next) => {
+    setHeld((h) => {
+      const to = typeof next === "function" ? next(panelOf(h)) : next;
+      return to ? { panel: to, epoch: now.current } : null;
+    });
+  }, []);
+  /** A garden a recovery opened, or one put in another's place: focus, if it went with the recovery page or a panel of the garden before, is given
+   * to the composer by the Stage that starts on it. Focus that is somewhere (in Settings, after an import) is left there. */
+  const arrive = useRef(arrived);
+  const stood = useRef(epoch);
+  if (stood.current !== epoch) {
+    stood.current = epoch;
+    arrive.current = true;
+  }
+  const latest = useRef(garden);
+  latest.current = garden;
+
+  const openSubject = useCallback((id: string): boolean => {
+    if (!latest.current?.subjects.some((s) => s.id === id)) return false;
+    setPanel({ kind: "subject", id });
+    return true;
+  }, []);
+  api.open = openSubject;
+
+  // A subject deleted or merged away closes its panel.
+  useEffect(() => {
+    if (panel?.kind === "subject" && !garden.subjects.some((s) => s.id === panel.id)) setPanel(null);
+  }, [garden, panel]);
+
+  const closePanel = useCallback(() => setPanel(null), []);
+  useEscape(panel !== null, closePanel);
+
+  return (
+    <>
+      <Stage key={epoch} host={host} garden={garden} motion={motion} reload={reload} panel={panel} setPanel={setPanel} openSubject={openSubject} arrive={arrive} />
+      {panel?.kind === "settings" && <SettingsPanel motion={motion} host={host} garden={garden} onClose={closePanel} />}
+    </>
+  );
+}
+
+type StageProps = {
+  host: GardenHost;
+  garden: Garden;
+  motion: Motion;
+  reload: () => void;
+  panel: Panel | null;
+  setPanel: SetPanel;
+  openSubject: (id: string) => boolean;
+  arrive: { current: boolean };
+};
+
+function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arrive }: StageProps) {
   const [result, setResult] = useState<{ text: string; n: number } | null>(null);
   const [said, setSaid] = useState("");
   /** Short notes under the top line (the goal met, a plant planted, animals come), one at a time: the first shows, the rest wait their turn, a plant's
@@ -182,22 +267,14 @@ function Shell({ host, api, garden, motion, reload }: { host: GardenHost; api: {
   const toured = useRef(false);
   /** What changed while the garden was out of sight, until its card is closed. It waits while onboarding or the tour is up. */
   const [news, setNews] = useState<WhatsNew | null>(null);
-  /** Onboarding just ended: focus goes to the composer once the shell has drawn it, so the next Tab is not lost at the top of the page. */
-  const focusComposer = useRef(false);
-  const latest = useRef(garden);
-  latest.current = garden;
-
-  const openSubject = useCallback((id: string): boolean => {
-    if (!latest.current?.subjects.some((s) => s.id === id)) return false;
-    setPanel({ kind: "subject", id });
-    return true;
-  }, []);
-  api.open = openSubject;
-
-  // A subject deleted or merged away closes its panel.
-  useEffect(() => {
-    if (panel?.kind === "subject" && !garden.subjects.some((s) => s.id === panel.id)) setPanel(null);
-  }, [garden, panel]);
+  /** Onboarding just ended, or this garden was just opened by a recovery or put in another's place: focus, when it is nowhere, goes to the composer
+   * once the shell has drawn it, so the next Tab is not lost at the top of the page. */
+  const focusComposer = useRef(arrive.current);
+  arrive.current = false;
+  // Onboarding has the window to itself: a panel kept from the garden before (Settings, after an import of a garden not yet begun) closes.
+  useLayoutEffect(() => {
+    if (onboarding) setPanel(null);
+  }, [onboarding]);
 
   const showResult = useCallback((text: string) => {
     setResult((r) => ({ text, n: (r?.n ?? 0) + 1 }));
@@ -262,7 +339,6 @@ function Shell({ host, api, garden, motion, reload }: { host: GardenHost; api: {
   );
 
   const closePanel = useCallback(() => setPanel(null), []);
-  useEscape(panel !== null, closePanel);
 
   useEffect(() => {
     if (!focusComposer.current || onboarding) return;
@@ -294,6 +370,19 @@ function Shell({ host, api, garden, motion, reload }: { host: GardenHost; api: {
   // What is new since the garden was last seen (main.ts asks as it comes back into sight).
   useEffect(() => host.onNews(setNews), [host]);
   const closeNews = useCallback(() => setNews(null), []);
+  // News whose card must wait for room says so under the top line, ahead of the notes that only wait their turn; once the card shows, that note
+  // has nothing left to say and goes.
+  const waitingNote = useRef("");
+  const noteNews = useCallback(
+    (text: string | null) => {
+      if (text === null) {
+        const gone = waitingNote.current;
+        if (gone) setNotes((q) => q.filter((n) => n.text !== gone));
+      } else pushNote(text, true);
+      waitingNote.current = text ?? "";
+    },
+    [pushNote],
+  );
   const newsToInbox = useCallback(() => {
     setNews(null);
     setPanel({ kind: "inbox" });
@@ -354,13 +443,12 @@ function Shell({ host, api, garden, motion, reload }: { host: GardenHost; api: {
         </p>
       )}
       {panel?.kind === "subject" && <SubjectPanel key={panel.id} garden={garden} id={panel.id} onClose={closePanel} />}
-      {panel?.kind === "settings" && <SettingsPanel motion={motion} host={host} garden={garden} onClose={closePanel} />}
       {panel?.kind === "collection" && <CollectionPanel garden={garden} onClose={closePanel} />}
       {panel?.kind === "inbox" && <InboxPanel garden={garden} onClose={closePanel} onPlanted={announcePlant} />}
       {panel?.kind === "stats" && <StatsPanel garden={garden} onClose={closePanel} />}
       {panel?.kind === "rules" && <RulesPanel garden={garden} onClose={closePanel} />}
-      {news && !tour && <NewsCard key={news.since} news={news} host={host} panel={panel?.kind} onClose={closeNews} onInbox={newsToInbox} say={setSaid} />}
-      {tour && <Tour host={host} onEnd={endTour} />}
+      {news && !tour && <NewsCard key={news.since} news={news} garden={garden} host={host} panel={panel?.kind} onClose={closeNews} onInbox={newsToInbox} say={setSaid} note={noteNews} />}
+      {tour && <Tour host={host} running={garden.openSession?.source === "manual"} onEnd={endTour} />}
       <p class="unseen" aria-live="polite">
         {said}
       </p>

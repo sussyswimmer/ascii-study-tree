@@ -4,7 +4,7 @@
 
 import "./visits.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { type Recover, type Recovery, store, type WhatsNew } from "../state/store";
+import { type Garden, type Recover, type Recovery, store, type WhatsNew } from "../state/store";
 import { Dot, Icon, Steps, useEscape } from "./bits";
 import type { GardenHost } from "./host";
 import {
@@ -17,16 +17,18 @@ import {
   moreText,
   type NewsLine,
   NEWS_SHAPES,
+  newsEntrance,
   newsOf,
   newsSaid,
+  newsWaiting,
   placeCard,
   type RecoveryChoice,
   recoveryView,
   scrimShape,
-  TOUR,
   TOUR_DONE,
   tourMove,
   tourSaid,
+  tourSteps,
   type TourTarget,
   workingCells,
   workingText,
@@ -43,6 +45,16 @@ function useWindow(): { w: number; h: number } {
     return () => window.removeEventListener("resize", read);
   }, []);
   return size;
+}
+
+/** Whether the garden is in sight (the window up, the garden open), kept current. What measures the page again and again rests while it is not. */
+function useSight(host: GardenHost): boolean {
+  const [sight, setSight] = useState(host.inSight);
+  useEffect(() => {
+    setSight(host.inSight);
+    return host.onSight(setSight);
+  }, [host]);
+  return sight;
 }
 
 const boxOf = (el: Element | null): Box | undefined => {
@@ -95,20 +107,27 @@ const GLYPH: Record<NewsLine["kind"], string> = { plant: "\u25c6", branch: "\u25
 /**
  * What changed while the garden was out of sight. It stands in a corner the tree does not reach, by the tree as it is drawn over a whole drift of
  * the view, and waits out of sight while no corner is free (a panel in the way, a window too small). Close and Escape close it; the line about
- * sessions to review opens the inbox.
+ * sessions to review opens the inbox. `say` speaks a line; `note` shows one under the top line as well, for news whose card must wait, and takes
+ * it away again (null) once the card shows.
  */
-export function NewsCard(p: { news: WhatsNew; host: GardenHost; panel: string | undefined; onClose(): void; onInbox(): void; say(text: string): void }) {
+export function NewsCard(p: { news: WhatsNew; garden: Garden; host: GardenHost; panel: string | undefined; onClose(): void; onInbox(): void; say(text: string): void; note(text: string | null): void }) {
   const { news, host } = p;
   const win = useWindow();
+  const sight = useSight(host);
   const ref = useRef<HTMLElement>(null);
   const held = useRef<{ x: number; y: number } | undefined>(undefined);
   /** Which of the card's shapes is being tried, and how many times the search has started over (so it runs again from the same shape). */
   const [trial, setTrial] = useState({ shape: 0, round: 0 });
   const [clear, setClear] = useState(false);
+  /** Whether the first search for a place has ended, and how: the card could show as the news came, or must wait. */
+  const [arrival, setArrival] = useState<"searching" | "clear" | "waiting">("searching");
   const shape = NEWS_SHAPES[trial.shape];
-  // The cells of growth are counted once, at the camera the garden opened with.
+  // The cells of growth are counted once, at the camera the garden opened with; and the minutes of a branch that grew less than a cell, from the
+  // garden as it was read when the news came, so a line never changes under its reader.
   const units = useMemo(() => host.cellUnits(), [news, host]);
-  const view = useMemo(() => newsOf(news, units, store.now(), shape.cap), [news, units, shape.cap]);
+  const weeks = useMemo(() => Object.fromEntries(p.garden.subjects.map((s) => [s.id, s.week])), [news]);
+  const told = useMemo(() => store.now(), [news]);
+  const view = useMemo(() => newsOf(news, units, told, shape.cap, weeks), [news, units, told, shape.cap, weeks]);
   /** Where the card as it is now drawn can stand. */
   const find = useCallback(() => {
     const el = ref.current;
@@ -128,11 +147,13 @@ export function NewsCard(p: { news: WhatsNew; host: GardenHost; panel: string | 
       held.current = { x: at.x, y: at.y };
       setBox(ref.current, at);
       setClear(true);
+      setArrival((a) => (a === "searching" ? "clear" : a));
     } else if (trial.shape + 1 < NEWS_SHAPES.length) {
       setTrial((t) => ({ ...t, shape: t.shape + 1 }));
     } else {
       held.current = undefined;
       setClear(false);
+      setArrival((a) => (a === "searching" ? "waiting" : a));
     }
   }, [trial, find]);
   // Whenever the room may have changed (the window, the view come to rest, a panel, and now and then for a pinned sidebar or a started session): it
@@ -149,9 +170,10 @@ export function NewsCard(p: { news: WhatsNew; host: GardenHost; panel: string | 
   }, [check, p.panel, win.w, win.h]);
   useEffect(() => host.onView(check), [host, check]);
   useEffect(() => {
+    if (!sight) return;
     const id = setInterval(check, 1000);
     return () => clearInterval(id);
-  }, [check]);
+  }, [check, sight]);
 
   const before = useRef<Element | null>(null);
   // Hidden with focus in it (the window shrank): focus goes back where it was, not nowhere. Whether focus is in it is read as this renders, before
@@ -163,15 +185,24 @@ export function NewsCard(p: { news: WhatsNew; host: GardenHost; panel: string | 
   }, [clear]);
 
   useEscape(clear, p.onClose);
-  // As it first shows: focus moves to it, so it is read out and Escape and Tab start from it. Someone typing keeps their place and is told instead.
-  const greeted = useRef(false);
+  // How it makes itself known (visits-rules.ts newsEntrance). Able to show as the news comes, it takes focus, so it is read out and Escape and Tab
+  // start from it; someone typing keeps their place and is told instead. News that must wait for room is told at once, in a note under the top line
+  // that is read out too; and when its card shows later it is told again and takes no focus, for by then the user is doing something else.
+  const entrance = useRef<"none" | "waited" | "made">("none");
   useEffect(() => {
-    if (!clear || greeted.current) return;
-    greeted.current = true;
-    if (typing(document.activeElement)) return p.say(newsSaid(view));
+    if (arrival === "searching" || entrance.current === "made") return;
+    const how = newsEntrance(arrival === "clear", entrance.current === "waited", typing(document.activeElement));
+    if (how === "wait") {
+      entrance.current = "waited";
+      return p.note(newsWaiting(view));
+    }
+    if (!clear) return;
+    if (entrance.current === "waited") p.note(null);
+    entrance.current = "made";
+    if (how === "say") return p.say(newsSaid(view));
     before.current = document.activeElement;
     ref.current?.focus({ preventScroll: true });
-  }, [clear]);
+  }, [arrival, clear]);
   useEffect(
     () => () => {
       if (document.activeElement === document.body || document.activeElement === null) giveFocusBack(before.current);
@@ -227,15 +258,18 @@ const FRAME_MIN = 72;
 /** The boxes a step points at, as they stand on screen now, the first one being where its card goes. Empty when its thing is not there. */
 function targetsOf(target: TourTarget, host: GardenHost, win: { w: number; h: number }): Box[] {
   const within = { x: 4, y: 4, w: win.w - 8, h: win.h - 8 };
-  const framed = (box: Box | undefined, pad: number, least = 0): Box[] => {
+  // What is framed in the garden ends above the composer, which floats over the garden's foot: a frame never runs through it.
+  const composer = boxOf(document.querySelector(".composer-box") ?? document.querySelector(".composer"));
+  const garden = composer ? { ...within, h: Math.max(0, composer.y - FRAME_PAD - within.y) } : within;
+  const framed = (box: Box | undefined, pad: number, least = 0, room: Box = within): Box[] => {
     if (!box) return [];
     // A small thing in the garden gets a frame of a size that can be seen, about its middle.
     const w = Math.max(box.w, least - 2 * pad);
     const h = Math.max(box.h, least - 2 * pad);
-    const cut = fitted({ x: box.x + box.w / 2 - w / 2, y: box.y + box.h / 2 - h / 2, w, h }, pad, within);
+    const cut = fitted({ x: box.x + box.w / 2 - w / 2, y: box.y + box.h / 2 - h / 2, w, h }, pad, room);
     return cut ? [cut] : [];
   };
-  if (target === "tree") return framed(around(host.treeBoxes(false)), TREE_PAD, FRAME_MIN);
+  if (target === "tree") return framed(around(host.treeBoxes(false)), TREE_PAD, FRAME_MIN, garden);
   if (target === "composer") return framed(boxOf(document.querySelector(".composer-box") ?? document.querySelector(".composer")), FRAME_PAD);
   if (target === "rail") {
     const side = document.querySelector(".sidebar.open") ?? document.querySelector(".rail");
@@ -244,7 +278,7 @@ function targetsOf(target: TourTarget, host: GardenHost, win: { w: number; h: nu
   }
   // The Inbox's entry: on the rail, or in the sidebar while that is open over it.
   const inbox = framed(boxOf(document.querySelector(".sidebar.open .nav-row .ico-inbox")?.closest(".nav-row") ?? document.querySelector('[data-rail="inbox"]')), 3);
-  return [...inbox, ...framed(host.footBox(), FRAME_PAD, FRAME_MIN)];
+  return [...inbox, ...framed(host.footBox(), FRAME_PAD, FRAME_MIN, garden)];
 }
 
 const sameBoxes = (a: readonly Box[], b: readonly Box[]): boolean =>
@@ -269,10 +303,13 @@ function Frame({ box }: { box: Box }) {
  * frame; a card beside it says what it is. Next, Back and Skip; Escape skips. It follows the window's size and the view's sway, and however it ends
  * the garden is told the tour is done.
  */
-export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
+export function Tour({ host, running, onEnd }: { host: GardenHost; running: boolean; onEnd(): void }) {
   const [at, setAt] = useState(0);
-  const step = TOUR[at];
+  // With a session of the user's own running, the composer is its timer, and the step about it says so.
+  const steps = tourSteps(running);
+  const step = steps[at];
   const win = useWindow();
+  const sight = useSight(host);
   const [holes, setHoles] = useState<Box[]>([]);
   const [rested, setRested] = useState(0);
   const card = useRef<HTMLElement>(null);
@@ -280,18 +317,23 @@ export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
   const held = useRef<{ x: number; y: number } | undefined>(undefined);
   const ended = useRef(false);
 
-  // What the step points at is looked at every frame: the tree sways with the view, and the window's furniture moves with its size.
+  // The tour points at the tree and the ground at its foot, so the view goes back to them first: a garden travelled across, or looked at from close
+  // up, would leave a step pointing at nothing.
+  useLayoutEffect(() => host.frameTree(), [host]);
+
+  // What the step points at is looked at every frame: the tree sways with the view, and the window's furniture moves with its size. Not while the
+  // window is hidden: nothing moves then, and the page rests as the garden does.
   useLayoutEffect(() => {
     let raf = 0;
     let last: Box[] | undefined;
     const look = (): void => {
       const next = targetsOf(step.target, host, { w: window.innerWidth, h: window.innerHeight });
       if (!last || !sameBoxes(last, next)) setHoles((last = next));
-      raf = requestAnimationFrame(look);
+      raf = sight ? requestAnimationFrame(look) : 0;
     };
     look();
     return () => cancelAnimationFrame(raf);
-  }, [step, host, win.w, win.h]);
+  }, [step.target, host, win.w, win.h, sight]);
   useEffect(() => host.onView(() => setRested((n) => n + 1)), [host]);
 
   // The scrim dims everything but the holes.
@@ -330,7 +372,7 @@ export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
   }, [onEnd]);
   useEscape(true, finish);
   const move = (how: "next" | "back"): void => {
-    const next = tourMove(at, how);
+    const next = tourMove(at, how, steps.length);
     if (next === "done") finish();
     else setAt(next);
   };
@@ -364,7 +406,7 @@ export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
           <span class="mark" aria-hidden="true">
             \|/
           </span>
-          <Steps at={at + 1} of={TOUR.length} />
+          <Steps at={at + 1} of={steps.length} />
         </header>
         <div class="tour-body" key={at}>
           <h2 id="tour-title">{step.title}</h2>
@@ -380,13 +422,13 @@ export function Tour({ host, onEnd }: { host: GardenHost; onEnd(): void }) {
             </button>
           )}
           <button type="button" class="btn primary" onClick={() => move("next")}>
-            {at + 1 === TOUR.length ? "Done" : "Next"}
+            {at + 1 === steps.length ? "Done" : "Next"}
           </button>
         </footer>
       </section>
       {/* Each step is read out as it shows. The first is read as the dialog takes focus. */}
       <p class="unseen" aria-live="polite">
-        {at > 0 && <span key={at}>{tourSaid(at)}</span>}
+        {at > 0 && <span key={at}>{tourSaid(at, steps)}</span>}
       </p>
     </div>
   );
@@ -428,9 +470,10 @@ const messageOf = (e: unknown): string => (e instanceof Error ? e.message : Stri
 /**
  * The page the main window shows in the garden's place when the garden cannot be opened (spec 2.11 "Recovery"): why, in the store's own words, what
  * happens to the file, and the ways on. A new garden is asked about first. While the store works (it can take 10 seconds) the page says so and its
- * buttons wait; a failure is said in the store's words and the choices stand again.
+ * buttons wait; a failure is said in the store's words and the choices stand again. `onOpened` is told what opened the garden, and from what fault,
+ * so the shell can say which garden stands there.
  */
-export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened(): void }) {
+export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened(action: Recover, was: Recovery): void }) {
   const [recovery, setRecovery] = useState(p.recovery);
   const [busy, setBusy] = useState<Recover | null>(null);
   const [error, setError] = useState("");
@@ -474,13 +517,13 @@ export function RecoveryPage(p: { recovery: Recovery; still: boolean; onOpened()
     setAsking(null);
     try {
       await store.recover(action);
-      if (alive.current) p.onOpened();
+      if (alive.current) p.onOpened(action, recovery);
       return;
     } catch (e) {
       // The store may have opened the garden after all, or found another fault: the page shows what is true now.
       const now = await store.getRecovery().catch(() => recovery);
       if (!alive.current) return;
-      if (now === null) return p.onOpened();
+      if (now === null) return p.onOpened(action, recovery);
       setRecovery(now);
       setError(failureText(messageOf(e), now.reason));
       setBusy(null);
