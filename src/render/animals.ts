@@ -667,14 +667,17 @@ export function footprintOf(project: Project, x: number, y: number, z: number, t
 
 /** Limbs shorter than this carry no perch. */
 const PERCH_MIN_LEN = 0.6;
-/** A perch sits on the limb's outer end, just inside its pad of leaves: this share of the pad's radius back from the tip, at most PERCH_BACK of the limb. */
-export const PERCH_IN = 0.8;
+/**
+ * A perch sits on the limb's outer end, on the bare wood just short of its pad of leaves: this share of the pad's radius back from the tip, at most
+ * PERCH_BACK of the limb. Inside the pad (0.8, as it was) a bird sat among the leaves and could not be seen from any side.
+ */
+export const PERCH_IN = 1.2;
 export const PERCH_BACK = 0.45;
 /** A limb steeper than this (its run's upward share) is no perch: nothing sits on a pole. */
 const PERCH_STEEP = 0.85;
 
 /**
- * The perches of a tree: one on the outer end of each limb long enough, on its top, just under its pad of leaves, so a bird there shows under the
+ * The perches of a tree: one on the outer end of each limb long enough, on its top, just short of its pad of leaves, so a bird there shows under the
  * crown instead of hiding in it. Each lies on its limb's line.
  */
 export function perchesOf(shape: TreeShape): Perch[] {
@@ -793,6 +796,12 @@ const FLIGHT = 3;
 /** A celebration runs this many times as fast. */
 const DASH = 3;
 const TRIES = 14;
+/** How far an animal's own body reaches toward the eye from its middle, as a share of its height: what is drawn nearer than that is in front of it. */
+const OWN_FRONT = 0.5;
+/** A perch is open when nothing is drawn nearer than this in front of where the animal would sit (its limb and twigs are about this near). */
+const PERCH_OPEN = 0.12;
+/** An animal that came out before the first frame may be placed again, with sight, within this many updates while paused. */
+const BLIND_FRAMES = 30;
 /** A leg is planned this much clear of every rule's edge, so the path between the points it was checked at keeps the rules too. */
 const SAFE = 0.03;
 
@@ -812,6 +821,8 @@ class Agent {
   leg!: Leg;
   /** Where to come back to after running off. */
   home: End | undefined;
+  /** Updates since it came out before a frame had been drawn, when nothing could say which perches show; 0 once it has been placed with sight. */
+  blind = 0;
 
   constructor(entry: AnimalEntry, seed: number) {
     this.id = entry.id;
@@ -843,6 +854,8 @@ export class Herd {
   private project: Project | undefined;
   private depthAt: ((col: number, row: number) => number) | undefined;
   private sight: Sight | undefined;
+  /** Whether a frame has been drawn that depths can be read from: before the first one, no perch can be told to be in sight. */
+  private drawn = false;
   /** Poses as of the last update, in the order the animals are drawn. */
   poses: Pose[] = [];
 
@@ -877,14 +890,25 @@ export class Herd {
     this.project = o.project;
     this.depthAt = o.depthAt;
     this.sight = o.sight;
+    if (!this.drawn) this.drawn = this.frameDrawn();
     const out = chooseAnimals(this.unlocked, this.cap, o.night, this.seed);
     const keep = new Set(out.map((a) => a.id));
     this.agents = this.agents.filter((a) => keep.has(a.id));
     const at = o.paused ? this.now : t;
+    // One that came out before the first frame was placed without knowing what shows. With motion running it finds its way; paused it never moves
+    // again, so it is placed once more, now that the frame can say which perches are in sight, in the first frames only.
+    for (const a of this.agents) {
+      if (a.blind === 0) continue;
+      if (this.drawn) {
+        if (o.paused) this.spawn(a, at);
+        a.blind = 0;
+      } else if (++a.blind > BLIND_FRAMES) a.blind = 0;
+    }
     for (const entry of out) {
       if (this.agents.some((a) => a.id === entry.id)) continue;
       const agent = new Agent(entry, this.seed);
       this.spawn(agent, at);
+      if (this.project && this.depthAt && !this.drawn) agent.blind = 1;
       this.agents.push(agent);
     }
     // Keep the catalogue's order, so drawing and the check see the same animals the same way round.
@@ -1003,15 +1027,52 @@ export class Herd {
   }
 
   /**
-   * Whether an animal on a perch would be seen from where the camera is: a third of the way up its body, nothing was drawn in front of it by more than
-   * 0.4 of its height (its own body may be what was drawn there), or there is no way to tell.
+   * Whether the last frame left depths to read: something was drawn where the camera looks, at the trunk's foot or half way up the trunk. Before the
+   * first frame nothing is, and a perch cannot be told from a hidden one.
    */
-  private inSight(a: Agent, p: Perch): boolean {
+  private frameDrawn(): boolean {
+    if (!this.project || !this.depthAt) return false;
+    const L = this.land;
+    const probes: V3[] = [[0, L.groundAt(0, 0) + 0.05, 0], [0, L.groundAt(0, 0) + L.trunkTop / 2, 0]];
+    if (this.sight) probes.push(this.sight.cam.target);
+    for (const q of probes) {
+      const at = this.project(q[0], q[1], q[2]);
+      if (at && this.depthAt(Math.floor(at[0]), Math.floor(at[1])) !== 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether an animal on a perch would be seen from where the camera is, at the size it is drawn there. True when there is no screen to tell by;
+   * false while there is one but no frame has been drawn yet.
+   *
+   * A perch it is not on yet is in sight when the air it would fill is open: at five places over its body (three up its middle, one to each side)
+   * the last frame drew nothing nearer than the perch itself, at four or more. A perch it is sitting on is read more loosely, since its own body
+   * is what the frame drew there: of the three places up its middle, at two or more nothing is nearer than its own front.
+   */
+  private inSight(a: Agent, p: Perch, there = false): boolean {
     if (!this.project || !this.depthAt) return true;
-    const at = this.project(p.x, p.y + a.tall * 0.3, p.z);
-    if (!at || at[2] === undefined) return false;
-    const d = this.depthAt(Math.floor(at[0]), Math.floor(at[1]));
-    return d === 0 || d >= at[2] - Math.max(0.15, a.tall * 0.4);
+    if (!this.drawn) return false;
+    const tall = a.tall * this.drawnBoost(a, p.x, p.y, p.z);
+    const front = there ? Math.max(0.15, tall * OWN_FRONT) : PERCH_OPEN;
+    let seen = 0;
+    let mid: readonly number[] | undefined;
+    for (const f of [0.25, 0.5, 0.8]) {
+      const at = this.project(p.x, p.y + tall * f, p.z);
+      if (!at || at[2] === undefined) return false;
+      if (f === 0.5) mid = at;
+      const d = this.depthAt(Math.floor(at[0]), Math.floor(at[1]));
+      if (d === 0 || d >= at[2] - front) seen++;
+    }
+    if (there || !mid || mid[2] === undefined) return seen >= 2;
+    // To each side, a third of its height out, in cells (a cell is twice as tall as it is wide).
+    const foot = this.project(p.x, p.y, p.z);
+    const out = foot ? Math.max(1, Math.round(Math.abs(foot[1] - mid[1]) * 2 * 0.66)) : 1;
+    for (const side of [-out, out]) {
+      const d = this.depthAt(Math.floor(mid[0]) + side, Math.floor(mid[1]));
+      if (d === 0 || d >= mid[2] - front) seen++;
+    }
+    return seen >= 4;
   }
 
   /**
@@ -1028,7 +1089,7 @@ export class Herd {
     if (e.perch !== undefined) {
       const p = this.perchAt.get(e.perch);
       // A perch that has gone, moved, or come to be hidden behind leaves (the crown grew, the view turned) is left.
-      if (!p || Math.hypot(p.x - e.x, p.z - e.z) > 0.05 || !this.inSight(a, p)) return false;
+      if (!p || Math.hypot(p.x - e.x, p.z - e.z) > 0.05 || !this.inSight(a, p, true)) return false;
     } else if (!this.clear(a, e.x, e.z, e.alt)) return false;
     const [x, z, alt] = legAt(a.leg, t);
     return !this.covered(a, x, this.land.groundAt(x, z) + alt, z);
