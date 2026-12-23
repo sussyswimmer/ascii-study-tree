@@ -57,8 +57,9 @@ export const LOOK = {
   /** A line's last point, in squares. */
   dot: [" ## ", "####", "####", " ## "],
   ellipsis: "…",
-  /** Rows of plot in a chart with a height, and the most ticks above zero. */
+  /** Rows of plot in a chart with a height, the fewest when it has to fit a short window, and the most ticks above zero. */
   plotRows: 12,
+  plotMin: 5,
   ticks: 4,
   /** The widest column, and the widest legend and bar label, in cells; labels also stay under this share of the chart. */
   colMax: 3,
@@ -486,7 +487,8 @@ interface Axis {
 }
 
 function axisFor(max: number, unit: Unit, rows: number): Axis {
-  const step = stepFor(max, unit, LOOK.ticks);
+  // A short plot has fewer ticks: two rows at least from one to the next.
+  const step = stepFor(max, unit, Math.max(1, Math.min(LOOK.ticks, Math.floor(rows / 2))));
   const n = Math.max(1, Math.ceil(max / step - 1e-9));
   const left = Math.max(...Array.from({ length: n + 1 }, (_, i) => cellsOf(tickText(i * step, unit)))) + 1;
   // A whole number of rows to a tick, so a tick's line falls between two rows.
@@ -637,20 +639,29 @@ interface FrameLook {
   even?: boolean;
   /** The least squares a place may have: 3 for columns (the default), 1 where only a line or the ground under it is drawn. */
   least?: number;
+  /** The most rows the whole chart may take. The plot gives way, row by row, down to LOOK.plotMin. */
+  fit?: number;
 }
 
 /** The grid with its ticks and ground line, before any mark: legend on top, a row for the top tick's label, the plot, then the places' names. */
 function frame(cols: number, points: readonly Point[], max: number, unit: Unit, height: number, keys: readonly Key[], right: number, look: FrameLook = {}): Frame {
-  const axis = axisFor(max, unit, height);
   const legend = legendRows(keys, cols);
-  const room = cols - axis.left - right;
-  const spread = placesFor(points.length, room, look.least);
-  const places = look.even ? evenPlaces(spread) : spread;
-  const width = look.even ? Math.ceil((places.slot * places.count) / SX) : room;
-  const below = under(points, places, width);
   const top = legend.length + (legend.length ? 1 : 0) + 1;
-  const note = places.group > 1 ? 1 : 0;
-  const g = new Grid(cols, top + axis.rows + below.rows + note);
+  const lay = (rows: number) => {
+    const axis = axisFor(max, unit, rows);
+    const room = cols - axis.left - right;
+    const spread = placesFor(points.length, room, look.least);
+    const places = look.even ? evenPlaces(spread) : spread;
+    const width = look.even ? Math.ceil((places.slot * places.count) / SX) : room;
+    const below = under(points, places, width);
+    const note = places.group > 1 ? 1 : 0;
+    return { axis, places, width, below, note, rows: top + axis.rows + below.rows + note };
+  };
+  let laid = lay(height);
+  // A short window: the plot is as tall as leaves the whole chart in sight.
+  for (let rows = height - 1; look.fit !== undefined && laid.rows > look.fit && rows >= LOOK.plotMin; rows--) laid = lay(rows);
+  const { axis, places, width, below, note } = laid;
+  const g = new Grid(cols, laid.rows);
   writeLegend(g, legend, 0);
   const x0 = axis.left * SX;
   const x1 = (axis.left + width) * SX;
@@ -719,6 +730,8 @@ export interface BarSpec {
   color?: string;
   /** Rows of plot, for columns. */
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface Series {
@@ -735,6 +748,8 @@ export interface StackedSpec {
   series: readonly Series[];
   direction?: "rows" | "columns";
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface LineSeries extends Series {
@@ -754,6 +769,8 @@ export interface LineSpec {
   /** The goal at each point, drawn as steps. Null or 0: none there. */
   goal?: { name: string; values: readonly (number | null)[] };
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
 }
 
 export interface Slice {
@@ -794,6 +811,8 @@ export interface HistogramSpec {
   bins: readonly Bar[];
   color?: string;
   height?: number;
+  /** The most rows the whole chart may take, for a chart with a height: its plot gives way to fit, down to LOOK.plotMin rows. */
+  fit?: number;
   /** The first bin that counts for more (runs long enough to be lock-in): it and the ones after stand at full strength, the ones before fainter and lighter. */
   from?: number;
 }
@@ -922,7 +941,7 @@ export function barChart(spec: BarSpec): Chart {
   const colorOf = (b: Bar): string => b.color ?? spec.color ?? LOOK.accent;
   let g: Grid;
   if (spec.direction === "columns") {
-    const f = frame(cols, spec.bars, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0);
+    const f = frame(cols, spec.bars, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, { fit: spec.fit });
     columns(f, values, (i) => colorOf(spec.bars[i * f.places.group]), false);
     columnValues(f, gather(values, f.places), spec.unit);
     placeHits(f, values.length);
@@ -962,7 +981,7 @@ export function stackedBarChart(spec: StackedSpec): Chart {
   const keys = series.map((s, i) => swatch(s.name, shades[i], colorOf(i)));
   let g: Grid;
   if (spec.direction === "columns") {
-    const f = frame(cols, points, max, unit, spec.height ?? LOOK.plotRows, keys, 0);
+    const f = frame(cols, points, max, unit, spec.height ?? LOOK.plotRows, keys, 0, { fit: spec.fit });
     const floor = (f.top + f.axis.rows) * SY;
     const parts = series.map((s) => gather(points.map((_, i) => clean(s.values[i])), f.places));
     const sums = Array.from({ length: f.places.count }, (_, i) => parts.reduce((a, p) => a + clean(p[i]), 0));
@@ -1001,7 +1020,7 @@ export function histogram(spec: HistogramSpec): Chart {
   const values = spec.bins.map((b) => clean(b.value));
   const max = Math.max(0, ...values);
   if (max === 0) return nothing(cols);
-  const f = frame(cols, spec.bins, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, { even: true });
+  const f = frame(cols, spec.bins, max, spec.unit, spec.height ?? LOOK.plotRows, [], 0, { even: true, fit: spec.fit });
   const from = spec.from ?? 0;
   const colorOf = (i: number): string => spec.bins[i].color ?? spec.color ?? LOOK.accent;
   // Where columns stand for several bins none is told from the next.
@@ -1087,7 +1106,7 @@ export function lineChart(spec: LineSpec): Chart {
   const right = Math.max(...endTexts.map(cellsOf)) + 1;
   // Columns need room to stand apart; a line needs a square a point.
   const least = series.some((s) => s.as === "columns") ? 3 : 1;
-  const f = frame(cols, points, Math.max(most, ...goals), unit, spec.height ?? LOOK.plotRows, keys.length > 1 ? keys : [], right > 1 ? right : 0, { least });
+  const f = frame(cols, points, Math.max(most, ...goals), unit, spec.height ?? LOOK.plotRows, keys.length > 1 ? keys : [], right > 1 ? right : 0, { least, fit: spec.fit });
   // A line that crosses a filled mark keeps a square of air round it.
   const cased = series.some((s) => !drawn(s));
   const floor = (f.top + f.axis.rows) * SY;

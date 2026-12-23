@@ -149,6 +149,8 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     // The same forms as the Stats panel asks for them: along time, grouped by day, out of a whole, with a threshold, with meters.
     ["days", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...dayAxis(values.length)[i] })), series: [{ ...series[0], as: "columns", lit: values.map((v, i) => v >= goal.values[i]), litName: "goal met" }, series[1]], goal })],
     ["weeks", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...weekAxis(values.length)[i] })), series: [{ ...series[0], as: "ground" }, series[1]], goal })],
+    ["weeks, fitted", lineChart({ cols, fit: 6 + (cols % 12), unit: "minutes", points: points.map((p, i) => ({ ...p, ...weekAxis(values.length)[i] })), series: [{ ...series[0], as: "ground" }, series[1]], goal })],
+    ["histogram, fitted", histogram({ cols, fit: 6 + (cols % 12), unit: "count", bins: bars, noun: ["run", "runs"] })],
     ["columns along time", barChart({ cols, unit: "count", direction: "columns", bars: bars.map((b, i) => ({ ...b, ...weekAxis(values.length)[i] })) })],
     ["grouped columns", stackedBarChart({ cols, unit: "minutes", direction: "columns", series, points: points.map((p, i) => ({ ...p, group: String(Math.floor(i / 3)), tick: String(Math.floor(i / 3) + 1), major: i % 6 === 0 ? label(i) : undefined })) })],
     ["bars out of", barChart({ cols, unit: "count", bars: bars.map((b, i) => ({ ...b, of: Math.max(0, Math.round(Number.isFinite(b.value) ? b.value : 0)) + (i % 3) })) })],
@@ -749,6 +751,46 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const narrow = donutChart({ cols: 40, unit: "count", slices: Array.from({ length: 4 }, (_, i) => ({ label: `S${i}`, value: 4 - i, color: HUES[i] })) });
   assert.deepEqual(narrow.cells.flatMap((_, r) => (/S\d/.test(line(narrow, r)) ? [r] : [])).map((r, _i, a) => r - a[0]), [0, 1, 2, 3]);
   ok("emphasis: goal days lit, bins past a threshold full, meters to their share, values on few columns, a mark between days, a key with air");
+}
+
+// 16. A short window: a chart with a height fits the rows it is given, its plot never under a few rows, and reads the same.
+{
+  const values = [30, 150, 60, 200, 120, 10, 95, 240, 15, 60, 75, 180];
+  const points = values.map((_, i) => ({ label: `Day ${i + 1}`, tick: String(i + 1) }));
+  const kinds: [string, (cols: number, fit?: number) => Chart][] = [
+    ["lines", (cols, fit) => lineChart({ cols, fit, unit: "minutes", points, series: [{ name: "focused", as: "columns", color: RED, values, lit: values.map((v) => v >= 120), litName: "goal met" }, { name: "average", color: LIME, values: values.map(() => 100) }], goal: { name: "goal", values: values.map(() => 120) } })],
+    ["histogram", (cols, fit) => histogram({ cols, fit, unit: "count", color: RED, bins: values.slice(0, 8).map((value, i) => ({ label: `B${i}`, value })) })],
+    ["columns", (cols, fit) => barChart({ cols, fit, unit: "count", direction: "columns", height: 8, color: RED, bars: values.map((value, i) => ({ label: `D${i}`, value })) })],
+    ["stacked columns", (cols, fit) => stackedBarChart({ cols, fit, unit: "minutes", direction: "columns", height: 10, points, series: [{ name: "Idle", color: RED, values }, { name: "Distracted", color: BLUE, values: values.map((v) => v / 2) }] })],
+  ];
+  for (const [kind, build] of kinds) {
+    for (const cols of [36, 60, 79, 84, 100, 140]) {
+      const full = build(cols);
+      const around = full.rows - full.hits[0].h;
+      assert.deepEqual(build(cols, 99), full, `${kind}: with room to spare nothing changes`);
+      assert.deepEqual(build(cols, full.rows), full, `${kind}: a chart that just fits is left alone`);
+      for (let fit = 4; fit < full.rows; fit++) {
+        const c = build(cols, fit);
+        const plot = c.hits[0];
+        sound(c, cols, `${kind} fitted to ${fit} rows, ${cols} columns`, true);
+        assert.ok(plot.h <= full.hits[0].h, `${kind}: a fitted plot is never taller`);
+        // Only the plot gives way; a plot of a few rows is the least, and the axis may round it up by one.
+        assert.ok(c.rows <= fit || plot.h <= LOOK.plotMin + 1, `${kind}: ${c.rows} rows for ${fit} at ${cols} columns`);
+        assert.ok(plot.h >= Math.min(LOOK.plotMin - 1, full.hits[0].h), `${kind}: the plot keeps ${plot.h} rows`);
+        assert.ok(c.rows - plot.h <= around, `${kind}: nothing but the plot changes height`);
+        assert.deepEqual(c.marks, full.marks, `${kind}: it reads out the same`);
+        // Ticks are never closer than two rows.
+        const ticks = Array.from({ length: plot.h + 1 }, (_, r) => plot.row - 1 + r).filter((r) => /\d/.test(line(c, r).slice(0, plot.col)));
+        for (let i = 1; i < ticks.length; i++) assert.ok(ticks[i] - ticks[i - 1] >= 2, `${kind}: ticks two rows apart at ${fit} rows`);
+      }
+    }
+  }
+  // The values stay exact in a short plot: the tallest column still stands at its value.
+  const short = barChart({ cols: 100, fit: 9, unit: "count", direction: "columns", color: RED, bars: [10, 20, 40].map((value, i) => ({ label: `D${i}`, value })) });
+  const sp = short.hits[0];
+  const heights = short.hits.slice(0, 3).map((hit) => area(short, RED, (hit.col + Math.floor(hit.w / 2)) * SX, (hit.col + Math.floor(hit.w / 2)) * SX + 1, sp.row * SY, (sp.row + sp.h) * SY));
+  assert.ok(heights[2] > 0 && Math.abs(heights[0] * 4 - heights[2]) <= 2 && Math.abs(heights[1] * 2 - heights[2]) <= 2, `a short plot keeps its proportions (${heights.join(", ")})`);
+  ok("fit: a chart with a height keeps to the rows it has, the plot alone gives way, never under a few rows, and it reads the same");
 }
 
 console.log("check:charts OK");
