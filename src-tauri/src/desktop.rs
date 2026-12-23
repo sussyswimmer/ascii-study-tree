@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use chrono::{Local, NaiveDate, Timelike};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
@@ -412,6 +412,25 @@ fn in_front(app: &AppHandle) -> bool {
             && !w.is_minimized().unwrap_or(false)
             && w.is_focused().unwrap_or(false)
     })
+}
+
+#[cfg(not(windows))]
+fn is_foreground(window: &WebviewWindow) -> bool {
+    window.is_focused().unwrap_or(false)
+}
+
+/// Not `is_focused` on Windows: tao answers that from the window's own keyboard focus, which it
+/// loses to WebView2's child window as soon as the page has it, so it says no while the user is
+/// in the garden. The system's foreground window is always the top-level one.
+#[cfg(windows)]
+fn is_foreground(window: &WebviewWindow) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+    }
+    // SAFETY: takes nothing, and the handle it returns (null for none) is only compared.
+    let front = unsafe { GetForegroundWindow() };
+    window.hwnd().is_ok_and(|own| own.0 == front)
 }
 
 /// Sends a notification if it is wanted now. Says whether it was.
