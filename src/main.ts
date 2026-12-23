@@ -4,10 +4,13 @@
 // ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
 // ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
+// P7, the window's life (spec 2.8, 2.11): the store is first asked whether the garden could be opened (if not, nothing is drawn and the shell shows the
+// recovery page); nothing is drawn and nothing is marked seen while the main window is hidden, whatever the web view says of its own visibility; and when
+// another garden takes this one's place (an import, a recovery) everything drawn is built again from it, with no reload.
 
 import demo from "../assets/catalog/demo.json";
 import { ANIMALS, ANIMALS_MAX_DEFAULT, ANIMALS_MAX_LIMIT, type Box, Herd, perchesOf } from "./render/animals";
-import { Rig, pointUnder, viewOf } from "./render/camera";
+import { DRIFT, Rig, pointUnder, viewOf } from "./render/camera";
 import { buildMesh, islandGround, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
 import { rainAt, showerEnd } from "./render/rain";
@@ -17,11 +20,13 @@ import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
 import { demoPlants, type PlantIn, PlantBed, placeFor } from "./render/plants";
 import { leafDensity, newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
 import { inTreeOrder } from "./state/garden-rules";
-import { devStore, type Garden, store } from "./state/store";
+import { devStore, type Garden, type Recovery, store, type WhatsNew } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
-import type { GardenHost } from "./ui/host";
+import type { Box as Spot, GardenHost } from "./ui/host";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
+import { SeenWatch, windowShown } from "./ui/visits-life";
+import { replaced } from "./ui/visits-rules";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
@@ -56,6 +61,15 @@ const LIVE_MS = 500;
 const ROAM = 4.8;
 /** The trunk's foot with its root flare is this many times its girth across (garden.ts: root lobes swell the foot by up to 0.6). */
 const ROOT_FLARE = 1.6;
+/** How long the view must rest before the shell's placed cards are told it moved (a what's-new card, a tour step). */
+const VIEW_REST_MS = 300;
+/** Shares of the idle drift's reach at which the tree is projected, for the room it takes over a whole drift. */
+const SWEEP = [-1, -0.5, 0, 0.5, 1];
+/** The least a part of the tree counts for on screen, in CSS px to each side. */
+const MARK_MIN = 4;
+/** How far out from the trunk the first base plants stand, and how tall they are, in world units: the ground a tour step points at. */
+const FOOT_RING = 2.8;
+const FOOT_TALL = 0.9;
 /** Longest subject name a label shows, in letters. */
 const NAME_MAX = 14;
 /** Share of the camera's distance one arrow key press moves the view. */
@@ -206,10 +220,32 @@ function storedSubjects(from: Garden | undefined): Subject[] {
   }));
 }
 
+/** Why the garden cannot be opened, or null when it is open: asked before anything else about the garden (spec 2.11 "Recovery"). */
+async function askRecovery(): Promise<Recovery | null> {
+  try {
+    return await store.getRecovery();
+  } catch (e) {
+    console.error("Tilth: the store would not say whether the garden is open.", e);
+    return null;
+  }
+}
+/** What the store said as the page loaded. A check's still of placeholder subjects asks the store for no garden, so it is not asked this either. */
+const recovery = placeholder ? null : await askRecovery();
+/** The garden cannot be opened yet: the shell shows the recovery page in its place, nothing is drawn, and the store is asked nothing about a garden. */
+let shut = recovery !== null;
+/**
+ * Whether the main window is up. A start at login leaves it hidden and sends no event until it is first shown, so the window is asked (spec 2.8). While
+ * it is hidden no frame is drawn and nothing is marked seen, whatever the web view says about its own visibility. The dev flag `?hidden` opens the page
+ * as such a start does, until `__tilth.shown(true)`.
+ */
+let shown = query.has("hidden") ? false : await windowShown();
+/** After a hidden start the garden's growing in waits for the window's first showing. */
+let introOwed = !shown;
 // The first read passes the seed this browser kept before P2, so an existing garden keeps its world.
-let garden = await loadGarden(legacySeed());
+let garden = shut ? undefined : await loadGarden(legacySeed());
 const givenSeed = flag("seed", null);
-const seed = givenSeed !== null ? givenSeed >>> 0 : (garden?.seed ?? localSeed());
+/** The garden's seed. A garden that is shut has none yet, and nothing is drawn from it. */
+let seed = givenSeed !== null ? givenSeed >>> 0 : (garden?.seed ?? (shut ? 0 : localSeed()));
 let subjects = placeholder ? demoSubjects() : storedSubjects(garden);
 /** Points the land has grown from: the store's total, or ?points with the placeholders (plus what ?live has studied). */
 let land = placeholder ? points : (garden?.totalPoints ?? 0);
@@ -226,24 +262,29 @@ let shape = treeShape({ seed, subjects, total: treeTotal() });
 /** The shape whose growth was last shown with a glint. Growth is measured against it. */
 let glinted: TreeShape = shape;
 /** The tree in parts (trunk, one mesh a subject, the tuft), so a minute of study rebuilds only the parts it changed. */
-const treeMeshes = new TreeMeshes();
+let treeMeshes = new TreeMeshes();
 let tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed);
 const treeSum = (key: "tris" | "verts"): number => tree.reduce((sum, m) => sum + m[key], 0);
 const raster = new Raster();
 const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, ...tree.map((m) => m.top)), floor: isle.floor });
-const rig = new Rig(bounds());
-rig.heading = flag("yaw", 0) * (Math.PI / 180);
-rig.zoomTo(rig.cam.home / flag("zoom", 1));
-const terrain = new Terrain(seed, land);
-// The land ends at the last finished ring. The ring being filled lies one spacing further out, so travel reaches that far.
-rig.limit = (x, z) => worldReach(seed, land, x, z) + SPACING;
+/** The camera as a garden opens: framed on the island and the tree, at the heading and zoom the address asks for. */
+function openingRig(): Rig {
+  const made = new Rig(bounds());
+  made.heading = flag("yaw", 0) * (Math.PI / 180);
+  made.zoomTo(made.cam.home / flag("zoom", 1));
+  // The land ends at the last finished ring. The ring being filled lies one spacing further out, so travel reaches that far.
+  made.limit = (x, z) => worldReach(seed, land, x, z) + SPACING;
+  return made;
+}
+let rig = openingRig();
+let terrain = new Terrain(seed, land);
 /** The base plants around the tree (spec 2.3): placed by slot, built when first in view, whole near the camera's target and simple further off. */
-const bed = new PlantBed(seed);
+let bed = new PlantBed(seed);
 /** The plants as last given, for the animals, who keep off them: the store's (Garden.plants), or ?plants' demo plants. Those of the first read are there on opening. */
 let plantList: readonly PlantIn[] = demoPlantCount !== null ? demoPlants(demoPlantCount) : (garden?.plants ?? []);
 bed.set(plantList);
 /** The animals roaming around the tree (spec 2.4): the store's unlocks of kind 'animal' and its animalsMax, or ?animals and ?animalsMax for checks. */
-const herd = new Herd(seed);
+let herd = new Herd(seed);
 /** ?animals: the dev flag's animals instead of the store's unlocks. ?animalsMax alone overrides only the cap. */
 const askedAnimals = query.get("animals");
 const askedMax = flag("animalsMax", null);
@@ -335,6 +376,8 @@ let inputAt = -Infinity;
 /** The 30 fps grid's last step, and when the last frame was really drawn. */
 let last = 0;
 let drawnAt = 0;
+/** Frames drawn since the page loaded, for checks that none is drawn while the window is hidden. */
+let drawnFrames = 0;
 
 let frames = 0;
 let workSum = 0;
@@ -346,9 +389,12 @@ let pickMax = 0;
 let gapSum = 0;
 let gapMax = 0;
 
+/** Whether a frame may be drawn: the main window is up, the web view agrees, and there is a garden to draw. */
+const drawable = (): boolean => shown && !document.hidden && !shut;
+
 /** Asks for one frame. While paused this is the only thing that makes one happen. */
 function schedule(): void {
-  if (raf === 0 && !document.hidden) raf = requestAnimationFrame(tick);
+  if (raf === 0 && drawable()) raf = requestAnimationFrame(tick);
 }
 
 function redraw(): void {
@@ -358,7 +404,7 @@ function redraw(): void {
 
 function tick(now: number): void {
   raf = 0;
-  if (document.hidden || (!cell && !wanted) || (paused && !dirty)) return;
+  if (!drawable() || (!cell && !wanted) || (paused && !dirty)) return;
   // 30 fps cap: a frame that comes early waits for the next one. A new size is applied in the same step, since resizing clears the canvas; until then the
   // old frame stays, stretched by the page.
   if (gateOpen(now)) {
@@ -380,6 +426,7 @@ function gateOpen(now: number): boolean {
 }
 
 function draw(now: number, size: { w: number; h: number }): void {
+  drawnFrames++;
   const gap = now - drawnAt;
   drawnAt = now;
   last = now - last >= 2 * FRAME_MS - 2 ? now : last + FRAME_MS;
@@ -565,6 +612,7 @@ function regrow(): void {
   // A taller tree needs the camera a little further back.
   rig.frame(bounds());
   listBranches();
+  viewMoved();
   redraw();
 }
 
@@ -617,6 +665,13 @@ function refresh(): Promise<void> {
   reading = (async () => {
     do {
       readAgain = false;
+      // A garden that could not be opened is asked nothing until the recovery page has opened it. Then it is read, and it counts as seen from now.
+      if (shut) {
+        if ((await askRecovery()) !== null) continue;
+        shut = false;
+        canvas.hidden = glow.hidden = false;
+        seen.look(inSight(), true);
+      }
       const next = await loadGarden();
       if (next) apply(next);
     } while (readAgain);
@@ -626,8 +681,49 @@ function refresh(): Promise<void> {
   return reading;
 }
 
+/**
+ * Another garden stands in this one's place (an import, a restored backup, a new garden after a recovery; spec 2.11), or the first one that could be
+ * read: the world is built again from its seed, and nothing of the garden before is kept, not a label, a plant, a glint or the place the view had
+ * travelled to. It opens as a garden does: framed on the tree, growing in, with its own wish for motion.
+ */
+function replant(next: Garden): void {
+  garden = next;
+  if (givenSeed === null) seed = next.seed;
+  subjects = storedSubjects(next);
+  land = Math.max(next.totalPoints, demoLand);
+  shape = treeShape({ seed, subjects, total: treeTotal() });
+  glinted = shape;
+  glintAt = rainFrom = 0;
+  glintLimbs = ripple = press = undefined;
+  treeMeshes = new TreeMeshes();
+  tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed);
+  terrain = new Terrain(seed, land);
+  bed = new PlantBed(seed);
+  plantList = demoPlantCount !== null ? demoPlants(demoPlantCount) : next.plants;
+  bed.set(plantList);
+  herd = new Herd(seed);
+  showAnimals(next);
+  showLand();
+  labels = [];
+  heldLabels.clear();
+  hotLabel = pinnedLabel = undefined;
+  canvas.classList.remove("on-label");
+  rig = openingRig();
+  if (cell) fitted = rig.fit(canvas.width, canvas.height);
+  // What was new in the garden before is not news of this one.
+  freshNews = undefined;
+  motionWish = next.settings.motion ?? null;
+  setPaused(calm.matches || heldGrow !== null || storedPause());
+  if (!paused) growStart = performance.now();
+  listBranches();
+  refreshSky();
+  viewMoved();
+  redraw();
+}
+
 function apply(next: Garden): void {
   const before = garden;
+  if (!before || replaced(before, next)) return replant(next);
   garden = next;
   // The store's plants and animals (P4): a new plant grows in, and when a session has just ended the animals run off and come back (spec 2.4).
   if (demoPlantCount === null && plantKeys(next.plants) !== plantKeys(plantList)) setPlants(next.plants);
@@ -660,7 +756,7 @@ function listBranches(): void {
 
 /** Rebuilds the sky for the hour it is now. */
 function refreshSky(): void {
-  if (!cell || document.hidden) return;
+  if (!cell || !drawable()) return;
   const date = new Date();
   const hour = heldHour ?? date.getHours() + date.getMinutes() / 60;
   night = isNight(hour);
@@ -695,12 +791,141 @@ function resize(width: number, height: number): void {
   fitted = rig.fit(width, height);
   readout.textContent = `${isle.tris + treeSum("tris")} triangles, ${isle.verts + treeSum("verts")} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
   refreshSky();
+  viewMoved();
+  // What's new waits for the first size: its cells of growth are counted at this window's opening camera.
+  giveNews();
 }
 
 /** The shell's panels that show motion's state (the Settings panel's button and note, Replay growth), told whenever it changes. */
 const motionListeners = new Set<() => void>();
 function showMotion(): void {
   for (const listener of motionListeners) listener();
+}
+
+/** The shell's cards that stand clear of the tree or point at it (the what's-new card, a tour step), told once the view has come to rest somewhere new. */
+const viewListeners = new Set<() => void>();
+let viewTimer: ReturnType<typeof setTimeout> | undefined;
+function viewMoved(): void {
+  if (viewListeners.size === 0) return;
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(function rested() {
+    // A glide is still under way: wait for where it ends. (Hidden, no frame moves it on, so nothing is waited for.)
+    if (rig.gliding && drawable()) viewTimer = setTimeout(rested, VIEW_REST_MS);
+    else for (const listener of [...viewListeners]) listener();
+  }, VIEW_REST_MS);
+}
+
+/**
+ * Where the tree is drawn in the window, as small boxes in CSS px: one for each stretch of trunk and limb, each clump of leaves and each label. A card
+ * that keeps off all of them does not cover the tree. `swept`: the boxes of the whole idle drift, from one side to the other, so a card placed once
+ * stays clear while the view sways.
+ */
+function treeBoxes(swept: boolean): Spot[] {
+  const out: Spot[] = [];
+  const size = cell;
+  const box = canvas.getBoundingClientRect();
+  if (!size || shut || box.width <= 0 || box.height <= 0) return out;
+  const kx = box.width / canvas.width;
+  const ky = box.height / canvas.height;
+  const yaws = swept && !paused ? SWEEP.map((k) => rig.heading + DRIFT * k) : [rig.cam.yaw];
+  for (const yaw of yaws) {
+    const cam = { ...rig.cam, yaw };
+    const view = viewOf(cam);
+    const mark = (p: readonly number[], r: number): void => {
+      const at = raster.cellFrom(cam, view, p[0], p[1], p[2]);
+      if (!at) return;
+      const x = box.left + (origin.x + at[0] * size.w) * kx;
+      const y = box.top + (origin.y + at[1] * size.h) * ky;
+      const half = Math.max(MARK_MIN, ((r * cam.focal) / at[2]) * kx);
+      if (x + half < box.left || x - half > box.right || y + half < box.top || y - half > box.bottom) return;
+      out.push({ x: x - half, y: y - half, w: 2 * half, h: 2 * half });
+    };
+    for (const n of shape.trunk) mark(n.p, n.r);
+    for (const limb of shape.limbs) {
+      for (const n of limb.nodes) mark(n.p, n.r);
+      mark(limb.pad.c, limb.pad.r);
+    }
+    if (shape.sprout) mark(shape.sprout.c, shape.sprout.r);
+    // A label stands over its anchor, about centred; where exactly is the layout's choice, so it gets a cell of slack each way.
+    for (const anchor of shape.anchors) {
+      const at = raster.cellFrom(cam, view, anchor.at[0], anchor.at[1], anchor.at[2]);
+      if (!at) continue;
+      const cells = raster.cellsOf(labelText(anchor.subject)) + 2;
+      out.push({ x: box.left + (origin.x + (at[0] - cells / 2) * size.w) * kx, y: box.top + (origin.y + (Math.floor(at[1]) - 1) * size.h) * ky, w: cells * size.w * kx, h: 3 * size.h * ky });
+    }
+  }
+  // The labels as the last frame placed them.
+  for (const p of labels) out.push({ x: box.left + (origin.x + (p.col - 1) * size.w) * kx, y: box.top + (origin.y + p.row * size.h) * ky, w: (p.cells + 2) * size.w * kx, h: size.h * ky });
+  return out;
+}
+
+/** The ground round the trunk's foot, where the first base plants stand (spec 2.3), as a box in the window in CSS px. Nothing while it cannot be seen. */
+function footBox(): Spot | undefined {
+  const size = cell;
+  const box = canvas.getBoundingClientRect();
+  if (!size || shut || box.width <= 0 || box.height <= 0) return undefined;
+  const view = viewOf(rig.cam);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const [x, z] = [Math.cos(a) * FOOT_RING, Math.sin(a) * FOOT_RING];
+    const ground = islandGround(FOOT_RING);
+    for (const y of [ground, ground + FOOT_TALL]) {
+      const at = raster.cellFrom(rig.cam, view, x, y, z);
+      if (!at) continue;
+      x0 = Math.min(x0, at[0]);
+      y0 = Math.min(y0, at[1]);
+      x1 = Math.max(x1, at[0]);
+      y1 = Math.max(y1, at[1]);
+    }
+  }
+  if (x0 > x1) return undefined;
+  const kx = box.width / canvas.width;
+  const ky = box.height / canvas.height;
+  return { x: box.left + (origin.x + x0 * size.w) * kx, y: box.top + (origin.y + y0 * size.h) * ky, w: (x1 - x0) * size.w * kx, h: (y1 - y0) * size.h * ky };
+}
+
+/**
+ * World units one glyph cell spans at the opening camera (the home distance, at the tree), for counting a branch's growth in cells (spec 2.11). A
+ * branch runs aslant and a cell is twice as tall as it is wide, so a cell counts for the side of a square of its area. 0 before the window has a size.
+ */
+const cellUnits = (): number => (cell ? (Math.sqrt(cell.w * cell.h) * rig.cam.home) / rig.cam.focal : 0);
+
+/** What was new when the garden came back into sight, kept until the shell is listening and the window has a size, then handed over once. */
+const newsListeners = new Set<(news: WhatsNew) => void>();
+let freshNews: WhatsNew | undefined;
+function giveNews(): void {
+  if (!freshNews || !cell || newsListeners.size === 0) return;
+  const news = freshNews;
+  freshNews = undefined;
+  for (const listener of [...newsListeners]) listener(news);
+}
+
+/** Whether the garden is in sight, for "last seen" (spec 2.11): the window is up with the garden in it. */
+const inSight = drawable;
+/** Asks what is new as the garden comes into sight, before it marks it seen; marks it now and then while it stays, and once as it goes. */
+const seen = new SeenWatch({
+  ask: () => store.getWhatsNew(),
+  mark: () => store.markSeen(),
+  news: (news) => {
+    freshNews = news;
+    giveNews();
+  },
+});
+
+/** The main window was hidden (closed to the tray) or shown ("tilth://shown"): drawing stops or starts again, and so does the garden being seen. */
+function setShown(up: boolean): void {
+  shown = up;
+  if (!placeholder) seen.look(inSight());
+  if (!up) return;
+  // A garden first shown after a hidden start grows in then, not unseen at login.
+  if (introOwed) {
+    introOwed = false;
+    if (!paused && heldGrow === null) growStart = performance.now();
+  }
+  refreshSky();
+  checkDay();
+  schedule();
 }
 
 /**
@@ -726,6 +951,7 @@ function setPaused(next: boolean): void {
   rainFrom = 0;
   bed.settle();
   showMotion();
+  viewMoved();
   redraw();
 }
 
@@ -762,6 +988,7 @@ function travelTo(clientX: number, clientY: number): void {
 /** The user moved the view: draw it, and keep frames short for a moment, since more moves may follow. */
 function moved(): void {
   inputAt = performance.now();
+  viewMoved();
   redraw();
 }
 
@@ -916,7 +1143,7 @@ function startLive(rate: number): void {
   setInterval(() => {
     const now = performance.now();
     const first = subjects[0];
-    if (!document.hidden && first) {
+    if (drawable() && first) {
       const gain = (rate * (now - before)) / 1000;
       first.points += gain;
       first.minutes += gain;
@@ -940,17 +1167,20 @@ if (!placeholder) {
   store.onPlanted(() => void refresh()).catch((e: unknown) => console.error("Tilth: new plants cannot be heard.", e));
   store.onChange(() => void refresh());
 }
-{
-  // Leaves thin by the calendar day, the week's minutes slide with the clock, and today, its goal and the streak start again at midnight, so the garden
-  // and the shell (its top line, Settings' today) read the store again when its day turns over, even with the window left open and nothing studied.
-  // Coming back to a hidden window checks too. Every store.onChange listener hears it.
-  const checkDay = dayWatch(
-    () => dayOf(store.now()),
-    () => store.notify(),
-  );
-  setInterval(checkDay, DAY_CHECK_MS);
-  document.addEventListener("visibilitychange", checkDay);
-}
+// Leaves thin by the calendar day, the week's minutes slide with the clock, and today, its goal and the streak start again at midnight, so the garden
+// and the shell (its top line, Settings' today) read the store again when its day turns over, even with the window left open and nothing studied.
+// Coming back to a hidden window checks too. Every store.onChange listener hears it. A garden that is shut has no day to read.
+const checkDay = dayWatch(
+  () => dayOf(store.now()),
+  () => {
+    if (!shut) store.notify();
+  },
+);
+setInterval(checkDay, DAY_CHECK_MS);
+document.addEventListener("visibilitychange", checkDay);
+// The window's life (spec 2.8): hidden to the tray it draws nothing, and the garden counts as seen only while it is in sight.
+store.onShown((event) => setShown(event.shown)).catch((e: unknown) => console.error("Tilth: the window's hiding and showing cannot be heard.", e));
+if (!placeholder) document.addEventListener("visibilitychange", () => seen.look(inSight()));
 if (query.has("dev")) {
   // Dev only: lets a check drive sessions and skip the dev store's clock without a UI.
   (window as unknown as { __tilth: unknown }).__tilth = {
@@ -1001,6 +1231,18 @@ if (query.has("dev")) {
       get tree() {
         return { height: shape.height, wood: shape.wood, limbs: shape.limbs.length, sprout: shape.sprout !== undefined };
       },
+      /** Where the tree and the ground at its foot are drawn, and a cell's span at the opening camera: what the shell's cards are placed by. */
+      treeBoxes,
+      footBox,
+      cellUnits,
+      /** Whether frames are being drawn: the window is up, in the web view's eyes too, and the garden is open. */
+      get drawing() {
+        return drawable();
+      },
+      /** Frames drawn so far. */
+      get frames() {
+        return drawnFrames;
+      },
     },
   };
 }
@@ -1017,6 +1259,7 @@ const host: GardenHost = {
     return !paused && heldGrow === null;
   },
   placeholder,
+  recovery,
   onMotion(handler) {
     motionListeners.add(handler);
     return () => {
@@ -1026,9 +1269,29 @@ const host: GardenHost = {
   toggleMotion,
   replay: replayGrowth,
   home: goHome,
+  treeBoxes,
+  footBox,
+  cellUnits,
+  onView(handler) {
+    viewListeners.add(handler);
+    return () => {
+      viewListeners.delete(handler);
+    };
+  },
+  onNews(handler) {
+    newsListeners.add(handler);
+    giveNews();
+    return () => {
+      newsListeners.delete(handler);
+    };
+  },
 };
+// A garden that cannot be opened is not drawn: the recovery page stands on black until it opens.
+canvas.hidden = glow.hidden = shut;
 // Mounted after the garden's first read, which hands the store the seed this browser kept before P2: the shell reads the store too.
 const shell = mountShell(shellRoot, host);
 showMotion();
+// The garden is in sight from the start, unless the window opened hidden or the garden is shut: what is new is asked, then it is marked seen.
+if (!placeholder) seen.look(inSight());
 // Measure glyphs only once the bundled font is ready, or the atlas would hold a fallback face.
 document.fonts.load(`16px "${FONT_FAMILY}"`).then(start, start);
