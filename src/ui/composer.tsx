@@ -5,11 +5,16 @@
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
 // P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
+// P7: the Start/Stop hotkey shows between the question and Start, while it is set and works (spec 2.8), and "tilth://compose" (the tray, a hotkey or
+// the widget asking for the composer) puts the caret in the question, whatever else is open.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
+import "./settings.css";
+import { useDesktop } from "./settings-desktop";
+import { ariaShortcut, composerHotkey } from "./settings-rules";
 import {
   addable,
   archivedNamed,
@@ -47,13 +52,33 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
     was.current = manual;
     if (inside.current) document.querySelector<HTMLElement>(".composer")?.focus({ preventScroll: true });
   }, [manual]);
-  if (open?.source === "manual") return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} onStopped={onStopped} />;
-  return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} />;
+  // The Start/Stop hotkey as the desktop has it now: "" while it is unset or does not work, and then nothing shows.
+  const hotkey = composerHotkey(useDesktop().desktop?.hotkeys);
+  // Asked for from outside the page: the caret goes to the question, or with a session running to the bar itself (not to Stop: the keys of the hotkey
+  // that asked may still be down). A card or the sidebar may be open; neither holds focus back.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    store
+      .onCompose(() => (document.querySelector<HTMLElement>(".composer input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true }))
+      .then(
+        (stop) => (gone ? stop() : (off = stop)),
+        (e: unknown) => console.error("Tilth: the composer cannot hear when it is asked for.", e),
+      );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+  if (open?.source === "manual") {
+    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} hotkey={hotkey} onStopped={onStopped} />;
+  }
+  return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
 }
 
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
-function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string }) {
+function Picker({ subjects, tracking, hotkey }: { subjects: Subject[]; tracking?: string; hotkey: string }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -274,7 +299,13 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
             }
           }}
         />
-        <button type="submit" class="btn-start" disabled={busy}>
+        {hotkey && (
+          // For the eye; Start carries it for screen readers (aria-keyshortcuts).
+          <kbd class="composer-key" aria-hidden="true" title={`${hotkey} starts or stops a session from anywhere on this computer.`}>
+            {hotkey}
+          </kbd>
+        )}
+        <button type="submit" class="btn-start" disabled={busy} aria-keyshortcuts={ariaShortcut(hotkey)}>
           Start
         </button>
       </div>
@@ -316,11 +347,13 @@ function Running({
   session,
   subject,
   tracking,
+  hotkey,
   onStopped,
 }: {
   session: Session;
   subject: Subject | undefined;
   tracking: boolean;
+  hotkey: string;
   onStopped(text: string, stopped: Stopped): void;
 }) {
   const [now, setNow] = useState(() => store.now());
@@ -413,7 +446,7 @@ function Running({
         <p class={word === null || word === "Focused" ? "run-time" : "run-time held"} role="timer" aria-label={`Time focused, ${mins} min`}>
           {clockText(secs)}
         </p>
-        <button type="button" class="btn-stop" disabled={busy} onClick={() => void stop()}>
+        <button type="button" class="btn-stop" disabled={busy} title={hotkey ? `Stop (${hotkey})` : undefined} aria-keyshortcuts={ariaShortcut(hotkey)} onClick={() => void stop()}>
           Stop
         </button>
       </div>
