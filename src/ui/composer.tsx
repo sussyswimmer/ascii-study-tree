@@ -6,7 +6,7 @@
 // P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
 
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
@@ -35,6 +35,17 @@ const SHOWN = 7;
 export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
+  const manual = open?.source === "manual";
+  // Start and Stop swap everything in the composer, and what had focus goes with it. Focus that was inside stays on the composer (its box shows it,
+  // and Tab goes on to Stop or the question) rather than fall to the page. It does not land on a button, so a held Enter cannot press the next one.
+  const was = useRef(manual);
+  const inside = useRef(false);
+  if (was.current !== manual) inside.current = document.activeElement instanceof Element && document.activeElement.closest(".composer") !== null;
+  useLayoutEffect(() => {
+    if (was.current === manual) return;
+    was.current = manual;
+    if (inside.current) document.querySelector<HTMLElement>(".composer")?.focus({ preventScroll: true });
+  }, [manual]);
   if (open?.source === "manual") return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} onStopped={onStopped} />;
   return <Picker subjects={garden.subjects} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} />;
 }
@@ -119,6 +130,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
       ref={form}
       class="composer"
       aria-label="Start a session"
+      tabIndex={-1}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -323,7 +335,7 @@ function Running({
   };
 
   return (
-    <div class="composer running" role="group" aria-label="Session running">
+    <div class="composer running" role="group" aria-label="Session running" tabIndex={-1}>
       <div class="composer-box">
         {word && (
           <p class={`run-state state-${word.toLowerCase()}`}>

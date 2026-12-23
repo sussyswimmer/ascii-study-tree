@@ -1346,7 +1346,12 @@ select.field,
   outline: none;
 }
 
-/* The box shows where focus is: the input inside it has no ring of its own. */
+/* The box shows where focus is: the input inside it has no ring of its own, and neither has the composer when Start or Stop leaves focus on it. */
+.composer:focus-visible {
+  outline: none;
+}
+
+.composer:focus-visible .composer-box,
 .composer-box:has(input:focus-visible) {
   border-color: var(--focus-ring);
   box-shadow: 0 0 0 1px var(--focus-ring), 0 6px 24px rgba(0, 0, 0, 0.55);
