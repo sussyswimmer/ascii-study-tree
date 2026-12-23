@@ -31,6 +31,8 @@ export type Panel = { kind: "subject"; id: string } | { kind: "settings" } | { k
 const besideOf = (panel: Panel | null): false | "panel" | "wide" | "stats" =>
   panel === null ? false : panel.kind === "stats" ? "stats" : panel.kind === "inbox" || panel.kind === "rules" ? "wide" : "panel";
 
+/** How long the line that says which garden a recovery opened stays in its status region. */
+const OPENED_MS = 10_000;
 /** How long a stopped session's result, or a note (the goal met, a plant, an animal), shows before it fades away. */
 const RESULT_MS = 4500;
 
@@ -145,6 +147,12 @@ function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => bo
 
   // Once the page has opened the garden, the garden (main.ts) reads the store again by itself, and so does the shell.
   const open = !recovery && garden !== undefined;
+  // Said once the garden stands there, then taken away, so it is not come upon later as if it had just happened.
+  useEffect(() => {
+    if (!open || !opened) return;
+    const id = setTimeout(() => setOpened(""), OPENED_MS);
+    return () => clearTimeout(id);
+  }, [open, opened]);
   return (
     <>
       {recovery ? (
