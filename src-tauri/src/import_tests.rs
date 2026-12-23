@@ -445,6 +445,44 @@ fn without_a_backup_nothing_is_imported() {
     assert!(!to.names().iter().any(|n| n.contains("incoming")));
 }
 
+/// The garden damaged after an import: the imported one comes back, not the one it replaced.
+#[test]
+fn an_imported_garden_has_a_backup_of_its_own() {
+    let to = Folder::new();
+    let text = fixture()["export"].to_string();
+    let here = AppState::open(&to.0, T0).unwrap();
+    here.with_db(|db| db.create_subject("Replaced", None, None, T0))
+        .unwrap();
+    drop(here);
+    // The day's backup is of the garden to be replaced.
+    let now = T0 + HOUR;
+    let here = AppState::open(&to.0, now).unwrap();
+    here.import(&text, now).unwrap();
+    drop(here);
+    let kept = |why: &str| {
+        let start = format!("tilth-{why}-");
+        fs::read_dir(to.0.join("backups"))
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_str().unwrap().starts_with(&start)
+            })
+            .count()
+    };
+    assert_eq!((kept("daily"), kept("import")), (1, 1));
+
+    let file = to.0.join(backup::DB_FILE);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[4096..].fill(0x5a);
+    fs::write(&file, bytes).unwrap();
+    let later = now + HOUR;
+    let here = AppState::open(&to.0, later).unwrap();
+    here.recover("restore", later).unwrap();
+    let garden = here.garden(None, later, Instant::now()).unwrap();
+    assert_eq!(garden.seed, 424_242);
+    assert!(garden.subjects.iter().all(|s| s.name != "Replaced"));
+}
+
 /// Another program with the garden open: its file cannot be made whole, so it is not replaced.
 #[test]
 fn a_garden_open_elsewhere_is_not_replaced() {

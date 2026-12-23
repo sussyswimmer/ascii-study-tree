@@ -12,6 +12,9 @@
 //!   name is always whole. Reading every page, it fails on a damaged garden rather than copy it.
 //!   The newest 7 daily ones and the last 3 of each other kind are kept. Pruning only ever
 //!   touches files named as above, of the kind just made.
+//! - An import makes the new garden's own daily backup at once, in the place of that day's, whose
+//!   garden the import's backup holds as it last was. So recovery offers the garden the user
+//!   chose, not the one it replaced.
 //! - At launch the file is checked (`PRAGMA quick_check`) before anything is written to it. A
 //!   daily backup that fails, or the one before a migration, is reported and the garden opens
 //!   all the same (each migration is one transaction); one before an import stops the import.
@@ -226,11 +229,12 @@ fn free_name(at: i64, make: impl Fn(i64) -> PathBuf) -> PathBuf {
     }
 }
 
-/// Copies the open garden to a new backup, then drops the oldest past what is kept. The error is
-/// for the log, not for the user.
+/// Copies the open garden to a new backup, then drops the oldest past what is kept, and any other
+/// daily one of the same day. The error is for the log, not for the user.
 pub fn make(conn: &Connection, dir: &Path, why: Why, now: i64) -> Result<PathBuf, String> {
     let folder = dir.join(FOLDER);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let today = local_date(now);
     let part = folder.join("tilth-backup.part");
     remove_db(&part).map_err(|e| e.to_string())?;
     let made = (|| {
@@ -239,7 +243,7 @@ pub fn make(conn: &Connection, dir: &Path, why: Why, now: i64) -> Result<PathBuf
             .map_err(|e| e.to_string())?;
         // SQLite leaves the syncing of such a copy to the caller.
         sync_file(&part).map_err(|e| e.to_string())?;
-        let date = date_key(local_date(now));
+        let date = date_key(today);
         let path = free_name(now, |at| {
             folder.join(format!("tilth-{}-{date}-{at}.db", why.name()))
         });
@@ -254,11 +258,12 @@ pub fn make(conn: &Connection, dir: &Path, why: Why, now: i64) -> Result<PathBuf
         }
     };
     sync_dir(&folder);
-    for old in backups(dir)
+    let (mut others, same_day): (Vec<_>, Vec<_>) = backups(dir)
         .into_iter()
         .filter(|b| b.why == why && b.path != path)
-        .skip(why.keep() - 1)
-    {
+        .partition(|b| why != Why::Daily || b.date != today);
+    let past = others.split_off(others.len().min(why.keep() - 1));
+    for old in same_day.into_iter().chain(past) {
         if let Err(e) = std::fs::remove_file(&old.path) {
             eprintln!("tilth: an old backup could not be removed: {e}");
         }

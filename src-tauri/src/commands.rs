@@ -512,6 +512,12 @@ impl AppState {
             return Err("The backup failed, so nothing was changed.".to_string());
         }
         let out = Self::swap(&mut inner, dir, now);
+        // A moment later than the old garden's, so it is the newest.
+        if out.is_ok()
+            && let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Daily, now + 1)
+        {
+            eprintln!("tilth: no backup was made of the imported garden: {e}");
+        }
         if let Ok(count) = inner.db.inbox_count() {
             inner.db.queue(Event::Inbox(db::InboxCount { count }));
         }
