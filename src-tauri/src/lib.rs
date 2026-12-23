@@ -10,6 +10,7 @@ pub mod plants;
 pub mod stats;
 pub mod streak;
 pub mod tracker;
+pub mod tray;
 
 use tauri::{Manager, RunEvent};
 
