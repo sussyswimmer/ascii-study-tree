@@ -296,7 +296,8 @@ fn a_garden_from_a_newer_tilth_is_left_alone() {
         Recovery {
             kind: Trouble::Newer,
             reason: NEWER.into(),
-            backup: None
+            backup: None,
+            passing: false,
         }
     );
     for choice in [Choice::Restore, Choice::New] {
@@ -373,6 +374,77 @@ fn a_file_that_opens_after_all_is_used_as_it_is() {
     let db = recover(&f.0, Choice::New, T0 + 2 * DAY).unwrap();
     assert_eq!(subjects(&db), ["Econ"]);
     assert_eq!(f.aside(), Vec::<String>::new());
+}
+
+/// Another program holds the garden, which is newer than its backup: it is not swapped for one.
+#[test]
+fn a_garden_another_program_holds_is_left_where_it_is() {
+    let f = Folder::new();
+    grow(&f.0, "Econ");
+    let now = T0 + DAY;
+    let mut db = launch(&f.0, now).unwrap();
+    let id = db.create_subject("Newer work", None, None, now).unwrap().id;
+    // Left open, so that the next launch has something to write.
+    db.start_session(&id, now).unwrap();
+    drop(db);
+    // Kept from being read at all, then only from being written: the first is met by the check,
+    // the second once the file was found sound.
+    for lock in [
+        "PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE tree SET seed = seed;",
+        "BEGIN IMMEDIATE;",
+    ] {
+        let other = Connection::open(f.db()).unwrap();
+        other.execute_batch(lock).unwrap();
+        let why = shut(&f.0, now);
+        assert_eq!((why.reason.as_str(), &why.backup), (HELD, &None), "{lock}");
+        for choice in [Choice::Restore, Choice::New] {
+            assert_eq!(refused(&f.0, choice, now), HELD, "{lock}");
+        }
+        assert_eq!(f.aside(), Vec::<String>::new());
+        assert_eq!(f.names(INCOMING), Vec::<String>::new());
+    }
+    // Let go, either choice opens the garden there is.
+    let db = recover(&f.0, Choice::Restore, now).unwrap();
+    assert_eq!(subjects(&db), ["Econ", "Newer work"]);
+}
+
+#[test]
+fn only_a_fault_in_the_file_offers_a_backup() {
+    let f = Folder::new();
+    grow(&f.0, "Econ");
+    drop(launch(&f.0, T0 + DAY).unwrap());
+    let sql = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+    for (code, words) in [
+        (ffi::SQLITE_BUSY, HELD),
+        (ffi::SQLITE_LOCKED, HELD),
+        (ffi::SQLITE_PROTOCOL, HELD),
+        (ffi::SQLITE_FULL, FULL),
+        (ffi::SQLITE_IOERR, BAD_DISK),
+        (ffi::SQLITE_IOERR_WRITE, BAD_DISK),
+        (ffi::SQLITE_CANTOPEN, NOT_ALLOWED),
+        (ffi::SQLITE_READONLY, NOT_ALLOWED),
+    ] {
+        assert_eq!(failed(&f.0, &sql(code)), passing(words.to_string()));
+        // SAFETY: sqlite3_errstr takes any code and gives a constant, NUL-ended text.
+        let said = unsafe { std::ffi::CStr::from_ptr(ffi::sqlite3_errstr(code)) };
+        let e = format!("Could not open the garden: {}.", said.to_str().unwrap());
+        assert_eq!(not_settled(&f.0, e), passing(words.to_string()));
+    }
+    for (code, words) in [
+        (ffi::SQLITE_CORRUPT, DAMAGE),
+        (ffi::SQLITE_NOTADB, DAMAGE),
+        (ffi::SQLITE_IOERR_READ, BAD_DISK),
+        (ffi::SQLITE_IOERR_SHORT_READ, BAD_DISK),
+    ] {
+        let why = failed(&f.0, &sql(code));
+        assert_eq!(why.reason, words);
+        assert!(why.backup.is_some() && !why.passing);
+    }
+    assert!(
+        not_settled(&f.0, "no such table: settings".into())
+            .backup
+            .is_some()
+    );
 }
 
 #[test]

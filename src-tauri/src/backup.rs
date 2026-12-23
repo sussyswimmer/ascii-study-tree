@@ -20,6 +20,10 @@
 //!   crash halfway through a recovery asks again.
 //! - `recover` first tries to open the file once more, whatever was asked: a file another
 //!   program held for a moment needs neither a backup nor a new garden.
+//! - A fault that is not in the file (another program holds it, the disk is full, Tilth may not
+//!   write there: `PASSING`) sets nothing aside: the garden is whole, and newer than any backup.
+//!   No backup is on offer then, and `recover` fails with the reason for as long as it lasts. A
+//!   disk that cannot read the file is a fault in it.
 //! - A garden from a newer Tilth is never touched, and has no backup on offer.
 //! - A new file is swapped in by one rename, once both files are whole in themselves
 //!   (`Db::to_one_file`: no `-wal` is left for SQLite to lay over the wrong file), so a crash at
@@ -29,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags, ffi};
 use serde::Serialize;
 
 use crate::db::{self, Db, SCHEMA, local_date};
@@ -53,6 +57,33 @@ const GONE: &str = "The garden's file is missing.";
 const EMPTY: &str = "The garden's file is empty.";
 const NOT_ALLOWED: &str = "Tilth is not allowed to change the garden's file.";
 const DAMAGE: &str = "The garden's file is damaged.";
+const HELD: &str = "Another program is using the garden's file.";
+const FULL: &str = "The disk is full.";
+const BAD_DISK: &str = "The disk could not be read or written.";
+
+/// Faults that are not in the garden's file: the code, how SQLite words it (`sqlite3_errstr`; all
+/// that is left of the code in a `DbError`), and how Tilth does.
+const PASSING: [(ErrorCode, &str, &str); 7] = [
+    (ErrorCode::DatabaseBusy, "database is locked", HELD),
+    (ErrorCode::DatabaseLocked, "database table is locked", HELD),
+    (
+        ErrorCode::FileLockingProtocolFailed,
+        "locking protocol",
+        HELD,
+    ),
+    (ErrorCode::DiskFull, "database or disk is full", FULL),
+    (ErrorCode::SystemIoFailure, "disk I/O error", BAD_DISK),
+    (
+        ErrorCode::CannotOpen,
+        "unable to open database file",
+        NOT_ALLOWED,
+    ),
+    (
+        ErrorCode::ReadOnly,
+        "attempt to write a readonly database",
+        NOT_ALLOWED,
+    ),
+];
 
 /// Why a backup was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +116,7 @@ impl Why {
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Trouble {
-    /// Damaged, missing, or not readable now.
+    /// Damaged, missing, or not to be opened now.
     Damaged,
     /// Made by a newer Tilth.
     Newer,
@@ -99,6 +130,9 @@ pub struct Recovery {
     pub reason: String,
     /// The newest backup that opens.
     pub backup: Option<BackupDate>,
+    /// The file itself is not at fault (`PASSING`), so it must stay where it is.
+    #[serde(skip)]
+    passing: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -272,21 +306,46 @@ fn has_history(dir: &Path) -> bool {
             .any(|e| e.file_name().to_string_lossy().starts_with(DAMAGED))
 }
 
-/// Why SQLite could not open or read the file, in plain words.
-fn plain(e: &rusqlite::Error) -> String {
-    let words = match e.sqlite_error_code() {
-        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => DAMAGE,
-        Some(ErrorCode::CannotOpen | ErrorCode::PermissionDenied | ErrorCode::ReadOnly) => {
-            NOT_ALLOWED
-        }
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
-            "Another program is using the garden's file."
-        }
-        Some(ErrorCode::DiskFull) => "The disk is full.",
-        Some(ErrorCode::SystemIoFailure) => "The disk could not be read or written.",
-        _ => return format!("The garden's file could not be read ({e})."),
+/// Why SQLite could not open or read the file.
+fn failed(dir: &Path, e: &rusqlite::Error) -> Recovery {
+    // The file's own bytes could not be read: it is as good as damaged.
+    let unreadable = [
+        ffi::SQLITE_IOERR_READ,
+        ffi::SQLITE_IOERR_SHORT_READ,
+        ffi::SQLITE_IOERR_DATA,
+        ffi::SQLITE_IOERR_CORRUPTFS,
+    ];
+    let extended = e.sqlite_error().map_or(0, |e| e.extended_code.into());
+    let code = e.sqlite_error_code();
+    if unreadable.contains(&extended) {
+        return damaged(dir, BAD_DISK.to_string());
+    }
+    if let Some((.., words)) = PASSING.iter().find(|(c, ..)| Some(*c) == code) {
+        return passing(words.to_string());
+    }
+    let reason = match code {
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => DAMAGE.to_string(),
+        _ => format!("The garden's file could not be read ({e})."),
     };
-    words.to_string()
+    damaged(dir, reason)
+}
+
+/// Why a file that is sound could not be opened, from the database's own message.
+fn not_settled(dir: &Path, e: String) -> Recovery {
+    match PASSING.iter().find(|(_, said, _)| e.contains(said)) {
+        Some((.., words)) => passing(words.to_string()),
+        None => damaged(dir, e),
+    }
+}
+
+/// The garden cannot be opened now, for `reason`, though nothing is wrong with its file.
+fn passing(reason: String) -> Recovery {
+    Recovery {
+        kind: Trouble::Damaged,
+        reason,
+        backup: None,
+        passing: true,
+    }
 }
 
 /// The garden cannot be opened, for `reason`, with the newest backup that opens.
@@ -297,6 +356,7 @@ fn damaged(dir: &Path, reason: String) -> Recovery {
         backup: newest_that_opens(dir).map(|b| BackupDate {
             date: date_key(b.date),
         }),
+        passing: false,
     }
 }
 
@@ -342,12 +402,13 @@ fn check(dir: &Path, path: &Path, now: i64) -> Result<i64, Recovery> {
         let sound = is_sound(&conn)?;
         Ok((conn, version, sound))
     };
-    let (conn, version, sound) = look().map_err(|e| damaged(dir, plain(&e)))?;
+    let (conn, version, sound) = look().map_err(|e| failed(dir, &e))?;
     if version > SCHEMA {
         return Err(Recovery {
             kind: Trouble::Newer,
             reason: NEWER.to_string(),
             backup: None,
+            passing: false,
         });
     }
     if !sound {
@@ -355,7 +416,7 @@ fn check(dir: &Path, path: &Path, now: i64) -> Result<i64, Recovery> {
     }
     // SQLite opens a file it may not write all the same, to read.
     if conn.is_readonly("main").unwrap_or(false) {
-        return Err(damaged(dir, NOT_ALLOWED.to_string()));
+        return Err(passing(NOT_ALLOWED.to_string()));
     }
     if (1..SCHEMA).contains(&version)
         && let Err(e) = make(&conn, dir, Why::Migration, now)
@@ -371,12 +432,12 @@ fn open(dir: &Path, now: i64) -> Result<(Db, bool), Recovery> {
     let path = dir.join(DB_FILE);
     let there = path
         .try_exists()
-        .map_err(|e| damaged(dir, format!("The garden's file could not be read ({e}).")))?;
+        .map_err(|e| passing(format!("The garden's file could not be read ({e}).")))?;
     let version = if there { check(dir, &path, now)? } else { 0 };
     if version == 0 && has_history(dir) {
         return Err(damaged(dir, if there { EMPTY } else { GONE }.to_string()));
     }
-    let db = settle(&path, now).map_err(|e| damaged(dir, e))?;
+    let db = settle(&path, now).map_err(|e| not_settled(dir, e))?;
     Ok((db, version == 0))
 }
 
@@ -451,11 +512,12 @@ fn not_restored(why: &str) -> String {
 }
 
 /// Opens the garden again, from its newest good backup or as a new one, with the file that would
-/// not open set aside. If the file opens after all, it is used and nothing else is done.
+/// not open set aside. If the file opens after all, it is used and nothing else is done; if the
+/// fault is not in it, nothing is done at all.
 pub fn recover(dir: &Path, choice: Choice, now: i64) -> Result<Db, String> {
     match open(dir, now) {
         Ok((db, _)) => return Ok(db),
-        Err(r) if r.kind == Trouble::Newer => return Err(r.reason),
+        Err(r) if r.passing || r.kind == Trouble::Newer => return Err(r.reason),
         Err(_) => {}
     }
     let kept = |e: std::io::Error| format!("The garden's file could not be set aside ({e}).");
