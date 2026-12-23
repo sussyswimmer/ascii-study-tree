@@ -20,9 +20,9 @@
 //! to the `EventSink` once the lock is let go.
 //!
 //! P7: the garden may not be open (`Inner::shut`, a file that would not open). An empty database
-//! in memory then stands in for it, so the ticker and the tracker find nothing to do, and every
-//! data command goes through `held`, which fails with `backup::SHUT`. `import` and `recover`
-//! replace the open database under the same lock.
+//! in memory then stands in for it, so the ticker finds nothing to do, and every data command (the
+//! tracker's calls too) goes through `held`, which fails with `backup::SHUT`. `import` and
+//! `recover` replace the open database under the same lock, then send `Event::Replaced`.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
