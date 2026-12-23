@@ -1,0 +1,956 @@
+//! The app on the desktop (CLAUDE.md 2.8 "How P7 puts Tilth on the desktop"): closing to the
+//! tray, Quit, Start and Stop from outside the page, launch at login, the widget's setting, and
+//! the `Desktop` record Settings shows. The tray, hotkeys, widget window and notifications have
+//! files of their own; this one ties them to the garden.
+//!
+//! # Threads and locks
+//!
+//! - Tray clicks, hotkeys, window events and synchronous commands run on the main thread. The
+//!   hotkey table and the tray are changed there and nowhere else.
+//! - **The desktop worker** is a thread that hears what happened (`poke`, `heard`), reads the
+//!   garden, sends notifications, and hands the tray's new view to the main thread without
+//!   waiting for it. Nothing ever joins it or waits for it, so it may ask the window system and
+//!   wait (the tracker and the ticker may not: a quit joins them on the main thread).
+//! - The database lock is held only while the database is read or written (`AppState::with_db`),
+//!   never while calling the window system. No lock of this file is held then either, except the
+//!   hotkey table's on the main thread.
+//! - The widget's window is built and destroyed on the widget's own thread.
+//!
+//! # A garden that will not open
+//!
+//! Everything here still runs: the tray says so, closing the window quits, no hotkey is
+//! registered and the widget stays away. `garden_opened` brings them in once it is open.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use chrono::{Local, NaiveDate, Timelike};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Window, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+use crate::commands::{self, AppState, now_ms};
+use crate::db::{self, Db, Event, Planted};
+use crate::hotkeys::{self, Action, Row, Table};
+use crate::notify::{self, Kind, Prefs};
+use crate::streak;
+use crate::tray::{self, Glance, Toggle, Tray};
+use crate::widget::{self, Widget};
+
+/// The payload is a `Desktop`, sent whenever any of it changes.
+pub const DESKTOP_EVENT: &str = "tilth://desktop";
+/// Focus the composer. No payload.
+pub const COMPOSE_EVENT: &str = "tilth://compose";
+/// `{ shown }`: the main window was hidden or shown.
+pub const SHOWN_EVENT: &str = "tilth://shown";
+/// A session was started or stopped: read the garden again. No payload.
+pub const CHANGED_EVENT: &str = "tilth://changed";
+
+/// What the login entry starts Tilth with: the window stays hidden, the tray icon is up.
+pub const HIDDEN_ARG: &str = "--hidden";
+pub const MAIN: &str = "main";
+
+pub const CLOSE_KEY: &str = "close.tray";
+pub const WIDGET_KEY: &str = "widget.on";
+/// Set once the note about the tray has been sent.
+const TOLD_KEY: &str = "close.told";
+/// The last local date the streak was looked at from 20:00.
+const RISK_KEY: &str = "notify.streak.day";
+
+const NO_AUTOSTART: &str = "Launch at login is only for an installed Tilth.";
+
+/// The parts of the main window that are kept. Whether it was hidden is not.
+pub fn window_parts() -> StateFlags {
+    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Autostart {
+    pub on: bool,
+    pub available: bool,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Notify {
+    pub plant: bool,
+    pub goal: bool,
+    pub streak: bool,
+    /// `HH:MM-HH:MM`, or "" for none.
+    pub quiet: String,
+}
+
+/// What Settings shows of the desktop: `get_desktop` and `tilth://desktop`.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Desktop {
+    /// Whether there is a tray icon. Without one, closing the window always quits.
+    pub tray: bool,
+    pub autostart: Autostart,
+    pub hotkeys: [Row; 3],
+    pub widget_on: bool,
+    pub close_to_tray: bool,
+    pub notify: Notify,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub shown: bool,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Toggled {
+    /// Whether a session was started. False when one was stopped, or there was no subject to
+    /// start and the garden opened on the composer.
+    pub started: bool,
+}
+
+// ---- settings ----
+
+/// Settings that `set_setting` refuses, by their lowercase key: they change through this file.
+pub fn is_own_setting(lower: &str) -> bool {
+    lower.starts_with(hotkeys::KEY_PREFIX) || [WIDGET_KEY, TOLD_KEY, RISK_KEY].contains(&lower)
+}
+
+/// Checks a desktop setting for `set_setting`: the value to keep, or what is wrong with it. None
+/// for a key that is not one.
+pub fn check_setting(key: &str, value: &str) -> Option<Result<String, &'static str>> {
+    match key {
+        CLOSE_KEY | notify::PLANT_KEY | notify::GOAL_KEY | notify::STREAK_KEY => Some(
+            matches!(value, "1" | "0")
+                .then(|| value.to_string())
+                .ok_or("Use 1 or 0."),
+        ),
+        notify::QUIET_KEY => Some(
+            (value.is_empty() || notify::parse_quiet(value).is_some())
+                .then(|| value.to_string())
+                .ok_or(notify::BAD_QUIET),
+        ),
+        _ => None,
+    }
+}
+
+fn read_setting(db: &Db, key: &str) -> db::Result<Option<String>> {
+    Ok(db
+        .conn()
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// Writes one of this file's own settings.
+fn write_setting(db: &Db, key: &str, value: &str) -> db::Result<()> {
+    db.conn().execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, value, now_ms()],
+    )?;
+    Ok(())
+}
+
+/// The desktop's settings, with their defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Settings {
+    widget_on: bool,
+    close_to_tray: bool,
+    notify: Notify,
+}
+
+impl Settings {
+    fn from(get: impl Fn(&str) -> Option<String>) -> Settings {
+        let on = |key: &str, or: bool| get(key).map_or(or, |v| v == "1");
+        Settings {
+            widget_on: on(WIDGET_KEY, false),
+            close_to_tray: on(CLOSE_KEY, true),
+            notify: Notify {
+                plant: on(notify::PLANT_KEY, true),
+                goal: on(notify::GOAL_KEY, true),
+                streak: on(notify::STREAK_KEY, true),
+                quiet: get(notify::QUIET_KEY).unwrap_or_else(|| notify::QUIET_DEFAULT.to_string()),
+            },
+        }
+    }
+
+    fn read(db: &Db) -> db::Result<Settings> {
+        let all = db.settings()?;
+        Ok(Settings::from(|key| all.get(key).cloned()))
+    }
+
+    fn prefs(&self) -> Prefs {
+        Prefs {
+            plant: self.notify.plant,
+            goal: self.notify.goal,
+            streak: self.notify.streak,
+            quiet: notify::parse_quiet(&self.notify.quiet),
+        }
+    }
+}
+
+/// Runs `f` on the garden; an error when it is not open.
+fn garden<T>(app: &AppHandle, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Result<T, String> {
+    app.try_state::<AppState>()
+        .ok_or("The garden is not open.")?
+        .with_db(f)
+}
+
+// ---- what the garden is doing ----
+
+/// The subject of the last manual session whose subject is still live. A session under 10
+/// minutes counts: it is still what the user last chose.
+fn last_subject(db: &Db) -> db::Result<Option<(String, String)>> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT s.id, s.name FROM sessions x JOIN subjects s ON s.id = x.subject_id
+             WHERE x.source = 'manual' AND x.deleted_at IS NULL
+               AND s.deleted_at IS NULL AND s.archived = 0
+             ORDER BY x.started_at DESC, x.id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+fn subject_name(db: &Db, id: &str) -> db::Result<Option<String>> {
+    Ok(db
+        .conn()
+        .query_row("SELECT name FROM subjects WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?)
+}
+
+/// Reads what the tray needs. Writes nothing.
+fn glance(state: &AppState) -> Result<Glance, String> {
+    let now = now_ms();
+    let open = state.open_now(now, Instant::now())?;
+    state.with_db(|db| {
+        let today = db.today(now)?;
+        let open = match open {
+            None => None,
+            Some(s) => Some(tray::Open {
+                subject: match &s.subject_id {
+                    Some(id) => subject_name(db, id)?,
+                    None => None,
+                },
+                manual: s.source == crate::engine::Source::Manual,
+                focused_s: s.focused_s,
+            }),
+        };
+        Ok(Glance {
+            open,
+            last: last_subject(db)?,
+            today_s: today.focused_s,
+            goal_s: today.goal_s,
+            widget_on: read_setting(db, WIDGET_KEY)?.as_deref() == Some("1"),
+        })
+    })
+}
+
+fn view(app: &AppHandle) -> tray::View {
+    let glance = app.try_state::<AppState>().and_then(|s| glance(&s).ok());
+    tray::view(glance.as_ref())
+}
+
+/// "Streak at risk" for `today`, if it goes out at `minute`: marks the day as spent, and gives
+/// the text unless there is nothing at risk or it is quiet. While the streak is not at risk the
+/// day is not spent, so it is looked at again (a plant from the inbox can lengthen it).
+fn streak_risk(db: &Db, now: i64, today: NaiveDate, minute: u32) -> db::Result<Option<String>> {
+    let prefs = Settings::read(db)?.prefs();
+    if !prefs.risk_time(minute, today, read_setting(db, RISK_KEY)?.as_deref()) {
+        return Ok(None);
+    }
+    let line = db.today(now)?;
+    // As `get_garden` would leave it, but nothing is written: a freeze is spent when the garden
+    // is read.
+    let mut days = db::all_days(db.conn())?;
+    let goals = db::goals_of(db.conn())?;
+    for date in streak::unrowed(&days, today) {
+        days.insert(
+            date,
+            streak::Day {
+                goal_s: goals[streak::weekday(date)] * 60,
+                ..streak::Day::default()
+            },
+        );
+    }
+    let streak = streak::walk(&days, &goals, today).streak;
+    let Some(text) = notify::risk_text(
+        line.focused_s,
+        line.goal_s,
+        streak.current,
+        streak.freeze_left,
+    ) else {
+        return Ok(None);
+    };
+    write_setting(db, RISK_KEY, &streak::date_key(today))?;
+    Ok((!prefs.is_quiet(minute)).then_some(text))
+}
+
+// ---- the worker ----
+
+enum Note {
+    /// Something changed: look again.
+    Look,
+    /// Look again and set every part of the tray: a click ticked its menu by itself.
+    LookAgain,
+    Planted(Planted),
+    Goal,
+    /// The main window was closed to the tray.
+    Hidden,
+}
+
+/// Everything this file keeps, in Tauri's state.
+pub struct Desk {
+    notes: Mutex<Sender<Note>>,
+    /// Main thread only.
+    keys: Mutex<Table>,
+    /// Main thread only.
+    tray: Mutex<Option<Tray>>,
+    /// Whether there is a tray, once setup knows.
+    has_tray: OnceLock<bool>,
+    widget: Widget,
+}
+
+impl Desk {
+    fn tell(&self, note: Note) {
+        let _ = locked(&self.notes).send(note);
+    }
+
+    fn has_tray(&self) -> bool {
+        self.has_tray.get().copied().unwrap_or(false)
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn tell(app: &AppHandle, note: Note) {
+    if let Some(desk) = app.try_state::<Desk>() {
+        desk.tell(note);
+    }
+}
+
+/// Something the tray shows may have changed. Cheap, from any thread.
+pub fn poke(app: &AppHandle) {
+    tell(app, Note::Look);
+}
+
+/// Hears every event the garden sends, whichever way it is sent.
+pub fn heard(app: &AppHandle, event: &Event) {
+    match event {
+        Event::Planted(planted) => tell(app, Note::Planted(planted.clone())),
+        Event::Goal(_) => tell(app, Note::Goal),
+        Event::Sample(_) | Event::Tick(_) => poke(app),
+        Event::Lockin(_) | Event::Inbox(_) => {}
+    }
+}
+
+/// How long until the clock's next minute begins, so the once-a-minute look comes on it.
+fn to_next_minute() -> Duration {
+    let into = now_ms().rem_euclid(60_000);
+    Duration::from_millis((60_000 - into) as u64 + 50)
+}
+
+fn work(app: AppHandle, notes: Receiver<Note>) {
+    loop {
+        let mut again = false;
+        let first = match notes.recv_timeout(to_next_minute()) {
+            Ok(note) => Some(note),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // A Stop sends several at once: one look answers them all.
+        for note in first.into_iter().chain(notes.try_iter()) {
+            match note {
+                Note::Look => {}
+                Note::LookAgain => again = true,
+                Note::Planted(p) => {
+                    let text = notify::plant_text(&p.species, p.rarity, p.is_new);
+                    notify_if(&app, Kind::Plant, &text);
+                }
+                Note::Goal => {
+                    notify_if(&app, Kind::Goal, notify::GOAL_TEXT);
+                }
+                Note::Hidden => hidden_once(&app),
+            }
+        }
+        let view = view(&app);
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(desk) = to.try_state::<Desk>()
+                && let Some(tray) = locked(&desk.tray).as_mut()
+            {
+                tray.show(&to, view, again);
+            }
+        });
+        let now = now_ms();
+        let at_risk = garden(&app, |db| streak_risk(db, now, db.date_of(now), minute()));
+        if let Ok(Some(text)) = at_risk {
+            notify::send(&app, &text);
+        }
+    }
+}
+
+/// The local minute of the day.
+fn minute() -> u32 {
+    let now = Local::now();
+    now.hour() * 60 + now.minute()
+}
+
+/// Whether the main window is what the user is looking at.
+fn in_front(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN).is_some_and(|w| {
+        w.is_visible().unwrap_or(false)
+            && !w.is_minimized().unwrap_or(false)
+            && w.is_focused().unwrap_or(false)
+    })
+}
+
+/// Sends a notification if it is wanted now. Says whether it was.
+fn notify_if(app: &AppHandle, kind: Kind, text: &str) -> bool {
+    let Ok(settings) = garden(app, |db| Settings::read(db)) else {
+        return false;
+    };
+    let send = settings.prefs().allows(kind, minute(), in_front(app));
+    if send {
+        notify::send(app, text);
+    }
+    send
+}
+
+/// The note that Tilth is still running, once ever. A close in quiet hours says nothing and does
+/// not count as told, so the next one outside them does.
+fn hidden_once(app: &AppHandle) {
+    let told = garden(app, |db| read_setting(db, TOLD_KEY));
+    if matches!(told, Ok(None))
+        && notify_if(app, Kind::Hidden, notify::HIDDEN_TEXT)
+        && let Err(e) = garden(app, |db| write_setting(db, TOLD_KEY, "1"))
+    {
+        eprintln!("tilth: {e}");
+    }
+}
+
+// ---- starting up ----
+
+/// Puts Tilth on the desktop: the tray, the worker, the hotkeys and the widget, then the main
+/// window unless it was started `--hidden`. Runs in setup, on the main thread, after the garden
+/// is opened (or was found not to open).
+pub fn setup(app: &AppHandle) {
+    let (notes, rx) = mpsc::channel();
+    let dir = app.path().app_data_dir().unwrap_or_default();
+    app.manage(Desk {
+        notes: Mutex::new(notes),
+        keys: Mutex::new(Table::default()),
+        tray: Mutex::new(None),
+        has_tray: OnceLock::new(),
+        widget: Widget::new(app.clone(), dir, |app| {
+            // The widget could not open: off again, rather than a tick with no window.
+            if let Err(e) = keep_widget(app, false) {
+                eprintln!("tilth: {e}");
+            }
+        }),
+    });
+    let desk = app.state::<Desk>();
+    let handlers = tray::Handlers {
+        act: on_tray,
+        quit: |app| app.exit(0),
+    };
+    let made = tray::build(app, view(app), handlers);
+    let _ = desk.has_tray.set(made.is_ok());
+    match made {
+        Ok(tray) => *locked(&desk.tray) = Some(tray),
+        Err(e) => eprintln!("tilth: no tray icon, so closing the window quits: {e}"),
+    }
+    notify::on_click(app, |app| open_garden(app, false));
+    garden_opened(app);
+    let to = app.clone();
+    std::thread::spawn(move || work(to, rx));
+    // With no tray icon a hidden window could not be found again.
+    let hidden = desk.has_tray() && std::env::args().any(|arg| arg == HIDDEN_ARG);
+    if !hidden {
+        show_main(app);
+    }
+}
+
+/// Takes the garden's hotkeys and widget in, from any thread: at launch, and again whenever
+/// another garden takes the place of the one that was open (recovery, an import).
+pub fn garden_opened(app: &AppHandle) {
+    let to = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(desk) = to.try_state::<Desk>() else {
+            return;
+        };
+        let Ok(all) = garden(&to, |db| db.settings()) else {
+            return;
+        };
+        let system = plugin(&to);
+        locked(&desk.keys).load(&system, |key| all.get(key).cloned());
+        desk.widget
+            .show(Settings::from(|key| all.get(key).cloned()).widget_on);
+        changed(&to);
+    });
+}
+
+fn plugin(app: &AppHandle) -> hotkeys::Plugin<'_> {
+    hotkeys::Plugin { app, press: act }
+}
+
+/// A second copy of Tilth was launched and handed over to this one. The login entry's copy
+/// (`--hidden`) leaves the window as it is.
+pub fn launched_again(app: &AppHandle, args: &[String]) {
+    if !args.iter().any(|arg| arg == HIDDEN_ARG) {
+        open_garden(app, false);
+    }
+}
+
+// ---- the main window ----
+
+fn show_main(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    if let Err(e) = window
+        .show()
+        .and_then(|()| window.unminimize())
+        .and_then(|()| window.set_focus())
+    {
+        eprintln!("tilth: the window did not come forward: {e}");
+    }
+}
+
+/// Brings the main window back, and to the composer with `compose`.
+pub fn open_garden(app: &AppHandle, compose: bool) {
+    show_main(app);
+    emit(app, SHOWN_EVENT, Shown { shown: true });
+    if compose {
+        emit(app, COMPOSE_EVENT, ());
+    }
+}
+
+/// Closing the main window hides it to the tray, or quits; closing the widget turns it off.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    match (window.label(), event) {
+        (MAIN, WindowEvent::CloseRequested { api, .. }) => {
+            if !closes_to_tray(app) {
+                // The widget's window would keep the app running.
+                app.exit(0);
+                return;
+            }
+            api.prevent_close();
+            // A quit while it is hidden saves the same place again.
+            if let Err(e) = app.save_window_state(window_parts()) {
+                eprintln!("tilth: the window's place was not kept: {e}");
+            }
+            if let Err(e) = window.hide() {
+                eprintln!("tilth: the window was not hidden: {e}");
+                return;
+            }
+            emit(app, SHOWN_EVENT, Shown { shown: false });
+            tell(app, Note::Hidden);
+        }
+        (widget::LABEL, WindowEvent::CloseRequested { api, .. }) => {
+            api.prevent_close();
+            if let Err(e) = turn_widget(app, false) {
+                eprintln!("tilth: {e}");
+            }
+        }
+        (widget::LABEL, WindowEvent::Moved(to)) => {
+            if let Some(desk) = app.try_state::<Desk>() {
+                desk.widget.moved(*to);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether closing the main window hides it. Not with no tray, nor while the garden cannot be
+/// opened: then the window is the only thing there is.
+fn closes_to_tray(app: &AppHandle) -> bool {
+    app.try_state::<Desk>().is_some_and(|d| d.has_tray())
+        && garden(app, |db| Settings::read(db)).is_ok_and(|s| s.close_to_tray)
+}
+
+// ---- actions ----
+
+fn on_tray(app: &AppHandle, action: Action) {
+    act(app, action);
+    tell(app, Note::LookAgain);
+}
+
+/// Does what a hotkey or a tray entry asks. Main thread.
+fn act(app: &AppHandle, action: Action) {
+    let done = match action {
+        Action::Toggle => toggle(app).map(|_| ()),
+        Action::Open => {
+            open_garden(app, false);
+            Ok(())
+        }
+        Action::Widget => garden(app, |db| Settings::read(db))
+            .and_then(|settings| turn_widget(app, !settings.widget_on)),
+    };
+    if let Err(e) = done {
+        eprintln!("tilth: {e}");
+    }
+}
+
+/// Starts or stops focus, or opens the garden on the composer when there is nothing to start.
+fn toggle(app: &AppHandle) -> Result<Toggled, String> {
+    let Some(state) = app.try_state::<AppState>() else {
+        open_garden(app, true);
+        return Ok(Toggled { started: false });
+    };
+    let started = match glance(&state).map(|g| tray::toggle(&g)) {
+        Ok(Toggle::Stop) => {
+            commands::stop_and_tell(app, &state)?;
+            false
+        }
+        Ok(Toggle::Start(subject)) => {
+            state.start(&subject, now_ms(), Instant::now())?;
+            session_changed(app);
+            true
+        }
+        Ok(Toggle::Compose) | Err(_) => {
+            open_garden(app, true);
+            false
+        }
+    };
+    Ok(Toggled { started })
+}
+
+/// A session was started or stopped, by whichever window.
+pub fn session_changed(app: &AppHandle) {
+    emit(app, CHANGED_EVENT, ());
+    poke(app);
+}
+
+fn keep_widget(app: &AppHandle, on: bool) -> Result<(), String> {
+    garden(app, |db| {
+        write_setting(db, WIDGET_KEY, if on { "1" } else { "0" })
+    })?;
+    changed(app);
+    Ok(())
+}
+
+fn turn_widget(app: &AppHandle, on: bool) -> Result<(), String> {
+    keep_widget(app, on)?;
+    if let Some(desk) = app.try_state::<Desk>() {
+        desk.widget.show(on);
+    }
+    Ok(())
+}
+
+// ---- the record ----
+
+fn desktop(app: &AppHandle) -> Desktop {
+    let settings =
+        garden(app, |db| Settings::read(db)).unwrap_or_else(|_| Settings::from(|_| None));
+    let desk = app.state::<Desk>();
+    let hotkeys = locked(&desk.keys).rows().clone();
+    Desktop {
+        tray: desk.has_tray(),
+        autostart: autostart(app),
+        hotkeys,
+        widget_on: settings.widget_on,
+        close_to_tray: settings.close_to_tray,
+        notify: settings.notify,
+    }
+}
+
+/// The system's own entry is the truth. A debug build neither registers itself nor reports on an
+/// installed copy's entry.
+fn autostart(app: &AppHandle) -> Autostart {
+    let available = !cfg!(debug_assertions);
+    Autostart {
+        on: available && app.autolaunch().is_enabled().unwrap_or(false),
+        available,
+    }
+}
+
+/// Some of the record changed: tells the windows, and the tray looks again.
+fn changed(app: &AppHandle) {
+    emit(app, DESKTOP_EVENT, desktop(app));
+    poke(app);
+}
+
+/// A setting was saved through `set_setting`.
+pub fn setting_changed(app: &AppHandle, key: &str) {
+    if check_setting(key.trim(), "").is_some() {
+        changed(app);
+    }
+}
+
+fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    if let Err(e) = app.emit(event, payload) {
+        eprintln!("tilth: {event} not sent: {e}");
+    }
+}
+
+/// Whether a command may change what the tray shows, by its name: any that is not a read.
+pub fn may_change(command: &str) -> bool {
+    !command.starts_with("get_") && !command.starts_with("list_") && !command.contains('|')
+}
+
+/// The commands, in a module of their own so each keeps its name in the contract. All are
+/// synchronous, so they run on the main thread.
+pub mod ipc {
+    use super::*;
+
+    #[tauri::command]
+    pub fn get_desktop(app: AppHandle) -> Desktop {
+        desktop(&app)
+    }
+
+    /// `action`: "toggle", "open" or "widget". `keys` "" unsets it. An error says why it was not
+    /// changed; the old keys keep working.
+    #[tauri::command]
+    pub fn set_hotkey(app: AppHandle, action: String, keys: String) -> Result<Desktop, String> {
+        let action = Action::parse(&action)?;
+        locked(&app.state::<Desk>().keys).change(&plugin(&app), action, &keys, |text| {
+            garden(&app, |db| write_setting(db, action.setting(), text))
+        })?;
+        changed(&app);
+        Ok(desktop(&app))
+    }
+
+    #[tauri::command]
+    pub fn set_autostart(app: AppHandle, on: bool) -> Result<Desktop, String> {
+        if cfg!(debug_assertions) {
+            return Err(NO_AUTOSTART.to_string());
+        }
+        let entry = app.autolaunch();
+        let done = if on { entry.enable() } else { entry.disable() };
+        done.map_err(|e| format!("Launch at login was not changed: {e}"))?;
+        changed(&app);
+        Ok(desktop(&app))
+    }
+
+    /// The window opens and closes on the widget's own thread, just after this returns.
+    #[tauri::command]
+    pub fn set_widget(app: AppHandle, on: bool) -> Result<Desktop, String> {
+        turn_widget(&app, on)?;
+        Ok(desktop(&app))
+    }
+
+    #[tauri::command]
+    pub fn toggle_focus(app: AppHandle) -> Result<Toggled, String> {
+        toggle(&app)
+    }
+
+    #[tauri::command]
+    pub fn open_garden(app: AppHandle, compose: bool) {
+        super::open_garden(&app, compose);
+    }
+
+    #[tauri::command]
+    pub fn quit_app(app: AppHandle) {
+        app.exit(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::AppState;
+
+    const T0: i64 = 1_800_000_000_000;
+    const DAY: i64 = 86_400_000;
+
+    fn db() -> Db {
+        let mut db = Db::open_in_memory(T0).unwrap();
+        db.set_date_of(|ms| streak::fixed_zone(ms, 0));
+        db
+    }
+
+    #[test]
+    fn its_settings_are_checked_and_its_own_are_refused() {
+        let mut db = db();
+        for key in [
+            CLOSE_KEY,
+            notify::PLANT_KEY,
+            notify::GOAL_KEY,
+            notify::STREAK_KEY,
+        ] {
+            db.set_setting(key, "0", T0).unwrap();
+            assert!(db.set_setting(key, "yes", T0).is_err(), "{key}");
+        }
+        db.set_setting(notify::QUIET_KEY, "", T0).unwrap();
+        db.set_setting(notify::QUIET_KEY, "21:30-07:00", T0)
+            .unwrap();
+        assert_eq!(
+            db.set_setting(notify::QUIET_KEY, "9-5", T0).unwrap_err().0,
+            notify::BAD_QUIET
+        );
+        for key in [
+            "hotkey.toggle",
+            "Hotkey.Open",
+            "hotkey.other",
+            "widget.on",
+            "close.told",
+            "notify.streak.day",
+        ] {
+            assert!(db.set_setting(key, "1", T0).is_err(), "{key}");
+        }
+        let kept = Settings::read(&db).unwrap();
+        assert!(!kept.close_to_tray && !kept.notify.plant && !kept.widget_on);
+        assert_eq!(kept.notify.quiet, "21:30-07:00");
+        // Other keys are none of this file's business.
+        assert_eq!(check_setting("tour.done", "1"), None);
+        db.set_setting("tour.done", "1", T0).unwrap();
+    }
+
+    #[test]
+    fn the_defaults_are_the_specs() {
+        let s = Settings::from(|_| None);
+        assert!(s.close_to_tray && !s.widget_on);
+        assert!(s.notify.plant && s.notify.goal && s.notify.streak);
+        assert_eq!(s.notify.quiet, "22:00-08:00");
+        assert!(s.prefs().is_quiet(0));
+    }
+
+    #[test]
+    fn start_takes_the_last_manual_sessions_live_subject() {
+        let mut db = db();
+        assert_eq!(last_subject(&db).unwrap(), None);
+        let a = db.create_subject("Econ", None, None, T0).unwrap();
+        let b = db.create_subject("Maths", None, None, T0).unwrap();
+        for (i, s) in [&a, &b].iter().enumerate() {
+            let at = T0 + i as i64 * 1_000_000;
+            db.start_session(&s.id, at).unwrap();
+            db.stop_session(60, at + 60_000).unwrap();
+        }
+        let last = |db: &Db| last_subject(db).unwrap().map(|(_, name)| name);
+        assert_eq!(
+            last(&db).as_deref(),
+            Some("Maths"),
+            "too short still counts"
+        );
+        db.archive_subject(&b.id, true, T0).unwrap();
+        assert_eq!(last(&db).as_deref(), Some("Econ"));
+        db.archive_subject(&b.id, false, T0).unwrap();
+        db.delete_subject(&b.id, T0).unwrap();
+        assert_eq!(last(&db).as_deref(), Some("Econ"));
+        db.delete_subject(&a.id, T0).unwrap();
+        assert_eq!(last(&db), None);
+    }
+
+    #[test]
+    fn the_glance_reads_the_running_session_and_today() {
+        let mut db = Db::open_in_memory(now_ms()).unwrap();
+        let s = db.create_subject("Econ", None, None, now_ms()).unwrap();
+        let state = AppState::new(db);
+        let g = glance(&state).unwrap();
+        assert_eq!((g.open.clone(), g.last.clone()), (None, None));
+        assert!(g.goal_s > 0);
+        state.start(&s.id, now_ms(), Instant::now()).unwrap();
+        let g = glance(&state).unwrap();
+        let open = g.open.unwrap();
+        assert_eq!((open.subject.as_deref(), open.manual), (Some("Econ"), true));
+        assert_eq!(g.last.unwrap().1, "Econ");
+    }
+
+    /// Yesterday was a streak day; today has a goal of `goal` minutes and no time yet.
+    fn on_a_streak(goal: i64) -> (Db, i64) {
+        let mut db = db();
+        for day in 1..=7 {
+            db.set_setting(&format!("goal.{day}"), "10", T0).unwrap();
+        }
+        let s = db.create_subject("Econ", None, None, T0).unwrap();
+        db.start_session(&s.id, T0).unwrap();
+        db.stop_session(660, T0 + 660_000).unwrap();
+        for day in 1..=7 {
+            db.set_setting(&format!("goal.{day}"), &goal.to_string(), T0 + DAY)
+                .unwrap();
+        }
+        (db, T0 + DAY)
+    }
+
+    #[test]
+    fn the_streak_is_warned_of_once_a_day() {
+        let (db, now) = on_a_streak(90);
+        let today = db.date_of(now);
+        let at = |minute| streak_risk(&db, now, today, minute).unwrap();
+        assert_eq!(at(19 * 60), None);
+        assert_eq!(
+            at(20 * 60).as_deref(),
+            Some(
+                "1:30 left today to keep your 1-day streak. Your weekly freeze will cover a miss."
+            )
+        );
+        assert_eq!(at(20 * 60 + 1), None, "once");
+        let tomorrow = streak_risk(&db, now + DAY, db.date_of(now + DAY), 1200).unwrap();
+        assert!(
+            tomorrow.is_some_and(|t| !t.contains("freeze")),
+            "today was missed and took the week's freeze"
+        );
+    }
+
+    #[test]
+    fn a_warning_that_falls_in_quiet_hours_is_not_saved_up() {
+        let (mut db, now) = on_a_streak(90);
+        db.set_setting(notify::QUIET_KEY, "19:00-21:00", now)
+            .unwrap();
+        let today = db.date_of(now);
+        assert_eq!(streak_risk(&db, now, today, 20 * 60).unwrap(), None);
+        assert_eq!(streak_risk(&db, now, today, 21 * 60).unwrap(), None);
+    }
+
+    #[test]
+    fn a_rest_day_and_a_lost_streak_are_not_at_risk() {
+        let (db, now) = on_a_streak(0);
+        let today = db.date_of(now);
+        assert_eq!(streak_risk(&db, now, today, 20 * 60).unwrap(), None);
+        // Nothing was sent, so the day is not spent.
+        assert_eq!(read_setting(&db, RISK_KEY).unwrap(), None);
+        let (db, now) = on_a_streak(90);
+        let later = now + 9 * DAY;
+        let day = db.date_of(later);
+        assert_eq!(streak_risk(&db, later, day, 20 * 60).unwrap(), None);
+    }
+
+    #[test]
+    fn the_record_crosses_as_the_contract_says() {
+        let settings = Settings::from(|_| None);
+        let record = Desktop {
+            tray: true,
+            autostart: Autostart {
+                on: false,
+                available: true,
+            },
+            hotkeys: Table::default().rows().clone(),
+            widget_on: settings.widget_on,
+            close_to_tray: settings.close_to_tray,
+            notify: settings.notify,
+        };
+        let row = |action| serde_json::json!({ "action": action, "keys": "", "problem": null });
+        assert_eq!(
+            serde_json::to_value(record).unwrap(),
+            serde_json::json!({
+                "tray": true,
+                "autostart": { "on": false, "available": true },
+                "hotkeys": [row("toggle"), row("open"), row("widget")],
+                "widgetOn": false,
+                "closeToTray": true,
+                "notify": { "plant": true, "goal": true, "streak": true, "quiet": "22:00-08:00" },
+            })
+        );
+    }
+
+    #[test]
+    fn reads_do_not_wake_the_tray() {
+        for (command, may) in [
+            ("get_garden", false),
+            ("list_rules", false),
+            ("plugin:event|listen", false),
+            ("update_subject", true),
+            ("start_session", true),
+        ] {
+            assert_eq!(may_change(command), may, "{command}");
+        }
+    }
+}

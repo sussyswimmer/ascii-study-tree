@@ -30,10 +30,10 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::classify::{Class, Classifier, Sample};
 use crate::db::{
-    self, Db, Drive, Event, Garden, GoalReached, InboxSession, Kind, LockinEvent, Planted,
-    Resolved, Rule, RuleInput, RulePatch, Section, Session, StopResult, Subject, SubjectPatch,
-    Tick, Trash,
+    self, Db, Drive, Event, Garden, GoalReached, InboxSession, Kind, LockinEvent, Resolved, Rule,
+    RuleInput, RulePatch, Section, Session, StopResult, Subject, SubjectPatch, Tick, Trash,
 };
+use crate::desktop;
 use crate::growth;
 use crate::stats::{self, StatsData};
 
@@ -108,7 +108,7 @@ pub trait EventSink: Send + Sync {
     fn emit(&self, event: &Event);
 }
 
-/// Sends events to the window.
+/// Sends events to the windows, and to the desktop (the tray, notifications).
 pub struct TauriSink(pub AppHandle);
 
 impl EventSink for TauriSink {
@@ -116,6 +116,7 @@ impl EventSink for TauriSink {
         if let Err(e) = self.0.emit(event.name(), event.payload()) {
             eprintln!("tilth: {} not sent: {e}", event.name());
         }
+        desktop::heard(&self.0, event);
     }
 }
 
@@ -370,6 +371,19 @@ impl AppState {
         }
         Ok(garden)
     }
+
+    /// The open session as `garden` shows it, for the tray and Start from outside the page.
+    /// Reads only.
+    pub fn open_now(&self, now: i64, mono: Instant) -> Res<Option<Session>> {
+        let inner = self.lock();
+        let mut open = inner.db.open_session().map_err(|e| e.0)?;
+        if let (Some(open), Some(clock)) = (open.as_mut(), inner.clock.as_ref())
+            && open.id == clock.session_id
+        {
+            open.focused_s += clock.gap(now, mono).0;
+        }
+        Ok(open)
+    }
 }
 
 /// The ticker thread and the way to stop it.
@@ -397,13 +411,10 @@ pub fn spawn_ticker(app: AppHandle) -> Ticker {
 
 /// Sends a tick, then the goal it reached, if any.
 fn emit_tick(app: &AppHandle, tick: Tick, goal: Option<GoalReached>) {
-    if let Err(e) = app.emit(TICK_EVENT, tick) {
-        eprintln!("tilth: tick not sent: {e}");
-    }
-    if let Some(goal) = goal
-        && let Err(e) = app.emit(GOAL_EVENT, goal)
-    {
-        eprintln!("tilth: goal not sent: {e}");
+    let sink = TauriSink(app.clone());
+    sink.emit(&Event::Tick(tick));
+    if let Some(goal) = goal {
+        sink.emit(&Event::Goal(goal));
     }
 }
 
@@ -531,8 +542,14 @@ pub fn reorder(
 }
 
 #[tauri::command]
-pub fn start_session(state: State<'_, AppState>, subject_id: String) -> Res<Session> {
-    state.start(&subject_id, now_ms(), Instant::now())
+pub fn start_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    subject_id: String,
+) -> Res<Session> {
+    let started = state.start(&subject_id, now_ms(), Instant::now())?;
+    desktop::session_changed(&app);
+    Ok(started)
 }
 
 /// Stops the running session, counting the time since the last tick first. Also emits a last
@@ -540,18 +557,19 @@ pub fn start_session(state: State<'_, AppState>, subject_id: String) -> Res<Sess
 /// `tilth://planted` with the plant, if the session counted.
 #[tauri::command]
 pub fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Res<StopResult> {
-    let (result, tick, goal) = state.stop(now_ms(), Instant::now())?;
-    emit_tick(&app, tick, goal);
-    if let Some(planted) = &result.planted {
-        emit_planted(&app, planted);
-    }
-    Ok(result)
+    stop_and_tell(&app, &state)
 }
 
-fn emit_planted(app: &AppHandle, planted: &Planted) {
-    if let Err(e) = app.emit(PLANTED_EVENT, planted) {
-        eprintln!("tilth: planted not sent: {e}");
+/// Stops the running session and sends its events: from the page, the tray, a hotkey or the
+/// widget.
+pub fn stop_and_tell(app: &AppHandle, state: &AppState) -> Res<StopResult> {
+    let (result, tick, goal) = state.stop(now_ms(), Instant::now())?;
+    emit_tick(app, tick, goal);
+    if let Some(planted) = &result.planted {
+        TauriSink(app.clone()).emit(&Event::Planted(planted.clone()));
     }
+    desktop::session_changed(app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -560,8 +578,15 @@ pub fn get_settings(state: State<'_, AppState>) -> Res<BTreeMap<String, String>>
 }
 
 #[tauri::command]
-pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Res<()> {
-    state.set_setting(&key, &value, now_ms(), Instant::now())
+pub fn set_setting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+    value: String,
+) -> Res<()> {
+    state.set_setting(&key, &value, now_ms(), Instant::now())?;
+    desktop::setting_changed(&app, &key);
+    Ok(())
 }
 
 #[tauri::command]

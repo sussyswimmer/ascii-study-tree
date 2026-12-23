@@ -112,6 +112,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::classify::State;
+use crate::desktop;
 use crate::engine::{self, Live, Source};
 use crate::growth::{self, DayShare};
 use crate::plants::{self, Rarity};
@@ -2244,7 +2245,7 @@ impl Db {
             return fail("That setting is too long or empty.");
         }
         let lower = key.to_lowercase();
-        if lower == DEVICE_KEY || lower == p5::SEEDED_KEY {
+        if lower == DEVICE_KEY || lower == p5::SEEDED_KEY || desktop::is_own_setting(&lower) {
             return fail("That setting cannot be changed.");
         }
         let goal_day = streak::goal_weekday(key);
@@ -2273,7 +2274,11 @@ impl Db {
                 Some(term) => term,
                 None => return fail(stats::BAD_TERM),
             },
-            None => value.to_string(),
+            None => match desktop::check_setting(key, value) {
+                Some(Ok(value)) => value,
+                Some(Err(e)) => return fail(e),
+                None => value.to_string(),
+            },
         };
         let today = (self.date_of)(now);
         let tx = self.conn.transaction()?;
