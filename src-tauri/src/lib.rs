@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod classify;
 pub mod commands;
 pub mod db;
@@ -5,9 +6,11 @@ pub mod desktop;
 pub mod engine;
 pub mod growth;
 pub mod hotkeys;
+pub mod import;
 pub mod lockin;
 pub mod notify;
 pub mod plants;
+pub mod seen;
 pub mod stats;
 pub mod streak;
 pub mod tracker;
@@ -49,15 +52,10 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             claim_garden(&dir);
-            let now = commands::now_ms();
-            // Fails with "Could not open the garden: <reason>" and leaves the file as it is; Tauri
-            // reports a setup error as "Failed to setup app: ...". Recovery is P7.
-            let mut db = db::Db::open(&dir.join("tilth.db"), now)?;
-            // A session left open by a quit or a crash ends with the points it had earned, and
-            // plants its plant if it counted. Before that, the first opening under P4 plants the
-            // sessions planted before P4 and unlocks the animals the total already passes.
-            db.close_open_sessions(now)?;
-            let state = AppState::new(db);
+            // Closes a session left open by a quit or a crash, and makes the day's backup. A garden
+            // that cannot be opened leaves its file as it is: the app runs with it shut, and the
+            // window says why and offers a way back (backup.rs).
+            let state = AppState::open(&dir, commands::now_ms())?;
             // Lock-in events show or hide the overlay window, then every event goes to the
             // windows.
             state.set_sink(Box::new(lockin::OverlaySink::new(
@@ -134,6 +132,12 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::get_stats,
         commands::export_json,
         commands::save_csv,
+        commands::mark_seen,
+        commands::get_whats_new,
+        commands::check_import,
+        commands::import_json,
+        commands::get_recovery,
+        commands::recover,
         desktop::ipc::get_desktop,
         desktop::ipc::set_hotkey,
         desktop::ipc::record_hotkey,

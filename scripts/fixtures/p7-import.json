@@ -1,0 +1,1297 @@
+{
+ "about": "P7 import: one small export (schema 6), and changes to it that must each be refused with `error`, whole. Read by check:store (src/state/import-rules.ts) and cargo test (src-tauri import.rs). `set`: a path and the value put there; `drop`: a path removed. `summary` is what check_import says of the export as it stands, its date in UTC.",
+ "export": {
+  "app": "tilth",
+  "schema": 6,
+  "exportedAt": 1766480400000,
+  "tables": {
+   "blocks": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000051",
+     "session_id": "019b4a00-0000-7000-8000-000000000031",
+     "rule_id": "019b4a00-0000-7000-8000-000000000023",
+     "at": 1766372401000,
+     "response": "back",
+     "device_id": "0197-other-device",
+     "responded_at": 1766372403000
+    }
+   ],
+   "daily": [
+    {
+     "date": "2025-12-22",
+     "focused_s": 3600,
+     "goal_s": 7200,
+     "streak_day": 0,
+     "freeze_used": 0,
+     "updated_at": 1766480400000
+    },
+    {
+     "date": "2025-12-23",
+     "focused_s": 1200,
+     "goal_s": 1200,
+     "streak_day": 1,
+     "freeze_used": 0,
+     "updated_at": 1766480400000
+    }
+   ],
+   "events": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000095",
+     "at": 1766462400000,
+     "type": "goal",
+     "payload": "{\"date\":\"2025-12-23\"}"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000096",
+     "at": 1766476800000,
+     "type": "seen",
+     "payload": "{\"points\":{},\"plants\":0,\"inbox\":0}"
+    }
+   ],
+   "plants": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000061",
+     "session_id": "019b4a00-0000-7000-8000-000000000031",
+     "species": "clover",
+     "rarity": "common",
+     "slot": 0,
+     "planted_at": 1766376000000,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000062",
+     "session_id": "019b4a00-0000-7000-8000-000000000032",
+     "species": "fern",
+     "rarity": "uncommon",
+     "slot": 1,
+     "planted_at": 1766460000000,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device"
+    }
+   ],
+   "rules": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000021",
+     "kind": "allow",
+     "match_on": "title",
+     "pattern": "- Google Docs",
+     "label": "Google Docs",
+     "subject_id": null,
+     "enabled": 1,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "flag": null,
+     "sort": 0
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000022",
+     "kind": "allow",
+     "match_on": "title",
+     "pattern": "Google Search",
+     "label": "Google Search",
+     "subject_id": null,
+     "enabled": 0,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "flag": "manual",
+     "sort": 1
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000023",
+     "kind": "block",
+     "match_on": "title",
+     "pattern": "YouTube",
+     "label": "YouTube",
+     "subject_id": null,
+     "enabled": 1,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "flag": "mapped",
+     "sort": 2
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000024",
+     "kind": "map",
+     "match_on": "title",
+     "pattern": "macro|micro",
+     "label": "经济",
+     "subject_id": "019b4a00-0000-7000-8000-000000000011",
+     "enabled": 1,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "flag": null,
+     "sort": 3
+    }
+   ],
+   "runs": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000041",
+     "session_id": "019b4a00-0000-7000-8000-000000000031",
+     "started_at": 1766372400000,
+     "ended_at": 1766376000000,
+     "ended_by": "stop"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000042",
+     "session_id": "019b4a00-0000-7000-8000-000000000032",
+     "started_at": 1766458800000,
+     "ended_at": 1766460000000,
+     "ended_by": "stop"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000043",
+     "session_id": "019b4a00-0000-7000-8000-000000000033",
+     "started_at": 1766469600000,
+     "ended_at": 1766470500000,
+     "ended_by": "stop"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000044",
+     "session_id": "019b4a00-0000-7000-8000-000000000034",
+     "started_at": 1766473200000,
+     "ended_at": 1766473260000,
+     "ended_by": "stop"
+    }
+   ],
+   "sections": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000001",
+     "name": "School",
+     "sort": 0,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000002",
+     "name": "Old",
+     "sort": 1,
+     "updated_at": 1766480400000,
+     "deleted_at": 1766480400000,
+     "device_id": "0197-other-device"
+    }
+   ],
+   "session_days": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000091",
+     "session_id": "019b4a00-0000-7000-8000-000000000031",
+     "date": "2025-12-22",
+     "focused_s": 3600,
+     "updated_at": 1766480400000,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000092",
+     "session_id": "019b4a00-0000-7000-8000-000000000032",
+     "date": "2025-12-23",
+     "focused_s": 1200,
+     "updated_at": 1766480400000,
+     "device_id": "0197-other-device"
+    }
+   ],
+   "sessions": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000031",
+     "subject_id": "019b4a00-0000-7000-8000-000000000011",
+     "source": "manual",
+     "started_at": 1766372400000,
+     "ended_at": 1766376000000,
+     "focused_s": 3600,
+     "idle_s": 0,
+     "distracted_s": 0,
+     "longest_run_s": 3600,
+     "points": 72,
+     "status": "planted",
+     "updated_at": 1766376000000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "last_study_at": null
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000032",
+     "subject_id": "019b4a00-0000-7000-8000-000000000013",
+     "source": "manual",
+     "started_at": 1766458800000,
+     "ended_at": 1766460000000,
+     "focused_s": 1200,
+     "idle_s": 0,
+     "distracted_s": 0,
+     "longest_run_s": 1200,
+     "points": 20,
+     "status": "planted",
+     "updated_at": 1766460000000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "last_study_at": null
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000033",
+     "subject_id": null,
+     "source": "auto",
+     "started_at": 1766469600000,
+     "ended_at": 1766470500000,
+     "focused_s": 900,
+     "idle_s": 0,
+     "distracted_s": 0,
+     "longest_run_s": 900,
+     "points": 0,
+     "status": "inbox",
+     "updated_at": 1766470500000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "last_study_at": 1766470500000
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000034",
+     "subject_id": "019b4a00-0000-7000-8000-000000000011",
+     "source": "manual",
+     "started_at": 1766473200000,
+     "ended_at": 1766473260000,
+     "focused_s": 60,
+     "idle_s": 0,
+     "distracted_s": 0,
+     "longest_run_s": 60,
+     "points": 0,
+     "status": "discarded",
+     "updated_at": 1766473260000,
+     "deleted_at": null,
+     "device_id": "0197-other-device",
+     "last_study_at": null
+    }
+   ],
+   "settings": [
+    {
+     "key": "device_id",
+     "value": "0197-other-device",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "rules.seeded",
+     "value": "1",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "goal.2",
+     "value": "20",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "motion",
+     "value": "on",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "hotkey.toggle",
+     "value": "Ctrl+Alt+Q",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "widget.on",
+     "value": "1",
+     "updated_at": 1766480400000
+    },
+    {
+     "key": "tour.done",
+     "value": "0",
+     "updated_at": 1766480400000
+    }
+   ],
+   "subjects": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000011",
+     "section_id": "019b4a00-0000-7000-8000-000000000001",
+     "name": "经济",
+     "color": "#A63A2B",
+     "sort": 0,
+     "archived": 0,
+     "points": 72,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000012",
+     "section_id": null,
+     "name": "History",
+     "color": "#2F4A8A",
+     "sort": 0,
+     "archived": 1,
+     "points": 0,
+     "updated_at": 1766480400000,
+     "deleted_at": null,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000013",
+     "section_id": "019b4a00-0000-7000-8000-000000000002",
+     "name": "Gone",
+     "color": "#1F6B52",
+     "sort": 0,
+     "archived": 0,
+     "points": 20,
+     "updated_at": 1766480400000,
+     "deleted_at": 1766480400000,
+     "device_id": "0197-other-device"
+    }
+   ],
+   "tree": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000081",
+     "seed": 424242,
+     "total_points": 92,
+     "updated_at": 1766480400000,
+     "device_id": "0197-other-device"
+    }
+   ],
+   "unlocks": [
+    {
+     "id": "019b4a00-0000-7000-8000-000000000071",
+     "kind": "species",
+     "ref": "clover",
+     "at": 1766376000000,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000072",
+     "kind": "species",
+     "ref": "fern",
+     "at": 1766460000000,
+     "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000073",
+     "kind": "animal",
+     "ref": "snail",
+     "at": 1766376000000,
+     "device_id": "0197-other-device"
+    }
+   ]
+  }
+ },
+ "summary": {
+  "exportedOn": "2025-12-23",
+  "subjects": 2,
+  "sessions": 2,
+  "focusedS": 4800
+ },
+ "refused": [
+  {
+   "what": "another app",
+   "set": [
+    "app"
+   ],
+   "to": "other",
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "no app",
+   "drop": [
+    "app"
+   ],
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "schema 0",
+   "set": [
+    "schema"
+   ],
+   "to": 0,
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "schema as text",
+   "set": [
+    "schema"
+   ],
+   "to": "6",
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "newer",
+   "set": [
+    "schema"
+   ],
+   "to": 999,
+   "error": "That file is from a newer Tilth. Update Tilth first."
+  },
+  {
+   "what": "no date",
+   "set": [
+    "exportedAt"
+   ],
+   "to": null,
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "a date before 1970",
+   "set": [
+    "exportedAt"
+   ],
+   "to": -1,
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "no tables",
+   "drop": [
+    "tables"
+   ],
+   "error": "That is not a Tilth export."
+  },
+  {
+   "what": "tables is a list",
+   "set": [
+    "tables"
+   ],
+   "to": [],
+   "error": "That file does not hold a whole garden."
+  },
+  {
+   "what": "a table missing",
+   "drop": [
+    "tables",
+    "runs"
+   ],
+   "error": "That file does not hold a whole garden."
+  },
+  {
+   "what": "a table of its own",
+   "set": [
+    "tables",
+    "extra"
+   ],
+   "to": [],
+   "error": "That file does not hold a whole garden."
+  },
+  {
+   "what": "a table that is not a list",
+   "set": [
+    "tables",
+    "runs"
+   ],
+   "to": {},
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "a row that is a list",
+   "set": [
+    "tables",
+    "runs",
+    0
+   ],
+   "to": [],
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "a row that is null",
+   "set": [
+    "tables",
+    "runs",
+    0
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "an empty row",
+   "set": [
+    "tables",
+    "tree",
+    0
+   ],
+   "to": {},
+   "error": "Tilth can't use a row of tree in that file."
+  },
+  {
+   "what": "a column missing",
+   "drop": [
+    "tables",
+    "sections",
+    0,
+    "sort"
+   ],
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a column of its own",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "extra"
+   ],
+   "to": 1,
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a column that is SQL",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "name\") VALUES (1); DROP TABLE sections; --"
+   ],
+   "to": 1,
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a table that is SQL",
+   "set": [
+    "tables",
+    "x\"; DROP TABLE sections; --"
+   ],
+   "to": [],
+   "error": "That file does not hold a whole garden."
+  },
+  {
+   "what": "true for a number",
+   "set": [
+    "tables",
+    "rules",
+    0,
+    "enabled"
+   ],
+   "to": true,
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "a fraction",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "sort"
+   ],
+   "to": 0.5,
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "text for a number",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "sort"
+   ],
+   "to": "0",
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a number for text",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "name"
+   ],
+   "to": 5,
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a list for text",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "name"
+   ],
+   "to": [
+    "x"
+   ],
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "null where one is needed",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "focused_s"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "null for an id",
+   "set": [
+    "tables",
+    "sections",
+    1,
+    "id"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "an empty id",
+   "set": [
+    "tables",
+    "runs",
+    0,
+    "id"
+   ],
+   "to": "",
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "an id twice",
+   "set": [
+    "tables",
+    "runs",
+    1,
+    "id"
+   ],
+   "to": "019b4a00-0000-7000-8000-000000000041",
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "a subject in no such section",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "section_id"
+   ],
+   "to": "nowhere",
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "a run of no such session",
+   "set": [
+    "tables",
+    "runs",
+    0,
+    "session_id"
+   ],
+   "to": "nowhere",
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "a block by no such rule",
+   "set": [
+    "tables",
+    "blocks",
+    0,
+    "rule_id"
+   ],
+   "to": "nowhere",
+   "error": "Tilth can't use a row of blocks in that file."
+  },
+  {
+   "what": "a name with spaces round it",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "name"
+   ],
+   "to": " x",
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "an empty name",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "name"
+   ],
+   "to": "",
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a name with a line break",
+   "set": [
+    "tables",
+    "sections",
+    0,
+    "name"
+   ],
+   "to": "a\nb",
+   "error": "Tilth can't use a row of sections in that file."
+  },
+  {
+   "what": "a name of 41 letters",
+   "set": [
+    "tables",
+    "subjects",
+    1,
+    "name"
+   ],
+   "to": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "a colour that is not one",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "color"
+   ],
+   "to": "red;}",
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "points below 0",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "points"
+   ],
+   "to": -1,
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "points past all sense",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "points"
+   ],
+   "to": 1000000000000,
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "archived 2",
+   "set": [
+    "tables",
+    "subjects",
+    0,
+    "archived"
+   ],
+   "to": 2,
+   "error": "Tilth can't use a row of subjects in that file."
+  },
+  {
+   "what": "a kind of its own",
+   "set": [
+    "tables",
+    "rules",
+    0,
+    "kind"
+   ],
+   "to": "maybe",
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "no kind",
+   "set": [
+    "tables",
+    "rules",
+    0,
+    "kind"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "a flag on the wrong kind",
+   "set": [
+    "tables",
+    "rules",
+    0,
+    "flag"
+   ],
+   "to": "mapped",
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "an empty pattern",
+   "set": [
+    "tables",
+    "rules",
+    0,
+    "pattern"
+   ],
+   "to": "",
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "a map rule with no subject",
+   "set": [
+    "tables",
+    "rules",
+    3,
+    "subject_id"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of rules in that file."
+  },
+  {
+   "what": "a status of its own",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "status"
+   ],
+   "to": "done",
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "no source",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "source"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "a closed session with no end",
+   "set": [
+    "tables",
+    "sessions",
+    2,
+    "ended_at"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "a session of a century",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "ended_at"
+   ],
+   "to": 4920080400000,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "focus of a century",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "focused_s"
+   ],
+   "to": 10000000000,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "a start before 1970",
+   "set": [
+    "tables",
+    "sessions",
+    0,
+    "started_at"
+   ],
+   "to": -5,
+   "error": "Tilth can't use a row of sessions in that file."
+  },
+  {
+   "what": "a run of a century",
+   "set": [
+    "tables",
+    "runs",
+    0,
+    "ended_at"
+   ],
+   "to": 4920080400000,
+   "error": "Tilth can't use a row of runs in that file."
+  },
+  {
+   "what": "an answer of its own",
+   "set": [
+    "tables",
+    "blocks",
+    0,
+    "response"
+   ],
+   "to": "later",
+   "error": "Tilth can't use a row of blocks in that file."
+  },
+  {
+   "what": "a species of its own",
+   "set": [
+    "tables",
+    "plants",
+    0,
+    "species"
+   ],
+   "to": "triffid",
+   "error": "Tilth can't use a row of plants in that file."
+  },
+  {
+   "what": "a rarity of its own",
+   "set": [
+    "tables",
+    "plants",
+    0,
+    "rarity"
+   ],
+   "to": "mythic",
+   "error": "Tilth can't use a row of plants in that file."
+  },
+  {
+   "what": "a slot twice",
+   "set": [
+    "tables",
+    "plants",
+    1,
+    "slot"
+   ],
+   "to": 0,
+   "error": "Tilth can't use a row of plants in that file."
+  },
+  {
+   "what": "a slot past the last",
+   "set": [
+    "tables",
+    "plants",
+    1,
+    "slot"
+   ],
+   "to": 2,
+   "error": "Tilth can't use a row of plants in that file."
+  },
+  {
+   "what": "two plants of a session",
+   "set": [
+    "tables",
+    "plants",
+    1,
+    "session_id"
+   ],
+   "to": "019b4a00-0000-7000-8000-000000000031",
+   "error": "Tilth can't use a row of plants in that file."
+  },
+  {
+   "what": "an unlock of no kind",
+   "set": [
+    "tables",
+    "unlocks",
+    0,
+    "kind"
+   ],
+   "to": null,
+   "error": "Tilth can't use a row of unlocks in that file."
+  },
+  {
+   "what": "a species found twice",
+   "set": [
+    "tables",
+    "unlocks",
+    1,
+    "ref"
+   ],
+   "to": "clover",
+   "error": "Tilth can't use a row of unlocks in that file."
+  },
+  {
+   "what": "two trees",
+   "set": [
+    "tables",
+    "tree",
+    1
+   ],
+   "to": {
+    "id": "t2",
+    "seed": 424242,
+    "total_points": 92,
+    "updated_at": 1766480400000,
+    "device_id": "0197-other-device"
+   },
+   "error": "Tilth can't use a row of tree in that file."
+  },
+  {
+   "what": "a seed too big",
+   "set": [
+    "tables",
+    "tree",
+    0,
+    "seed"
+   ],
+   "to": 4294967296,
+   "error": "Tilth can't use a row of tree in that file."
+  },
+  {
+   "what": "the day 2025-02-30",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "date"
+   ],
+   "to": "2025-02-30",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "the day 2025-2-3",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "date"
+   ],
+   "to": "2025-2-3",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "the day 2025/12/22",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "date"
+   ],
+   "to": "2025/12/22",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "the day 1969-12-31",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "date"
+   ],
+   "to": "1969-12-31",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "the day today",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "date"
+   ],
+   "to": "today",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "a day twice",
+   "set": [
+    "tables",
+    "daily",
+    1,
+    "date"
+   ],
+   "to": "2025-12-22",
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "a goal past a day",
+   "set": [
+    "tables",
+    "daily",
+    0,
+    "goal_s"
+   ],
+   "to": 86401,
+   "error": "Tilth can't use a row of daily in that file."
+  },
+  {
+   "what": "a session's day that is not one",
+   "set": [
+    "tables",
+    "session_days",
+    0,
+    "date"
+   ],
+   "to": "",
+   "error": "Tilth can't use a row of session_days in that file."
+  },
+  {
+   "what": "a setting twice",
+   "set": [
+    "tables",
+    "settings",
+    1,
+    "key"
+   ],
+   "to": "device_id",
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a setting with no name",
+   "set": [
+    "tables",
+    "settings",
+    1,
+    "key"
+   ],
+   "to": "",
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a setting too long",
+   "set": [
+    "tables",
+    "settings",
+    1,
+    "value"
+   ],
+   "to": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "quiet hours that are no times",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "notify.quiet",
+    "value": "banana",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "quiet hours of no length",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "notify.quiet",
+    "value": "22:00-22:00",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a time past midnight",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "notify.quiet",
+    "value": "22:00-24:00",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "close to tray neither on nor off",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "close.tray",
+    "value": "maybe",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a notification neither on nor off",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "notify.plant",
+    "value": "7",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "tracking neither on nor off",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "tracker.on",
+    "value": "yes",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a goal over a day",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "goal.1",
+    "value": "1441",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a goal not in plain digits",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "goal.1",
+    "value": "060",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "too many animals",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "animals.max",
+    "value": "9",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "an idle limit too short",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "idle.s",
+    "value": "5",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  },
+  {
+   "what": "a term that is no date",
+   "set": [
+    "tables",
+    "settings",
+    7
+   ],
+   "to": {
+    "key": "stats.term",
+    "value": "2026-02-30",
+    "updated_at": 1766480400000
+   },
+   "error": "Tilth can't use a row of settings in that file."
+  }
+ ]
+}

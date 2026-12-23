@@ -18,7 +18,13 @@
 //! manual session between the two whenever `tracker.on` or the tracker's availability changes.
 //! Everything the database queues (`db::Event`: sample, lockin, inbox, planted, goal, tick) goes
 //! to the `EventSink` once the lock is let go.
+//!
+//! P7: the garden may not be open (`Inner::shut`, a file that would not open). An empty database
+//! in memory then stands in for it, so the ticker finds nothing to do, and every data command (the
+//! tracker's calls too) goes through `held`, which fails with `backup::SHUT`. `import` and
+//! `recover` replace the open database under the same lock, then send `Event::Replaced`.
 
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::JoinHandle;
@@ -28,13 +34,17 @@ use std::collections::BTreeMap;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::backup::{self, Recovery};
 use crate::classify::{Class, Classifier, Sample};
 use crate::db::{
     self, Db, Drive, Event, Garden, GoalReached, InboxSession, Kind, LockinEvent, Resolved, Rule,
     RuleInput, RulePatch, Section, Session, StopResult, Subject, SubjectPatch, Tick, Trash,
 };
 use crate::desktop;
+use crate::engine::Source;
 use crate::growth;
+use crate::import;
+use crate::seen::{self, WhatsNew};
 use crate::stats::{self, StatsData};
 
 /// Emitted every tick of the open session, when it stops, and once when the ticker finds it
@@ -99,8 +109,11 @@ impl Clock {
 }
 
 pub struct Inner {
+    /// The garden; while it is shut, an empty one in memory.
     db: Db,
     clock: Option<Clock>,
+    /// Why the garden's file could not be opened, until `recover` opens one.
+    shut: Option<Recovery>,
 }
 
 /// Where the database's events go: the window in the app, a list in tests.
@@ -122,6 +135,10 @@ impl EventSink for TauriSink {
 
 pub struct AppState {
     inner: Mutex<Inner>,
+    /// The app data folder. None in tests over a database in memory.
+    dir: Option<PathBuf>,
+    /// Held through an import, so two never write the same new file.
+    importing: Mutex<()>,
     sink: OnceLock<Box<dyn EventSink>>,
 }
 
@@ -130,9 +147,34 @@ type Res<T> = Result<T, String>;
 impl AppState {
     pub fn new(db: Db) -> Self {
         AppState {
-            inner: Mutex::new(Inner { db, clock: None }),
+            inner: Mutex::new(Inner {
+                db,
+                clock: None,
+                shut: None,
+            }),
+            dir: None,
+            importing: Mutex::new(()),
             sink: OnceLock::new(),
         }
+    }
+
+    /// The launch: opens the garden kept in `dir`, or stands with it shut and why.
+    pub fn open(dir: &Path, now: i64) -> db::Result<Self> {
+        let (db, shut) = match backup::launch(dir, now) {
+            Ok(db) => (db, None),
+            Err(why) => {
+                eprintln!("tilth: the garden could not be opened: {}", why.reason);
+                (Db::open_in_memory(now)?, Some(why))
+            }
+        };
+        let mut state = Self::new(db);
+        state.dir = Some(dir.to_path_buf());
+        state
+            .inner
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .shut = shut;
+        Ok(state)
     }
 
     /// Sets where events go. The first call wins.
@@ -144,6 +186,15 @@ impl AppState {
         // A panic elsewhere must not lock the user out of their garden: the data is in SQLite,
         // and every write is a transaction, so the state behind a poisoned lock is still whole.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `lock`, for a command that needs the garden: an error while it is shut.
+    fn held(&self) -> Res<MutexGuard<'_, Inner>> {
+        let inner = self.lock();
+        match inner.shut {
+            Some(_) => Err(backup::SHUT.to_string()),
+            None => Ok(inner),
+        }
     }
 
     /// Sends the events the database queued, once its lock is let go.
@@ -159,7 +210,7 @@ impl AppState {
 
     /// Runs `f` on the database under the lock, then sends what it queued.
     pub fn with_db<T>(&self, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Res<T> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let out = f(&mut inner.db).map_err(|e| e.0);
         self.send(inner);
         out
@@ -222,7 +273,7 @@ impl AppState {
         if let Err(e) = Self::sync(inner, now, mono) {
             return Some(Err(e));
         }
-        let Inner { db, clock } = inner;
+        let Inner { db, clock, .. } = inner;
         let Some(running) = clock.as_mut() else {
             return db.save(now).map_err(|e| e.0).transpose();
         };
@@ -248,7 +299,7 @@ impl AppState {
     /// Starts a manual session, and its clock when the tracker is off or unavailable. An open
     /// auto session closes first.
     pub fn start(&self, subject_id: &str, now: i64, mono: Instant) -> Res<Session> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let started = inner.db.start_session(subject_id, now).map_err(|e| e.0);
         if let Ok(session) = &started {
             let clocked = matches!(inner.db.drive(now), Ok(Some((_, Drive::Clock))));
@@ -262,7 +313,7 @@ impl AppState {
     /// whenever the database has no open session, so a session closed underneath it fails once
     /// with "No session is running." and leaves nothing behind.
     pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick, Option<GoalReached>)> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let secs = inner.clock.as_ref().map_or(0, |c| c.gap(now, mono).0);
         let out = match inner.db.stop_session(secs, now) {
             Ok(out) => {
@@ -283,12 +334,12 @@ impl AppState {
     /// The rules, idle limit and session kind to class samples against, so the tracker can
     /// class a sample outside the lock (the title never leaves its thread).
     pub fn classifier(&self) -> Res<Classifier> {
-        self.lock().db.classifier().map_err(|e| e.0)
+        self.held()?.db.classifier().map_err(|e| e.0)
     }
 
     /// Applies a classed sample taken at `at` (Unix ms on the sample clock).
     pub fn apply_sample(&self, class: &Class, at: i64) -> Res<()> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let out = Self::sync(&mut inner, at, Instant::now())
             .and_then(|()| inner.db.apply_sample(class, at).map_err(|e| e.0));
         self.send(inner);
@@ -297,7 +348,7 @@ impl AppState {
 
     /// Classes a sample and applies it, under one lock. Returns its class.
     pub fn sample(&self, sample: &Sample, at: i64) -> Res<Class> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let out = Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
             let class = inner.db.classifier().map_err(|e| e.0)?.classify(sample);
             inner.db.apply_sample(&class, at).map_err(|e| e.0)?;
@@ -318,7 +369,7 @@ impl AppState {
 
     /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
     pub fn set_setting(&self, key: &str, value: &str, now: i64, mono: Instant) -> Res<()> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let out = inner
             .db
             .set_setting(key, value, now)
@@ -335,7 +386,7 @@ impl AppState {
 
     /// The lock-in appearance showing, if any.
     pub fn lockin_showing(&self, now: i64) -> Res<Option<LockinEvent>> {
-        self.lock().db.lockin_showing(now).map_err(|e| e.0)
+        self.held()?.db.lockin_showing(now).map_err(|e| e.0)
     }
 
     /// The rows the Stats screen counts, as of the last save. Credits and writes nothing.
@@ -362,7 +413,7 @@ impl AppState {
     /// The garden, with the running session's time shown up to now, not just to its last tick.
     /// Points stay as credited.
     pub fn garden(&self, legacy_seed: Option<f64>, now: i64, mono: Instant) -> Res<Garden> {
-        let mut inner = self.lock();
+        let mut inner = self.held()?;
         let mut garden = inner.db.get_garden(legacy_seed, now).map_err(|e| e.0)?;
         if let (Some(open), Some(clock)) = (garden.open_session.as_mut(), inner.clock.as_ref())
             && open.id == clock.session_id
@@ -375,7 +426,7 @@ impl AppState {
     /// The open session as `garden` shows it, for the tray and Start from outside the page.
     /// Reads only.
     pub fn open_now(&self, now: i64, mono: Instant) -> Res<Option<Session>> {
-        let inner = self.lock();
+        let inner = self.held()?;
         let mut open = inner.db.open_session().map_err(|e| e.0)?;
         if let (Some(open), Some(clock)) = (open.as_mut(), inner.clock.as_ref())
             && open.id == clock.session_id
@@ -384,6 +435,145 @@ impl AppState {
         }
         Ok(open)
     }
+
+    /// Why the garden is shut, or None when it is open.
+    pub fn recovery(&self) -> Option<Recovery> {
+        self.lock().shut.clone()
+    }
+
+    /// Opens the garden again: `action` "restore" (from the newest backup that opens) or "new".
+    pub fn recover(&self, action: &str, now: i64) -> Res<()> {
+        let mut inner = self.lock();
+        let (Some(_), Some(dir)) = (&inner.shut, &self.dir) else {
+            return Err(backup::NOT_SHUT.to_string());
+        };
+        let choice = backup::Choice::parse(action).ok_or(backup::BAD_CHOICE)?;
+        let out = match backup::recover(dir, choice, now) {
+            Ok(db) => {
+                Self::replace(&mut inner, db);
+                Ok(())
+            }
+            // It may have got halfway: the file is set aside, say. The window is told how things
+            // stand now.
+            Err(e) => match backup::look_again(dir, now) {
+                Ok(db) => {
+                    Self::replace(&mut inner, db);
+                    Ok(())
+                }
+                Err(why) => {
+                    inner.shut = Some(why);
+                    Err(e)
+                }
+            },
+        };
+        self.send(inner);
+        out
+    }
+
+    /// Puts another garden in the place of the one held, and says so once the lock is let go.
+    fn replace(inner: &mut Inner, db: Db) {
+        let old = std::mem::replace(&mut inner.db, db);
+        inner.db.take_over(old);
+        inner.db.queue(Event::Replaced);
+        inner.clock = None;
+        inner.shut = None;
+    }
+
+    /// Checks an export and says what is in it. Changes nothing.
+    pub fn check_import(&self, text: &str, now: i64) -> Res<import::Summary> {
+        drop(self.held()?);
+        import::read(text)
+            .and_then(|file| file.check(now))
+            .map_err(|e| e.0)
+    }
+
+    /// Replaces the garden with the one an export holds. The new garden is made whole in a file
+    /// of its own while the old one is still in use; then, under the lock, the old one is backed
+    /// up and the new file takes its place in one rename. Refused while a session is open.
+    pub fn import(&self, text: &str, now: i64) -> Res<()> {
+        let _one = self.importing.lock().unwrap_or_else(|e| e.into_inner());
+        let device = {
+            let inner = self.held()?;
+            no_session(&inner.db)?;
+            inner.db.device_id().to_string()
+        };
+        let dir = self.dir.as_deref().ok_or(backup::SHUT)?;
+        let file = import::read(text).map_err(|e| e.0)?;
+        let path = backup::incoming(dir).map_err(not_imported)?;
+        let out = rusqlite::Connection::open(&path)
+            .map_err(db::DbError::from)
+            .and_then(|conn| file.build(conn, &device, now))
+            .map_err(|e| e.0)
+            .and_then(|new| self.take_in(new, dir, now));
+        if out.is_err()
+            && let Err(e) = backup::incoming(dir)
+        {
+            eprintln!("tilth: a half-made garden could not be cleared away: {e}");
+        }
+        out
+    }
+
+    /// The end of an import: `new`, whole in `tilth-incoming.db`, becomes the garden.
+    fn take_in(&self, mut new: Db, dir: &Path, now: i64) -> Res<()> {
+        let mut inner = self.held()?;
+        // One may have been opened while the new garden was made.
+        no_session(&inner.db)?;
+        import::settle_in(&mut new, &inner.db, now).map_err(|e| e.0)?;
+        new.to_one_file().map_err(|e| e.0)?;
+        drop(new);
+        if let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Import, now) {
+            eprintln!("tilth: no backup was made before the import: {e}");
+            return Err("The backup failed, so nothing was changed.".to_string());
+        }
+        let out = Self::swap(&mut inner, dir, now);
+        // A moment later than the old garden's, so it is the newest.
+        if out.is_ok()
+            && let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Daily, now + 1)
+        {
+            eprintln!("tilth: no backup was made of the imported garden: {e}");
+        }
+        if let Ok(count) = inner.db.inbox_count() {
+            inner.db.queue(Event::Inbox(db::InboxCount { count }));
+        }
+        self.send(inner);
+        out
+    }
+
+    /// Closes the garden, puts `tilth-incoming.db` in its place and opens that. When the rename
+    /// fails, the garden that was there is opened again.
+    fn swap(inner: &mut Inner, dir: &Path, now: i64) -> Res<()> {
+        let empty = Db::open_in_memory(now).map_err(|e| e.0)?;
+        inner.db.to_one_file().map_err(|e| e.0)?;
+        // The file is closed before it is replaced: Windows would refuse otherwise.
+        let old = std::mem::replace(&mut inner.db, empty);
+        inner.db.take_over(old);
+        inner.clock = None;
+        let swapped = backup::swap_in(dir).map_err(not_imported);
+        match backup::look_again(dir, now) {
+            Ok(db) => {
+                Self::replace(inner, db);
+                swapped
+            }
+            Err(why) => {
+                let reason = why.reason.clone();
+                inner.shut = Some(why);
+                Err(reason)
+            }
+        }
+    }
+}
+
+/// An import waits until no session is open, manual or detected.
+fn no_session(db: &Db) -> Res<()> {
+    match db.open_session().map_err(|e| e.0)? {
+        None => Ok(()),
+        Some(s) if s.source == Source::Manual => Err("Stop the session first.".to_string()),
+        Some(_) => Err("Wait for the tracked session to end.".to_string()),
+    }
+}
+
+fn not_imported(e: std::io::Error) -> String {
+    format!("The file could not be imported ({e}).")
 }
 
 /// The ticker thread and the way to stop it.
@@ -444,7 +634,7 @@ pub fn get_garden(state: State<'_, AppState>, legacy_seed: Option<f64>) -> Res<G
 #[tauri::command]
 pub fn create_section(state: State<'_, AppState>, name: String) -> Res<Section> {
     state
-        .lock()
+        .held()?
         .db
         .create_section(&name, now_ms())
         .map_err(|e| e.0)
@@ -453,7 +643,7 @@ pub fn create_section(state: State<'_, AppState>, name: String) -> Res<Section> 
 #[tauri::command]
 pub fn rename_section(state: State<'_, AppState>, id: String, name: String) -> Res<()> {
     state
-        .lock()
+        .held()?
         .db
         .rename_section(&id, &name, now_ms())
         .map_err(|e| e.0)
@@ -462,7 +652,7 @@ pub fn rename_section(state: State<'_, AppState>, id: String, name: String) -> R
 #[tauri::command]
 pub fn delete_section(state: State<'_, AppState>, id: String) -> Res<()> {
     state
-        .lock()
+        .held()?
         .db
         .delete_section(&id, now_ms())
         .map_err(|e| e.0)
@@ -476,7 +666,7 @@ pub fn create_subject(
     color: Option<String>,
 ) -> Res<Subject> {
     state
-        .lock()
+        .held()?
         .db
         .create_subject(&name, section_id.as_deref(), color.as_deref(), now_ms())
         .map_err(|e| e.0)
@@ -487,7 +677,7 @@ pub fn create_subject(
 #[tauri::command]
 pub fn update_subject(state: State<'_, AppState>, id: String, patch: SubjectPatch) -> Res<Subject> {
     state
-        .lock()
+        .held()?
         .db
         .update_subject(&id, &patch, now_ms())
         .map_err(|e| e.0)
@@ -496,7 +686,7 @@ pub fn update_subject(state: State<'_, AppState>, id: String, patch: SubjectPatc
 #[tauri::command]
 pub fn archive_subject(state: State<'_, AppState>, id: String, archived: bool) -> Res<()> {
     state
-        .lock()
+        .held()?
         .db
         .archive_subject(&id, archived, now_ms())
         .map_err(|e| e.0)
@@ -505,7 +695,7 @@ pub fn archive_subject(state: State<'_, AppState>, id: String, archived: bool) -
 #[tauri::command]
 pub fn delete_subject(state: State<'_, AppState>, id: String) -> Res<()> {
     state
-        .lock()
+        .held()?
         .db
         .delete_subject(&id, now_ms())
         .map_err(|e| e.0)
@@ -518,7 +708,7 @@ pub fn merge_subjects(
     into_id: String,
 ) -> Res<Subject> {
     state
-        .lock()
+        .held()?
         .db
         .merge_subjects(&from_id, &into_id, now_ms())
         .map_err(|e| e.0)
@@ -535,7 +725,7 @@ pub fn reorder(
 ) -> Res<()> {
     let kind = Kind::parse(&kind).map_err(|e| e.0)?;
     state
-        .lock()
+        .held()?
         .db
         .reorder(kind, &ids, section_id.as_deref(), now_ms())
         .map_err(|e| e.0)
@@ -574,7 +764,7 @@ pub fn stop_and_tell(app: &AppHandle, state: &AppState) -> Res<StopResult> {
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Res<BTreeMap<String, String>> {
-    state.lock().db.settings().map_err(|e| e.0)
+    state.held()?.db.settings().map_err(|e| e.0)
 }
 
 #[tauri::command]
@@ -591,12 +781,12 @@ pub fn set_setting(
 
 #[tauri::command]
 pub fn list_trash(state: State<'_, AppState>) -> Res<Trash> {
-    state.lock().db.list_trash(now_ms()).map_err(|e| e.0)
+    state.held()?.db.list_trash(now_ms()).map_err(|e| e.0)
 }
 
 #[tauri::command]
 pub fn list_rules(state: State<'_, AppState>) -> Res<Vec<Rule>> {
-    state.lock().db.list_rules().map_err(|e| e.0)
+    state.held()?.db.list_rules().map_err(|e| e.0)
 }
 
 /// `input`: `{ kind, matchOn, pattern, label, subjectId?, enabled?, flag? }`.
@@ -624,7 +814,7 @@ pub fn reorder_rules(state: State<'_, AppState>, ids: Vec<String>) -> Res<()> {
 
 #[tauri::command]
 pub fn list_inbox(state: State<'_, AppState>) -> Res<Vec<InboxSession>> {
-    state.lock().db.list_inbox().map_err(|e| e.0)
+    state.held()?.db.list_inbox().map_err(|e| e.0)
 }
 
 /// `action`: "plant", "reassign", "split" or "discard". Emits `tilth://planted`, `tilth://goal`
@@ -689,10 +879,48 @@ fn save_file(app: &AppHandle, name: &str, bytes: &[u8]) -> Res<String> {
 pub fn restore(state: State<'_, AppState>, kind: String, id: String) -> Res<()> {
     let kind = Kind::parse(&kind).map_err(|e| e.0)?;
     state
-        .lock()
+        .held()?
         .db
         .restore(kind, &id, now_ms())
         .map_err(|e| e.0)
+}
+
+/// The main window is visible now. Keeps the moment and what the garden has, for the what's-new
+/// card. The window asks `get_whats_new` first.
+#[tauri::command]
+pub fn mark_seen(state: State<'_, AppState>) -> Res<()> {
+    state.with_db(|db| seen::mark(db, now_ms()))
+}
+
+/// What changed since the garden was last seen: null within 4 hours of that, on a first launch,
+/// and when nothing did.
+#[tauri::command]
+pub fn get_whats_new(state: State<'_, AppState>) -> Res<Option<WhatsNew>> {
+    state.with_db(|db| seen::whats_new(db, now_ms()))
+}
+
+/// What is in an export's text. Fails, in plain words, on one that could not be imported.
+#[tauri::command(async)]
+pub fn check_import(state: State<'_, AppState>, text: String) -> Res<import::Summary> {
+    state.check_import(&text, now_ms())
+}
+
+/// Replaces the garden with the one in an export's text, once the garden here is backed up.
+#[tauri::command(async)]
+pub fn import_json(state: State<'_, AppState>, text: String) -> Res<()> {
+    state.import(&text, now_ms())
+}
+
+/// Why the garden could not be opened, and the backup there is; null when it is open.
+#[tauri::command]
+pub fn get_recovery(state: State<'_, AppState>) -> Option<Recovery> {
+    state.recovery()
+}
+
+/// `action`: "restore" or "new".
+#[tauri::command(async)]
+pub fn recover(state: State<'_, AppState>, action: String) -> Res<()> {
+    state.recover(&action, now_ms())
 }
 
 #[cfg(test)]

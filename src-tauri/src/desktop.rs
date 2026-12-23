@@ -47,8 +47,6 @@ pub const DESKTOP_EVENT: &str = "tilth://desktop";
 pub const COMPOSE_EVENT: &str = "tilth://compose";
 /// `{ shown }`: the main window was hidden or shown.
 pub const SHOWN_EVENT: &str = "tilth://shown";
-/// A session was started or stopped: read the garden again. No payload.
-pub const CHANGED_EVENT: &str = "tilth://changed";
 
 /// What the login entry starts Tilth with: the window stays hidden, the tray icon is up.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -350,6 +348,8 @@ pub fn heard(app: &AppHandle, event: &Event) {
         Event::Goal(_) => tell(app, Note::Goal),
         Event::Sample(_) | Event::Tick(_) => poke(app),
         Event::Lockin(_) | Event::Inbox(_) => {}
+        // An import or a recovery: its hotkeys, widget and tray are another garden's.
+        Event::Replaced => garden_opened(app),
     }
 }
 
@@ -698,7 +698,7 @@ fn toggle(app: &AppHandle) -> Result<Toggled, String> {
 
 /// A session was started or stopped, by whichever window.
 pub fn session_changed(app: &AppHandle) {
-    emit(app, CHANGED_EVENT, ());
+    emit(app, db::CHANGED_EVENT, ());
     poke(app);
 }
 

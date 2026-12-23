@@ -45,6 +45,9 @@ use crate::engine::{ALLOW5_QUIET_MS, BACK_QUIET_MS, Span, ended_by};
 pub const SAMPLE_EVENT: &str = "tilth://sample";
 pub const LOCKIN_EVENT: &str = "tilth://lockin";
 pub const INBOX_EVENT: &str = "tilth://inbox";
+/// `tilth://changed`: a session was started or stopped by any window, the tray or a hotkey, or
+/// another garden was opened (an import, a recovery). No payload: read the garden again.
+pub const CHANGED_EVENT: &str = "tilth://changed";
 
 pub const TRACKER_KEY: &str = "tracker.on";
 pub const LOCKIN_KEY: &str = "lockin.on";
@@ -138,6 +141,9 @@ pub enum Event {
     Planted(Planted),
     Goal(GoalReached),
     Tick(Tick),
+    /// Another garden is open: an import, or one opened by a recovery (P7). All its settings are
+    /// new, so whatever acts on them outside the page (hotkeys, the widget) reads them again.
+    Replaced,
 }
 
 impl Event {
@@ -150,6 +156,7 @@ impl Event {
             Event::Planted(_) => "tilth://planted",
             Event::Goal(_) => "tilth://goal",
             Event::Tick(_) => "tilth://tick",
+            Event::Replaced => CHANGED_EVENT,
         }
     }
 
@@ -162,6 +169,7 @@ impl Event {
             Event::Planted(e) => serde_json::to_value(e),
             Event::Goal(e) => serde_json::to_value(e),
             Event::Tick(e) => serde_json::to_value(e),
+            Event::Replaced => return serde_json::Value::Null,
         };
         v.unwrap_or(serde_json::Value::Null)
     }
@@ -313,6 +321,18 @@ fn clean_rule(
         clean_rule_text(label)?,
         flag,
     ))
+}
+
+/// Whether a stored rule is one `create_rule` could have kept, its subject aside (an import, P7).
+pub(crate) fn is_rule(
+    kind: &str,
+    match_on: &str,
+    pattern: &str,
+    label: &str,
+    flag: Option<&str>,
+) -> bool {
+    clean_rule(kind, match_on, pattern, label, flag)
+        .is_ok_and(|(_, _, p, l, _)| p == pattern && l == label)
 }
 
 /// A map rule's subject: one that is not deleted.

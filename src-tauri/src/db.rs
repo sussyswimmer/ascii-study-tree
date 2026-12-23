@@ -101,6 +101,10 @@
 //!
 //! P6 rules `[DEFAULT, 2026-12-22]`: `stats.rs` reads the rows the Stats screen counts and
 //! writes the exports. `stats.term` is a date up to today, or "" for none (`stats::parse_term`).
+//!
+//! P7 rules `[DEFAULT, 2026-12-23]`: opening at launch, backups and recovery are in `backup.rs`,
+//! imports in `import.rs`, and when the garden was last seen in `seen.rs`, which keeps it as the
+//! one `events` row of type 'seen', out of `set_setting`'s reach. `tour.done` is "1" or "0".
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -121,9 +125,10 @@ use crate::streak::{self, Day, Streak};
 
 #[path = "db_p5.rs"]
 mod p5;
+pub(crate) use p5::is_rule;
 pub use p5::{
-    Drive, Event, InboxCount, InboxSession, LockinEvent, Resolved, Rule, RuleInput, RulePatch,
-    SampleEvent, Tracker,
+    CHANGED_EVENT, Drive, Event, InboxCount, InboxSession, LockinEvent, Resolved, Rule, RuleInput,
+    RulePatch, SampleEvent, Tracker,
 };
 
 /// Migrations in order. Migration n sets `PRAGMA user_version` to n.
@@ -135,6 +140,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_detection.sql"),
     include_str!("../migrations/006_block_responses.sql"),
 ];
+/// The schema this Tilth reads and writes: `PRAGMA user_version` once every migration is in.
+pub const SCHEMA: i64 = MIGRATIONS.len() as i64;
 
 /// Longest name, in characters.
 pub const NAME_MAX: usize = 40;
@@ -145,6 +152,10 @@ pub const SETTINGS_MAX: i64 = 200;
 const DAY_MS: i64 = 86_400_000;
 /// The settings key that holds this install's device id. Made once, never changed.
 pub const DEVICE_KEY: &str = "device_id";
+/// "1" once the tour was finished or skipped (P7), so it does not come back.
+pub const TOUR_KEY: &str = "tour.done";
+/// The settings that are "1" or "0". The desktop's are checked in `desktop::check_setting`.
+const SWITCHES: [&str; 3] = [p5::TRACKER_KEY, p5::LOCKIN_KEY, TOUR_KEY];
 
 /// Subject colours picked when none is given: the pigments in `src/theme.ts`, in its order and
 /// letter case.
@@ -172,7 +183,7 @@ impl From<rusqlite::Error> for DbError {
 
 pub type Result<T> = std::result::Result<T, DbError>;
 
-fn fail<T>(msg: &str) -> Result<T> {
+pub(crate) fn fail<T>(msg: &str) -> Result<T> {
     Err(DbError(msg.to_string()))
 }
 
@@ -444,6 +455,35 @@ pub fn clean_color(color: &str) -> Result<String> {
     Ok(c.to_string())
 }
 
+/// Whether a setting's key and value are of a size that is kept.
+pub(crate) fn setting_fits(key: &str, value: &str) -> bool {
+    !key.is_empty() && key.chars().count() <= KEY_MAX && value.chars().count() <= VALUE_MAX
+}
+
+/// A setting's value as it is kept, or what is wrong with it. A key with no rule of its own takes
+/// any value. `set_setting` and an import (`import.rs`) both ask here.
+pub(crate) fn clean_setting(key: &str, value: &str, today: NaiveDate) -> Result<String> {
+    let kept = match key {
+        // Kept as plain digits ("060" is kept as "60").
+        _ if streak::goal_weekday(key).is_some() => streak::parse_goal(value)
+            .map(|minutes| minutes.to_string())
+            .ok_or(streak::BAD_GOAL),
+        // Kept as plain digits too ("05" is kept as "5").
+        plants::ANIMALS_MAX_KEY => plants::parse_animals_max(plants::animal_catalog(), value)
+            .map(|n| n.to_string())
+            .ok_or(plants::BAD_ANIMALS_MAX),
+        p5::IDLE_KEY => p5::parse_idle(value)
+            .map(|n| n.to_string())
+            .ok_or(p5::BAD_IDLE),
+        stats::TERM_KEY => stats::parse_term(value, today).ok_or(stats::BAD_TERM),
+        _ if SWITCHES.contains(&key) => matches!(value, "1" | "0")
+            .then(|| value.to_string())
+            .ok_or(p5::BAD_SWITCH),
+        _ => desktop::check_setting(key, value).unwrap_or_else(|| Ok(value.to_string())),
+    };
+    kept.map_err(|e| DbError(e.to_string()))
+}
+
 /// A short plain reason the database file could not be opened.
 fn open_failed(e: rusqlite::Error) -> DbError {
     DbError(format!("{OPEN_FAILED}: {e}."))
@@ -477,10 +517,16 @@ fn schema_version(conn: &Connection) -> Result<i64> {
 /// Applies every migration the database has not had yet. Safe to run again. A database from a
 /// newer Tilth is refused and left untouched.
 pub fn migrate(conn: &mut Connection) -> Result<()> {
+    migrate_to(conn, SCHEMA)
+}
+
+/// `migrate`, but no further than schema `target`: an import is read into the schema its file
+/// was written from, then brought up.
+pub(crate) fn migrate_to(conn: &mut Connection, target: i64) -> Result<()> {
     let have = schema_version(conn)?;
     for (i, sql) in MIGRATIONS.iter().enumerate() {
         let version = i as i64 + 1;
-        if version <= have {
+        if version <= have || version > target {
             continue;
         }
         let tx = conn.transaction()?;
@@ -1208,7 +1254,8 @@ impl Db {
         Self::init(Connection::open_in_memory()?, now)
     }
 
-    fn init(mut conn: Connection, now: i64) -> Result<Db> {
+    /// `open` over a connection already made (an import's, P7).
+    pub(crate) fn init(mut conn: Connection, now: i64) -> Result<Db> {
         conn.pragma_update(None, "busy_timeout", 5000)
             .map_err(open_failed)?;
         conn.pragma_update(None, "foreign_keys", "ON")
@@ -1262,6 +1309,27 @@ impl Db {
     pub fn set_date_of(&mut self, date_of: impl Fn(i64) -> NaiveDate + Send + 'static) {
         self.date_of = Box::new(date_of);
         self.last_tick_day = None;
+    }
+
+    /// Takes what the system told the database this one replaces (an import, a recovery): how
+    /// dates are read and whether the tracker sees a window. The tracker says so only when it
+    /// changes, so a new database would never hear.
+    pub(crate) fn take_over(&mut self, old: Db) {
+        self.date_of = old.date_of;
+        self.tracker_available = old.tracker_available;
+    }
+
+    /// Folds the write-ahead log into the file and removes it, so the file is whole in itself and
+    /// can be moved or replaced once this is closed. Fails, changing nothing, while another
+    /// program has the file open.
+    pub(crate) fn to_one_file(&self) -> Result<()> {
+        let mode: String =
+            self.conn
+                .pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get(0))?;
+        if mode != "delete" {
+            return fail("Another program is using the garden's file.");
+        }
+        Ok(())
     }
 
     /// The local date of `ms`.
@@ -2241,7 +2309,7 @@ impl Db {
 
     pub fn set_setting(&mut self, key: &str, value: &str, now: i64) -> Result<()> {
         let key = key.trim();
-        if key.is_empty() || key.chars().count() > KEY_MAX || value.chars().count() > VALUE_MAX {
+        if !setting_fits(key, value) {
             return fail("That setting is too long or empty.");
         }
         let lower = key.to_lowercase();
@@ -2249,38 +2317,8 @@ impl Db {
             return fail("That setting cannot be changed.");
         }
         let goal_day = streak::goal_weekday(key);
-        let value = match goal_day {
-            // Kept as plain digits ("060" is kept as "60").
-            Some(_) => match streak::parse_goal(value) {
-                Some(minutes) => minutes.to_string(),
-                None => return fail(streak::BAD_GOAL),
-            },
-            // Kept as plain digits too ("05" is kept as "5").
-            None if key == plants::ANIMALS_MAX_KEY => {
-                match plants::parse_animals_max(plants::animal_catalog(), value) {
-                    Some(n) => n.to_string(),
-                    None => return fail(plants::BAD_ANIMALS_MAX),
-                }
-            }
-            None if key == p5::TRACKER_KEY || key == p5::LOCKIN_KEY => match value {
-                "1" | "0" => value.to_string(),
-                _ => return fail(p5::BAD_SWITCH),
-            },
-            None if key == p5::IDLE_KEY => match p5::parse_idle(value) {
-                Some(n) => n.to_string(),
-                None => return fail(p5::BAD_IDLE),
-            },
-            None if key == stats::TERM_KEY => match stats::parse_term(value, (self.date_of)(now)) {
-                Some(term) => term,
-                None => return fail(stats::BAD_TERM),
-            },
-            None => match desktop::check_setting(key, value) {
-                Some(Ok(value)) => value,
-                Some(Err(e)) => return fail(e),
-                None => value.to_string(),
-            },
-        };
         let today = (self.date_of)(now);
+        let value = clean_setting(key, value, today)?;
         let tx = self.conn.transaction()?;
         let (known, count): (i64, i64) = tx.query_row(
             "SELECT COUNT(*) FILTER (WHERE key = ?1), COUNT(*) FROM settings",
