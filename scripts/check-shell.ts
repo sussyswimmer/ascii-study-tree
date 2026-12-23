@@ -1266,4 +1266,232 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   ok("the focus bar has the cells its room holds, 8 to 20");
 }
 
+// ---- P7 visits: the window's life, the what's-new card, the tour and the recovery page (src/ui/visits-rules.ts) ----
+{
+  const v = await import("../src/ui/visits-rules.ts");
+  const { boughLength } = await import("../src/render/tree.ts");
+  type News = Parameters<typeof v.newsOf>[0];
+
+  // Another garden in this one's place.
+  assert.equal(v.replaced(undefined, { seed: 7, totalPoints: 0 }), false, "a first read replaces nothing");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 40 }), false);
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 41 }), false, "study is the same garden growing");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 8, totalPoints: 40 }), true, "another seed is another garden");
+  assert.equal(v.replaced({ seed: 7, totalPoints: 40 }, { seed: 7, totalPoints: 39 }), true, "a total never drops in one garden");
+  ok("another garden is told from the same one growing");
+
+  // When the garden counts as seen.
+  assert.deepEqual(v.seenSteps(false, true), ["ask", "mark"], "coming into sight asks what is new before marking it seen");
+  assert.deepEqual(v.seenSteps(true, false), ["mark"], "going out of sight marks it seen as it leaves");
+  assert.deepEqual(v.seenSteps(true, true), []);
+  assert.deepEqual(v.seenSteps(false, false), [], "a hidden start marks nothing seen");
+  assert.deepEqual(v.seenSteps(false, true, true), ["mark"], "after a recovery nothing is asked");
+  assert.equal(v.SEEN_EVERY_MS, 5 * 60_000);
+  ok("what's new is asked before the garden is marked seen");
+
+  // What the card lists.
+  const at = (y: number, m: number, d: number, h: number, min: number): number => new Date(y, m - 1, d, h, min).getTime();
+  const now = at(2026, 12, 23, 10, 30);
+  const base: News = { since: at(2026, 12, 22, 21, 40), plants: [], branches: [], animals: [], freezesUsed: 0, streakEnded: null, inbox: 0 };
+  assert.equal(v.sinceText(at(2026, 12, 23, 6, 5), now), "Since 06:05");
+  assert.equal(v.sinceText(at(2026, 12, 22, 21, 40), now), "Since yesterday 21:40");
+  assert.equal(v.sinceText(at(2026, 12, 14, 9, 0), now), "Since Mon 14 Dec");
+
+  const UNITS = 0.1;
+  assert.equal(v.cellsGrown(100, 100, UNITS), 0);
+  assert.equal(v.cellsGrown(100, 400, UNITS), Math.floor((boughLength(400) - boughLength(100)) / UNITS));
+  assert.equal(v.cellsGrown(100, 400, UNITS), 20, "0.2 * (20 - 10) units at 0.1 units a cell");
+  assert.equal(v.cellsGrown(400, 100, UNITS), 0, "a branch never shrinks");
+  assert.equal(v.cellsGrown(100, 400, 0), 0, "no camera yet, no cells");
+  assert.equal(v.branchText("Economics", 100, 400, UNITS), "Economics branch grew 20 cells.");
+  assert.equal(v.branchText("Economics", 100, 121, 0.2), "Economics branch grew 1 cell.");
+  assert.equal(v.branchText("Economics", 100, 112, 0.2), "Economics branch grew for 12m.", "under one cell it is told in minutes");
+  assert.equal(v.branchText("Economics", 60_000, 60_090, 0.2), "Economics branch grew for 1h 30m.", "a branch near its full length grows in minutes too");
+
+  const empty = v.newsOf(base, UNITS, now);
+  assert.deepEqual(empty, { since: "Since yesterday 21:40", lines: [], more: 0, inbox: "" });
+  const full: News = {
+    ...base,
+    plants: [
+      { species: "moonflower", rarity: "rare", isNew: true },
+      { species: "clover", rarity: "common", isNew: false },
+    ],
+    branches: [
+      { subjectId: "a", name: "Economics", color: "#A63A2B", from: 100, to: 400 },
+      { subjectId: "b", name: "Chinese B", color: "#2F4A8A", from: 100, to: 104 },
+    ],
+    animals: ["snail", "rabbit"],
+    freezesUsed: 1,
+    streakEnded: 6,
+    inbox: 3,
+  };
+  const card = v.newsOf(full, UNITS, now);
+  assert.deepEqual(
+    card.lines.map((l) => l.text),
+    ["New species: Moonflower. Rare.", "Planted a clover.", "Economics branch grew 20 cells.", "Chinese B branch grew for 4m.", animalsNote(["snail", "rabbit"])],
+    "new species, plants, branches, then animals, and the cut at 6 lines with the inbox's",
+  );
+  assert.equal(card.more, 2, "the freeze and the streak are the 2 more");
+  assert.equal(card.inbox, "3 sessions to review");
+  assert.equal(card.lines.length + (card.inbox ? 1 : 0), v.NEWS_LINES, "6 lines at most, the inbox's among them");
+  assert.deepEqual(card.lines[0], { kind: "plant", text: "New species: Moonflower. Rare.", fresh: true });
+  assert.deepEqual(card.lines[2], { kind: "branch", text: "Economics branch grew 20 cells.", color: "#A63A2B" });
+  const noInbox = v.newsOf({ ...full, inbox: 0 }, UNITS, now);
+  assert.equal(noInbox.lines.length, 6);
+  assert.equal(noInbox.more, 1);
+  assert.deepEqual(noInbox.lines[5], { kind: "freeze", text: "A streak freeze covered a missed day." });
+  const six = v.newsOf({ ...full, inbox: 0, streakEnded: null }, UNITS, now);
+  assert.equal(six.lines.length, 6, "exactly 6 lines are all shown");
+  assert.equal(six.more, 0);
+  const tail = v.newsOf({ ...base, freezesUsed: 2, streakEnded: 12, inbox: 1 }, UNITS, now);
+  assert.deepEqual(tail.lines.map((l) => l.text), ["2 streak freezes covered missed days.", "Your 12-day streak ended."]);
+  assert.equal(tail.inbox, "1 session to review");
+  assert.equal(v.newsOf({ ...base, streakEnded: 0 }, UNITS, now).lines.length, 0, "a streak of no days did not end");
+  const small = v.newsOf(full, UNITS, now, 3);
+  assert.equal(small.lines.length, 2, "a card with room for 3 lines keeps one for the inbox");
+  assert.equal(small.more, 5);
+  assert.equal(small.inbox, "3 sessions to review");
+  assert.equal(v.newsOf(full, UNITS, now, 99).lines.length, 5, "never more than 6 lines, whatever room is offered");
+  assert.equal(v.newsOf(full, UNITS, now, 0).lines.length, 1, "never a card with no line");
+  assert.equal(v.moreText(3), "and 3 more");
+  assert.equal(v.newsSaid(card), "What's new: 8 things. Escape closes it.");
+  assert.equal(v.newsSaid(v.newsOf({ ...base, inbox: 1 }, UNITS, now)), "What's new: 1 thing. Escape closes it.");
+  assert.deepEqual(v.NEWS_SHAPES[0], { size: 0, cap: v.NEWS_LINES }, "the first shape tried is the whole card");
+  for (let i = 1; i < v.NEWS_SHAPES.length; i++) {
+    const a = v.NEWS_SHAPES[i - 1];
+    const b = v.NEWS_SHAPES[i];
+    assert.ok(b.cap < a.cap || (b.cap === a.cap && b.size > a.size), "each shape after is narrower, or shorter");
+  }
+  for (const line of [...card.lines.map((l) => l.text), card.inbox, v.moreText(2), card.since]) assert.ok(!/[\u2014\u2013]/.test(line), "no dashes in the card's words");
+  ok("the what's-new card lists plants, branches, animals, freezes and streaks, 6 lines at most");
+
+  // Where a card may stand.
+  const A = { x: 0, y: 0, w: 10, h: 10 };
+  assert.equal(v.near(A, { x: 10, y: 0, w: 5, h: 5 }), false, "touching edges do not overlap");
+  assert.equal(v.near(A, { x: 9, y: 9, w: 5, h: 5 }), true);
+  assert.equal(v.near(A, { x: 14, y: 0, w: 5, h: 5 }, 5), true, "inside the gap counts");
+  assert.equal(v.near(A, { x: 15, y: 0, w: 5, h: 5 }, 5), false);
+  assert.equal(v.around([]), undefined);
+  assert.deepEqual(v.around([A, { x: 20, y: -5, w: 5, h: 10 }]), { x: 0, y: -5, w: 25, h: 15 });
+  const WIN = { x: 0, y: 0, w: 100, h: 80 };
+  assert.deepEqual(v.fitted({ x: 10, y: 10, w: 20, h: 20 }, 5, WIN), { x: 5, y: 5, w: 30, h: 30 });
+  assert.deepEqual(v.fitted({ x: 90, y: 70, w: 30, h: 30 }, 5, WIN), { x: 85, y: 65, w: 15, h: 15 }, "cut to the window");
+  assert.equal(v.fitted({ x: 200, y: 0, w: 10, h: 10 }, 5, WIN), undefined, "nothing of it is in the window");
+
+  const room = { x: 60, y: 80, w: 1000, h: 560 };
+  const size = { w: 280, h: 200 };
+  const corners = v.cornerPlaces(room, size);
+  assert.deepEqual(corners, [{ x: 780, y: 440 }, { x: 60, y: 440 }, { x: 780, y: 80 }, { x: 60, y: 80 }], "bottom right first, then bottom left, top right, top left");
+  assert.deepEqual(v.cornerPlaces({ x: 0, y: 0, w: 200, h: 500 }, size), [], "a card wider than the room has no place");
+  assert.deepEqual(v.placeCard(size, corners, [], 10), { x: 780, y: 440, clear: true });
+  const crown = { x: 300, y: 0, w: 600, h: 500 };
+  assert.deepEqual(v.placeCard(size, corners, [crown], 10), { x: 60, y: 440, clear: false }, "every corner touches the crown: the least covered, and not clear");
+  const lean = { x: 500, y: 100, w: 500, h: 500 };
+  assert.deepEqual(v.placeCard(size, corners, [lean], 10), { x: 60, y: 440, clear: true }, "the first corner the tree does not reach");
+  assert.deepEqual(v.placeCard(size, corners, [lean], 10, { x: 60, y: 80 }), { x: 60, y: 80, clear: true }, "a clear place already held is kept");
+  assert.deepEqual(v.placeCard(size, corners, [lean], 10, { x: 780, y: 440 }), { x: 60, y: 440, clear: true }, "a held place that is no longer clear is left");
+  assert.deepEqual(v.placeCard(size, corners, [lean], 10, { x: 5, y: 5 }), { x: 60, y: 440, clear: true }, "a held place that is no longer a place is forgotten");
+  assert.deepEqual(v.placeCard(size, corners, [{ x: 340, y: 440, w: 10, h: 10 }], 0), { x: 780, y: 440, clear: true });
+  assert.equal(v.placeCard(size, corners, [{ x: 0, y: 0, w: 2000, h: 2000 }], 10)?.clear, false);
+  assert.equal(v.placeCard(size, [], [], 10), undefined, "no place, no card");
+  // The gap is kept: a tree 9 px from a corner's card spoils that corner, 10 px away does not.
+  assert.equal(v.placeCard(size, [corners[0]], [{ x: 700, y: 440, w: 71, h: 50 }], 10)?.clear, false);
+  assert.equal(v.placeCard(size, [corners[0]], [{ x: 700, y: 440, w: 70, h: 50 }], 10)?.clear, true);
+
+  const win = { x: 12, y: 12, w: 1076, h: 696 };
+  const tip = { w: 316, h: 220 };
+  const railBox = { x: 4, y: 4, w: 44, h: 712 };
+  assert.deepEqual(v.besidePlaces(win, tip, railBox, 16)[0], { x: 64, y: 12 }, "right of the rail, kept inside the window");
+  const composerBox = { x: 204, y: 642, w: 692, h: 72 };
+  assert.deepEqual(v.besidePlaces(win, tip, composerBox, 16), [{ x: 392, y: 406 }], "only above the composer is there room, centred on it");
+  const middle = { x: 500, y: 300, w: 100, h: 100 };
+  assert.deepEqual(v.besidePlaces(win, tip, middle, 16), [{ x: 616, y: 300 }, { x: 168, y: 300 }, { x: 392, y: 64 }, { x: 392, y: 416 }], "right, left, above, below");
+  assert.deepEqual(v.besidePlaces({ x: 0, y: 0, w: 300, h: 200 }, tip, middle, 16), [], "a window smaller than the card");
+  for (const place of v.besidePlaces(win, tip, middle, 16)) {
+    assert.equal(v.near({ ...place, ...tip }, middle, 15), false, "a card beside a thing never covers it");
+    assert.ok(place.x >= win.x && place.y >= win.y && place.x + tip.w <= win.x + win.w && place.y + tip.h <= win.y + win.h, "and stays in the window");
+  }
+  ok("a card stands in the first place clear of what it must not cover, and says so when there is none");
+
+  // The tour.
+  assert.equal(v.TOUR.length, 4);
+  assert.deepEqual(v.TOUR.map((t) => t.target), ["tree", "composer", "rail", "plants"], "the tree, the composer, the rail and sidebar, plants and the inbox");
+  for (const step of v.TOUR) {
+    assert.ok(step.title.length > 0 && step.title.length <= 24, `${step.title} is a short title`);
+    assert.ok(step.text.length <= 180, `${step.title} is said shortly`);
+    assert.ok(!/[\u2014\u2013]/.test(step.title + step.text), "no dashes in the tour's words");
+  }
+  assert.equal(v.TOUR_DONE, "tour.done");
+  assert.equal(v.tourWanted("0", false), true, "onboarding leaves it owed");
+  assert.equal(v.tourWanted("1", false), false, "finished or skipped, it does not come back");
+  assert.equal(v.tourWanted(undefined, false), false, "a garden from before P7 is not shown it unasked");
+  assert.equal(v.tourWanted("1", true), true, "Settings can ask for it again");
+  assert.equal(v.tourWanted(undefined, true), true);
+  assert.equal(v.tourMove(0, "next"), 1);
+  assert.equal(v.tourMove(2, "next"), 3);
+  assert.equal(v.tourMove(3, "next"), "done", "Next on the last step ends it");
+  assert.equal(v.tourMove(3, "back"), 2);
+  assert.equal(v.tourMove(0, "back"), 0, "Back on the first step stays");
+  assert.equal(v.tourSaid(0), `Step 1 of 4. Your tree. ${v.TOUR[0].text}`);
+  assert.equal(v.tourSaid(3), `Step 4 of 4. Plants and the Inbox. ${v.TOUR[3].text}`);
+  assert.equal(v.tourSaid(4), "");
+  assert.equal(v.scrimShape(100, 80, []), "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px)", "nothing pointed at dims the whole window");
+  assert.equal(
+    v.scrimShape(100, 80, [{ x: 10.4, y: 20, w: 30, h: 40 }]),
+    "polygon(evenodd, 0px 0px, 100px 0px, 100px 80px, 0px 80px, 0px 0px, 10px 20px, 10px 60px, 40px 60px, 40px 20px, 10px 20px, 0px 0px)",
+    "a hole is walked out to, round and back",
+  );
+  assert.equal(v.scrimShape(100, 80, [A, A]).split(", ").length, 1 + 5 + 6 + 6 - 1 + 1, "every hole adds 6 points");
+  ok("the tour has 4 steps, is owed after onboarding only, and ends on the last Next");
+
+  // The recovery page.
+  const damaged = v.recoveryView({ kind: "damaged", reason: "The garden's file is damaged.", backup: { date: "2026-12-22" } });
+  assert.equal(damaged.title, "Tilth could not open your garden");
+  assert.equal(damaged.reason, "The garden's file is damaged.", "why, in the store's own words");
+  assert.deepEqual(damaged.choices.map((c) => [c.action, c.label, c.primary]), [
+    ["quit", "Quit", false],
+    ["new", "Start a new garden", false],
+    ["restore", "Restore the backup from 22 Dec 2026", true],
+  ]);
+  assert.ok(damaged.notes.some((n) => n.includes("kept under a new name") && n.includes("never deleted")), "it says what happens to the file");
+  assert.ok(damaged.notes[0].includes("22 Dec 2026") && damaged.notes[0].includes("without anything studied since"), "and what a backup holds");
+  const fresh = damaged.choices[1];
+  assert.deepEqual(fresh.confirm, {
+    title: "Start a new garden?",
+    text: "It starts empty, with a new tree. The file that would not open is kept under a new name, and so is the backup.",
+    yes: "Start a new garden",
+    no: "Go back",
+  });
+  assert.equal(damaged.choices[2].confirm, undefined, "restoring asks nothing more");
+  const bare = v.recoveryView({ kind: "damaged", reason: "The garden's file is damaged.", backup: null });
+  assert.deepEqual(bare.choices.map((c) => [c.action, c.primary]), [["quit", false], ["new", true]], "no backup, no Restore");
+  assert.equal(bare.notes[0], "There is no backup that opens.");
+  assert.equal(bare.choices[1].confirm?.text, "It starts empty, with a new tree. The file that would not open is kept under a new name.", "a new garden is asked about all the same");
+  const busy = v.recoveryView({ kind: "busy", reason: "Another program is using the garden's file.", backup: { date: "2026-12-22" } });
+  assert.deepEqual(busy.choices.map((c) => [c.action, c.label, c.primary]), [["quit", "Quit", false], ["again", "Try again", true]], "busy: try again or quit, whatever backups there are");
+  assert.ok(busy.notes[0].includes("nothing was changed or moved"));
+  assert.ok(busy.choices.every((c) => c.confirm === undefined));
+  const newer = v.recoveryView({ kind: "newer", reason: "This garden was made by a newer Tilth. Update Tilth to open it.", backup: { date: "2026-12-22" } });
+  assert.equal(newer.title, "This garden needs a newer Tilth");
+  assert.deepEqual(newer.choices.map((c) => c.action), ["quit"], "a newer garden is left alone: Quit only");
+  assert.ok(newer.notes[0].includes("left exactly as it is"));
+  for (const view of [damaged, bare, busy, newer]) {
+    assert.equal(view.choices.filter((c) => c.primary).length, view === newer ? 0 : 1, "one way on stands out, and never Quit");
+    assert.equal(view.choices[0].action, "quit", "Quit is always there, first");
+    for (const text of [view.title, ...view.notes, ...view.choices.map((c) => c.label)]) assert.ok(!/[\u2014\u2013]/.test(text), "no dashes on the recovery page");
+  }
+  assert.equal(v.workingText("restore"), "Restoring the backup. This can take a few seconds.");
+  assert.equal(v.workingText("new"), "Starting a new garden. This can take a few seconds.");
+  assert.equal(v.workingText("again"), "Trying again. This can take a few seconds.");
+  assert.equal(v.failureText("There is no backup to restore.", "The garden's file is damaged."), "There is no backup to restore.", "a failure is said in the store's words");
+  assert.equal(v.failureText("The garden's file is damaged.", "The garden's file is damaged."), "Tilth tried, and the garden still would not open.", "but not the reason over again");
+  assert.equal(v.failureText("  ", "The garden's file is damaged."), "Tilth tried, and the garden still would not open.");
+  assert.deepEqual(v.workingCells(0, 6, 2), [true, true, false, false, false, false]);
+  assert.deepEqual(v.workingCells(1, 6, 2), [false, true, true, false, false, false]);
+  assert.deepEqual(v.workingCells(5, 6, 2), [true, false, false, false, false, true], "the run goes round the end");
+  assert.deepEqual(v.workingCells(6, 6, 2), v.workingCells(0, 6, 2));
+  for (let t = 0; t < 30; t++) assert.equal(v.workingCells(t, 14, 4).filter(Boolean).length, 4, "the run keeps its length");
+  ok("the recovery page offers what each fault allows, and asks before a new garden");
+}
+
 console.log("check:shell passed");
