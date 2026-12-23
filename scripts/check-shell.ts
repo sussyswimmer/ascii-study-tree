@@ -4,7 +4,8 @@
 // text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
 // Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
 // order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
-// keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit.
+// keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit, and Settings'
+// sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1264,6 +1265,313 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(fitCells(100, 0, 8, 20), 20, "an unmeasured cell gives the most");
   assert.deepEqual(barCells(4200, 720, 660, 8), [6, 1, 1], "the smallest bar keeps its idle and distracted cells");
   ok("the focus bar has the cells its room holds, 8 to 20");
+}
+
+// ---- P7: Settings, onboarding's last step and the composer's hotkey (src/ui/settings-rules.ts) ----
+import {
+  ariaShortcut,
+  closeNote,
+  composerHotkey,
+  forwardWord,
+  headingId,
+  heldText,
+  HOTKEY_NAMES,
+  hotkeySaid,
+  importBlocked,
+  importText,
+  type KeyPress,
+  nextStep,
+  onboardSteps,
+  parseTime,
+  pressText,
+  QUIET_SAME_ERROR,
+  QUIET_TYPED_ERROR,
+  quietAside,
+  quietParts,
+  quietValue,
+  recorderLabel,
+  RECORDING,
+  type Recording,
+  recordStep,
+  sectionAt,
+  SETTINGS_SECTIONS,
+  WIDGET_OPENS_MS,
+  widgetFailed,
+} from "../src/ui/settings-rules.ts";
+import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_DEFAULT } from "../src/state/desktop-rules.ts";
+
+{
+  // The sections: what Settings had, then P7's in the spec's order (2.11), Recently removed last.
+  assert.deepEqual(
+    SETTINGS_SECTIONS.map((s) => s.title),
+    ["Daily goal", "Garden", "Hotkeys", "Desktop", "Notifications", "Your data", "Tour", "Recently removed"],
+  );
+  assert.equal(new Set(SETTINGS_SECTIONS.map((s) => s.id)).size, SETTINGS_SECTIONS.length, "each section has its own id");
+  assert.equal(new Set(SETTINGS_SECTIONS.map((s) => s.short)).size, SETTINGS_SECTIONS.length, "and its own word in the index");
+  for (const s of SETTINGS_SECTIONS) {
+    // The index's word is part of the heading, so what is seen is in what is said (WCAG 2.5.3).
+    assert.ok(s.title.toLowerCase().includes(s.short.toLowerCase()), `${s.short} is in ${s.title}`);
+    assert.ok(s.short.length <= 13 && !/\s/.test(s.short), `${s.short} is one short word`);
+  }
+  assert.equal(headingId("trash"), "set-trash");
+  assert.equal(headingId("goal"), "set-goal");
+  ok("Settings has its eight sections in the spec's order, each with one word for the index");
+
+  // Which section the index marks, from where each starts and how far the card is scrolled.
+  const tops = [110, 400, 620, 900, 1100, 1400, 1600, 1680];
+  const head = 105;
+  // A card of 1760 px in a view of 510: the last three sections can never come up to the line.
+  const at = (scrollTop: number, max = 1250, height = 510): number => sectionAt(tops, { scrollTop, max, height, head });
+  assert.equal(sectionAt([], { scrollTop: 0, max: 1250, height: 510, head }), -1);
+  assert.equal(at(0), 0, "at rest it is the first");
+  assert.equal(at(293), 0, "a section is marked once its top reaches the line under the index");
+  assert.equal(at(294), 1, "a pixel early, since a jump may land a pixel short");
+  assert.equal(at(296), 1, "a jump leaves the section's top line under the index's own");
+  assert.equal(at(516), 2);
+  assert.equal(at(993), 3);
+  assert.equal(at(994), 4, "the last section that can reach the line is marked as it does");
+  assert.equal(at(1250), 7, "the very end marks the last section");
+  assert.equal(at(99999), 7);
+  assert.equal(at(-50), 0);
+  const marked: number[] = [];
+  for (let y = 0; y <= 1250; y++) {
+    const i = at(y);
+    if (marked[marked.length - 1] !== i) marked.push(i);
+  }
+  assert.deepEqual(marked, [0, 1, 2, 3, 4, 5, 6, 7], "scrolling from top to bottom marks every section once, in order");
+  // Past 994 the line runs ahead, from 1100 to the card's end (1760) over the 256 px left: a tall section keeps its mark longer than a short one.
+  assert.deepEqual([1110, 1111, 1187, 1188, 1218, 1219].map((y) => at(y)), [4, 5, 5, 6, 6, 7]);
+  // A card that all fits, or one whose every section can come up to the line, has the plain rule alone.
+  assert.equal(at(0, 0, 1760), 0);
+  assert.equal(at(1574, 2000, 510), 7);
+  assert.equal(at(1573, 2000, 510), 6);
+  for (const [max, height] of [[0, 1760], [300, 1460], [700, 1060], [1250, 510], [1474, 286], [1600, 510], [2000, 510]]) {
+    let before = 0;
+    for (let y = 0; y <= max; y++) {
+      const i = at(y, max, height);
+      assert.ok(i === before || i === before + 1, `scrolling down moves the mark on one section at a time (${max})`);
+      before = i;
+    }
+    assert.equal(at(0, max, height), 0);
+    if (max > 0) assert.equal(at(max, max, height), tops.length - 1, `the end of a card that scrolls marks the last section (${max})`);
+  }
+  ok("the index marks the section at the line under it, and every section in turn down to the end");
+}
+
+{
+  // Recording a hotkey: what a key press is sent as, and when.
+  const press = (key: string, code: string, held: Partial<KeyPress> = {}): KeyPress => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...held });
+  const ctrlAlt = { ctrlKey: true, altKey: true };
+  assert.equal(pressText(press("g", "KeyG", ctrlAlt), false), "Ctrl+Alt+G");
+  assert.equal(pressText(press("G", "KeyG", { ...ctrlAlt, shiftKey: true }), false), "Ctrl+Alt+Shift+G");
+  assert.equal(pressText(press("q", "KeyA", ctrlAlt), false), "Ctrl+Alt+Q", "the letter printed on the key, whatever the layout");
+  assert.equal(pressText(press("я", "KeyZ", ctrlAlt), false), "Ctrl+Alt+KeyZ", "a letter that is not A to Z goes by its place");
+  assert.equal(pressText(press("1", "Digit1", { ctrlKey: true }), false), "Ctrl+Digit1");
+  assert.equal(pressText(press("!", "Digit1", { ctrlKey: true, shiftKey: true }), false), "Ctrl+Shift+Digit1");
+  assert.equal(pressText(press("ArrowUp", "ArrowUp", { altKey: true }), false), "Alt+ArrowUp");
+  assert.equal(pressText(press("F8", "F8"), false), "F8");
+  assert.equal(pressText(press("g", "KeyG", { metaKey: true, altKey: true }), true), "Cmd+Opt+G", "a Mac's names, in its order");
+  assert.equal(pressText(press("g", "KeyG", { metaKey: true, ctrlKey: true }), false), "Ctrl+Win+G");
+  for (const key of ["Control", "Alt", "Shift", "Meta", "AltGraph", "CapsLock", "OS"]) assert.equal(pressText(press(key, `${key}Left`, ctrlAlt), false), null, `${key} alone is no hotkey`);
+  assert.equal(heldText(press("Control", "ControlLeft", { ctrlKey: true }), false), "Ctrl+");
+  assert.equal(heldText(press("Alt", "AltLeft", ctrlAlt), false), "Ctrl+Alt+");
+  assert.equal(heldText(press("Meta", "MetaLeft", { metaKey: true, altKey: true, shiftKey: true }), true), "Cmd+Opt+Shift+");
+  assert.equal(heldText(press("Shift", "ShiftLeft"), false), "");
+  // Every press the page can send is one the store reads the same way (desktop-rules.ts, which follows hotkeys.rs).
+  const sends: [KeyPress, boolean, string][] = [
+    [press("g", "KeyG", ctrlAlt), false, "Ctrl+Alt+G"],
+    [press("1", "Digit1", { ctrlKey: true }), false, "Ctrl+1"],
+    [press("ArrowUp", "ArrowUp", { altKey: true }), false, "Alt+Up"],
+    [press("Enter", "Enter", { ctrlKey: true }), false, "Ctrl+Enter"],
+    [press(" ", "Space", ctrlAlt), false, "Ctrl+Alt+Space"],
+    [press("F8", "F8"), false, "F8"],
+    [press("g", "KeyG", { metaKey: true, altKey: true }), true, "Cmd+Opt+G"],
+    [press("g", "KeyG", { metaKey: true, shiftKey: true }), false, "Shift+Win+G"],
+  ];
+  for (const [e, mac, saved] of sends) assert.equal(hotkeyText(pressText(e, mac) ?? "", mac), saved, saved);
+  for (const e of [press("g", "KeyG"), press(",", "Comma", ctrlAlt), press("1", "Numpad1", ctrlAlt), press("Enter", "Enter")]) {
+    assert.equal(hotkeyText(pressText(e, false) ?? "", false), null, "the store refuses it, in its own words");
+  }
+  ok("a key press is sent as the modifiers held and the key, in words the store reads");
+
+  // The recording: keys are read on the way down and saved when the main key comes up.
+  const run = (events: [("keydown" | "keyup"), KeyPress][], mac = false): { state: Recording; last: string; saved: string[] } => {
+    let state = RECORDING;
+    let last = "";
+    const saved: string[] = [];
+    for (const [type, e] of events) {
+      const step = recordStep(state, type, e, mac);
+      last = step.do;
+      if (step.do === "wait") state = step.state;
+      else if (step.do === "save") saved.push(step.keys);
+      if (step.do !== "wait") break;
+    }
+    return { state, last, saved };
+  };
+  const ctrl = press("Control", "ControlLeft", { ctrlKey: true });
+  const alt = press("Alt", "AltLeft", ctrlAlt);
+  const g = press("g", "KeyG", ctrlAlt);
+  let r = run([["keydown", ctrl], ["keydown", alt]]);
+  assert.deepEqual([r.last, r.state.shown, r.state.keys], ["wait", "Ctrl+Alt+", null], "modifiers alone show and save nothing");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g]]);
+  assert.deepEqual([r.last, r.state.shown, r.saved], ["wait", "Ctrl+Alt+G", []], "the key is shown on the way down and not saved yet");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keydown", { ...g, repeat: true }], ["keydown", { ...g, repeat: true }]]);
+  assert.deepEqual([r.last, r.saved], ["wait", []], "key repeat saves nothing");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keyup", g]]);
+  assert.deepEqual([r.last, r.saved], ["save", ["Ctrl+Alt+G"]], "saved when the main key is let go");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keyup", press("Alt", "AltLeft", { ctrlKey: true })], ["keyup", press("Control", "ControlLeft")], ["keyup", press("g", "KeyG")]]);
+  assert.deepEqual([r.last, r.saved], ["save", ["Ctrl+Alt+G"]], "the modifiers let go first: the keys are as they were pressed");
+  r = run([["keyup", press("Enter", "Enter")]]);
+  assert.deepEqual([r.last, r.saved], ["wait", []], "the Enter that pressed the button is not part of the recording");
+  r = run([["keydown", ctrl], ["keyup", press("Control", "ControlLeft")]]);
+  assert.deepEqual([r.last, r.state.shown], ["wait", ""], "modifiers let go: back to nothing held");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keydown", press("h", "KeyH", ctrlAlt)], ["keyup", g]]);
+  assert.deepEqual([r.last, r.state.shown, r.saved], ["wait", "Ctrl+Alt+H", []], "a second key takes the first one's place");
+  r = run([["keydown", ctrl], ["keydown", alt], ["keydown", g], ["keydown", press("h", "KeyH", ctrlAlt)], ["keyup", g], ["keyup", press("h", "KeyH", ctrlAlt)]]);
+  assert.deepEqual(r.saved, ["Ctrl+Alt+H"]);
+  assert.equal(run([["keydown", press("Escape", "Escape")]]).last, "cancel");
+  assert.equal(run([["keydown", ctrl], ["keydown", alt], ["keydown", press("Escape", "Escape", ctrlAlt)]]).last, "cancel", "Escape cancels whatever is held");
+  assert.equal(run([["keydown", press("Tab", "Tab")]]).last, "leave", "a plain Tab moves on, so the keyboard is never held in the row");
+  assert.equal(run([["keydown", press("Tab", "Tab", { shiftKey: true })]]).last, "leave");
+  assert.equal(run([["keydown", press("Tab", "Tab", { altKey: true })]]).last, "wait", "Alt+Tab is a hotkey to ask for (the system has it, and says so)");
+  r = run([["keydown", press("F8", "F8")], ["keyup", press("F8", "F8")]]);
+  assert.deepEqual(r.saved, ["F8"], "a function key may stand alone");
+  r = run([["keydown", press("q", "KeyQ")], ["keyup", press("q", "KeyQ")]]);
+  assert.deepEqual(r.saved, ["Q"], "a plain letter is sent too: the store says why it will not do");
+  assert.throws(() => checkHotkey({}, "open", r.saved[0], false), /Use a letter, digit, function key or named key with Ctrl, Alt or Win\./);
+  ok("a recording saves on the main key's release, Escape cancels it and Tab leaves it");
+
+  // What the composer shows, and how the rows are called.
+  const rows = hotkeyRows({}, false);
+  assert.equal(composerHotkey(rows), "Ctrl+Alt+G", "the default shows");
+  assert.equal(composerHotkey(hotkeyRows({}, true)), "Cmd+Opt+G");
+  assert.equal(composerHotkey(hotkeyRows({ "hotkey.toggle": "" }, false)), "", "none when it is unset");
+  assert.equal(composerHotkey(hotkeyRows({ "hotkey.toggle": "Ctrl+Alt+P" }, false)), "", "none when another app has it");
+  assert.equal(composerHotkey(hotkeyRows({ "hotkey.open": "Ctrl+Alt+P" }, false)), "Ctrl+Alt+G", "another row's trouble is not its own");
+  assert.equal(composerHotkey(undefined), "", "nothing until the desktop is read");
+  assert.equal(composerHotkey([]), "");
+  assert.equal(ariaShortcut("Ctrl+Alt+G"), "Control+Alt+G");
+  assert.equal(ariaShortcut("Cmd+Opt+Shift+G"), "Meta+Alt+Shift+G");
+  assert.equal(ariaShortcut("Ctrl+Win+Up"), "Control+Meta+ArrowUp");
+  assert.equal(ariaShortcut("F8"), "F8");
+  assert.equal(ariaShortcut(""), undefined, "no attribute for no hotkey");
+  assert.deepEqual(Object.keys(HOTKEY_NAMES), [...HOTKEY_ACTIONS], "a name for each of the store's three hotkeys");
+  // The store's refusal names the other action by the name its row has here.
+  const uses = (name: string): RegExp => new RegExp(`^Error: ${name.replace("/", "\\/")} already uses it\\.$`);
+  assert.throws(() => checkHotkey({}, "open", "Ctrl+Alt+G", false), uses(HOTKEY_NAMES.toggle));
+  assert.throws(() => checkHotkey({ "hotkey.open": "Ctrl+Alt+O" }, "widget", "Ctrl+Alt+O", false), uses(HOTKEY_NAMES.open));
+  assert.throws(() => checkHotkey({ "hotkey.widget": "Ctrl+Alt+W" }, "open", "Ctrl+Alt+W", false), uses(HOTKEY_NAMES.widget));
+  assert.equal(recorderLabel("toggle", "Ctrl+Alt+G", false), "Hotkey for Start/Stop focus: Ctrl+Alt+G. Press to change it.");
+  assert.equal(recorderLabel("open", "", false), "Hotkey for Open garden: not set. Press to record one.");
+  assert.equal(recorderLabel("widget", "", true), "Recording the hotkey for Toggle widget. Press the keys, or Escape to cancel.");
+  assert.equal(hotkeySaid("open", "Ctrl+Shift+O"), "Open garden is now Ctrl+Shift+O.");
+  assert.equal(hotkeySaid("open", ""), "Open garden has no hotkey now.");
+  ok("the composer shows the Start/Stop hotkey only while it is set and works");
+
+  // The desktop's rows.
+  assert.notEqual(closeNote(true), closeNote(false));
+  assert.match(closeNote(false), /quits Tilth/);
+  assert.equal(widgetFailed(null, 5000, false), false, "not turned on from here: it was closed, not refused");
+  assert.equal(widgetFailed(1000, 1400, false), true, "off again right after it was turned on: it could not open");
+  assert.equal(widgetFailed(1000, 1000 + WIDGET_OPENS_MS, false), true);
+  assert.equal(widgetFailed(1000, 1001 + WIDGET_OPENS_MS, false), false, "later, it was closed by its own button");
+  assert.equal(widgetFailed(1000, 1400, true), false);
+  assert.equal(widgetFailed(1000, 900, false), false, "a clock set back says nothing");
+  ok("a widget that goes off just after it was turned on could not open");
+}
+
+{
+  // Quiet hours: two typed times.
+  const times: [string, string | null][] = [
+    ["22:00", "22:00"],
+    ["22", "22:00"],
+    ["8", "08:00"],
+    ["8:30", "08:30"],
+    ["08.30", "08:30"],
+    ["0830", "08:30"],
+    ["830", "08:30"],
+    [" 7:05 ", "07:05"],
+    ["0", "00:00"],
+    ["23:59", "23:59"],
+    ["10pm", "22:00"],
+    ["10 PM", "22:00"],
+    ["7:15 am", "07:15"],
+    ["12am", "00:00"],
+    ["12pm", "12:00"],
+    ["12:30a", "00:30"],
+    ["24:00", null],
+    ["25", null],
+    ["7:60", null],
+    ["13pm", null],
+    ["0am", null],
+    ["", null],
+    ["late", null],
+    ["22:0", null],
+    ["-1", null],
+    ["22:00-08:00", null],
+  ];
+  for (const [typed, read] of times) assert.equal(parseTime(typed), read, JSON.stringify(typed));
+  assert.deepEqual(quietParts(QUIET_DEFAULT), { from: "22:00", to: "08:00" });
+  assert.equal(quietParts(""), null, "none");
+  assert.equal(quietParts("22:00"), null);
+  assert.equal(quietParts("24:00-08:00"), null);
+  assert.deepEqual(quietValue("22", "8"), { value: "22:00-08:00" });
+  assert.deepEqual(quietValue("9pm", "730"), { value: "21:00-07:30" });
+  assert.deepEqual(quietValue("late", "8"), { error: QUIET_TYPED_ERROR, field: "from" });
+  assert.deepEqual(quietValue("22", "soon"), { error: QUIET_TYPED_ERROR, field: "to" });
+  assert.deepEqual(quietValue("22:00", "10pm"), { error: QUIET_SAME_ERROR, field: "to" });
+  // Whatever the row would save, the store takes; and it refuses what the row refuses.
+  for (const [a, b] of [["22", "8"], ["0", "23:59"], ["13", "14:30"], ["12am", "12pm"]] as const) {
+    const made = quietValue(a, b);
+    assert.ok("value" in made);
+    assert.equal(checkQuiet(made.value), made.value);
+    assert.deepEqual(quietParts(made.value), { from: parseTime(a), to: parseTime(b) });
+  }
+  assert.throws(() => checkQuiet("22:00-22:00"));
+  assert.equal(quietAside("22:00", "08:00"), "10 h, until 08:00 the next day");
+  assert.equal(quietAside("21:00", "07:30"), "10 h 30 min, until 07:30 the next day");
+  assert.equal(quietAside("13:00", "14:30"), "1 h 30 min, the same day");
+  assert.equal(quietAside("13:00", "13:45"), "45 min, the same day");
+  assert.equal(quietAside("00:00", "23:59"), "23 h 59 min, the same day");
+  assert.equal(quietAside("23:59", "00:00"), "1 min, until 00:00 the next day");
+  ok("quiet hours are two times typed on the 24-hour clock, or with am and pm, and never the same time twice");
+}
+
+{
+  // Your data: what an export holds, in words, and when an import may start.
+  assert.equal(importText({ exportedOn: "2026-12-22", subjects: 9, sessions: 214, focusedS: 131 * 3600 + 1799 }), "Exported 22 Dec 2026. 9 subjects, 214 sessions, 131 h.");
+  assert.equal(importText({ exportedOn: "2026-01-05", subjects: 1, sessions: 1, focusedS: 42 * 60 + 59 }), "Exported 5 Jan 2026. 1 subject, 1 session, 42 min.");
+  assert.equal(importText({ exportedOn: "2026-01-05", subjects: 0, sessions: 0, focusedS: 0 }), "Exported 5 Jan 2026. 0 subjects, 0 sessions, 0 min.");
+  assert.equal(importText({ exportedOn: "2026-01-05", subjects: 2, sessions: 3, focusedS: 3600 }), "Exported 5 Jan 2026. 2 subjects, 3 sessions, 1 h.");
+  assert.equal(importBlocked(null), "");
+  assert.equal(importBlocked(undefined), "");
+  assert.equal(importBlocked({ source: "manual" }), "Stop the session first.");
+  assert.equal(importBlocked({ source: "auto" }), "Wait for the tracked session to end.");
+  ok("an import says what the file holds, and waits while a session is open");
+}
+
+{
+  // Onboarding's steps on this computer.
+  assert.deepEqual(onboardSteps({ apps: true, login: true }), ["subjects", "apps", "login"]);
+  assert.deepEqual(onboardSteps({ apps: true, login: false }), ["subjects", "apps"], "launch at login is left out where it cannot be registered");
+  assert.deepEqual(onboardSteps({ apps: false, login: true }), ["subjects", "login"]);
+  assert.deepEqual(onboardSteps({ apps: false, login: false }), ["subjects"]);
+  for (const apps of [true, false]) {
+    for (const login of [true, false]) {
+      const steps = onboardSteps({ apps, login });
+      // Walking forward from the first step passes each step once and ends; only the last says Done.
+      const walked = [];
+      for (let step: ReturnType<typeof nextStep> = steps[0]; step !== null; step = nextStep(steps, step)) {
+        walked.push(step);
+        assert.equal(forwardWord(steps, step), walked.length === steps.length ? "Done" : "Next");
+        assert.ok(walked.length <= steps.length);
+      }
+      assert.deepEqual(walked, steps);
+      if (login) assert.equal(steps[steps.length - 1], "login", "launch at login is asked last");
+    }
+  }
+  assert.equal(nextStep(["subjects", "apps"], "login"), null, "a step that is not there ends it");
+  ok("onboarding's steps count right with and without the apps and the login step");
 }
 
 console.log("check:shell passed");
