@@ -7,7 +7,7 @@ import { inRuleOrder, type MatchOn, type RuleKind } from "../state/classify";
 import { IDLE_KEY, idleLimitFrom, LOCKIN_KEY, switchOn, TRACKER_KEY } from "../state/engine-rules";
 import type { Garden, Rule, Subject } from "../state/store";
 import { store } from "../state/store";
-import { attempt, Card, Icon, InlineInput, useEscape } from "./bits";
+import { attempt, Card, Icon, InlineInput, SetRow, Switch, useEscape } from "./bits";
 import {
   dropIndex,
   dropRule,
@@ -57,30 +57,6 @@ function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; 
   return { rules, failed, reload };
 }
 
-/** An on/off switch: a button that says its state in words too, so colour is never the only cue. */
-function Switch(p: { id: string; label: string; on: boolean; disabled?: boolean; describedBy?: string; onToggle(): void }) {
-  return (
-    <button
-      type="button"
-      id={p.id}
-      class={p.on ? "switch on" : "switch"}
-      role="switch"
-      aria-checked={p.on}
-      aria-describedby={p.describedBy}
-      disabled={p.disabled}
-      onClick={p.onToggle}
-    >
-      <span class="switch-label">{p.label}</span>
-      <span class="switch-state" aria-hidden="true">
-        <span class="switch-track">
-          <span class="switch-knob" />
-        </span>
-        {p.on ? "On" : "Off"}
-      </span>
-    </button>
-  );
-}
-
 export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): void }) {
   const { rules, failed, reload } = useRules(garden);
   return (
@@ -121,37 +97,44 @@ function Tracking({ garden }: { garden: Garden }) {
   return (
     <section class="panel-block first" aria-labelledby="rules-track">
       <h3 id="rules-track">Detection</h3>
-      <Switch
-        id="rules-tracker"
+      <SetRow
         label="Tracking"
-        on={tracking}
-        describedBy="rules-tracker-note"
-        onToggle={() => void set(TRACKER_KEY, tracking ? "0" : "1")}
-      />
-      <p class="panel-note" id="rules-tracker-note">
-        {!tracking
-          ? "Off. Nothing is read, and sessions you start count by the clock."
-          : waiting
-            ? "Not available on this computer."
-            : "Reads the app in front every 5 seconds. Window titles are never saved."}
-      </p>
+        labelId="rules-tracker-label"
+        noteId="rules-tracker-note"
+        note={
+          !tracking
+            ? "Off. Nothing is read, and sessions you start count by the clock."
+            : waiting
+              ? "Not available on this computer."
+              : "Reads the app in front every 5 seconds. Window titles are never saved."
+        }
+      >
+        <Switch
+          id="rules-tracker"
+          on={tracking}
+          labelledBy="rules-tracker-label"
+          describedBy="rules-tracker-note"
+          onToggle={() => void set(TRACKER_KEY, tracking ? "0" : "1")}
+        />
+      </SetRow>
       <IdleRow seconds={idleLimitFrom(garden.settings)} onSave={(s) => set(IDLE_KEY, String(s))} />
-      <Switch
-        id="rules-lockin"
+      <SetRow
         label="Lock-in during sessions you start"
-        on={lockin}
-        describedBy="rules-lockin-note"
-        onToggle={() => void set(LOCKIN_KEY, lockin ? "0" : "1")}
-      />
-      <p class="panel-note" id="rules-lockin-note">
-        A blocked app brings up "Your tree is waiting" over it.
-      </p>
-      <dl class="facts rules-facts">
-        <div>
-          <dt>Minimum session</dt>
-          <dd>10 minutes</dd>
-        </div>
-      </dl>
+        labelId="rules-lockin-label"
+        noteId="rules-lockin-note"
+        note={'A blocked app brings up "Your tree is waiting" over it.'}
+      >
+        <Switch
+          id="rules-lockin"
+          on={lockin}
+          labelledBy="rules-lockin-label"
+          describedBy="rules-lockin-note"
+          onToggle={() => void set(LOCKIN_KEY, lockin ? "0" : "1")}
+        />
+      </SetRow>
+      <SetRow label="Minimum session" note="Shorter ones are not counted.">
+        <span class="set-value">10 minutes</span>
+      </SetRow>
       {error && (
         <p class="panel-error" role="alert">
           {error}
@@ -192,56 +175,58 @@ function IdleRow({ seconds, onSave }: { seconds: number; onSave(seconds: number)
     if (read.seconds !== shown) void save(read.seconds);
   };
   return (
-    <div class="idle-row">
-      <label class="idle-label" for="rules-idle">
-        Idle after
-      </label>
-      <button type="button" class="step" aria-label="30 seconds less" aria-disabled={stepIdle(shown, -1) === undefined} onClick={() => step(-1)}>
-        <span aria-hidden="true">-</span>
-      </button>
-      <input
-        id="rules-idle"
-        class="goal-in"
-        type="text"
-        autoComplete="off"
-        spellcheck={false}
-        maxLength={10}
-        value={typed ?? idleField(shown)}
-        aria-invalid={error !== ""}
-        aria-describedby={error ? "rules-idle-err rules-idle-hint" : "rules-idle-hint"}
-        onFocus={(e) => e.currentTarget.select()}
-        onInput={(e) => {
-          setTyped(e.currentTarget.value);
-          setError("");
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Escape" && (typed !== null || error !== "")) {
-            e.preventDefault();
-            e.stopPropagation();
-            setTyped(null);
+    <SetRow
+      class="idle-row"
+      label="Idle after"
+      labelFor="rules-idle"
+      noteId="rules-idle-hint"
+      note="No keys or mouse for this long pauses focus. 30 s to 30 min."
+    >
+      <div class="stepper">
+        <button type="button" class="step" aria-label="30 seconds less" aria-disabled={stepIdle(shown, -1) === undefined} onClick={() => step(-1)}>
+          <span aria-hidden="true">-</span>
+        </button>
+        <input
+          id="rules-idle"
+          class="goal-in"
+          type="text"
+          autoComplete="off"
+          spellcheck={false}
+          maxLength={10}
+          value={typed ?? idleField(shown)}
+          aria-invalid={error !== ""}
+          aria-describedby={error ? "rules-idle-err rules-idle-hint" : "rules-idle-hint"}
+          onFocus={(e) => e.currentTarget.select()}
+          onInput={(e) => {
+            setTyped(e.currentTarget.value);
             setError("");
-          }
-        }}
-        onBlur={commit}
-      />
-      <button type="button" class="step" aria-label="30 seconds more" aria-disabled={stepIdle(shown, 1) === undefined} onClick={() => step(1)}>
-        <span aria-hidden="true">+</span>
-      </button>
-      <span class="idle-words" aria-hidden="true">
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape" && (typed !== null || error !== "")) {
+              e.preventDefault();
+              e.stopPropagation();
+              setTyped(null);
+              setError("");
+            }
+          }}
+          onBlur={commit}
+        />
+        <button type="button" class="step" aria-label="30 seconds more" aria-disabled={stepIdle(shown, 1) === undefined} onClick={() => step(1)}>
+          <span aria-hidden="true">+</span>
+        </button>
+      </div>
+      <span class="set-aside" aria-hidden="true">
         {idleText(shown)}
       </span>
-      <p class="panel-note idle-hint" id="rules-idle-hint">
-        No keys or mouse for this long pauses focus. 30 s to 30 min.
-      </p>
       {error && (
         <p class="goal-error idle-error" id="rules-idle-err" role="alert">
           {error}
         </p>
       )}
-    </div>
+    </SetRow>
   );
 }
 
