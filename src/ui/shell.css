@@ -1451,6 +1451,31 @@ select.field,
   display: none;
 }
 
+/* A garden nobody has studied in yet: how to begin, written in the sky over the island (it rides with the composer, so the sidebar never covers it)
+   until something is typed or picked. On black, with no card: the garden under it stays whole. */
+.composer-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 30vh);
+  width: max-content;
+  max-width: 100%;
+  transform: translateX(-50%);
+  padding: 6px 12px;
+  background: rgba(0, 0, 0, 0.88);
+  border-radius: var(--r-ctl);
+  color: var(--ink-3);
+  font-size: var(--t-body);
+  line-height: 1.7;
+  text-align: center;
+  pointer-events: none;
+}
+
+.composer-hint b {
+  display: block;
+  color: var(--ink);
+  font-size: var(--t-title);
+}
+
 /* An auto session: a quiet line over the composer. */
 .tracking {
   position: absolute;

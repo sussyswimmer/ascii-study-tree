@@ -77,6 +77,9 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   }, [subjects, text]);
   const showList = listOpen && options.length > 0;
   const activeAt = Math.min(active, options.length - 1);
+  /** A garden nobody has studied in yet says how to begin, until something is typed or picked. */
+  const fresh = !target && text === "" && !showList && error === "" && !tracking;
+  const hasLive = subjects.some((s) => !s.archived);
 
   const choose = async (option: Option): Promise<void> => {
     setError("");
@@ -153,6 +156,14 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           <span class="unseen">. Start a session to take over.</span>
         </p>
       )}
+      {fresh && (
+        <p class="composer-hint" id="composer-hint">
+          <b>Nothing planted yet</b>
+          {hasLive ? "Choose a subject, then press Start." : "Type a subject to add it, then press Start."}
+          <br />
+          The tree grows while you study.
+        </p>
+      )}
       {showList && (
         <ul class="picker" id="composer-list" role="listbox" aria-label="Subjects">
           {options.map((o, i) => (
@@ -223,7 +234,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           aria-controls="composer-list"
           aria-autocomplete="list"
           aria-activedescendant={showList ? `composer-opt-${activeAt}` : undefined}
-          aria-describedby={[error ? "composer-error" : "", target ? "composer-target" : ""].filter(Boolean).join(" ") || undefined}
+          aria-describedby={[error ? "composer-error" : "", target ? "composer-target" : "", fresh ? "composer-hint" : ""].filter(Boolean).join(" ") || undefined}
           placeholder="What are you studying?"
           value={text}
           maxLength={80}
