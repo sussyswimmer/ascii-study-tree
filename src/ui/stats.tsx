@@ -2,8 +2,8 @@
 // again as the garden changes; every number is worked out in state/stats-rules.ts and every chart is laid out and drawn by render/charts.ts. This file
 // joins the two: which numbers go in which chart, its readout, its table for screen readers and its CSV.
 
-import type { ComponentChildren, InputHTMLAttributes } from "preact";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { type ComponentChildren, createContext, type InputHTMLAttributes } from "preact";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   amount,
   barChart,
@@ -187,8 +187,8 @@ type Save = (name: string, text: string) => void;
 interface FigureProps {
   id: string;
   title: string;
-  /** Lays the chart out in this many columns. A new function means a new chart. */
-  build(cols: number): Chart;
+  /** Lays the chart out in this many columns, and for a chart with a height in at most `fit` rows. A new function means a new chart. */
+  build(cols: number, fit: number | undefined): Chart;
   table: Table;
   /** `what` is what the button saves, when that is more than this chart's title says. */
   csv?: { name: string; text(): string; what?: string };
@@ -199,17 +199,31 @@ interface FigureProps {
   note?: string;
 }
 
-/** The width a chart may take, in CSS px, and the density it is drawn at. */
-function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: number; dpr: number } {
+/** The tallest the view can be in this window, in CSS px: what the panel may take, less its head, filters and tabs. 0 until it is measured. */
+const ViewRoom = createContext(0);
+/** The line that reads a mark out, under every chart, in CSS px; and a chart's name with the space round it. */
+const READ_PX = 28;
+const HEAD_PX = 52;
+
+/** The width a chart may take, in CSS px, the density it is drawn at, and how far down the view it starts. */
+function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: number; dpr: number; top: number } {
   const ref = useRef<T>(null);
-  const [room, setRoom] = useState({ width: 0, dpr: window.devicePixelRatio || 1 });
+  const [room, setRoom] = useState({ width: 0, dpr: window.devicePixelRatio || 1, top: 0 });
+  // After every render: what stands above a chart may have changed its height without the chart's own box changing.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const view = el?.closest(".stats-body");
+    if (!el || !view) return;
+    const top = Math.round(el.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop);
+    setRoom((r) => (r.top === top ? r : { ...r, top }));
+  });
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const measure = (): void => {
       const { paddingLeft, paddingRight } = getComputedStyle(el);
       const next = { width: el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight), dpr: window.devicePixelRatio || 1 };
-      setRoom((r) => (r.width === next.width && r.dpr === next.dpr ? r : next));
+      setRoom((r) => (r.width === next.width && r.dpr === next.dpr ? r : { ...r, ...next }));
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -226,12 +240,16 @@ function useRoom<T extends HTMLElement>(): { ref: { current: T | null }; width: 
 
 /** A chart on its canvas, with its CSV button, the line that reads the picked mark out in words, and its numbers as a table for screen readers. */
 function Figure(p: FigureProps) {
-  const { ref, width, dpr } = useRoom<HTMLDivElement>();
+  const { ref, width, dpr, top } = useRoom<HTMLDivElement>();
   const canvas = useRef<HTMLCanvasElement>(null);
   const [ready, setReady] = useState(fontReady);
   const [picked, setPicked] = useState<number | undefined>(undefined);
   const cols = colsFor(width, dpr);
-  const chart = useMemo(() => (width > 0 ? p.build(cols) : undefined), [p.build, cols, width > 0]);
+  // A chart with a height is kept whole in sight with its readout: under what stands above it when it starts on the first screen, else on a screen of its own.
+  const room = useContext(ViewRoom);
+  const least = (LOOK.plotMin + 4) * LOOK.cell.h;
+  const fit = room > 0 ? Math.floor((room - (top + least + READ_PX <= room ? top : HEAD_PX) - READ_PX) / LOOK.cell.h) : undefined;
+  const chart = useMemo(() => (width > 0 ? p.build(cols, fit) : undefined), [p.build, cols, fit, width > 0]);
   // A mark that is gone (a shorter range) is let go.
   const at = picked !== undefined && chart && picked < chart.marks.length ? picked : undefined;
 
@@ -258,16 +276,15 @@ function Figure(p: FigureProps) {
     if (next === undefined) return;
     e.preventDefault();
     setPicked(next);
-    // A chart taller than the panel scrolls to the mark, clear of the tabs that stay at the top and the readout that stays at the bottom.
+    // A chart taller than the panel scrolls to the mark, clear of the readout that stays at the bottom.
     const hit = chart.hits.find((h) => h.index === next);
-    const scroller = canvas.current?.closest(".stats-scroll");
-    if (!hit || !scroller || !canvas.current) return;
-    const view = scroller.getBoundingClientRect();
-    const clear = view.top + (scroller.querySelector(".tabs")?.getBoundingClientRect().height ?? 0) + 8;
+    const body = canvas.current?.closest(".stats-body");
+    if (!hit || !body || !canvas.current) return;
+    const view = body.getBoundingClientRect();
     const top = canvas.current.getBoundingClientRect().top + hit.row * LOOK.cell.h;
     const bottom = top + Math.min(hit.h, 12) * LOOK.cell.h;
-    if (top < clear) scroller.scrollTop += top - clear;
-    else if (bottom > view.bottom - 48) scroller.scrollTop += bottom - view.bottom + 48;
+    if (top < view.top + 8) body.scrollTop += top - view.top - 8;
+    else if (bottom > view.bottom - 48) body.scrollTop += bottom - view.bottom + 48;
   };
 
   const table = useMemo(() => <DataTable title={p.title} table={p.table} />, [p.title, p.table]);
@@ -516,9 +533,10 @@ function TrendView({ data, query, range, save }: ViewProps) {
       <Figure
         id="trend"
         title={daily ? "Focused time each day" : "Focused time a day, week by week"}
-        build={(cols) =>
+        build={(cols, fit) =>
           lineChart({
             cols,
+            fit,
             unit: "minutes",
             points,
             // The same three in both: the measure itself stands quiet, its smoothed line leads in white, and the goal is the dashed gold line.
@@ -576,9 +594,10 @@ function LockinView({ data, query, range, save }: ViewProps) {
       <Figure
         id="runs"
         title="How long your runs last"
-        build={(cols) =>
+        build={(cols, fit) =>
           histogram({
             cols,
+            fit,
             unit: "count",
             noun: ["run", "runs"],
             from: RUN_BINS.findIndex((b) => b.min >= LOCKIN_MIN),
@@ -629,8 +648,8 @@ function BlockedView({ data, query, range, save }: ViewProps) {
       <Figure
         id="blocked-days"
         title={v.unit === "day" ? "Attempts each day" : "Attempts each week"}
-        build={(cols) =>
-          barChart({ cols, unit: "count", direction: "columns", height: 8, color: ALLOW_COLOR, bars: v.byDay.map((d, i) => ({ label: bucketText(d, v.unit), ...axis[i], value: d.attempts })) })
+        build={(cols, fit) =>
+          barChart({ cols, fit, unit: "count", direction: "columns", height: 8, color: ALLOW_COLOR, bars: v.byDay.map((d, i) => ({ label: bucketText(d, v.unit), ...axis[i], value: d.attempts })) })
         }
         table={{ head: [v.unit === "day" ? "Day" : "Week", "Attempts"], rows: v.byDay.map((d) => [bucketText(d, v.unit), String(d.attempts)]) }}
         csv={csvOf("blocked-by-day", range, () => blockedDaysCsv(v))}
@@ -711,9 +730,10 @@ function DistractionView({ data, query, range, save }: ViewProps) {
         id="lost-sessions"
         title="Idle and distracted time each session"
         note={v.sessions.length > shown.length ? `The latest ${shown.length} of ${v.sessions.length} sessions that lost time. The CSV has them all.` : undefined}
-        build={(cols) =>
+        build={(cols, fit) =>
           stackedBarChart({
             cols,
+            fit,
             unit: "minutes",
             direction: "columns",
             height: 10,
@@ -861,7 +881,29 @@ function DateField({ label, value, ...rest }: DateFieldProps) {
   );
 }
 
-function Filters(p: { data: StatsData; query: StatsQuery; shown: StatsRange | null; term: string; change(next: StatsQuery): void }) {
+/** The range, beside the panel's name: the one filter every visit uses. */
+function Ranges({ query, shown, change }: { query: StatsQuery; shown: StatsRange | null; change(next: StatsQuery): void }) {
+  const pickRange = (range: StatsQuery["range"]): void => {
+    const next: StatsQuery = { ...query, range };
+    // Custom starts from the days that were showing.
+    if (range === "custom" && !query.from && !query.to && shown) Object.assign(next, shown);
+    change(next);
+  };
+  return (
+    <fieldset class="ranges">
+      <legend class="unseen">Range</legend>
+      {STATS_RANGES.map((r) => (
+        <label key={r.id} class={query.range === r.id ? "range on" : "range"}>
+          <input class="unseen" type="radio" name="stats-range" value={r.id} checked={query.range === r.id} onChange={() => pickRange(r.id)} />
+          {r.label}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The range's own dates where it has any to set, what narrows the rows, and the days counted, in words. */
+function Filters(p: { data: StatsData; query: StatsQuery; days: string; term: string; change(next: StatsQuery): void }) {
   const { data, query } = p;
   const choices = filterChoices(data, query);
   const [termDraft, setTermDraft] = useState<string | null>(null);
@@ -882,25 +924,8 @@ function Filters(p: { data: StatsData; query: StatsQuery; shown: StatsRange | nu
   };
   // The typed date stands until the garden has it.
   useEffect(() => setTermDraft((draft) => (draft === p.term ? null : draft)), [p.term]);
-  const pickRange = (range: StatsQuery["range"]): void => {
-    const next: StatsQuery = { ...query, range };
-    // Custom starts from the days that were showing.
-    if (range === "custom" && !query.from && !query.to && p.shown) Object.assign(next, p.shown);
-    p.change(next);
-  };
   return (
     <div class="filters" role="group" aria-label="Filters">
-      <div class="filter-row">
-        <fieldset class="ranges">
-          <legend class="unseen">Range</legend>
-          {STATS_RANGES.map((r) => (
-            <label key={r.id} class={query.range === r.id ? "range on" : "range"}>
-              <input class="unseen" type="radio" name="stats-range" value={r.id} checked={query.range === r.id} onChange={() => pickRange(r.id)} />
-              {r.label}
-            </label>
-          ))}
-        </fieldset>
-      </div>
       {query.range === "term" && (
         <div class="filter-row">
           <DateField
@@ -991,6 +1016,8 @@ function Filters(p: { data: StatsData; query: StatsQuery; shown: StatsRange | nu
             Clear
           </button>
         )}
+        {/* The days the range comes to, for the views that count by it. */}
+        {p.days && <p class="range-days">{p.days}</p>}
       </div>
     </div>
   );
@@ -1005,18 +1032,40 @@ export function StatsPanel({ garden, onClose }: { garden: Garden; onClose(): voi
   const [saved, setSaved] = useState<{ text: string; failed: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
-  const scroller = useRef<HTMLDivElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState(0);
   const term = garden.settings[TERM_KEY] ?? "";
+
+  // The tallest the view can be: the panel's own limit, less what stands above the view. Charts with a height fit themselves to it.
+  useLayoutEffect(() => {
+    const view = body.current;
+    const panel = view?.closest<HTMLElement>(".stats-panel");
+    if (!view || !panel) return;
+    const measure = (): void => {
+      const style = getComputedStyle(panel);
+      const most = parseFloat(style.maxHeight);
+      if (!Number.isFinite(most)) return;
+      const next = Math.max(0, Math.floor(most - (view.getBoundingClientRect().top - panel.getBoundingClientRect().top) - parseFloat(style.borderBottomWidth)));
+      setRoom((r) => (r === next ? r : next));
+    };
+    measure();
+    // The panel may stay as tall as it may be while a row of filters comes or goes: then the view is what changes.
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(view);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
 
   const setTab = (next: StatsTab): void => {
     kept.tab = next;
     setTabState(next);
     setSaved(null);
-    // The new view starts at its top, right under the tabs: the filters stay scrolled away if they were.
-    const [view, strip, panel] = [scroller.current, tabs.current, body.current];
-    if (view && strip && panel) view.scrollTop = Math.min(view.scrollTop, view.scrollTop + panel.getBoundingClientRect().top - view.getBoundingClientRect().top - strip.offsetHeight);
+    if (body.current) body.current.scrollTop = 0;
   };
   const change = (next: StatsQuery): void => {
     kept.query = next;
@@ -1076,42 +1125,39 @@ export function StatsPanel({ garden, onClose }: { garden: Garden; onClose(): voi
       title={
         <div class="stats-title">
           <h2 class="panel-title">Stats</h2>
-          {/* The days every view but Garden and Records counts, in words. */}
-          <p class="range-days">{range ? spanText(range.from, range.to) : ""}</p>
+          {data && <Ranges query={query} shown={range} change={change} />}
           <button type="button" class="btn small" aria-disabled={saving} onClick={() => void run(() => store.exportJson())}>
             Export everything (JSON)
           </button>
         </div>
       }
     >
-      {/* The filters scroll away with the view; the tabs stay. */}
-      <div ref={scroller} class="stats-scroll">
-        {data && <Filters data={data} query={query} shown={range} term={term} change={change} />}
-        <div ref={tabs} class="tabs" role="tablist" aria-label="Views" onKeyDown={onTabKey}>
-          {STATS_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              id={`stats-tab-${t.id}`}
-              class={t.id === tab ? "tab on" : "tab"}
-              aria-selected={t.id === tab}
-              aria-controls="stats-view"
-              tabIndex={t.id === tab ? 0 : -1}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-        <div ref={body} class="stats-body" id="stats-view" role="tabpanel" aria-labelledby={`stats-tab-${tab}`} tabIndex={0}>
-          {error && (
-            <p class="panel-error" role="alert">
-              {error}
-            </p>
-          )}
-          {view}
-        </div>
+      {/* Garden and Records do not count by the range, so its days are not said over them. */}
+      {data && <Filters data={data} query={query} days={range && tab !== "garden" && tab !== "records" ? spanText(range.from, range.to) : ""} term={term} change={change} />}
+      <div ref={tabs} class="tabs" role="tablist" aria-label="Views" onKeyDown={onTabKey}>
+        {STATS_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            id={`stats-tab-${t.id}`}
+            class={t.id === tab ? "tab on" : "tab"}
+            aria-selected={t.id === tab}
+            aria-controls="stats-view"
+            tabIndex={t.id === tab ? 0 : -1}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      <div ref={body} class="stats-body" id="stats-view" role="tabpanel" aria-labelledby={`stats-tab-${tab}`} tabIndex={0}>
+        {error && (
+          <p class="panel-error" role="alert">
+            {error}
+          </p>
+        )}
+        <ViewRoom.Provider value={room}>{view}</ViewRoom.Provider>
       </div>
       <div class="stats-foot" role="status">
         {saved && !saved.failed && <p class="stats-saved">{saved.text}</p>}

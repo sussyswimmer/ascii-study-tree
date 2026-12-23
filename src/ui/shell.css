@@ -2250,8 +2250,8 @@ select.field,
 
 /* ---------- P6: Stats (spec 2.10) ---------- */
 
-/* Wide, over the garden. Solid black, the charts' own ground. Its head and the tabs stay put; the filters scroll away with the view, so a short window
-   keeps its height for the charts. */
+/* Wide, over the garden. Solid black, the charts' own ground. The range beside its name, one row of filters and the tabs stay put, and the view scrolls
+   under them: three short rows, so a short window keeps its height for the charts, and what is picked always shows. */
 .stats-panel {
   width: min(840px, calc(100vw - var(--rail) - 32px));
   max-width: none;
@@ -2283,43 +2283,36 @@ select.field,
   margin-right: 8px;
 }
 
+/* Its name, the range, and at the far end the export. Where they do not fit on one line (beside a pinned sidebar) the export goes under them. */
 .stats-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  gap: 6px 14px;
+  padding: 5px 0;
 }
 
 .stats-title .panel-title {
   flex: none;
 }
 
-/* The days the views count, beside the panel's name: what is being looked at, said once for every tab. */
-.range-days {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-3);
-  font-size: 11px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.stats-scroll {
-  flex: 0 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  margin-left: -6px;
-  padding-left: 6px;
-  scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-2) transparent;
+.stats-title > .btn {
+  margin-left: auto;
 }
 
 .filters {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 8px 12px 0;
+  padding: 0 16px 10px 0;
+}
+
+/* The days the range comes to, at the end of the filters' row; on a line of its own where the row is full, and never cut short. */
+.range-days {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11px;
 }
 
 .filter-row {
@@ -2390,22 +2383,20 @@ select.field,
   color: var(--ink);
 }
 
+/* They give way before the days at the row's end go to a line of their own. */
 .selects .field {
-  flex: 0 1 180px;
-  max-width: 220px;
+  flex: 1 1 132px;
+  min-width: 0;
+  max-width: 180px;
   text-overflow: ellipsis;
 }
 
-/* The tabs stay at the top of the view as it scrolls, on the panel's own black. */
 .tabs {
-  position: sticky;
-  z-index: 2;
-  top: 0;
+  flex: none;
   display: flex;
   flex-wrap: wrap;
-  margin-right: 8px;
+  margin-right: 16px;
   border-bottom: 1px solid var(--line-2);
-  background: #000000;
 }
 
 .tab {
@@ -2429,9 +2420,17 @@ select.field,
   outline-offset: -3px;
 }
 
+/* The view is the one part that scrolls. The room on its left and right is where its focus ring shows whole, clear of the charts. */
 .stats-body {
   position: relative;
-  padding: 18px 0 0;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin-left: -6px;
+  padding: 14px 8px 0 6px;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
 }
 
 :where(#shell) .stats-body:focus-visible {
@@ -2463,7 +2462,7 @@ select.field,
 /* One chart: its name on a hairline that runs to its CSV button, the canvas, and the line that reads a mark out. */
 .chart {
   position: relative;
-  padding-bottom: 20px;
+  padding-bottom: 12px;
 }
 
 .chart-head {
@@ -2471,7 +2470,7 @@ select.field,
   align-items: center;
   gap: 12px;
   min-height: 28px;
-  margin: 0 8px 10px 0;
+  margin: 0 0 10px;
 }
 
 .chart-head h3 {
@@ -2506,7 +2505,7 @@ select.field,
 }
 
 .chart-note {
-  margin: -4px 8px 10px 0;
+  margin: -4px 0 10px;
   color: var(--ink-3);
   font-size: 11px;
 }
@@ -2530,7 +2529,6 @@ select.field,
 /* Its line is kept when it is empty, and is as tall at rest as when it reads a mark out, so nothing jumps. */
 .chart-read {
   min-height: 28px;
-  margin-right: 8px;
   padding: 8px 0 3px;
   color: var(--ink-3);
   font-size: 11px;
@@ -2553,7 +2551,6 @@ select.field,
   display: flex;
   flex-wrap: wrap;
   gap: 10px 32px;
-  margin-right: 8px;
   padding-bottom: 20px;
 }
 
@@ -2587,10 +2584,14 @@ select.field,
   color: var(--ink);
 }
 
-/* A narrow window: the nine tabs keep to one line. */
+/* A narrow window: the nine tabs keep to one line, and the range stays beside the panel's name. */
 @media (max-width: 800px) {
   .tab {
     padding: 0 7px;
+  }
+
+  .range {
+    padding: 4px 8px;
   }
 }
 
