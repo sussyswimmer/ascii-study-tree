@@ -10,7 +10,9 @@
 // seeds, rules and their checks, the settings, the engine (cover, runs, the run bonus by run, the auto subject and close, minutes and days along runs), a
 // tracked manual session, the clock fallback, auto sessions, the inbox (plant across midnight, reassign, split, discard), lock-in, and a privacy test that
 // feeds a marker in every app name and title and finds it in no row, key, event or log. Then P6: the rows get_stats gives, when a lock-in answer was
-// given, stats.term, and the exports, whose tables are put into a database made by the Rust half's own migrations.
+// given, stats.term, and the exports, whose tables are put into a database made by the Rust half's own migrations. Then P7: the made-up desktop (hotkeys and
+// their conflicts, switches, quiet hours, its events), what's new since the garden was last seen, imports against the files shared with import.rs
+// (scripts/fixtures/p7-import.json) and the migrations, a garden out and back, and backups and recovery.
 
 import assert from "node:assert/strict";
 import {
@@ -51,7 +53,10 @@ import {
   unrowedDays,
 } from "../src/state/garden-rules.ts";
 import { leafDensity } from "../src/render/tree.ts";
-import { BAD_KEY, DB_KEY, DevStore, type KeyValue, SKEW_KEY } from "../src/state/dev-store.ts";
+import { ASIDE_KEY, BACKUP_MAX, BACKUPS_KEY, BAD_KEY, DB_KEY, DevStore, type DevStoreOptions, type KeyValue, SHUT, SKEW_KEY } from "../src/state/dev-store.ts";
+import { BAD_QUIET, badKeys, hotkeyRows, hotkeyText, NO_AUTOSTART } from "../src/state/desktop-rules.ts";
+import * as importRules from "../src/state/import-rules.ts";
+import { AWAY_MS } from "../src/state/seen-rules.ts";
 import { PIGMENTS } from "../src/theme.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -79,7 +84,7 @@ import {
   speciesOf,
   unlockOrder,
 } from "../src/state/plant-rules.ts";
-import type { Goal, InboxAction, Kind, LockinEvent, Planted, Rule, RuleInput, SampleEvent, Session, Tick } from "../src/state/types.ts";
+import type { Desktop, Goal, InboxAction, Kind, LockinEvent, Planted, Rule, RuleInput, SampleEvent, Session, Store, Tick, WhatsNew } from "../src/state/types.ts";
 import { alternatives, appKey, type Classed, classify, cmpText, inRuleOrder, type MatchOn, patternMatches, type RuleKind, type RuleLike, rulesInForce, type Sample } from "../src/state/classify.ts";
 import {
   addClock,
@@ -3486,6 +3491,464 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
     await rejects(store.saveCsv(bad, "x"), /^Not a valid file name\.$/, `name ${JSON.stringify(bad)}`);
   assert.equal(files.length, 3);
   ok("p6 exports: the JSON holds every table and column and goes into the Rust half's schema whole; CSV has its mark; only plain tilth-*.csv names");
+}
+
+// ---- P7.1 The desktop, made up: hotkeys, switches, quiet hours, launch at login, the widget, and the events ----
+/** A store over `disk` with any of its options. */
+const openWith = (disk: KeyValue, more: Partial<DevStoreOptions>): DevStore =>
+  new DevStore({ storage: disk, localDate: utcDate, clock: () => t, random: (n) => Uint8Array.from({ length: n }, (_, i) => (counter++ * 31 + i * 7) & 255), ...more });
+/** Rejects with exactly these words. */
+const saying = (run: Promise<unknown>, words: string, what: string): Promise<void> =>
+  assert.rejects(run, (e: unknown) => {
+    assert.equal((e as Error).message, words, what);
+    assert.ok(!words.includes("\u2014"), what);
+    return true;
+  });
+{
+  for (const [typed, written] of [
+    ["Ctrl+Alt+G", "Ctrl+Alt+G"],
+    ["alt + ctrl+g", "Ctrl+Alt+G"],
+    ["Control+KeyG", "Ctrl+G"],
+    ["Alt+Digit4", "Alt+4"],
+    ["Meta+Shift+ArrowUp", "Shift+Win+Up"],
+    ["F9", "F9"],
+    ["shift+f24", "Shift+F24"],
+    ["Ctrl+pageup", "Ctrl+PageUp"],
+    ["Ctrl+Alt+Return", "Ctrl+Alt+Enter"],
+  ])
+    assert.equal(hotkeyText(typed, false), written, typed);
+  assert.equal(hotkeyText("Shift+Win+Alt+Ctrl+g", true), "Cmd+Ctrl+Opt+Shift+G");
+  for (const bad of ["", "G", "Shift+G", "Ctrl", "Ctrl+", "+G", "Ctrl+Ctrl+G", "Ctrl+;", "Ctrl+GG", "F0", "F25", "F09", "Space", "Hyper+G", "Ctrl+G+Alt", "Ctrl+\u4e2d", "Ctrl+constructor", "constructor+G"])
+    assert.equal(hotkeyText(bad, false), null, JSON.stringify(bad));
+
+  t = at(2027, 1, 4, 9);
+  const disk = new Fake();
+  const store = open(disk);
+  const heard: string[] = [];
+  let last: Desktop | null = null;
+  await store.onDesktop((d) => {
+    last = d;
+    heard.push("desktop");
+  });
+  await store.onCompose(() => heard.push("compose"));
+  await store.onShown((e) => heard.push(`shown ${e.shown}`));
+  const stop = await store.onChanged(() => heard.push("changed"));
+  const first = await store.getDesktop();
+  assert.deepEqual(first, {
+    tray: true,
+    autostart: { on: false, available: true },
+    hotkeys: [{ action: "toggle", keys: "Ctrl+Alt+G", problem: null }, { action: "open", keys: "", problem: null }, { action: "widget", keys: "", problem: null }],
+    widgetOn: false,
+    closeToTray: true,
+    notify: { plant: true, goal: true, streak: true, quiet: "22:00-08:00" },
+  });
+  // Conflicts, in the spec's words; the old one keeps working.
+  await saying(store.setHotkey("widget", "alt+ctrl+g"), "Start/Stop focus already uses it.", "another action's, however it is typed");
+  assert.equal((await store.setHotkey("widget", "Ctrl+Alt+W")).hotkeys[2].keys, "Ctrl+Alt+W");
+  await saying(store.setHotkey("open", "Ctrl+Alt+W"), "Toggle widget already uses it.", "the widget's");
+  await saying(store.setHotkey("widget", "Alt+F4"), "Another app is using it.", "another app's");
+  await saying(store.setHotkey("widget", "Shift+W"), badKeys(false), "no keys");
+  await saying(store.setHotkey("close" as "open", "F9"), "That is not a hotkey Tilth has.", "no action");
+  assert.equal((await store.getDesktop()).hotkeys[2].keys, "Ctrl+Alt+W");
+  // Its own keys again are no conflict; "" unsets, and an unset one is free and stays unset.
+  await store.setHotkey("toggle", "Ctrl+Alt+G");
+  assert.equal((await store.setHotkey("toggle", " ")).hotkeys[0].keys, "");
+  await store.setHotkey("open", "Ctrl+Alt+G");
+  assert.deepEqual((await open(disk).getDesktop()).hotkeys.map((h) => h.keys), ["", "Ctrl+Alt+G", "Ctrl+Alt+W"], "kept over a restart");
+  assert.deepEqual(hotkeyRows({ "hotkey.toggle": "Alt+Tab", "hotkey.open": "ctrl+j", "hotkey.widget": "Ctrl+J" }, false).map((r) => r.problem), ["Another app is using it.", null, "Open garden already uses it."], "refused at launch: saved, with its problem");
+
+  // Switches and quiet hours go through setSetting; hotkeys and the widget do not.
+  heard.length = 0;
+  for (const [key, read] of [["close.tray", (d: Desktop) => d.closeToTray], ["notify.plant", (d: Desktop) => d.notify.plant], ["notify.goal", (d: Desktop) => d.notify.goal], ["notify.streak", (d: Desktop) => d.notify.streak]] as const) {
+    await store.setSetting(key, "0");
+    assert.equal(read(await store.getDesktop()), false, key);
+    await store.setSetting(key, "1");
+    assert.equal(read(last as unknown as Desktop), true, `${key} is told`);
+    for (const bad of ["", "2", "true", " 1"]) await saying(store.setSetting(key, bad), "Use 1 or 0.", `${key} ${bad}`);
+  }
+  assert.equal(heard.length, 8);
+  for (const good of ["23:30-07:15", "", "00:00-23:59"]) {
+    await store.setSetting("notify.quiet", good);
+    assert.equal((await store.getDesktop()).notify.quiet, good);
+  }
+  for (const bad of ["22:00", "22:00-22:00", "24:00-08:00", "9:00-10:00", "22:60-08:00", "22:00 - 08:00", "off"]) await saying(store.setSetting("notify.quiet", bad), BAD_QUIET, bad);
+  for (const own of ["hotkey.toggle", "Hotkey.Open", " widget.on ", "close.told"]) await saying(store.setSetting(own, "1"), "That setting cannot be changed.", own);
+  await store.setSetting("tour.done", "1");
+  await store.setSetting("tour.done", "0");
+  await saying(store.setSetting("tour.done", "yes"), "Use 1 or 0.", "tour.done");
+
+  assert.equal((await store.setWidget(true)).widgetOn, true);
+  assert.equal((await store.setAutostart(true)).autostart.on, true);
+  assert.deepEqual([(await open(disk).getDesktop()).autostart.on, (await open(disk).getDesktop()).widgetOn], [true, true]);
+  const bare = openWith(disk, { desktop: { tray: false, installed: false, mac: true } });
+  assert.deepEqual([(await bare.getDesktop()).tray, (await bare.getDesktop()).autostart], [false, { on: false, available: false }]);
+  await saying(bare.setAutostart(true), NO_AUTOSTART, "not installed");
+  assert.equal((await openWith(new Fake(), { desktop: { mac: true } }).getDesktop()).hotkeys[0].keys, "Cmd+Opt+G");
+
+  // Start and Stop from outside the page: the last manual subject still live, else the composer.
+  heard.length = 0;
+  assert.deepEqual(await store.toggleFocus(), { started: false });
+  assert.deepEqual(heard, ["shown true", "compose"], "nothing to start");
+  const econ = await store.createSubject("Econ", null);
+  const math = await store.createSubject("Math", null);
+  await store.startSession(econ.id);
+  after(store, MIN);
+  assert.deepEqual(await store.toggleFocus(), { started: false }, "stops it");
+  assert.equal((await store.getGarden()).openSession, null);
+  after(store, MIN);
+  await store.startSession(math.id);
+  await store.stopSession();
+  await store.archiveSubject(math.id, true);
+  heard.length = 0;
+  assert.deepEqual(await store.toggleFocus(), { started: true });
+  assert.equal((await store.getGarden()).openSession?.subjectId, econ.id, "one under 10 minutes counts, an archived subject does not");
+  assert.deepEqual(heard, ["changed"]);
+  await store.stopSession();
+  assert.deepEqual(heard, ["changed", "changed"]);
+  stop();
+  await store.openGarden(false);
+  store.shown(false);
+  assert.deepEqual(heard.slice(2), ["shown true", "shown false"]);
+  ok("p7 desktop: hotkeys written one way, conflicts in the spec's words, the old one kept; switches and quiet hours; login; toggleFocus; its events");
+}
+
+// ---- P7.2 What's new since the garden was last seen ----
+{
+  const H = 60 * MIN;
+  const start = at(2027, 1, 15, 8);
+  t = start;
+  const disk = new Fake();
+  const store = open(disk);
+  const study = async (id: string, from: number, min: number): Promise<void> => {
+    t = from;
+    await store.startSession(id);
+    after(store, min * MIN);
+    await store.stopSession();
+  };
+  const news = async (when: number): Promise<WhatsNew | null> => {
+    t = when;
+    return store.getWhatsNew();
+  };
+  const [econ, math, gone] = [await store.createSubject("Econ", null), await store.createSubject("Math", null), await store.createSubject("Gone", null)];
+  await store.setSetting("goal.5", "0");
+  await study(econ.id, start, 20);
+  assert.equal(await news(start + DAY), null, "never seen");
+  t = start + H;
+  await store.markSeen();
+  assert.equal(await news(start + 11 * H), null, "nothing changed");
+  await study(econ.id, start + 2 * H, 11);
+  const late = await store.createSubject("Late", null);
+  await study(late.id, start + 3 * H, 12);
+  await study(math.id, start + 4 * H, 15);
+  await study(gone.id, start + 4.5 * H, 12);
+  await store.deleteSubject(gone.id);
+  await store.archiveSubject(math.id, true);
+  assert.equal(await news(start + H + AWAY_MS - 1), null, "within four hours");
+  assert.equal(await news(start - DAY), null, "a clock set back");
+  const told = await news(start + H + AWAY_MS);
+  assert.ok(told);
+  assert.deepEqual(told.branches.map((b) => [b.subjectId, b.name, b.from, b.to]), [[math.id, "Math", 0, 15], [late.id, "Late", 0, 12], [econ.id, "Econ", 20, 31]]);
+  assert.equal(told.since, start + H);
+  // The four plants, the first ever of each species first, each group in slot order.
+  const { plants } = await store.getGarden();
+  const isNew = (slot: number): boolean => plants.findIndex((p) => p.species === plants[slot].species) === slot;
+  const slots = [1, 2, 3, 4].sort((a, b) => Number(isNew(b)) - Number(isNew(a)) || a - b);
+  assert.deepEqual(told.plants, slots.map((slot) => ({ species: plants[slot].species, rarity: plants[slot].rarity, isNew: isNew(slot) })));
+  assert.deepEqual([told.animals, told.freezesUsed, told.streakEnded, told.inbox], [["snail"], 0, null, 0]);
+  assert.deepEqual(await news(start + H + AWAY_MS), told, "asking changes nothing");
+  await store.markSeen();
+  assert.equal(await news(start + 20 * H), null);
+  assert.equal(JSON.parse(disk.getItem(DB_KEY) ?? "").events.filter((e: { type: string }) => e.type === "seen").length, 1, "one row");
+  // A session the next launch closes is told; its points were on the branch already.
+  t = start + 2 * DAY;
+  await store.startSession(econ.id);
+  after(store, 30 * MIN);
+  await store.markSeen();
+  t += DAY;
+  const closed = await open(disk).getWhatsNew();
+  assert.deepEqual([closed?.plants.length, closed?.branches], [1, []]);
+
+  // The inbox: more of them is news, the same few waiting are not.
+  const p5g = await p5Garden(start);
+  feed(p5g.store, 150, DOCS);
+  t += 6 * MIN;
+  feed(p5g.store, 1, NOTEPAD);
+  await p5g.store.markSeen();
+  t += 5 * H;
+  assert.equal(await p5g.store.getWhatsNew(), null);
+  feed(p5g.store, 150, DOCS);
+  t += 6 * MIN;
+  feed(p5g.store, 1, NOTEPAD);
+  assert.equal((await p5g.store.getWhatsNew())?.inbox, 2);
+
+  // Streak days on Friday, Saturday and Sunday, then nothing: Monday takes the freeze and Tuesday ends the streak (the days of seen_tests.rs).
+  const days = async (met: readonly boolean[], seen: number): Promise<{ store: DevStore; add: (n: number, met: boolean) => void }> => {
+    t = start;
+    const file = new Fake();
+    open(file);
+    const add = (n: number, streakDay: boolean): void => {
+      const db = JSON.parse(file.getItem(DB_KEY) ?? "");
+      const date = utcDate(start + n * DAY);
+      db.daily[date] = { date, focusedS: streakDay ? 600 : 60, goalS: 600, streakDay, freezeUsed: false, updatedAt: 0 };
+      db.rev += 1;
+      file.setItem(DB_KEY, JSON.stringify(db));
+    };
+    met.forEach((m, n) => add(n, m));
+    const garden = open(file);
+    t = start + seen * DAY;
+    await garden.markSeen();
+    return { store: garden, add };
+  };
+  const week = await days([true, true, true], 2);
+  const on = async (n: number, of = week.store): Promise<[number, number | null] | null> => {
+    t = start + n * DAY;
+    const n1 = await of.getWhatsNew();
+    return n1 && [n1.freezesUsed, n1.streakEnded];
+  };
+  assert.equal(await on(3), null, "Monday can still be one");
+  assert.deepEqual(await on(4), [1, null]);
+  assert.deepEqual(await on(5), [1, 3]);
+  await week.store.getGarden();
+  assert.deepEqual(await on(5), [1, 3], "the same once the garden was read");
+  week.add(5, true);
+  assert.deepEqual(await on(5), [1, 3], "studying since does not hide it");
+  await week.store.markSeen();
+  t += 5 * H;
+  assert.equal(await week.store.getWhatsNew(), null, "told once");
+  const two = await days([true, true, true, false, false, true, false], 0);
+  assert.equal((await on(20, two.store))?.[1], 3, "of two, the longest");
+  ok("p7 what's new: quiet at first, within 4 hours and when nothing changed; plants by slot, branches by points, animals, the inbox, freezes and streaks");
+}
+
+// ---- P7.3 Import ----
+{
+  interface P7 {
+    export: { app: string; schema: number; exportedAt: number; tables: Record<string, Record<string, string | number | null>[]> };
+    summary: object;
+    refused: { what: string; set?: (string | number)[]; to?: unknown; drop?: (string | number)[]; error: string }[];
+  }
+  const vectors = JSON.parse(readFileSync(new URL("fixtures/p7-import.json", import.meta.url), "utf8")) as P7;
+  t = at(2027, 1, 15, 8);
+  const disk = new Fake();
+  const store = open(disk);
+  const mine = await store.createSubject("Mine", null);
+  await store.setHotkey("open", "Ctrl+Alt+O");
+  await store.setWidget(true);
+  await store.setSetting("tour.done", "1");
+  assert.deepEqual(await store.checkImport(JSON.stringify(vectors.export)), vectors.summary);
+  const before = disk.getItem(DB_KEY);
+  assert.ok(vectors.refused.length > 60);
+  for (const bad of vectors.refused) {
+    const file = structuredClone(vectors.export) as unknown as Record<string | number, unknown>;
+    const path = bad.set ?? (bad.drop as (string | number)[]);
+    const last = path[path.length - 1];
+    const parent = path.slice(0, -1).reduce((o, k) => o[k] as Record<string | number, unknown>, file);
+    if (bad.set) parent[last] = bad.to;
+    else delete parent[last];
+    await saying(store.checkImport(JSON.stringify(file)), bad.error, bad.what);
+    await saying(store.importJson(JSON.stringify(file)), bad.error, bad.what);
+  }
+  for (const none of ["", "[]", "null", "tilth", "{", '{"app":"tilth"}', "[".repeat(100_000)]) await saying(store.checkImport(none), importRules.NOT_EXPORT, none.slice(0, 20));
+  await saying(store.checkImport(JSON.stringify(vectors.export) + " ".repeat(importRules.IMPORT_MAX_BYTES)), importRules.TOO_BIG, "too much text");
+  assert.equal(disk.getItem(DB_KEY), before, "a refused file changes nothing");
+
+  // The words are the Rust half's.
+  const rust = readFileSync(new URL("../src-tauri/src/import.rs", import.meta.url), "utf8");
+  for (const words of [importRules.TOO_BIG, importRules.NOT_EXPORT, importRules.NEWER_FILE, importRules.NOT_WHOLE]) assert.ok(rust.includes(`"${words}"`), words);
+  assert.ok(readFileSync(new URL("../src-tauri/src/backup.rs", import.meta.url), "utf8").includes(`"${SHUT}"`));
+
+  // COLUMNS is what the migrations make, version by version.
+  const folder = new URL("../src-tauri/migrations/", import.meta.url);
+  const db = new DatabaseSync(":memory:");
+  const files = readdirSync(folder).filter((f) => f.endsWith(".sql")).sort();
+  files.forEach((file, i) => {
+    db.exec(readFileSync(new URL(file, folder), "utf8"));
+    const version = i + 1;
+    const made: Record<string, unknown[]> = {};
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[])
+      made[name] = db.prepare(`PRAGMA table_info("${name}")`).all().map((c) => [c.name, c.type === "TEXT" ? "text" : "int", c.notnull === 0 && c.pk === 0, c.pk === 1]);
+    const ours = Object.fromEntries(
+      Object.entries(importRules.COLUMNS)
+        .filter(([name]) => version >= (importRules.TABLE_SINCE[name] ?? 1))
+        .map(([name, columns]) => [name, Object.entries(columns).filter(([, c]) => version >= (c.since ?? 1)).map(([column, c]) => [column, c.type, c.null === true, c.key === true])]),
+    );
+    assert.deepEqual(ours, made, `schema ${version}`);
+  });
+
+  // A session in the way, a backup that cannot be made, then the import.
+  const text = JSON.stringify(vectors.export);
+  await store.startSession(mine.id);
+  await saying(store.importJson(text), "Stop the session first.", "a manual session");
+  await store.checkImport(text);
+  await store.stopSession();
+  store.sample(DOCS);
+  await saying(store.importJson(text), "Wait for the tracked session to end.", "an auto session");
+  t += 6 * MIN;
+  store.sample(NOTEPAD);
+  let full = true;
+  const warn = console.warn;
+  let warned = 0;
+  console.warn = () => warned++;
+  const guarded = openWith({ getItem: (k) => disk.getItem(k), setItem: (k, v) => (full && k.startsWith(BACKUPS_KEY) ? assert.fail("full") : disk.setItem(k, v)) }, {});
+  try {
+    await saying(guarded.importJson(text), "The backup failed, so nothing was changed.", "no backup");
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(warned, 2, "no daily backup either");
+  assert.deepEqual((await guarded.getGarden()).subjects.map((s) => s.name), ["Mine"]);
+  full = false;
+  const counts: number[] = [];
+  await guarded.onInbox((e) => counts.push(e.count));
+  const device = (await guarded.getSettings()).device_id;
+  await guarded.importJson(text);
+  const garden = await open(disk).getGarden();
+  assert.deepEqual([garden.seed, garden.totalPoints, garden.subjects.map((s) => [s.name, s.points]).sort(), garden.inboxCount, garden.plants.map((p) => p.species)], [424242, 92, [["History", 0], ["\u7ecf\u6d4e", 72]], 1, ["clover", "fern"]]);
+  assert.deepEqual(counts, [1], "the inbox badge is told");
+  const { settings } = garden;
+  assert.deepEqual([settings.device_id, settings["hotkey.toggle"], settings["hotkey.open"], settings["widget.on"], settings["tour.done"], settings["goal.2"], settings.motion], [device, undefined, "Ctrl+Alt+O", "1", "1", "20", "on"], "this device's own settings stay, the rest come");
+  t += DAY;
+  assert.equal(await guarded.getWhatsNew(), null, "an import is not news");
+  assert.equal(JSON.parse(disk.getItem(`${BACKUPS_KEY}-import-0`) ?? "").subjects[0].name, "Mine", "the garden that was here is kept");
+  ok(`p7 import: the shared export is taken and ${vectors.refused.length} changes to it are refused, changing nothing; the columns are the migrations'; this device's settings stay`);
+
+  // A made-up year goes out and comes back the same, and what comes back goes into the Rust half's schema.
+  t = at(2027, 1, 4, 9);
+  const saved: string[] = [];
+  const year = openWith(new Fake(), { saveFile: (name, body) => (saved.push(body), name) });
+  year.demoStats(365, 5);
+  await year.exportJson();
+  const back = openWith(new Fake(), { saveFile: (name, body) => (saved.push(body), name) });
+  await back.importJson(saved[0]);
+  await back.exportJson();
+  const [out, again] = saved.map((body) => (JSON.parse(body) as P7["export"]).tables);
+  for (const table of Object.keys(out).filter((name) => !["settings", "events"].includes(name))) assert.deepEqual(again[table], out[table], table);
+  assert.deepEqual(again.events.filter((e) => e.type !== "seen"), out.events);
+  const told = await back.checkImport(saved[1]);
+  assert.deepEqual([told.exportedOn, told.sessions, told.focusedS], ["2027-01-04", out.sessions.filter((s) => s.status === "planted").length, out.daily.reduce((sum, d) => sum + Number(d.focused_s), 0)]);
+
+  // Each older schema's export: its columns and tables taken away. A planted session gets the plant it never had.
+  for (let version = 1; version <= files.length; version++) {
+    const old = structuredClone(vectors.export);
+    old.schema = version;
+    for (const [name, columns] of Object.entries(importRules.COLUMNS)) {
+      if (version < (importRules.TABLE_SINCE[name] ?? 1)) delete old.tables[name];
+      else for (const row of old.tables[name]) for (const [column, c] of Object.entries(columns)) if (version < (c.since ?? 1)) delete row[column];
+    }
+    old.tables.plants = [];
+    old.tables.unlocks = [];
+    const fresh = open(new Fake());
+    await fresh.importJson(JSON.stringify(old));
+    assert.equal((await fresh.getGarden()).plants.length, 2, `schema ${version}`);
+    if (version === 2) await saying(fresh.checkImport(JSON.stringify({ ...old, schema: 6 })), importRules.NOT_WHOLE, "said to be newer than it is");
+  }
+  ok("p7 import: a made-up year out and back is the same garden; an export of every older schema is brought up");
+}
+
+// ---- P7.4 Backups and recovery ----
+{
+  t = at(2027, 1, 4, 9);
+  const disk = new Fake();
+  const list = (): { why: string; date: string }[] => JSON.parse(disk.getItem(BACKUPS_KEY) ?? "[]").map((b: { why: string; date: string }) => ({ why: b.why, date: b.date }));
+  await open(disk).createSubject("Econ", null);
+  assert.deepEqual(list(), [], "none of a new garden");
+  for (let day = 0; day < 5; day++) {
+    open(disk);
+    open(disk);
+    t += DAY;
+  }
+  assert.deepEqual(list(), [{ why: "daily", date: "2027-01-08" }, { why: "daily", date: "2027-01-07" }], "one a day, the newest two kept");
+  assert.equal([...disk.map.keys()].filter((k) => k.startsWith(`${BACKUPS_KEY}-`)).length, 2);
+  await open(disk).createSubject("Later", null);
+
+  // Shut: every call about the garden says so, and nothing is written.
+  const rows = JSON.stringify([...disk.map]);
+  const shut = openWith(disk, { trouble: "damaged" });
+  assert.deepEqual(await shut.getRecovery(), { kind: "damaged", reason: "The garden's file is damaged.", backup: { date: "2027-01-09" } });
+  const calls: [string, (s: Store) => Promise<unknown>][] = [
+    ["getGarden", (s) => s.getGarden()],
+    ["createSection", (s) => s.createSection("x")],
+    ["renameSection", (s) => s.renameSection("x", "x")],
+    ["deleteSection", (s) => s.deleteSection("x")],
+    ["createSubject", (s) => s.createSubject("x", null)],
+    ["updateSubject", (s) => s.updateSubject("x", {})],
+    ["archiveSubject", (s) => s.archiveSubject("x", true)],
+    ["deleteSubject", (s) => s.deleteSubject("x")],
+    ["mergeSubjects", (s) => s.mergeSubjects("x", "y")],
+    ["reorder", (s) => s.reorder("subjects", [])],
+    ["startSession", (s) => s.startSession("x")],
+    ["stopSession", (s) => s.stopSession()],
+    ["getSettings", (s) => s.getSettings()],
+    ["setSetting", (s) => s.setSetting("goal.1", "5")],
+    ["listTrash", (s) => s.listTrash()],
+    ["restore", (s) => s.restore("subjects", "x")],
+    ["listRules", (s) => s.listRules()],
+    ["createRule", (s) => s.createRule({ kind: "allow", matchOn: "app", pattern: "x", label: "x" })],
+    ["updateRule", (s) => s.updateRule("x", {})],
+    ["deleteRule", (s) => s.deleteRule("x")],
+    ["reorderRules", (s) => s.reorderRules([])],
+    ["listInbox", (s) => s.listInbox()],
+    ["resolveInbox", (s) => s.resolveInbox("x", "discard")],
+    ["lockinRespond", (s) => s.lockinRespond("back")],
+    ["getStats", (s) => s.getStats()],
+    ["exportJson", (s) => s.exportJson()],
+    ["setHotkey", (s) => s.setHotkey("open", "F9")],
+    ["setWidget", (s) => s.setWidget(true)],
+    ["markSeen", (s) => s.markSeen()],
+    ["getWhatsNew", (s) => s.getWhatsNew()],
+    ["checkImport", (s) => s.checkImport("{}")],
+    ["importJson", (s) => s.importJson("{}")],
+  ];
+  for (const [name, call] of calls) await saying(call(shut), SHUT, name);
+  assert.equal(shut.sample(DOCS), null);
+  assert.equal(shut.tick(), undefined);
+  assert.equal((await shut.getDesktop()).closeToTray, true, "the desktop still answers");
+  assert.equal(JSON.stringify([...disk.map]), rows, "nothing is written");
+  await saying(shut.recover("later" as "new"), "Unknown action.", "no such choice");
+  await shut.recover("restore");
+  assert.equal(await shut.getRecovery(), null);
+  assert.deepEqual((await shut.getGarden()).subjects.map((s) => s.name), ["Econ"], "as the backup has it");
+  assert.equal(JSON.parse(disk.getItem(`${ASIDE_KEY}${t}`) ?? "").subjects.length, 2, "what was there is kept");
+  await saying(shut.recover("new"), "The garden is open.", "nothing to recover");
+
+  t += 1;
+  const anew = openWith(disk, { trouble: "damaged" });
+  await anew.recover("new");
+  assert.deepEqual((await anew.getGarden()).subjects, []);
+  const newer = openWith(disk, { trouble: "newer" });
+  assert.deepEqual(await newer.getRecovery(), { kind: "newer", reason: "This garden was made by a newer Tilth. Update Tilth to open it.", backup: null });
+  for (const action of ["restore", "new"] as const) await saying(newer.recover(action), "This garden was made by a newer Tilth. Update Tilth to open it.", action);
+  const none = openWith(new Fake(), { trouble: "damaged" });
+  assert.equal((await none.getRecovery())?.backup, null);
+  await saying(none.recover("restore"), "There is no backup to restore.", "none");
+  // With the garden open there is nothing to recover.
+  assert.equal(await open(new Fake()).getRecovery(), null);
+
+  // Storage that is full: the backups give way to the garden.
+  let room = Infinity;
+  const small: KeyValue = {
+    getItem: (k) => disk.getItem(k),
+    setItem: (k, v) => {
+      const used = [...disk.map].reduce((sum, [key, value]) => sum + (key === k ? 0 : value.length), v.length);
+      if (used > room) throw new Error("full");
+      disk.setItem(k, v);
+    },
+  };
+  const tight = openWith(small, {});
+  room = [...disk.map.values()].reduce((sum, v) => sum + v.length, 0) + 10;
+  await tight.createSubject("Kept", null);
+  assert.equal(tight.persistent, true);
+  assert.deepEqual(list(), []);
+  assert.deepEqual((await open(disk).getGarden()).subjects.map((s) => s.name), ["Kept"]);
+  // Rows too long for one get no daily copy.
+  const big = new Fake();
+  const wide = open(big);
+  for (let i = 0; i < 150; i++) await wide.setSetting(`note.${i}`, "x".repeat(4000));
+  await wide.createSubject("Econ", null);
+  assert.ok((big.getItem(DB_KEY) ?? "").length > BACKUP_MAX);
+  open(big);
+  assert.equal(big.getItem(BACKUPS_KEY), null);
+  ok("p7 backups: one a day, the newest kept, given up when storage is full; recovery: shut to every call, restored or new, what was there kept");
 }
 
 console.log("check:store passed");
