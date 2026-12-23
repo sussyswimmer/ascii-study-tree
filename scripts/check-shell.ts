@@ -4,7 +4,7 @@
 // text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
 // Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
 // order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
-// keys, dates, ticks, typed ranges, filters let go and tile rows (P6).
+// keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -63,6 +63,9 @@ import {
   THROUGH_PX,
   uiColor,
   stepPress,
+  fitCells,
+  meterCells,
+  shortName,
 } from "../src/ui/shell-rules.ts";
 import {
   bucketText,
@@ -1235,6 +1238,32 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     }
   }
   ok("stat tiles stand in even rows at every width from 36 to 160 columns, a long note or not");
+}
+
+{
+  const names: [string, string][] = [
+    ["Economics", "EC"],
+    ["Math AA", "MA"],
+    ["Theory of Knowledge", "TK"],
+    ["日本語の勉強", "日"],
+    ["Math 2", "M2"],
+    ["économie", "ÉC"],
+    ["!!!", "!"],
+  ];
+  for (const [name, short] of names) assert.equal(shortName(name), short, name);
+  ok("a subject's short name on the rail: first and last words, two letters of one word, one in a script without case");
+
+  const day = (focusedS: number, goalS = 7200, streakDay = false) => ({ focusedS, goalS, streakDay });
+  assert.deepEqual([0, 60, 3600, 7100, 7200].map((s) => meterCells(day(s), 5)), [0, 1, 2, 4, 5], "one cell at the first counted minute, all only once met");
+  assert.equal(meterCells(day(600, 0), 5), 0, "a rest day has nothing to fill");
+  assert.equal(meterCells(day(600, 7200, true), 5), 5, "a day already met stays full");
+  assert.equal(meterCells(day(600), 0), 0);
+  ok("the day's goal meter");
+
+  assert.deepEqual([0, 270, 132, 96, 79.2, 54, 30].map((room) => fitCells(room, 6.6, 8, 20)), [20, 20, 20, 14, 12, 8, 8]);
+  assert.equal(fitCells(100, 0, 8, 20), 20, "an unmeasured cell gives the most");
+  assert.deepEqual(barCells(4200, 720, 660, 8), [6, 1, 1], "the smallest bar keeps its idle and distracted cells");
+  ok("the focus bar has the cells its room holds, 8 to 20");
 }
 
 console.log("check:shell passed");
