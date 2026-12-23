@@ -48,12 +48,13 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-  // Two pages: the garden, and the lock-in overlay that src-tauri/src/lockin.rs opens over a blocked app.
+  // Three pages: the garden, the lock-in overlay that src-tauri/src/lockin.rs opens over a blocked app, and the mini widget (src-tauri/src/widget.rs).
   build: {
     rolldownOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
         overlay: fileURLToPath(new URL("./overlay.html", import.meta.url)),
+        widget: fileURLToPath(new URL("./widget.html", import.meta.url)),
       },
     },
   },

@@ -347,6 +347,11 @@ pub fn spawn(app: AppHandle) -> Tracker {
         let mut sampler = Sampler::new();
         while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_secs(LOOK_S)) {
             let state = app.state::<AppState>();
+            // A garden that would not open (P7) has nothing to track.
+            if state.recovery().is_some() {
+                sampler.pause();
+                continue;
+            }
             match state.with_db(|db| db.tracker_on()) {
                 Ok(true) => {}
                 Ok(false) => {

@@ -1,13 +1,21 @@
+pub mod backup;
 pub mod classify;
 pub mod commands;
 pub mod db;
+pub mod desktop;
 pub mod engine;
 pub mod growth;
+pub mod hotkeys;
+pub mod import;
 pub mod lockin;
+pub mod notify;
 pub mod plants;
+pub mod seen;
 pub mod stats;
 pub mod streak;
 pub mod tracker;
+pub mod tray;
+pub mod widget;
 
 use tauri::{Manager, RunEvent};
 
@@ -20,27 +28,34 @@ pub fn run() {
     // (a second copy's launch closes the first's open session), so a second launch hands over
     // to the first, which comes to the front, and exits.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        desktop::launched_again(app, &args);
     }));
+    let commands = commands();
     builder
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(desktop::HIDDEN_ARG)
+                .build(),
+        )
+        // The main window only: the widget keeps its own place and the overlay has none.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(desktop::window_parts())
+                .with_filter(|label| label == desktop::MAIN)
+                .build(),
+        )
+        .on_window_event(desktop::on_window_event)
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             claim_garden(&dir);
-            let now = commands::now_ms();
-            // Fails with "Could not open the garden: <reason>" and leaves the file as it is; Tauri
-            // reports a setup error as "Failed to setup app: ...". Recovery is P7.
-            let mut db = db::Db::open(&dir.join("tilth.db"), now)?;
-            // A session left open by a quit or a crash ends with the points it had earned, and
-            // plants its plant if it counted. Before that, the first opening under P4 plants the
-            // sessions planted before P4 and unlocks the animals the total already passes.
-            db.close_open_sessions(now)?;
-            let state = AppState::new(db);
+            // Closes a session left open by a quit or a crash, and makes the day's backup. A garden
+            // that cannot be opened leaves its file as it is: the app runs with it shut, and the
+            // window says why and offers a way back (backup.rs).
+            let state = AppState::open(&dir, commands::now_ms())?;
             // Lock-in events show or hide the overlay window, then every event goes to the
             // windows.
             state.set_sink(Box::new(lockin::OverlaySink::new(
@@ -51,51 +66,87 @@ pub fn run() {
             app.manage(commands::spawn_ticker(app.handle().clone()));
             // Looks at the foreground window every 5 s while `tracker.on` is on.
             app.manage(tracker::spawn(app.handle().clone()));
+            // The tray, hotkeys and widget, then the main window unless started `--hidden`.
+            desktop::setup(app.handle());
             #[cfg(unix)]
             if let Err(e) = quit_on_signals(app.handle().clone()) {
                 eprintln!("tilth: a kill or a logout will skip the last tick: {e}");
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::get_garden,
-            commands::create_section,
-            commands::rename_section,
-            commands::delete_section,
-            commands::create_subject,
-            commands::update_subject,
-            commands::archive_subject,
-            commands::delete_subject,
-            commands::merge_subjects,
-            commands::reorder,
-            commands::start_session,
-            commands::stop_session,
-            commands::get_settings,
-            commands::set_setting,
-            commands::list_trash,
-            commands::restore,
-            commands::list_rules,
-            commands::create_rule,
-            commands::update_rule,
-            commands::delete_rule,
-            commands::reorder_rules,
-            commands::list_inbox,
-            commands::resolve_inbox,
-            commands::lockin_respond,
-            commands::lockin_state,
-            commands::get_stats,
-            commands::export_json,
-            commands::save_csv,
-        ])
+        .invoke_handler(move |invoke| {
+            let app = invoke.message.webview_ref().app_handle().clone();
+            let may_change = desktop::may_change(invoke.message.command());
+            let known = commands(invoke);
+            // The tray shows subjects, goals and the session, so any change may be one to it.
+            if may_change {
+                desktop::poke(&app);
+            }
+            known
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let RunEvent::Exit = event {
+        .run(|app, event| match event {
+            RunEvent::Exit => {
                 // No sample lands after the last tick.
                 tracker::stop(app);
                 commands::shutdown(app);
+                desktop::quitting(app);
             }
+            // Opening Tilth again on macOS (the Dock, Finder) starts no second copy: the system
+            // tells this one.
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => desktop::open_garden(app, false),
+            _ => {}
         });
+}
+
+/// Every command (CLAUDE.md 3.2).
+fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::get_garden,
+        commands::create_section,
+        commands::rename_section,
+        commands::delete_section,
+        commands::create_subject,
+        commands::update_subject,
+        commands::archive_subject,
+        commands::delete_subject,
+        commands::merge_subjects,
+        commands::reorder,
+        commands::start_session,
+        commands::stop_session,
+        commands::get_settings,
+        commands::set_setting,
+        commands::list_trash,
+        commands::restore,
+        commands::list_rules,
+        commands::create_rule,
+        commands::update_rule,
+        commands::delete_rule,
+        commands::reorder_rules,
+        commands::list_inbox,
+        commands::resolve_inbox,
+        commands::lockin_respond,
+        commands::lockin_state,
+        commands::get_stats,
+        commands::export_json,
+        commands::save_csv,
+        commands::mark_seen,
+        commands::get_whats_new,
+        commands::check_import,
+        commands::import_json,
+        commands::get_recovery,
+        commands::recover,
+        desktop::ipc::get_desktop,
+        desktop::ipc::set_hotkey,
+        desktop::ipc::record_hotkey,
+        desktop::ipc::set_autostart,
+        desktop::ipc::set_widget,
+        desktop::ipc::toggle_focus,
+        desktop::ipc::open_garden,
+        desktop::ipc::quit_app,
+    ]
 }
 
 /// The second guard against two copies on one garden. The single-instance plugin is the first,

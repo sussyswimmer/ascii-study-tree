@@ -72,10 +72,23 @@
 // - exportJson gives every table of the Rust half's schema in its column names, so a dev export reads like the app's. Three things are not kept here and
 //   are filled in: a session day's id ("<session id>/<date>"), and a settings row's updated_at (when it was exported). saveCsv puts a byte order mark first.
 // - demoStats is a dev helper: it writes a seeded history's session, run and block rows directly, and plants each session through the inbox's own rule.
+//
+// P7 (spec 2.8, 2.11; the pure rules are in desktop-rules.ts, seen-rules.ts and import-rules.ts, which the Rust half follows too):
+// - The desktop is made up, since no page has a tray, a login entry, a global hotkey or a second window. Its settings are kept as the Rust half keeps them
+//   and answer by its rules and words; the hotkeys in desktop-rules.ts OTHER_APPS are always taken by "another app". Whether it opens at login is kept in
+//   LOGIN_KEY, outside the garden, as the system keeps it. openGarden and shown() (dev only) send the window's events; quitApp only says so in the console.
+// - markSeen writes the one events row of type "seen"; getWhatsNew reads it (seen-rules.ts).
+// - Backups are copies of the rows in localStorage, listed in BACKUPS_KEY: at the first opening of a day, and before an import. A browser has little room,
+//   so 2 daily ones and 1 from before an import are kept (the app: 7 and 3), and rows over BACKUP_MAX characters get no daily one. An import whose backup
+//   cannot be written changes nothing. In memory only (no storage), there are none.
+// - importJson checks the file whole (import-rules.ts), builds the new rows beside the old and puts them in place in one write, for which the daily backups
+//   give way if need be, never the one just made. With no room even so it fails and nothing is changed. The new garden then gets the day's backup.
+// - Recovery is only acted out: with the option `trouble` the store opens as if the garden could not be ("damaged", or from a "newer" Tilth), every call
+//   about the garden fails with the app's words, and recover() really does restore the newest backup, or starts a new garden, with the rows that were
+//   there kept under ASIDE_KEY. Rows that truly cannot be read are still copied aside and started afresh, as P2 decided.
 
 import {
   addToDay,
-  checkGoal,
   cleanColor,
   cleanName,
   COUNT_FROM_S,
@@ -102,15 +115,12 @@ import {
   weekOf,
   weigh,
 } from "./garden-rules.ts";
-import { animalsMaxFrom, animalsReached, ANIMALS_MAX_KEY, backfillOrder, checkAnimalsMax, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
+import { animalsMaxFrom, animalsReached, backfillOrder, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
 import { type Classed, classify, cmpText, inRuleOrder, type RuleFlag, type RuleKind, type MatchOn, rulesInForce, type Sample, type SampleState } from "./classify.ts";
 import {
   applySample,
   autoStatus,
   autoSubject,
-  checkIdle,
-  checkSwitch,
-  checkTerm,
   cleanRule,
   dueToClose,
   addClock,
@@ -119,7 +129,6 @@ import {
   focusS,
   freshLockin,
   goalLeftS,
-  IDLE_KEY,
   idleLimitFrom,
   keptDistractMs,
   keptIdleMs,
@@ -144,18 +153,24 @@ import {
   shown,
   splitSession,
   switchOn,
-  TERM_KEY,
   TRACKER_KEY,
   weighInbox,
   weighRuns,
 } from "./engine-rules.ts";
+import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
+import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
+import { cleanSetting } from "./settings-rules.ts";
+import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
 import templatesFile from "../../assets/templates.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
 import seedsFile from "../../assets/seeds.json" with { type: "json" };
 import type {
   Deleted,
+  Desktop,
   Garden,
   Goal,
+  HotkeyAction,
+  ImportSummary,
   InboxAction,
   InboxEvent,
   InboxSession,
@@ -163,6 +178,7 @@ import type {
   LockinEvent,
   Plant,
   Planted,
+  Recovery,
   Resolved,
   Rule,
   RuleInput,
@@ -179,6 +195,7 @@ import type {
   Tick,
   Trash,
   Unlock,
+  WhatsNew,
 } from "./types.ts";
 
 /** The one localStorage key the dev store keeps its rows in, written whole so a credit is one write. */
@@ -187,6 +204,20 @@ export const DB_KEY = "tilth.dev.db";
 export const SKEW_KEY = "tilth.dev.skew";
 /** Unreadable rows are copied to this key plus the ms they were found at, before anything is written over them. */
 export const BAD_KEY = `${DB_KEY}.bad-`;
+/** P7: the list of backups kept, newest first; each one's rows are under this key, a dash and its slot. */
+export const BACKUPS_KEY = "tilth.dev.backups";
+/** P7: rows that a recovery set aside, plus the ms it did. */
+export const ASIDE_KEY = `${DB_KEY}.damaged-`;
+/** P7: "1" when the made-up system opens Tilth at login. */
+export const LOGIN_KEY = "tilth.dev.login";
+/** P7: the most characters of rows that get a daily backup. localStorage holds about 5 million in all. */
+export const BACKUP_MAX = 500_000;
+/** P7: what every call about the garden says while it cannot be opened (backup.rs SHUT). */
+export const SHUT = "The garden is not open.";
+const TROUBLE: Record<"damaged" | "newer", string> = {
+  damaged: "The garden's file is damaged.",
+  newer: "This garden was made by a newer Tilth. Update Tilth to open it.",
+};
 
 export interface KeyValue {
   getItem(key: string): string | null;
@@ -208,7 +239,22 @@ export interface DevStoreOptions {
   localDate?: (ms: number) => Day;
   /** Saves a file where the user will find it and returns the name it got (the browser's download). Left out, exports fail. */
   saveFile?: (name: string, text: string, type: string) => string;
+  /** P7: opens as if the garden could not be, to try the recovery window. */
+  trouble?: "damaged" | "newer";
+  /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac's key names (default false). */
+  desktop?: { tray?: boolean; installed?: boolean; mac?: boolean };
 }
+
+/** P7: one backup in BACKUPS_KEY. */
+interface BackupEntry {
+  /** Where its rows are: `${BACKUPS_KEY}-${slot}`. */
+  slot: string;
+  why: "daily" | "import";
+  date: Day;
+  at: number;
+}
+/** How many of each kind are kept. */
+const BACKUPS_KEPT: Record<BackupEntry["why"], number> = { daily: 2, import: 1 };
 
 /** What demoStats wrote. */
 export interface DemoFilled {
@@ -384,10 +430,6 @@ const NOT_IN_INBOX = "That session is not in the inbox.";
 const PICK_SUBJECT = "Pick a subject first.";
 const ACTION_ERROR = "Unknown action.";
 const ARCHIVED = "That subject is archived.";
-/** Longest setting key and value, in Unicode scalar values, and most settings kept (db.rs KEY_MAX, VALUE_MAX, SETTINGS_MAX). */
-const KEY_MAX = 64;
-const VALUE_MAX = 4096;
-const SETTINGS_MAX = 200;
 const DEVICE_KEY = "device_id";
 /** stats.rs BAD_FILE_NAME, and the names save_csv takes. */
 const FILE_NAME_ERROR = "Not a valid file name.";
@@ -422,6 +464,14 @@ export class DevStore implements Store {
   private readonly sampleListeners = new Set<(sample: SampleEvent) => void>();
   private readonly lockinListeners = new Set<(lockin: LockinEvent) => void>();
   private readonly inboxListeners = new Set<(inbox: InboxEvent) => void>();
+  private readonly desktopListeners = new Set<(desktop: Desktop) => void>();
+  private readonly composeListeners = new Set<(event: object) => void>();
+  private readonly shownListeners = new Set<(event: { shown: boolean }) => void>();
+  private readonly changedListeners = new Set<(event: object) => void>();
+  /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
+  private readonly system: { tray: boolean; installed: boolean; mac: boolean };
+  private atLogin = false;
+  private trouble: "damaged" | "newer" | null = null;
   /** P5: the state in memory of the session this store runs (engine-rules.ts), whether samples or the clock drive it (a manual one), and the overlay's. */
   private engine: Engine | null = null;
   private mode: "samples" | "clock" = "clock";
@@ -461,11 +511,26 @@ export class DevStore implements Store {
     this.clear = options.clear;
     this.localDate = options.localDate ?? localDateOf;
     this.saveFile = options.saveFile;
+    this.system = { tray: options.desktop?.tray ?? true, installed: options.desktop?.installed ?? true, mac: options.desktop?.mac ?? false };
+    this.trouble = options.trouble ?? null;
     this.tag = Array.from(this.random(4), (v) => v.toString(16).padStart(2, "0")).join("");
-    let raw: string | null = null;
     try {
-      const kept = Number(this.storage.getItem(SKEW_KEY));
-      this.skew = Number.isFinite(kept) && kept > 0 ? kept : 0;
+      this.atLogin = this.storage.getItem(LOGIN_KEY) === "1";
+    } catch {
+      // No storage: off.
+    }
+    let raw: string | null = null;
+    // P7: a garden that is shut is not read, let alone written.
+    if (this.trouble) {
+      try {
+        this.skew = this.keptSkew();
+      } catch (e) {
+        this.inMemory("storage cannot be read", e);
+      }
+      return;
+    }
+    try {
+      this.skew = this.keptSkew();
       raw = this.storage.getItem(DB_KEY);
     } catch (e) {
       this.inMemory("storage cannot be read", e);
@@ -481,12 +546,24 @@ export class DevStore implements Store {
       }
       // Copied aside: the store starts afresh and the save below writes over them.
     }
+    const known = this.db.sessions.length + this.db.subjects.length + this.db.sections.length > 0;
+    this.open();
+    if (known) this.dailyBackup();
+  }
+
+  private keptSkew(): number {
+    const kept = Number(this.storage.getItem(SKEW_KEY));
+    return Number.isFinite(kept) && kept > 0 ? kept : 0;
+  }
+
+  /** What every launch does to the rows it finds, whoever wrote them. */
+  private open(): void {
     const now = this.now();
     if (!this.db.settings.device_id) this.db.settings.device_id = this.newId();
     this.seedOnce(now);
     // P4 opens the garden: the planted sessions from before it get their plants first, then the restart rule, then the animals already earned.
     this.backfill();
-    this.recover(now);
+    this.restartRule(now);
     this.unlockAnimals(now);
     this.save();
   }
@@ -501,7 +578,7 @@ export class DevStore implements Store {
    * opened is no longer open there, it is let go quietly and its timer stops. Every call does this first; the app calls it too when another tab writes.
    */
   refresh(): void {
-    if (!this.stored) return;
+    if (!this.stored || this.trouble) return;
     let raw: string | null;
     try {
       raw = this.storage.getItem(DB_KEY);
@@ -527,6 +604,12 @@ export class DevStore implements Store {
     if (this.ownId !== null && this.openRow()?.id !== this.ownId) this.letGo();
   }
 
+  /** What every call about the garden does first: fails while it is shut, then reads the rows again if another tab wrote them. */
+  private ready(): void {
+    if (this.trouble) throw new Error(SHUT);
+    this.refresh();
+  }
+
   /** Unix ms by the dev clock. */
   now(): number {
     return this.clock() + this.skew;
@@ -548,7 +631,7 @@ export class DevStore implements Store {
   // ---- the contract ----
 
   async getGarden(legacySeed?: number): Promise<Garden> {
-    this.refresh();
+    this.ready();
     this.ensureTree(legacySeed);
     const now = this.now();
     // As the Rust half does on every read: any planted session still without a plant, and any animal earned with no row (none, once opened).
@@ -585,7 +668,7 @@ export class DevStore implements Store {
   }
 
   async createSection(name: string): Promise<Section> {
-    this.refresh();
+    this.ready();
     const clean = cleanName(name);
     const row: SectionRow = { ...this.row(), name: clean, sort: this.nextSort(this.live(this.db.sections)) };
     this.db.sections.push(row);
@@ -594,7 +677,7 @@ export class DevStore implements Store {
   }
 
   async renameSection(id: string, name: string): Promise<void> {
-    this.refresh();
+    this.ready();
     const clean = cleanName(name);
     const row = this.section(id);
     row.name = clean;
@@ -604,7 +687,7 @@ export class DevStore implements Store {
 
   /** Soft-deletes the section. Its subjects move to no section, after the ones already there, in the order they had. */
   async deleteSection(id: string): Promise<void> {
-    this.refresh();
+    this.ready();
     const row = this.section(id);
     const now = this.now();
     row.deletedAt = now;
@@ -622,7 +705,7 @@ export class DevStore implements Store {
   }
 
   async createSubject(name: string, sectionId: string | null, color?: string): Promise<Subject> {
-    this.refresh();
+    this.ready();
     // Checked in the Rust half's order: name, colour, then the section.
     const clean = cleanName(name);
     const given = color === undefined || color === null ? null : cleanColor(color);
@@ -636,7 +719,7 @@ export class DevStore implements Store {
   }
 
   async updateSubject(id: string, patch: SubjectPatch): Promise<Subject> {
-    this.refresh();
+    this.ready();
     // Checked in the Rust half's order: name, colour, the subject, then the section it moves to.
     const name = patch.name === undefined || patch.name === null ? undefined : cleanName(patch.name);
     const color = patch.color === undefined || patch.color === null ? undefined : cleanColor(patch.color);
@@ -655,7 +738,7 @@ export class DevStore implements Store {
   }
 
   async archiveSubject(id: string, archived: boolean): Promise<void> {
-    this.refresh();
+    this.ready();
     const row = this.subject(id);
     if (archived) this.notRunning(id);
     row.archived = archived;
@@ -665,7 +748,7 @@ export class DevStore implements Store {
 
   /** Soft-deletes the subject. Its points stay in the tree's total: the trunk keeps them. */
   async deleteSubject(id: string): Promise<void> {
-    this.refresh();
+    this.ready();
     const row = this.subject(id);
     this.notRunning(id);
     row.deletedAt = this.now();
@@ -678,7 +761,7 @@ export class DevStore implements Store {
    * `fromId` must not be running: merging into the running subject is fine, and its session keeps ticking for it.
    */
   async mergeSubjects(fromId: string, intoId: string): Promise<Subject> {
-    this.refresh();
+    this.ready();
     if (fromId === intoId) throw new Error("A subject cannot merge into itself.");
     const from = this.subject(fromId);
     const into = this.subject(intoId);
@@ -710,7 +793,7 @@ export class DevStore implements Store {
    * call and changes nothing. The Rust half follows the same rule.
    */
   async reorder(kind: Kind, ids: string[], sectionId?: string | null): Promise<void> {
-    this.refresh();
+    this.ready();
     const which = parseKind(kind);
     if (!Array.isArray(ids) || new Set(ids).size !== ids.length) throw new Error("The list repeats an item.");
     if (which === "rules") {
@@ -737,7 +820,7 @@ export class DevStore implements Store {
   }
 
   async startSession(subjectId: string): Promise<Session> {
-    this.refresh();
+    this.ready();
     const before = this.openRow();
     if (before && before.source === "manual") throw new Error("A session is already running.");
     const subject = this.subject(subjectId);
@@ -757,11 +840,12 @@ export class DevStore implements Store {
     this.lockin = freshLockin(this.lockin);
     this.save();
     this.own(row.id);
+    this.emit(this.changedListeners, {}, "changed");
     return this.sessionNow(row);
   }
 
   async stopSession(): Promise<Stopped> {
-    this.refresh();
+    this.ready();
     const open = this.openRow();
     if (!open) throw new Error("No session is running.");
     const now = this.now();
@@ -771,6 +855,7 @@ export class DevStore implements Store {
       // As db_p5.rs stop_auto: counted when it went to the inbox, and one last tick that credits nothing.
       const tick: Tick = { subjectId: open.subjectId ?? "", pointsDelta: 0, totalPoints: this.ensureTree().totalPoints, focusedS: open.focusedS };
       this.emit(this.listeners, tick, "tick");
+      this.emit(this.changedListeners, {}, "changed");
       return { session: sessionOut(open), counted: open.status === "inbox", planted: null };
     }
     // This store's own session gains the time since its last tick first. One another tab opened is closed with what its last tick saved.
@@ -787,54 +872,50 @@ export class DevStore implements Store {
         }
       }
     }
+    this.emit(this.changedListeners, {}, "changed");
     return { session: sessionOut(open), counted: open.status === "planted", planted };
   }
 
   async getSettings(): Promise<Record<string, string>> {
-    this.refresh();
+    this.ready();
     return { ...this.db.settings };
   }
 
   async setSetting(key: string, value: string): Promise<void> {
-    this.refresh();
+    this.ready();
     // The Rust half's rule and words: the key trimmed, both within their lengths, device_id in any letter case refused, at most SETTINGS_MAX keys.
     const name = typeof key === "string" ? key.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") : "";
     if (typeof value !== "string") throw new Error("A setting's value is text.");
     if (name === "" || [...name].length > KEY_MAX || [...value].length > VALUE_MAX) throw new Error("That setting is too long or empty.");
     // device_id and P5's rules.seeded, in any letter case, as the Rust half refuses them.
     if (name.toLowerCase() === DEVICE_KEY || name.toLowerCase() === SEEDED_KEY) throw new Error("That setting cannot be changed.");
-    // P3: a weekday's goal is whole minutes, 0 to 1440. Checked before the cap, as the Rust half checks.
+    // P7: hotkeys and the widget change through calls of their own.
+    if (isOwnSetting(name.toLowerCase())) throw new Error("That setting cannot be changed.");
+    // The value is checked before the cap, as the Rust half checks.
+    const kept = cleanSetting(name, value, this.localDate(this.now()));
     const weekday = goalWeekday(name);
-    const minutes = weekday === null ? null : checkGoal(value);
-    // P4: the animal cap is 0 to 5, kept as plain digits as a goal is.
-    const animals = name === ANIMALS_MAX_KEY ? checkAnimalsMax(value) : null;
-    // P5: the tracker and lock-in switches are "1" or "0"; the idle limit 30 to 1800 seconds, kept as plain digits.
-    if (name === TRACKER_KEY || name === LOCKIN_KEY) checkSwitch(value);
-    const idle = name === IDLE_KEY ? checkIdle(value) : null;
-    // P6: the term's first day is a date up to today, or "" for none.
-    if (name === TERM_KEY) checkTerm(value, this.localDate(this.now()));
     if (!Object.prototype.hasOwnProperty.call(this.db.settings, name) && Object.keys(this.db.settings).length >= SETTINGS_MAX) throw new Error("Too many settings.");
     // The days already past take a row with the goal they had, before it changes.
     if (weekday !== null) this.applyFreezes(this.localDate(this.now()), this.now());
-    // A goal is kept as plain digits ("060" as "60").
-    this.db.settings[name] = minutes !== null ? String(minutes) : animals !== null ? String(animals) : idle !== null ? String(idle) : value;
+    this.db.settings[name] = kept;
     // P5: a manual session this store runs moves between samples and the clock as the tracker is turned off or on.
     if (name === TRACKER_KEY && this.ownId !== null && this.openRow()?.source === "manual") {
       if (value === "0") this.toClock(this.now());
       else if (this.trackerAvailable) this.toSamples(this.now());
     }
-    if (weekday !== null && minutes !== null) {
+    if (weekday !== null) {
       // Today's row takes its weekday's new goal; past rows keep theirs. A row is not made for it: the goal set now stands for a day with no row.
       const now = this.now();
       const today = this.localDate(now);
       const row = this.db.daily[today];
-      if (row && weekdayOf(today) === weekday) this.db.daily[today] = { ...regoal(row, minutes * 60), updatedAt: now };
+      if (row && weekdayOf(today) === weekday) this.db.daily[today] = { ...regoal(row, Number(kept) * 60), updatedAt: now };
     }
     this.save();
+    if (name === QUIET_KEY || DESKTOP_SWITCHES.includes(name)) this.desktopChanged();
   }
 
   async listTrash(): Promise<Trash> {
-    this.refresh();
+    this.ready();
     const weeks = this.weeks(this.localDate(this.now()));
     return {
       sections: trashOrder(this.db.sections.filter((s) => s.deletedAt !== null)).map((s): Deleted<Section> => ({ ...sectionOut(s), deletedAt: s.deletedAt as number })),
@@ -845,7 +926,7 @@ export class DevStore implements Store {
 
   /** Brings a deleted row back, last in its list. A subject whose section is still deleted comes back in no section. */
   async restore(kind: Kind, id: string): Promise<void> {
-    this.refresh();
+    this.ready();
     const which = parseKind(kind);
     if (which === "rules") {
       const row = this.db.rules.find((r) => r.id === id && r.deletedAt !== null);
@@ -966,12 +1047,12 @@ export class DevStore implements Store {
   // ---- P5: rules, the inbox, lock-in, the simulated tracker ----
 
   async listRules(): Promise<Rule[]> {
-    this.refresh();
+    this.ready();
     return inRuleOrder(this.live(this.db.rules)).map(ruleOut);
   }
 
   async createRule(input: RuleInput): Promise<Rule> {
-    this.refresh();
+    this.ready();
     const clean = cleanRule(input, this.liveSubjectIds());
     const row: RuleRow = { ...this.row(), ...clean, sort: this.nextSort(this.live(this.db.rules)) };
     this.db.rules.push(row);
@@ -980,7 +1061,7 @@ export class DevStore implements Store {
   }
 
   async updateRule(id: string, patch: RulePatch): Promise<Rule> {
-    this.refresh();
+    this.ready();
     const row = this.ruleRow(id);
     const p = (patch ?? {}) as RulePatch;
     const pick = <K extends keyof RulePatch>(key: K, kept: RuleInput[K]): RuleInput[K] => (p[key] === undefined ? kept : (p[key] as RuleInput[K]));
@@ -1002,7 +1083,7 @@ export class DevStore implements Store {
   }
 
   async deleteRule(id: string): Promise<void> {
-    this.refresh();
+    this.ready();
     const row = this.ruleRow(id);
     row.deletedAt = this.now();
     this.touch(row);
@@ -1014,12 +1095,12 @@ export class DevStore implements Store {
   }
 
   async listInbox(): Promise<InboxSession[]> {
-    this.refresh();
+    this.ready();
     return this.inboxOut();
   }
 
   async resolveInbox(id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null): Promise<Resolved> {
-    this.refresh();
+    this.ready();
     if (action !== "plant" && action !== "reassign" && action !== "split" && action !== "discard") throw new Error(ACTION_ERROR);
     const row = this.db.sessions.find((s) => s.id === id && s.deletedAt === null && s.status === "inbox");
     if (!row) throw new Error(NOT_IN_INBOX);
@@ -1047,7 +1128,7 @@ export class DevStore implements Store {
   }
 
   async lockinRespond(action: "back" | "allow5"): Promise<void> {
-    this.refresh();
+    this.ready();
     const now = this.now();
     const answered = lockinRespond(this.lockin, action, now);
     if (!answered) throw new Error(NOT_SHOWING);
@@ -1087,6 +1168,7 @@ export class DevStore implements Store {
    * Returns the class (the sample itself is kept nowhere).
    */
   sample(input: Sample): Classed | null {
+    if (this.trouble) return null;
     this.refresh();
     if (!switchOn(this.db.settings, TRACKER_KEY)) return null;
     this.trackerAvailable = true;
@@ -1154,10 +1236,299 @@ export class DevStore implements Store {
     return out;
   }
 
+  // ---- P7: the desktop, made up ----
+
+  private desktopNow(): Desktop {
+    return desktopFrom(this.db.settings, { ...this.system, atLogin: this.atLogin });
+  }
+
+  private desktopChanged(): Desktop {
+    const desktop = this.desktopNow();
+    this.emit(this.desktopListeners, desktop, "desktop");
+    return desktop;
+  }
+
+  /** One of the desktop's own settings, past the checks setSetting makes for the user's. */
+  private keepOwn(key: string, value: string): Desktop {
+    this.db.settings[key] = value;
+    this.save();
+    return this.desktopChanged();
+  }
+
+  /** Answers while the garden is shut too, with the defaults, as the app's does. */
+  async getDesktop(): Promise<Desktop> {
+    this.refresh();
+    return this.desktopNow();
+  }
+
+  async setHotkey(action: HotkeyAction, keys: string): Promise<Desktop> {
+    this.ready();
+    const text = checkHotkey(this.db.settings, action, keys, this.system.mac);
+    return this.keepOwn(hotkeyKey(action), text);
+  }
+
+  /** Nothing to let go: no page holds a global hotkey. */
+  async recordHotkey(_on: boolean): Promise<void> {}
+
+  async setAutostart(on: boolean): Promise<Desktop> {
+    if (!this.system.installed) throw new Error(NO_AUTOSTART);
+    this.atLogin = on;
+    try {
+      this.storage.setItem(LOGIN_KEY, on ? "1" : "0");
+    } catch {
+      // It holds until the page reloads.
+    }
+    return this.desktopChanged();
+  }
+
+  async setWidget(on: boolean): Promise<Desktop> {
+    this.ready();
+    return this.keepOwn(WIDGET_KEY, on ? "1" : "0");
+  }
+
+  /** Stop while a manual session runs, else Start for the last manual session's subject that is still live (one under 10 minutes counts), else the composer. */
+  async toggleFocus(): Promise<{ started: boolean }> {
+    this.refresh();
+    if (this.openRow()?.source === "manual") {
+      await this.stopSession();
+      return { started: false };
+    }
+    const live = this.liveSubjectIds(true);
+    const last = this.db.sessions
+      .filter((s) => s.source !== "auto" && s.deletedAt === null && s.subjectId !== null && live.has(s.subjectId))
+      .sort((a, b) => b.startedAt - a.startedAt || cmpText(b.id, a.id))[0];
+    if (this.trouble || !last) {
+      await this.openGarden(true);
+      return { started: false };
+    }
+    await this.startSession(last.subjectId as string);
+    return { started: true };
+  }
+
+  async openGarden(compose: boolean): Promise<void> {
+    this.shown(true);
+    if (compose) this.emit(this.composeListeners, {}, "compose");
+  }
+
+  async quitApp(): Promise<void> {
+    console.info("Tilth dev store: the app would quit here.");
+  }
+
+  /** Dev only: what the app sends when its main window is hidden (closed to the tray) or shown. */
+  shown(shown: boolean): void {
+    this.emit(this.shownListeners, { shown }, "shown");
+  }
+
+  private async listen<T>(set: Set<(value: T) => void>, handler: (value: T) => void): Promise<() => void> {
+    set.add(handler);
+    return () => {
+      set.delete(handler);
+    };
+  }
+
+  onDesktop(handler: (desktop: Desktop) => void): Promise<() => void> {
+    return this.listen(this.desktopListeners, handler);
+  }
+
+  onCompose(handler: () => void): Promise<() => void> {
+    return this.listen(this.composeListeners, () => handler());
+  }
+
+  onShown(handler: (event: { shown: boolean }) => void): Promise<() => void> {
+    return this.listen(this.shownListeners, handler);
+  }
+
+  onChanged(handler: () => void): Promise<() => void> {
+    return this.listen(this.changedListeners, () => handler());
+  }
+
+  // ---- P7: last seen, backups, import and recovery ----
+
+  async markSeen(): Promise<void> {
+    this.ready();
+    this.seen(this.now());
+    this.save();
+  }
+
+  private seen(now: number): void {
+    const had: Had = { points: Object.fromEntries(this.db.subjects.map((s) => [s.id, s.points])), plants: this.db.plants.length, inbox: this.inboxRows().length };
+    const payload = JSON.stringify(had);
+    const row = this.db.events.find((e) => e.type === SEEN);
+    if (row) Object.assign(row, { at: now, payload });
+    else this.db.events.push({ id: this.newId(), at: now, type: SEEN, payload });
+  }
+
+  async getWhatsNew(): Promise<WhatsNew | null> {
+    this.ready();
+    const row = this.db.events.find((e) => e.type === SEEN);
+    const had = row ? hadFrom(row.payload) : null;
+    if (!row || !had) return null;
+    return whatsNew({
+      since: row.at,
+      had,
+      now: this.now(),
+      localDate: this.localDate,
+      subjects: this.live(this.db.subjects),
+      plants: this.db.plants,
+      unlocks: this.db.unlocks,
+      daily: Object.values(this.db.daily),
+      goals: goalsFrom(this.db.settings),
+      inbox: this.inboxRows().length,
+    });
+  }
+
+  /** The backups kept, newest first. None when the list cannot be read. */
+  private backups(): BackupEntry[] {
+    try {
+      const list: unknown = JSON.parse(this.storage.getItem(BACKUPS_KEY) ?? "[]");
+      return Array.isArray(list) ? (list as BackupEntry[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Copies the rows as stored to a backup, over the day's own if it is a daily one, else over the oldest of its kind once there are enough. Throws when
+   * storage refuses. */
+  private backUp(why: BackupEntry["why"]): void {
+    const raw = this.storage.getItem(DB_KEY);
+    if (raw === null) return;
+    const list = this.backups();
+    const same = list.filter((b) => b.why === why);
+    const free = Array.from({ length: BACKUPS_KEPT[why] }, (_, i) => `${why}-${i}`).find((slot) => !same.some((b) => b.slot === slot));
+    const now = this.now();
+    const today = why === "daily" ? same.find((b) => b.date === this.localDate(now)) : undefined;
+    const slot = today?.slot ?? free ?? same[same.length - 1].slot;
+    // Off the list first, so a copy cut short is never offered.
+    const rest = list.filter((b) => b.slot !== slot);
+    this.storage.setItem(BACKUPS_KEY, JSON.stringify(rest));
+    this.storage.setItem(`${BACKUPS_KEY}-${slot}`, raw);
+    this.storage.setItem(BACKUPS_KEY, JSON.stringify([{ slot, why, date: this.localDate(now), at: now }, ...rest].sort((a, b) => b.at - a.at)));
+  }
+
+  /** The day's backup, at the first opening of a garden with something in it. One that cannot be made is passed over. */
+  private dailyBackup(): void {
+    if (!this.stored) return;
+    const today = this.localDate(this.now());
+    if (!this.backups().some((b) => b.why === "daily" && b.date === today)) this.copyToday();
+  }
+
+  /** Makes the day's backup, in the place of one already made. */
+  private copyToday(): void {
+    try {
+      if ((this.storage.getItem(DB_KEY) ?? "").length > BACKUP_MAX) return;
+      this.backUp("daily");
+    } catch (e) {
+      console.warn("Tilth dev store: today's backup was not made.", e);
+    }
+  }
+
+  /** The newest backup whose rows can be read. */
+  private newestBackup(): { date: Day; db: Db } | null {
+    for (const b of this.backups()) {
+      try {
+        const db = parseDb(this.storage.getItem(`${BACKUPS_KEY}-${b.slot}`) ?? "");
+        if (db) return { date: b.date, db };
+      } catch {
+        // The next one.
+      }
+    }
+    return null;
+  }
+
+  async getRecovery(): Promise<Recovery | null> {
+    if (!this.trouble) return null;
+    const backup = this.trouble === "newer" ? null : this.newestBackup();
+    return { kind: this.trouble, reason: TROUBLE[this.trouble], backup: backup && { date: backup.date } };
+  }
+
+  async recover(action: "restore" | "new"): Promise<void> {
+    if (!this.trouble) throw new Error("The garden is open.");
+    if (action !== "restore" && action !== "new") throw new Error(ACTION_ERROR);
+    if (this.trouble === "newer") throw new Error(TROUBLE.newer);
+    const backup = action === "restore" ? this.newestBackup() : null;
+    if (action === "restore" && !backup) throw new Error("There is no backup to restore.");
+    try {
+      const raw = this.storage.getItem(DB_KEY);
+      if (raw !== null) this.storage.setItem(`${ASIDE_KEY}${this.clock()}`, raw);
+    } catch {
+      throw new Error("The garden's file could not be set aside.");
+    }
+    this.trouble = null;
+    this.db = backup?.db ?? empty();
+    this.mark = null;
+    this.open();
+    this.replaced();
+  }
+
+  /** Writes the imported rows, over the daily backups if there is no room beside them. Throws, with storage as it was but for those, when there is none. */
+  private writeImport(): void {
+    try {
+      this.write();
+    } catch {
+      try {
+        this.dropBackups("daily");
+        this.write();
+      } catch (e) {
+        console.warn("Tilth dev store: an import could not be stored.", e);
+        throw new Error("The file could not be imported (there is no room for it).");
+      }
+    }
+  }
+
+  /** Another garden is open: everything about it is new, the desktop's settings too (db_p5.rs Event::Replaced). */
+  private replaced(): void {
+    this.emit(this.changedListeners, {}, "changed");
+    this.desktopChanged();
+  }
+
+  async checkImport(text: string): Promise<ImportSummary> {
+    this.ready();
+    return summaryOf(readImport(String(text), SCHEMA), this.localDate);
+  }
+
+  async importJson(text: string): Promise<void> {
+    this.ready();
+    const open = this.openRow();
+    if (open) throw new Error(open.source === "manual" ? "Stop the session first." : "Wait for the tracked session to end.");
+    const rows = rowsFrom(readImport(String(text), SCHEMA), this.db);
+    if (this.stored) {
+      try {
+        this.backUp("import");
+      } catch (e) {
+        console.warn("Tilth dev store: no backup was made before the import.", e);
+        throw new Error("The backup failed, so nothing was changed.");
+      }
+    }
+    this.letGo();
+    this.tickDay = null;
+    this.demoIds = null;
+    const old = this.db;
+    const stored = this.stored;
+    this.db = rows;
+    try {
+      // Nothing is saved until the new rows are whole.
+      this.stored = false;
+      try {
+        this.open();
+        this.seen(this.now());
+      } finally {
+        this.stored = stored;
+      }
+      if (stored) this.writeImport();
+    } catch (e) {
+      // Storage still holds the old rows: a write that fails leaves them.
+      this.db = old;
+      throw e;
+    }
+    if (stored) this.copyToday();
+    this.emit(this.inboxListeners, { count: this.inboxRows().length }, "inbox");
+    this.replaced();
+  }
+
   // ---- P6: stats and exports ----
 
   async getStats(): Promise<StatsData> {
-    this.refresh();
+    this.ready();
     const now = this.now();
     const today = this.localDate(now);
     const goals = goalsFrom(this.db.settings);
@@ -1234,7 +1605,7 @@ export class DevStore implements Store {
   }
 
   async exportJson(): Promise<string> {
-    this.refresh();
+    this.ready();
     const now = this.now();
     const text = JSON.stringify({ app: "tilth", schema: SCHEMA, exportedAt: now, tables: this.tables(now) });
     return this.saveAs(`tilth-export-${this.localDate(now)}.json`, text, "application/json");
@@ -1309,7 +1680,7 @@ export class DevStore implements Store {
    * two auto sessions wait in the inbox, and a few short ones are discarded, so what must be left out of the stats is there too.
    */
   demoStats(days = 180, seed = 1): DemoFilled {
-    this.refresh();
+    this.ready();
     if (this.db.sessions.length > 0) throw new Error("The demo needs a garden with no sessions.");
     const now = this.now();
     const today = this.localDate(now);
@@ -1841,16 +2212,35 @@ export class DevStore implements Store {
   /** Writes the rows whole, with a new revision mark first. Never throws: a write that fails leaves the store in memory from then on. */
   private save(): void {
     if (!this.stored || this.demoIds) return;
+    try {
+      this.write();
+    } catch (e) {
+      try {
+        // P7: the backups give way to the garden when storage is full.
+        if (!this.dropBackups()) throw e;
+        this.write();
+      } catch {
+        this.inMemory("storage cannot be written (it may be full)", e);
+      }
+    }
+  }
+
+  private write(): void {
     const { sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks } = this.db;
     const next: Db = { rev: this.db.rev + 1, by: this.tag, version: 1, sections, subjects, sessions, tree, settings, daily, runs, events, plants, unlocks, rules, blocks };
-    try {
-      const raw = JSON.stringify(next);
-      this.storage.setItem(DB_KEY, raw);
-      this.db = next;
-      this.mark = markOf(raw);
-    } catch (e) {
-      this.inMemory("storage cannot be written (it may be full)", e);
-    }
+    const raw = JSON.stringify(next);
+    this.storage.setItem(DB_KEY, raw);
+    this.db = next;
+    this.mark = markOf(raw);
+  }
+
+  /** Empties every backup, or every one of a kind. False when there was none. */
+  private dropBackups(why?: BackupEntry["why"]): boolean {
+    const list = this.backups();
+    const gone = list.filter((b) => why === undefined || b.why === why);
+    for (const b of gone) this.storage.setItem(`${BACKUPS_KEY}-${b.slot}`, "");
+    if (gone.length > 0) this.storage.setItem(BACKUPS_KEY, JSON.stringify(list.filter((b) => !gone.includes(b))));
+    return gone.length > 0;
   }
 
   /** From now on, memory only: storage is neither read nor written again, so older rows there never replace newer ones here. Warns once. */
@@ -2007,7 +2397,7 @@ export class DevStore implements Store {
   }
 
   /** The restart rule: any session still open was cut short by a quit or a crash, and is closed with what its last tick saved. */
-  private recover(now: number): void {
+  private restartRule(now: number): void {
     for (const row of this.db.sessions) {
       if (row.status !== "open") continue;
       // P5: an auto session ends at its last STUDY sample as last saved; a tracked manual one as P2's, its runs as last saved.
@@ -2122,3 +2512,83 @@ const ruleOut = (row: RuleRow): Rule => ({
   flag: row.flag,
   sort: row.sort,
 });
+
+/** P7: the rows of an import that passed its checks, as this store keeps them, with this device's own settings from `old`, whose place they take. */
+function rowsFrom(file: Import, old: Db): Db {
+  const { tables } = file;
+  const text = (v: string | number | null): string => String(v ?? "");
+  const maybe = (v: string | number | null): string | null => (v === null ? null : String(v));
+  const time = (v: string | number | null): number | null => (v === null ? null : Number(v));
+  const row = (r: ImportRow): Row => ({ id: text(r.id), updatedAt: Number(r.updated_at), deletedAt: time(r.deleted_at), deviceId: text(r.device_id) });
+  const days = new Map<string, Record<Day, number>>();
+  for (const d of tables.session_days) {
+    const of = days.get(text(d.session_id)) ?? {};
+    of[text(d.date)] = Number(d.focused_s);
+    days.set(text(d.session_id), of);
+  }
+  const own = (settings: Record<string, string>, mine: boolean) => Object.entries(settings).filter(([key]) => isDeviceSetting(key) === mine);
+  const theirs = Object.fromEntries(tables.settings.map((r) => [text(r.key), text(r.value)]));
+  const [tree] = tables.tree;
+  return {
+    ...empty(),
+    rev: old.rev,
+    by: old.by,
+    sections: tables.sections.map((r) => ({ ...row(r), name: text(r.name), sort: Number(r.sort) })),
+    subjects: tables.subjects.map((r) => ({
+      ...row(r),
+      sectionId: maybe(r.section_id),
+      name: text(r.name),
+      color: text(r.color),
+      sort: Number(r.sort),
+      archived: r.archived === 1,
+      points: Number(r.points),
+    })),
+    sessions: tables.sessions.map((r) => ({
+      ...row(r),
+      subjectId: maybe(r.subject_id),
+      source: r.source as SessionRow["source"],
+      startedAt: Number(r.started_at),
+      endedAt: time(r.ended_at),
+      focusedS: Number(r.focused_s),
+      points: Number(r.points),
+      longestRunS: Number(r.longest_run_s),
+      ...(days.has(text(r.id)) ? { days: days.get(text(r.id)) } : {}),
+      status: r.status as Status,
+      idleS: Number(r.idle_s),
+      distractedS: Number(r.distracted_s),
+      lastStudyAt: time(r.last_study_at),
+    })),
+    tree: tree ? { id: text(tree.id), seed: Number(tree.seed), totalPoints: Number(tree.total_points), updatedAt: Number(tree.updated_at), deviceId: text(tree.device_id) } : null,
+    settings: Object.fromEntries([...own(theirs, false), ...own(old.settings, true)]),
+    daily: Object.fromEntries(
+      tables.daily.map((r) => [
+        text(r.date),
+        { date: text(r.date), focusedS: Number(r.focused_s), goalS: Number(r.goal_s), streakDay: r.streak_day === 1, freezeUsed: r.freeze_used === 1, updatedAt: Number(r.updated_at) },
+      ]),
+    ),
+    runs: tables.runs.map((r) => ({ id: text(r.id), sessionId: text(r.session_id), startedAt: Number(r.started_at), endedAt: Number(r.ended_at), endedBy: maybe(r.ended_by) as RunEnd | null })),
+    events: tables.events.filter((r) => r.type !== SEEN).map((r) => ({ id: text(r.id), at: Number(r.at), type: text(r.type), payload: text(r.payload) })),
+    plants: tables.plants.map((r) => ({ ...row(r), sessionId: text(r.session_id), species: text(r.species), rarity: r.rarity as Rarity, slot: Number(r.slot), plantedAt: Number(r.planted_at) })),
+    unlocks: tables.unlocks.map((r) => ({ id: text(r.id), kind: r.kind as Unlock["kind"], ref: text(r.ref), at: Number(r.at), deviceId: text(r.device_id) })),
+    rules: tables.rules.map((r) => ({
+      ...row(r),
+      kind: r.kind as RuleKind,
+      matchOn: r.match_on as MatchOn,
+      pattern: text(r.pattern),
+      label: text(r.label),
+      subjectId: maybe(r.subject_id),
+      enabled: r.enabled === 1,
+      flag: r.flag as RuleFlag | null,
+      sort: Number(r.sort),
+    })),
+    blocks: tables.blocks.map((r) => ({
+      id: text(r.id),
+      sessionId: text(r.session_id),
+      ruleId: text(r.rule_id),
+      at: Number(r.at),
+      response: r.response as BlockRow["response"],
+      respondedAt: time(r.responded_at),
+      deviceId: text(r.device_id),
+    })),
+  };
+}

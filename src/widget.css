@@ -1,0 +1,28 @@
+/* The mini widget's placeholder page (widget.html). The real one comes with P7's interface. */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #000000;
+  color: #c4c8d2;
+  font: 12px/1.5 monospace;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+.picture {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  cursor: grab;
+}
+
+.actions {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+}
