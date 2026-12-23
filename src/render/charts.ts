@@ -39,11 +39,10 @@ export const LOOK = {
   heat: [0.75, 0.82, 0.9, 1],
   /** A heatmap cell with nothing in it. */
   none: "#5b615a",
-  /** How bright a line chart's columns are, so the line in front of them leads, and the ground under a line. */
-  quiet: 0.36,
-  under: 0.3,
+  /** How bright a line chart's columns and the ground behind its line are: quiet, so the line in front leads, and still 3 to 1 on black, as marks must be. */
+  quiet: 0.5,
   /** Columns that stand out among the quiet ones (a day that reached its goal): brighter, and still behind the line. */
-  lit: 0.74,
+  lit: 0.84,
   /** The short bins of a histogram with a threshold, and a row's track from its value to what it is out of. */
   faint: 0.5,
   track: 0.34,
@@ -227,6 +226,16 @@ class Grid {
       for (let col = Math.floor(x0 / SX); col * SX < x1; col++) {
         const mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY);
         if (mask) this.put(col, row, cut(ch, color, mask));
+      }
+    }
+  }
+
+  /** Takes the fills off squares x0 to x1, y0 to y1; text stays. The air round a line that crosses a filled mark. */
+  clear(x0: number, x1: number, y0: number, y1: number): void {
+    for (let row = Math.max(0, Math.floor(y0 / SY)); row < this.rows && row * SY < y1; row++) {
+      for (let col = Math.max(0, Math.floor(x0 / SX)); col < this.cols && col * SX < x1; col++) {
+        const mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY);
+        if (mask) this.cells[row][col] = behind(this.cells[row][col], mask) ?? blank();
       }
     }
   }
@@ -729,8 +738,8 @@ export interface StackedSpec {
 }
 
 export interface LineSeries extends Series {
-  /** A line (default), quiet columns behind the lines, or a line with the ground under it filled in quietly (many points, where columns would be slivers). */
-  as?: "line" | "columns" | "area";
+  /** A line (default), quiet columns behind the lines, or the quiet ground under where a line would run, with no line of its own (many points, where columns would be slivers). */
+  as?: "line" | "columns" | "ground";
   /** For columns: the points whose column is drawn at full strength, as the days that reached their goal. */
   lit?: readonly boolean[];
   /** The key's name for those columns. */
@@ -831,6 +840,20 @@ export function timeAxis(spans: readonly Span[], unit: "day" | "week"): Pick<Poi
     const month = monthOf(to);
     const tick = starts ? MONTHS[month] : undefined;
     return { tick, rank: month % 12 === 0 ? 0 : month % 6 === 0 ? 1 : month % 3 === 0 ? 2 : 3, major: starts && month === 0 ? to.slice(0, 4) : i === 0 ? from.slice(0, 4) : undefined };
+  });
+}
+
+/**
+ * For each stretch of days (a week, say), the mean of the values from `window` days back to its last day: a smoothed line through a jagged one. `ends[i]` is
+ * the index in `values` of stretch i's last day. Null where fewer than `least` days lie that far back, so the line starts once it means something.
+ */
+export function trailingMean(values: readonly number[], ends: readonly number[], window: number, least: number): (number | null)[] {
+  const sums = [0];
+  for (const v of values) sums.push(sums[sums.length - 1] + clean(v));
+  return ends.map((end) => {
+    const to = Math.min(values.length, end + 1);
+    const from = Math.max(0, to - window);
+    return to - from >= Math.max(1, least) ? (sums[to] - sums[from]) / (to - from) : null;
   });
 }
 
@@ -1013,17 +1036,28 @@ function pathOf(f: Frame, values: readonly (number | null)[]): (number | undefin
 }
 
 /** A path drawn a square thick, in dashes. Gives the square it ends in. */
-function trace(f: Frame, path: readonly (number | undefined)[], [on, off]: readonly number[], color: string): { x: number; y: number } | undefined {
-  let was: number | undefined;
+function trace(f: Frame, path: readonly (number | undefined)[], [on, off]: readonly number[], color: string, cased = false): { x: number; y: number } | undefined {
   let end: { x: number; y: number } | undefined;
-  path.forEach((y, x) => {
-    if (y === undefined) return void (was = undefined);
-    // Down or up to the square beside the one before, so a steep line has no holes.
-    const from = was === undefined || was === y ? y : was < y ? was + 1 : was - 1;
-    if (x % (on + off) < on) f.g.fill(f.left * SX + x, f.left * SX + x + 1, Math.min(y, from), Math.max(y, from) + 1, LOOK.solid, color);
-    was = y;
-    end = { x: f.left * SX + x, y };
-  });
+  /** Each square across: the squares the line takes there, top and bottom. */
+  const each = (draw: (x: number, y0: number, y1: number) => void): void => {
+    let was: number | undefined;
+    path.forEach((y, x) => {
+      if (y === undefined) return void (was = undefined);
+      // Down or up to the square beside the one before, so a steep line has no holes.
+      const from = was === undefined || was === y ? y : was < y ? was + 1 : was - 1;
+      if (x % (on + off) < on) draw(f.left * SX + x, Math.min(y, from), Math.max(y, from) + 1);
+      was = y;
+      end = { x: f.left * SX + x, y };
+    });
+  };
+  // The air first, all along, so it never takes a square of the line itself.
+  if (cased) {
+    const floor = (f.top + f.axis.rows) * SY;
+    each((x, y0, y1) => f.g.clear(x - 1, x + 2, Math.max(f.top * SY, y0 - 1), Math.min(floor, y1 + 1)));
+    // And round the dot the line ends in.
+    if (end) f.g.clear(end.x - 2, end.x + 4, end.y - 2, Math.min(floor, end.y + 4));
+  }
+  each((x, y0, y1) => f.g.fill(x, x + 1, y0, y1, LOOK.solid, color));
   return end;
 }
 
@@ -1035,24 +1069,27 @@ export function lineChart(spec: LineSpec): Chart {
   const most = Math.max(0, ...known.flat().map(clean));
   if (most === 0) return nothing(cols);
   const colorOf = (s: LineSeries): string => s.color ?? LOOK.accent;
-  const lines = series.filter((s) => s.as !== "columns");
+  const drawn = (s: LineSeries): boolean => s.as !== "columns" && s.as !== "ground";
+  const lines = series.filter(drawn);
   const dashOf = (s: LineSeries): readonly number[] => LOOK.lineDash[lines.indexOf(s) % LOOK.lineDash.length];
   const goalName = goals.some((v) => v > 0) ? spec.goal?.name : undefined;
   const keys = series.flatMap((s) => {
-    if (s.as !== "columns") return [lineKey(s.name, colorOf(s), dashOf(s))];
+    if (drawn(s)) return [lineKey(s.name, colorOf(s), dashOf(s))];
     const quiet = swatch(s.name, "▆", dim(colorOf(s), LOOK.quiet));
     return s.litName && points.some((_, i) => s.lit?.[i]) ? [quiet, swatch(s.litName, "▆", dim(colorOf(s), LOOK.lit))] : [quiet];
   });
   if (goalName) keys.push(lineKey(goalName, LOOK.goal, LOOK.goalDash));
   // What the lines end at is written beside their ends.
   const lastOf = (values: readonly (number | null)[]): number | null => values[points.length - 1] ?? null;
-  const ends = series.map((s, k) => (s.as === "columns" ? null : lastOf(known[k])));
+  const ends = series.map((s, k) => (drawn(s) ? lastOf(known[k]) : null));
   const goalEnd = goalName ? goals[points.length - 1] : 0;
   const endTexts = [...ends.map((v) => (v === null ? "" : amount(v, unit))), goalEnd > 0 ? tickText(goalEnd, unit) : ""];
   const right = Math.max(...endTexts.map(cellsOf)) + 1;
   // Columns need room to stand apart; a line needs a square a point.
   const least = series.some((s) => s.as === "columns") ? 3 : 1;
   const f = frame(cols, points, Math.max(most, ...goals), unit, spec.height ?? LOOK.plotRows, keys.length > 1 ? keys : [], right > 1 ? right : 0, { least });
+  // A line that crosses a filled mark keeps a square of air round it.
+  const cased = series.some((s) => !drawn(s));
   const floor = (f.top + f.axis.rows) * SY;
   const paths = series.map((s, k) => (s.as === "columns" ? [] : pathOf(f, gather(known[k], f.places))));
   series.forEach((s, k) => {
@@ -1063,10 +1100,10 @@ export function lineChart(spec: LineSpec): Chart {
         return s.lit !== undefined && points.slice(from, from + f.places.group).every((_, i) => s.lit?.[from + i] === true);
       };
       columns(f, known[k], (place) => dim(colorOf(s), lit(place) ? LOOK.lit : LOOK.quiet), false);
-    } else if (s.as === "area") {
-      // The ground under the line, a square clear of it.
+    } else if (s.as === "ground") {
+      // Everything from where the line would run down to the floor.
       paths[k].forEach((y, x) => {
-        if (y !== undefined && y + 2 < floor) f.g.fill(f.left * SX + x, f.left * SX + x + 1, y + 2, floor, LOOK.solid, dim(colorOf(s), LOOK.under));
+        if (y !== undefined && y + 1 < floor) f.g.fill(f.left * SX + x, f.left * SX + x + 1, y + 1, floor, LOOK.solid, dim(colorOf(s), LOOK.quiet));
       });
     }
   });
@@ -1083,8 +1120,8 @@ export function lineChart(spec: LineSpec): Chart {
   }
   const labels: { row: number; text: string; color: string }[] = [];
   series.forEach((s, k) => {
-    if (s.as === "columns") return;
-    const end = trace(f, paths[k], dashOf(s), colorOf(s));
+    if (!drawn(s)) return;
+    const end = trace(f, paths[k], dashOf(s), colorOf(s), cased);
     if (!end || ends[k] === null) return;
     LOOK.dot.forEach((line, dy) => {
       [...line].forEach((on, dx) => {
@@ -1093,8 +1130,8 @@ export function lineChart(spec: LineSpec): Chart {
     });
     labels.push({ row: Math.floor(end.y / SY), text: endTexts[k], color: LOOK.ink });
   });
-  // The highest column, or the top of the ground under a line, says what it is: once the lines are drawn, so it never lands on one.
-  for (const [k, s] of series.entries()) if (s.as === "columns" || s.as === "area") columnValues(f, gather(known[k], f.places), unit, true);
+  // The highest column says what it is: once the lines are drawn, so it never lands on one.
+  for (const [k, s] of series.entries()) if (s.as === "columns") columnValues(f, gather(known[k], f.places), unit, true);
   if (goalEnd > 0) labels.push({ row: Math.floor((floor - heightOf(goalEnd, f.axis) - 1) / SY), text: endTexts[series.length], color: LOOK.goal });
   const taken = new Set<number>();
   for (const l of labels) {

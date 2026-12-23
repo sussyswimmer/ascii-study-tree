@@ -22,6 +22,7 @@ import {
   stackedBarChart,
   type Tile,
   timeAxis,
+  trailingMean,
 } from "../render/charts";
 import { mondayOf } from "../state/garden-rules";
 import { TERM_KEY } from "../state/engine-rules";
@@ -97,6 +98,8 @@ const SESSIONS_SHOWN = 30;
 /** Idle and distracted time, as the composer's bar colours them. */
 const IDLE_COLOR = LOOK.ink2;
 const DISTRACTED_COLOR = "#e08a6a";
+/** The weekly trend's smooth line: the mean of this many days back from a week's last day (13 weeks), drawn once it has this many to stand on. */
+const SMOOTH = { days: 91, least: 28, name: "13-week average" };
 /** A run this many minutes long counts as lock-in: the first of the three marks the view counts runs from. */
 const LOCKIN_MIN = 25;
 /** The answers to the lock-in overlay. */
@@ -471,6 +474,16 @@ function TrendView({ data, query, range, save }: ViewProps) {
   const hasGoal = goals.some((g) => g !== null && g > 0);
   const top = v.days.reduce((a, d) => (d.focusedS > a.focusedS ? d : a));
   const known = (n: number | null): string => (n === null ? "" : time(n));
+  // Week by week the line is smoothed over 13 weeks, from the days themselves: single weeks jump about too much to show a direction.
+  const dayAt = new Map(v.days.map((d, i) => [d.date, i]));
+  const smooth = daily
+    ? []
+    : trailingMean(
+        v.days.map((d) => mins(d.focusedS)),
+        v.points.map((p) => dayAt.get(p.to) ?? -1),
+        SMOOTH.days,
+        SMOOTH.least,
+      );
   // The calendar as weeks down and weekdays across, so its table stays short enough to walk through.
   const weeks = new Map<string, string[]>();
   for (const d of v.days) {
@@ -490,23 +503,30 @@ function TrendView({ data, query, range, save }: ViewProps) {
             cols,
             unit: "minutes",
             points,
+            // The same three in both: the measure itself stands quiet, its smoothed line leads in white, and the goal is the dashed gold line.
             series: daily
               ? [
                   { name: "focused", as: "columns", values: focused, lit: met, litName: "goal met" },
                   { name: "7-day average", color: LOOK.ink, values: v.points.map((p) => (p.average === null ? null : mins(p.average))) },
                 ]
-              : [{ name: "average a day", as: "area", values: focused }],
+              : [
+                  { name: "week's average", as: "ground", values: focused },
+                  { name: SMOOTH.name, color: LOOK.ink, values: smooth },
+                ],
             goal: hasGoal ? { name: daily ? "goal" : "goal a day", values: goals } : undefined,
           })
         }
         table={
           daily
             ? { head: ["Day", "Focused", "7-day average", "Goal"], rows: v.points.map((p) => [dayWords(p.from), time(p.focusedS), known(p.average), known(p.goalS)]) }
-            : { head: ["Week", "Focused a day", "Goal a day"], rows: v.points.map((p) => [spanText(p.from, p.to), time(p.focusedS), known(p.goalS)]) }
+            : {
+                head: ["Week", "Focused a day", "13-week average a day", "Goal a day"],
+                rows: v.points.map((p, i) => [spanText(p.from, p.to), time(p.focusedS), smooth[i] === null ? "" : amount(smooth[i] ?? 0, "minutes"), known(p.goalS)]),
+              }
         }
         csv={csvOf("trend", range, () => trendCsv(v))}
         save={save}
-        rest={isFiltered(query) ? "The goal is for the whole day, so it is hidden while a filter is on." : undefined}
+        rest={isFiltered(query) ? "The goal is for the whole day, so it is hidden while a filter is on." : daily ? undefined : "Each week's average a day, and the line through the 13 weeks up to it."}
       />
       <Figure
         id="calendar"

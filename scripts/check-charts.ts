@@ -30,6 +30,7 @@ import {
   stackedBarChart,
   statTiles,
   timeAxis,
+  trailingMean,
 } from "../src/render/charts.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -147,7 +148,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     ["tiles", statTiles({ cols, tiles: values.slice(0, 9).map((v, i) => ({ label: label(i), value: i % 3 === 2 ? label(i) : amount(v, "minutes"), note: label(i + 1) })) })],
     // The same forms as the Stats panel asks for them: along time, grouped by day, out of a whole, with a threshold, with meters.
     ["days", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...dayAxis(values.length)[i] })), series: [{ ...series[0], as: "columns", lit: values.map((v, i) => v >= goal.values[i]), litName: "goal met" }, series[1]], goal })],
-    ["weeks", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...weekAxis(values.length)[i] })), series: [{ ...series[0], as: "area" }], goal })],
+    ["weeks", lineChart({ cols, unit: "minutes", points: points.map((p, i) => ({ ...p, ...weekAxis(values.length)[i] })), series: [{ ...series[0], as: "ground" }, series[1]], goal })],
     ["columns along time", barChart({ cols, unit: "count", direction: "columns", bars: bars.map((b, i) => ({ ...b, ...weekAxis(values.length)[i] })) })],
     ["grouped columns", stackedBarChart({ cols, unit: "minutes", direction: "columns", series, points: points.map((p, i) => ({ ...p, group: String(Math.floor(i / 3)), tick: String(Math.floor(i / 3) + 1), major: i % 6 === 0 ? label(i) : undefined })) })],
     ["bars out of", barChart({ cols, unit: "count", bars: bars.map((b, i) => ({ ...b, of: Math.max(0, Math.round(Number.isFinite(b.value) ? b.value : 0)) + (i % 3) })) })],
@@ -283,7 +284,9 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     const wide = c.hits[c.hits.length - 1].col + c.hits[c.hits.length - 1].w - plot.col;
     values.forEach((v, i) => {
       const x = plot.col * SX + Math.floor(((i + 0.5) * wide * SX) / values.length);
-      const column = (y: number): boolean => shows(c, x, y, quiet) || shows(c, x, y, LIME) || shows(c, x, y, LOOK.goal);
+      // A column is whole up to its height, but for the line in front of it and the square of air the line keeps on every side.
+      const byLine = (y: number): boolean => [-1, 0, 1].some((dx) => [-1, 0, 1].some((dy) => shows(c, x + dx, y + dy, LIME)));
+      const column = (y: number): boolean => shows(c, x, y, quiet) || shows(c, x, y, LOOK.goal) || byLine(y);
       for (let y = 0; y < Math.round(v * per); y++) assert.ok(column(floor - 1 - y), `day ${i + 1} is ${v} minutes high at ${cols} columns`);
       assert.ok(!shows(c, x, floor - 1 - Math.round(v * per), quiet), "and no higher");
       const at = floor - 1 - Math.round((v / 2) * per);
@@ -292,6 +295,12 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
       // A dash may skip a square, never three in a row; the line may cross in front.
       assert.ok([-2, -1, 0, 1, 2].some((d) => shows(c, x + d, goalY, LOOK.goal)) || [-1, 0, 1].some((d) => shows(c, x, goalY + d, LIME)), "the goal stands on its own height");
     });
+    // Where the line crosses a column no square of the column touches it, above or below.
+    for (let y = plot.row * SY; y < floor; y++) {
+      for (let x = plot.col * SX; x < (plot.col + wide) * SX; x++) {
+        if (shows(c, x, y, LIME)) assert.ok(!shows(c, x, y - 1, quiet) && !shows(c, x, y + 1, quiet), `the line has air above and below it at ${x}, ${y}`);
+      }
+    }
     // The line has no hole: every square across has it, from the first point to the last.
     for (let x = plot.col * SX + Math.ceil((wide * SX) / 14); x < plot.col * SX + Math.floor((wide * SX * 13) / 14); x++) assert.ok(area(c, LIME, x, x + 1, plot.row * SY - SY) > 0, `the line is whole at ${x}`);
     assert.ok(text(c).includes("2h 00m") || text(c).includes("4h 00m"), "what the line ends at, or the highest day, is written");
@@ -312,7 +321,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const two = lineChart({ cols: 90, unit: "count", points, series: [0, 1].map((k) => ({ name: LATIN[k], color: HUES[k], values: values.map(() => 5 + k * 5) })) });
   const plot = two.hits[0].row * SY;
   assert.ok(area(two, BLUE, 0, two.cols * SX, plot) < area(two, RED, 0, two.cols * SX, plot) * 0.8, "a second line is dashed, so it is not told by colour alone");
-  ok("height: columns, the goal's steps and the lines stand at their values, to a square; a line breaks at a missing day");
+  ok("height: columns, the goal's steps and the lines stand at their values, to a square; a line keeps air where it crosses a column and breaks at a missing day");
 }
 
 // 6. The axis: round steps that cover the highest value, never more than a few.
@@ -619,7 +628,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const values = weeks.map((_, i) => 60 + ((i * 37) % 90));
   let thinned = 0;
   for (let cols = 36; cols <= 160; cols += 4) {
-    const c = lineChart({ cols, unit: "minutes", points: weeks.map((w, i) => ({ label: `Week ${i + 1}`, ...w })), series: [{ name: "average a day", as: "area", color: RED, values }] });
+    const c = lineChart({ cols, unit: "minutes", points: weeks.map((w, i) => ({ label: `Week ${i + 1}`, ...w })), series: [{ name: "week's average", as: "ground", color: RED, values }, { name: "smoothed", color: LIME, values: values.map(() => 100) }] });
     const plot = c.hits[0];
     // The ground line runs along the top of the first of these rows; the words are what is asked about here.
     const under = [plot.row + plot.h, plot.row + plot.h + 1].map((r) => line(c, r).replace(/[^A-Za-z0-9 ]/g, " "));
@@ -640,13 +649,27 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     const jan = weeks.findIndex((w) => w.major === "2026");
     const hit = places.find((h) => h.index === jan) ?? places.filter((h) => h.index <= jan).pop();
     assert.ok(hit !== undefined && area(c, LOOK.grid, hit.col * SX - SX, (hit.col + hit.w) * SX + SX, plot.row * SY, plot.row * SY + 2 * SY) >= 2 * SY, `2026 has its line at ${cols} columns`);
-    // The ground under the line is its own, fainter colour, and reaches the floor.
+    // The ground is quiet, reaches the floor and has no line of its own; the line in front of it is whole and keeps its air.
     const floor = (plot.row + plot.h) * SY;
-    assert.ok(area(c, dim(RED, LOOK.under), 0, c.cols * SX, floor - 1, floor) > (plot.h > 0 ? 8 : 0), "the ground under the line is filled to the floor");
-    assert.ok(area(c, RED) > 0 && dim(RED, LOOK.under) !== RED);
+    const ground = dim(RED, LOOK.quiet);
+    assert.ok(area(c, ground, 0, c.cols * SX, floor - 1, floor) > (plot.h > 0 ? 8 : 0), "the ground is filled to the floor");
+    assert.equal(area(c, RED), 0, "the ground has no line of its own");
+    const wide = places[places.length - 1].col + places[places.length - 1].w - plot.col;
+    for (let x = plot.col * SX + 4; x < (plot.col + wide) * SX - 4; x++) {
+      const ys = Array.from({ length: plot.h * SY }, (_, k) => plot.row * SY + k).filter((y) => shows(c, x, y, LIME));
+      assert.ok(ys.length > 0, `the line is whole at ${x}, ${cols} columns`);
+      for (const y of ys) assert.ok(!shows(c, x, y - 1, ground) && !shows(c, x, y + 1, ground), `the line has air at ${x}, ${cols} columns`);
+    }
   }
   assert.ok(thinned > 0, "a narrow chart drops months");
-  ok("time: a week by its days, a month by its Mondays, years by their months; months give way by rank, the years stay, each year has its line");
+  // The smoothed line: the mean of the days up to each week's last, as far back as the window, and nothing until it has enough days.
+  const daily = Array.from({ length: 35 }, (_, i) => (i < 7 ? 60 : i < 14 ? 0 : 120));
+  const ends = [6, 13, 20, 27, 34];
+  assert.deepEqual(trailingMean(daily, ends, 14, 14), [null, 30, 60, 120, 120]);
+  assert.deepEqual(trailingMean(daily, ends, 91, 28), [null, null, null, (7 * 60 + 14 * 120) / 28, (7 * 60 + 21 * 120) / 35]);
+  assert.deepEqual(trailingMean(daily, [-1, 99], 14, 1), [null, 120], "a week with no day is nothing; one past the end stops at the end");
+  assert.deepEqual(trailingMean([], [0], 7, 1), [null]);
+  ok("time: a week by its days, a month by its Mondays, years by their months; months give way by rank, the years stay, each year has its line; weeks smoothed from their days");
 }
 
 // 15. Emphasis: days that met the goal, bins past a threshold, meters, values on columns, groups, and the donut's key.
