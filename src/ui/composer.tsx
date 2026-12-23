@@ -1,5 +1,7 @@
 // The composer (spec 2.11): floats at the bottom centre over the garden. At rest it asks "What are you studying?", finds a subject as you type and offers
-// to add a new one; Start starts it. While a session runs it is the Focus overlay: the subject, a live timer, the focused/idle/distracted bar and Stop.
+// to add a new one; Start starts it. The subject Start will start shows as a chip at its left (the one picked, the one typed in full, or with nothing
+// typed the one studied last), so Start never starts something unseen. While a session runs it is the Focus overlay: the tracker's state, the
+// subject, the focused/idle/distracted bar, a live timer and Stop.
 // The timer ticks here once a second and redraws only the composer: it never asks the garden for a frame.
 // P5: a manual session's bar shows its real focused, idle and distracted time, with the tracker's state in a word. An auto session (the tracker noticed
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
@@ -7,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
-import { attempt, Dot, useColor } from "./bits";
+import { attempt, Dot, Icon, useColor } from "./bits";
 import {
   addable,
   archivedNamed,
@@ -50,6 +52,8 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const form = useRef<HTMLFormElement>(null);
 
   const chosen = picked ? subjects.find((s) => s.id === picked && !s.archived) : undefined;
+  /** What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one studied last. */
+  const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? mostRecent(subjects) : undefined);
   const options = useMemo((): Option[] => {
     const found: Option[] = findSubjects(subjects, text)
       .slice(0, SHOWN)
@@ -63,8 +67,9 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const choose = async (option: Option): Promise<void> => {
     setError("");
     if (option.kind === "subject") {
+      // The chip shows the pick; the box is free for the next search.
       setPicked(option.subject.id);
-      setText(option.subject.name);
+      setText("");
       setListOpen(false);
       return;
     }
@@ -76,7 +81,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
     setBusy(false);
     if (ok && made) {
       setPicked(made.id);
-      setText(made.name);
+      setText("");
       setListOpen(false);
     }
     input.current?.focus();
@@ -96,7 +101,6 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
   const submit = (): void => {
     if (busy) return;
     setError("");
-    const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? mostRecent(subjects) : undefined);
     if (target) {
       void start(target.id);
       return;
@@ -165,7 +169,31 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
         </ul>
       )}
       <div class="composer-box">
-        {chosen ? <Dot color={chosen.color} class="lead" /> : <span class="dot lead ring" aria-hidden="true" />}
+        {target ? (
+          // A pointer's way to the list; the keyboard's is the arrow keys in the box, so this is no tab stop of its own. What it says is read with the box.
+          <span
+            class="target"
+            aria-hidden="true"
+            title={`Start studies ${target.name}. Click to choose another.`}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              input.current?.focus();
+              setListOpen(true);
+              setActive(0);
+            }}
+          >
+            <Dot color={target.color} />
+            <span class="target-name">{target.name}</span>
+            <Icon name="chev" />
+          </span>
+        ) : (
+          <span class="dot lead ring" aria-hidden="true" />
+        )}
+        {target && (
+          <span class="unseen" id="composer-target">
+            Start studies {target.name}.
+          </span>
+        )}
         <input
           ref={input}
           type="text"
@@ -175,7 +203,7 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
           aria-controls="composer-list"
           aria-autocomplete="list"
           aria-activedescendant={showList ? `composer-opt-${activeAt}` : undefined}
-          aria-describedby={error ? "composer-error" : undefined}
+          aria-describedby={[error ? "composer-error" : "", target ? "composer-target" : ""].filter(Boolean).join(" ") || undefined}
           placeholder="What are you studying?"
           value={text}
           maxLength={80}
@@ -206,6 +234,9 @@ function Picker({ subjects, tracking }: { subjects: Subject[]; tracking?: string
               e.preventDefault();
               e.stopPropagation();
               setListOpen(false);
+            } else if (e.key === "Backspace" && text === "" && picked !== null) {
+              // Backspace in the empty box lets the pick go, as it would a word.
+              setPicked(null);
             }
           }}
         />
@@ -240,7 +271,7 @@ function pointerMoved(e: PointerEvent): boolean {
 }
 
 /** The focused/idle/distracted bar: one glyph a cell, each part its own glyph so colour is never the only cue. */
-const BAR_CELLS = 14;
+const BAR_CELLS = 18;
 const BAR_GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573" } as const;
 
 function Running({
@@ -294,15 +325,16 @@ function Running({
   return (
     <div class="composer running" role="group" aria-label="Session running">
       <div class="composer-box">
+        {word && (
+          <p class={`run-state state-${word.toLowerCase()}`}>
+            <span class="live" aria-hidden="true" />
+            {word}
+            <span class="unseen">, </span>
+          </p>
+        )}
         <p class="run-what">
           {subject && <Dot color={subject.color} />}
           <b class="run-name">{name}</b>
-          {word && (
-            <span class={`run-state state-${word.toLowerCase()}`}>
-              <span class="unseen">, </span>
-              {word}
-            </span>
-          )}
         </p>
         <p class="run-bar">
           <span class="bar" role="img" aria-label={legend}>
@@ -316,7 +348,7 @@ function Running({
             {counting ? barAside(session.idleS, session.distractedS) : "Counts from 10:00"}
           </span>
         </p>
-        <p class="run-time" role="timer" aria-label={`Time focused, ${mins} min`}>
+        <p class={word === null || word === "Focused" ? "run-time" : "run-time held"} role="timer" aria-label={`Time focused, ${mins} min`}>
           {clockText(secs)}
         </p>
         <button type="button" class="btn-stop" disabled={busy} onClick={() => void stop()}>
