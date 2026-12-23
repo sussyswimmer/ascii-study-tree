@@ -157,11 +157,14 @@ function limb(p: Paint, pts: V3[], r0: number, r1: number, tones: number): void 
   p.k.tube(nodes, tones, { span: SPAN, sides: 5, origin: pts[0] });
 }
 
-/** A flat wing from its root: `along` runs to its tip, `across` its breadth, the outline rounded. Lit on both faces. */
-function wing(p: Paint, root: V3, along: V3, across: V3, len: number, wide: number, tones: number, look: (u: number, v: number) => [number, number], round = 0.7): void {
+/**
+ * A flat wing from its root: `along` runs to its tip, `across` its breadth, the outline rounded. Lit on both faces. `rootWide` is the share of its
+ * breadth it keeps where it meets the body (a bird's wing comes to a point there; a butterfly's does not, or it would hang loose of its body).
+ */
+function wing(p: Paint, root: V3, along: V3, across: V3, len: number, wide: number, tones: number, look: (u: number, v: number) => [number, number], round = 0.7, rootWide = 0): void {
   p.k.sheet(
     (u, v) => {
-      const w = len * wide * Math.sin(Math.PI * Math.min(1, u) ** round) ** 0.8;
+      const w = len * wide * Math.max(rootWide * (1 - u), Math.sin(Math.PI * Math.min(1, u) ** round) ** 0.8);
       return add(add(root, along, len * u), across, w * v);
     },
     4,
@@ -181,6 +184,10 @@ interface PartSpec {
   build: (p: Paint) => void;
 }
 
+// An animal is small on screen: close up a rabbit is about ten glyphs long, and from the first camera half that. So each is built like a toy, not a
+// study: a big head, a round body wide enough to show from the front and the back, thick legs, and the two or three marks that name it (a rabbit's
+// ears and scut, a fox's brush and white bib, a robin's breast, an owl's face) made large and in a colour of their own.
+
 const SNAIL: PartSpec[] = [
   {
     name: "body",
@@ -188,47 +195,50 @@ const SNAIL: PartSpec[] = [
     build: (p) => {
       const body = p.ramp("body");
       // A long low foot, rising at the front into the head.
-      blob(p, [0, 0.03, -0.01], [0.042, 0.03, 0.12], body);
-      blob(p, [0, 0.065, 0.095], [0.032, 0.042, 0.04], body, rotX(0.5));
-      // The shell: a ball on its side with a spiral band wound into its tones.
-      blob(p, [0, 0.105, -0.03], [0.052, 0.075, 0.078], p.ramp("shell"), ident(), (_x, y, z) => {
+      blob(p, [0, 0.03, -0.005], [0.046, 0.03, 0.13], body);
+      blob(p, [0, 0.068, 0.1], [0.036, 0.046, 0.042], body, rotX(0.5));
+      // The shell: a ball on its side, wider than the foot, with a spiral band wound into its tones.
+      blob(p, [0, 0.122, -0.035], [0.068, 0.098, 0.1], p.ramp("shell"), ident(), (_x, y, z) => {
         const a = Math.atan2(y, z) / (Math.PI * 2);
         const rho = Math.hypot(y, z);
         const band = ((a + 2.3 * rho) % 1 + 1) % 1;
-        return [0.25 + 0.65 * band, 0.7 + 0.35 * (0.5 + 0.5 * y)];
+        // The band is a hard stripe, dark on gold, so the coil shows from the far view.
+        return [band < 0.38 ? 0.08 : 0.55 + 0.4 * band, 0.8 + 0.35 * (0.5 + 0.5 * y)];
       }, 6, 12);
     },
   },
   {
     name: "stalks",
-    pivot: [0, 0.09, 0.105],
+    pivot: [0, 0.09, 0.11],
     build: (p) => {
       const body = p.ramp("body");
       const eye = p.ramp("eye");
       for (const s of [1, -1]) {
-        limb(p, [[0.012 * s, 0.09, 0.105], [0.025 * s, 0.16, 0.135]], 0.01, 0.008, body);
-        bead(p, [0.025 * s, 0.165, 0.137], 0.014, eye);
+        limb(p, [[0.014 * s, 0.09, 0.11], [0.03 * s, 0.17, 0.145]], 0.012, 0.01, body);
+        bead(p, [0.03 * s, 0.176, 0.147], 0.017, eye);
       }
     },
   },
 ];
 
-/** Butterfly wing tones: a dark edge round a bright field, a pale spot near the tip. */
+/** Butterfly wing tones: a bright field, a pale spot near the tip, and a thin dark edge. */
 const butterflyLook = (u: number, v: number): [number, number] => {
-  const edge = u > 0.78 || Math.abs(v) > 0.8;
-  const spot = u > 0.55 && u < 0.72 && Math.abs(v) < 0.35;
-  return [edge ? 0.05 : spot ? 1 : 0.35 + 0.5 * u, edge ? 0.7 : 1.1];
+  const edge = u > 0.88 || Math.abs(v) > 0.9;
+  const spot = u > 0.5 && u < 0.74 && Math.abs(v) < 0.45;
+  return [edge ? 0.05 : spot ? 1 : 0.4 + 0.45 * u, edge ? 0.75 : 1.3];
 };
 const BUTTERFLY_Y = 0.05;
 const butterflyWing = (s: number) => (p: Paint): void => {
   const field = p.ramp("wing");
   const y = BUTTERFLY_Y;
   const n = (x: number, z: number): V3 => { const l = Math.hypot(x, z); return [(x / l) * s, 0, z / l]; };
-  wing(p, [0.006 * s, y, 0.012], n(1, 0.65), n(-0.65, 1), 0.13, 0.42, field, butterflyLook, 0.55);
-  wing(p, [0.006 * s, y, -0.008], n(1, -0.75), n(0.75, 1), 0.095, 0.5, field, butterflyLook, 0.8);
+  // A long fore wing swept forward and a round hind wing swept back, with a notch between them: the bow a butterfly makes, not a block. Both are
+  // broad where they meet the body, so with the wings held up it is one creature from the front, not two loose tips.
+  wing(p, [0.008 * s, y, 0.02], n(1, 0.8), n(-0.8, 1), 0.15, 0.46, field, butterflyLook, 0.55, 0.45);
+  wing(p, [0.008 * s, y, -0.016], n(1, -1), n(1, 1), 0.105, 0.56, field, butterflyLook, 0.8, 0.5);
 };
 const BUTTERFLY: PartSpec[] = [
-  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.013, 0.013, 0.06], p.ramp("body"), ident(), undefined, 4, 6) },
+  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.021, 0.021, 0.078], p.ramp("body"), ident(), (_x, y) => [0.6 + 0.4 * y, 1.2], 4, 6) },
   { name: "wingR", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(1) },
   { name: "wingL", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(-1) },
 ];
@@ -240,31 +250,34 @@ const RABBIT: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       const belly = p.ramp("belly");
-      blob(p, [0, 0.115, -0.01], [0.072, 0.082, 0.105], fur, rotX(-0.35));
-      blob(p, [0, 0.095, -0.065], [0.078, 0.08, 0.08], fur);
-      blob(p, [0, 0.085, 0.045], [0.05, 0.06, 0.05], belly);
-      // Long hind feet, small front paws, and a white scut.
+      // A round haunch behind and a smaller chest in front: the loaf a rabbit sits in.
+      blob(p, [0, 0.105, -0.055], [0.092, 0.095, 0.1], fur);
+      blob(p, [0, 0.115, 0.03], [0.078, 0.082, 0.085], fur, rotX(-0.3));
+      blob(p, [0, 0.085, 0.075], [0.056, 0.06, 0.045], belly);
+      // Long hind feet, small front paws, and a white scut big enough to show from behind.
       for (const s of [1, -1]) {
-        blob(p, [0.05 * s, 0.022, -0.04], [0.024, 0.022, 0.07], fur, ident(), undefined, 4, 6);
-        blob(p, [0.03 * s, 0.03, 0.075], [0.018, 0.035, 0.022], belly, ident(), undefined, 4, 6);
+        blob(p, [0.062 * s, 0.022, -0.03], [0.028, 0.022, 0.075], fur, ident(), undefined, 4, 6);
+        blob(p, [0.036 * s, 0.03, 0.1], [0.02, 0.035, 0.024], belly, ident(), undefined, 4, 6);
       }
-      blob(p, [0, 0.125, -0.155], [0.035, 0.035, 0.03], belly, ident(), undefined, 4, 6);
+      blob(p, [0, 0.12, -0.16], [0.05, 0.05, 0.04], belly, ident(), (_x, y) => [0.75 + 0.25 * y, 1.15], 4, 6);
     },
   },
   {
     name: "head",
-    pivot: [0, 0.17, 0.07],
+    pivot: [0, 0.17, 0.08],
     build: (p) => {
       const fur = p.ramp("fur");
       const ear = p.ramp("ear");
-      blob(p, [0, 0.2, 0.11], [0.054, 0.054, 0.064], fur, rotX(0.25));
+      blob(p, [0, 0.21, 0.12], [0.066, 0.064, 0.074], fur, rotX(0.25));
+      blob(p, [0, 0.19, 0.17], [0.04, 0.032, 0.03], p.ramp("belly"), ident(), undefined, 4, 6);
       for (const s of [1, -1]) {
-        const turn = chain(rotZ(-0.18 * s), rotX(-0.25));
-        blob(p, [0.026 * s, 0.295, 0.085], [0.019, 0.075, 0.03], fur, turn, undefined, 5, 8);
-        blob(p, [0.026 * s, 0.295, 0.1], [0.012, 0.06, 0.018], ear, turn, undefined, 4, 6);
-        bead(p, [0.043 * s, 0.215, 0.14], 0.012, p.ramp("eye"));
+        // Tall ears, set apart and turned a little outward, pink inside.
+        const turn = chain(rotZ(-0.24 * s), rotX(-0.2));
+        blob(p, [0.036 * s, 0.315, 0.09], [0.026, 0.09, 0.034], fur, turn, undefined, 5, 8);
+        blob(p, [0.037 * s, 0.315, 0.108], [0.016, 0.07, 0.018], ear, turn, undefined, 4, 6);
+        bead(p, [0.054 * s, 0.228, 0.155], 0.014, p.ramp("eye"));
       }
-      bead(p, [0, 0.198, 0.172], 0.011, ear);
+      bead(p, [0, 0.2, 0.2], 0.012, ear);
     },
   },
 ];
@@ -280,37 +293,42 @@ const BIRD: PartSpec[] = [
     pivot: [0, 0, 0],
     build: (p) => {
       const back = p.ramp("back");
-      blob(p, [0, 0.07, -0.005], [0.045, 0.045, 0.07], back, rotX(-0.3));
-      blob(p, [0, 0.062, 0.03], [0.04, 0.042, 0.036], p.ramp("breast"));
-      // A fan of tail feathers, cocked up behind.
-      wing(p, [0, 0.075, -0.055], [0, 0.35, -0.94], [1, 0, 0], 0.075, 0.32, back, featherLook, 0.9);
+      // A round red bird: a dark red back, and a breast that takes the whole front, bright above and pale under the tail.
+      blob(p, [0, 0.075, -0.005], [0.054, 0.052, 0.072], back, rotX(-0.3));
+      blob(p, [0, 0.066, 0.028], [0.05, 0.05, 0.046], p.ramp("breast"), ident(), (_x, y, z) => [0.35 + 0.45 * (0.5 + 0.5 * y) + 0.2 * z, 0.9 + 0.25 * (0.5 + 0.5 * y)]);
+      blob(p, [0, 0.045, -0.03], [0.036, 0.03, 0.04], p.ramp("vent"), ident(), undefined, 4, 6);
+      // A long tail, cocked up behind.
+      wing(p, [0, 0.08, -0.055], [0, 0.42, -0.91], [1, 0, 0], 0.1, 0.3, back, featherLook, 0.9);
       // Little legs.
-      for (const s of [1, -1]) limb(p, [[0.015 * s, 0.035, 0.0], [0.015 * s, 0.0, 0.01]], 0.006, 0.005, p.ramp("beak"));
+      for (const s of [1, -1]) limb(p, [[0.018 * s, 0.035, 0.0], [0.018 * s, 0.0, 0.01]], 0.007, 0.006, p.ramp("beak"));
     },
   },
   {
     name: "head",
-    pivot: [0, 0.1, 0.035],
+    pivot: [0, 0.105, 0.035],
     build: (p) => {
-      blob(p, [0, 0.118, 0.05], [0.034, 0.033, 0.035], p.ramp("back"));
-      blob(p, [0, 0.105, 0.065], [0.026, 0.022, 0.02], p.ramp("breast"));
-      cone(p, [0, 0.112, 0.105], [0, 0, 1], 0.03, 0.011, p.ramp("beak"));
-      for (const s of [1, -1]) bead(p, [0.026 * s, 0.125, 0.065], 0.008, p.ramp("eye"));
+      blob(p, [0, 0.128, 0.05], [0.042, 0.04, 0.042], p.ramp("back"));
+      // A pointed crest swept back, and a black mask round the beak: red all over, it is named by those two.
+      cone(p, [0, 0.15, 0.03], [0, 0.78, -0.62], 0.085, 0.03, p.ramp("breast"));
+      blob(p, [0, 0.118, 0.074], [0.034, 0.024, 0.024], p.ramp("mask"));
+      cone(p, [0, 0.122, 0.128], [0, 0, 1], 0.042, 0.015, p.ramp("beak"));
+      for (const s of [1, -1]) bead(p, [0.032 * s, 0.138, 0.07], 0.01, p.ramp("eye"));
     },
   },
-  { name: "wingR", pivot: [0.035, 0.085, 0.02], build: birdWing(1, [0.035, 0.085, 0.02], 0.11, "back") },
-  { name: "wingL", pivot: [-0.035, 0.085, 0.02], build: birdWing(-1, [0.035, 0.085, 0.02], 0.11, "back") },
+  { name: "wingR", pivot: [0.042, 0.09, 0.02], build: birdWing(1, [0.042, 0.09, 0.02], 0.12, "back") },
+  { name: "wingL", pivot: [-0.042, 0.09, 0.02], build: birdWing(-1, [0.042, 0.09, 0.02], 0.12, "back") },
 ];
 
-/** A four-footed walker's legs, each a part that swings from its top. */
-function legs(hipY: number, x: number, front: number, back: number, r: number, name: string): PartSpec[] {
+/** A four-footed walker's legs, each a part that swings from its top: the leg in one ramp and, when named, the foot and shin in another (a sock). */
+function legs(hipY: number, x: number, front: number, back: number, r: number, name: string, sock = name): PartSpec[] {
   const at: [string, number, number][] = [["legFR", x, front], ["legFL", -x, front], ["legBR", x, back], ["legBL", -x, back]];
   return at.map(([n, lx, lz]) => ({
     name: n,
     pivot: [lx, hipY, lz] as V3,
     build: (p: Paint) => {
-      limb(p, [[lx, hipY, lz], [lx, hipY * 0.45, lz + 0.005], [lx, 0.012, lz + 0.01]], r, r * 0.85, p.ramp(name));
-      blob(p, [lx, 0.012, lz + 0.02], [r * 1.1, r * 0.6, r * 1.5], p.ramp(name), ident(), undefined, 3, 6);
+      limb(p, [[lx, hipY, lz], [lx, hipY * 0.5, lz + 0.005]], r * 1.15, r, p.ramp(name));
+      limb(p, [[lx, hipY * 0.5, lz + 0.005], [lx, 0.012, lz + 0.01]], r, r * 0.9, p.ramp(sock));
+      blob(p, [lx, 0.014, lz + 0.022], [r * 1.15, r * 0.7, r * 1.6], p.ramp(sock), ident(), undefined, 3, 6);
     },
   }));
 }
@@ -322,8 +340,9 @@ const CAT: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       // Tabby stripes run round the body.
-      blob(p, [0, 0.19, 0], [0.068, 0.072, 0.165], fur, ident(), (_x, y, z) => [0.3 + 0.45 * (0.5 + 0.5 * y) + (Math.sin(z * 14) > 0.55 ? -0.25 : 0), 0.75 + 0.3 * (0.5 + 0.5 * y)], 6, 12);
-      blob(p, [0, 0.175, 0.1], [0.055, 0.06, 0.05], p.ramp("belly"));
+      blob(p, [0, 0.19, 0], [0.086, 0.08, 0.165], fur, ident(), (_x, y, z) => [0.35 + 0.45 * (0.5 + 0.5 * y) + (Math.sin(z * 12) > 0.5 ? -0.3 : 0), 0.8 + 0.3 * (0.5 + 0.5 * y)], 6, 12);
+      // A white bib down the chest.
+      blob(p, [0, 0.17, 0.11], [0.066, 0.07, 0.055], p.ramp("belly"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
     },
   },
   {
@@ -331,20 +350,24 @@ const CAT: PartSpec[] = [
     pivot: [0, 0.25, 0.14],
     build: (p) => {
       const fur = p.ramp("fur");
-      blob(p, [0, 0.29, 0.195], [0.062, 0.056, 0.055], fur);
-      blob(p, [0, 0.27, 0.238], [0.032, 0.024, 0.02], p.ramp("belly"));
+      // A wide round head, white round the muzzle, with large pointed ears set well apart.
+      blob(p, [0, 0.295, 0.2], [0.082, 0.068, 0.066], fur);
+      blob(p, [0, 0.272, 0.25], [0.044, 0.03, 0.024], p.ramp("belly"), ident(), (_x, y) => [0.7 + 0.3 * y, 1.15]);
+      bead(p, [0, 0.283, 0.274], 0.009, p.ramp("ear"));
       for (const s of [1, -1]) {
-        cone(p, [0.04 * s, 0.385, 0.19], [0.3 * s, 0.95, 0], 0.07, 0.026, fur);
-        bead(p, [0.026 * s, 0.298, 0.243], 0.011, p.ramp("eye"));
+        cone(p, [0.066 * s, 0.415, 0.19], [0.32 * s, 0.947, 0], 0.095, 0.04, fur);
+        cone(p, [0.064 * s, 0.4, 0.2], [0.32 * s, 0.947, 0], 0.06, 0.022, p.ramp("ear"));
+        bead(p, [0.036 * s, 0.306, 0.256], 0.015, p.ramp("eye"));
       }
     },
   },
   {
     name: "tail",
     pivot: [0, 0.21, -0.155],
-    build: (p) => limb(p, [[0, 0.21, -0.155], [0, 0.25, -0.25], [0, 0.32, -0.3], [0.01, 0.39, -0.29], [0.03, 0.42, -0.25]], 0.018, 0.014, p.ramp("fur")),
+    // Held straight up with a hook at its tip, as a cat walking toward you carries it.
+    build: (p) => limb(p, [[0, 0.21, -0.155], [0, 0.26, -0.235], [0, 0.35, -0.27], [0, 0.43, -0.265], [0.015, 0.47, -0.235]], 0.026, 0.02, p.ramp("fur")),
   },
-  ...legs(0.17, 0.038, 0.11, -0.11, 0.019, "fur"),
+  ...legs(0.17, 0.048, 0.11, -0.11, 0.024, "fur", "belly"),
 ];
 
 const FOX: PartSpec[] = [
@@ -352,8 +375,10 @@ const FOX: PartSpec[] = [
     name: "body",
     pivot: [0, 0, 0],
     build: (p) => {
-      blob(p, [0, 0.235, 0], [0.072, 0.078, 0.195], p.ramp("fur"), ident(), undefined, 6, 12);
-      blob(p, [0, 0.215, 0.14], [0.058, 0.07, 0.06], p.ramp("belly"));
+      blob(p, [0, 0.235, 0], [0.09, 0.085, 0.195], p.ramp("fur"), ident(), undefined, 6, 12);
+      // The white runs from the throat down the chest and under the belly.
+      blob(p, [0, 0.2, 0.13], [0.072, 0.078, 0.075], p.ramp("belly"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
+      blob(p, [0, 0.175, 0], [0.06, 0.04, 0.15], p.ramp("belly"), ident(), undefined, 4, 8);
     },
   },
   {
@@ -362,14 +387,16 @@ const FOX: PartSpec[] = [
     build: (p) => {
       const fur = p.ramp("fur");
       const belly = p.ramp("belly");
-      blob(p, [0, 0.335, 0.235], [0.064, 0.058, 0.066], fur);
-      blob(p, [0, 0.312, 0.27], [0.05, 0.034, 0.045], belly);
-      cone(p, [0, 0.31, 0.375], [0, -0.1, 0.995], 0.1, 0.034, fur);
-      bead(p, [0, 0.312, 0.378], 0.012, p.ramp("sock"));
+      // A wide wedge of a head: white cheeks, a long snout with a black nose, and tall ears tipped black.
+      blob(p, [0, 0.34, 0.235], [0.082, 0.066, 0.07], fur);
+      blob(p, [0, 0.312, 0.262], [0.075, 0.038, 0.05], belly, ident(), (_x, y) => [0.65 + 0.35 * y, 1.1]);
+      cone(p, [0, 0.31, 0.39], [0, -0.1, 0.995], 0.12, 0.04, fur);
+      cone(p, [0, 0.298, 0.385], [0, -0.1, 0.995], 0.11, 0.03, belly);
+      bead(p, [0, 0.314, 0.394], 0.016, p.ramp("sock"));
       for (const s of [1, -1]) {
-        cone(p, [0.048 * s, 0.47, 0.215], [0.25 * s, 0.97, 0], 0.085, 0.032, fur);
-        cone(p, [0.048 * s, 0.47, 0.217], [0.25 * s, 0.97, 0], 0.03, 0.012, p.ramp("sock"));
-        bead(p, [0.03 * s, 0.35, 0.29], 0.011, p.ramp("eye"));
+        cone(p, [0.066 * s, 0.5, 0.215], [0.28 * s, 0.96, 0], 0.115, 0.044, fur);
+        cone(p, [0.066 * s, 0.5, 0.217], [0.28 * s, 0.96, 0], 0.045, 0.019, p.ramp("sock"));
+        bead(p, [0.04 * s, 0.356, 0.293], 0.013, p.ramp("eye"));
       }
     },
   },
@@ -377,11 +404,13 @@ const FOX: PartSpec[] = [
     name: "tail",
     pivot: [0, 0.24, -0.185],
     build: (p) => {
-      blob(p, [0, 0.2, -0.36], [0.06, 0.058, 0.165], p.ramp("fur"), rotX(-0.4), undefined, 5, 10);
-      blob(p, [0, 0.135, -0.505], [0.043, 0.042, 0.05], p.ramp("belly"), rotX(-0.4), undefined, 4, 8);
+      // The brush: as thick as the body, with a white tip a third of its length.
+      // Carried up behind, not trailing: the fox is shorter for it, so from afar it is drawn larger, and the white tip stands clear of the grass.
+      blob(p, [0, 0.3, -0.33], [0.078, 0.075, 0.16], p.ramp("fur"), rotX(0.55), undefined, 5, 10);
+      blob(p, [0, 0.385, -0.455], [0.066, 0.064, 0.08], p.ramp("belly"), rotX(0.55), (_x, y) => [0.7 + 0.3 * y, 1.2], 4, 8);
     },
   },
-  ...legs(0.2, 0.042, 0.13, -0.13, 0.02, "sock"),
+  ...legs(0.2, 0.052, 0.13, -0.13, 0.024, "fur", "sock"),
 ];
 
 const OWL: PartSpec[] = [
@@ -389,10 +418,10 @@ const OWL: PartSpec[] = [
     name: "body",
     pivot: [0, 0, 0],
     build: (p) => {
-      blob(p, [0, 0.13, 0], [0.09, 0.125, 0.085], p.ramp("plumage"));
-      // A pale speckled breast.
-      blob(p, [0, 0.115, 0.03], [0.068, 0.09, 0.062], p.ramp("face"), ident(), (x, y) => [0.3 + 0.4 * (0.5 + 0.5 * y) + (Math.sin(x * 40) * Math.sin(y * 30) > 0.5 ? -0.25 : 0), 0.85], 6, 10);
-      for (const s of [1, -1]) cone(p, [0.025 * s, 0.0, 0.06], [0, -1, 0.3], 0.02, 0.014, p.ramp("beak"));
+      blob(p, [0, 0.13, 0], [0.1, 0.125, 0.09], p.ramp("plumage"));
+      // A pale breast, barred.
+      blob(p, [0, 0.115, 0.03], [0.078, 0.095, 0.07], p.ramp("face"), ident(), (_x, y) => [0.35 + 0.4 * (0.5 + 0.5 * y) + (Math.sin(y * 16) > 0.3 ? -0.22 : 0), 0.9], 6, 10);
+      for (const s of [1, -1]) cone(p, [0.03 * s, 0.0, 0.06], [0, -1, 0.3], 0.022, 0.018, p.ramp("beak"));
     },
   },
   {
@@ -400,19 +429,19 @@ const OWL: PartSpec[] = [
     pivot: [0, 0.22, 0],
     build: (p) => {
       const plumage = p.ramp("plumage");
-      blob(p, [0, 0.275, 0], [0.084, 0.074, 0.074], plumage);
-      // The face disc, the big eyes in it, and the ear tufts.
-      blob(p, [0, 0.27, 0.05], [0.07, 0.058, 0.026], p.ramp("face"));
+      // A head as wide as the body, a pale face disc across the whole front of it, two great eyes and ear tufts.
+      blob(p, [0, 0.28, 0], [0.098, 0.08, 0.08], plumage);
+      blob(p, [0, 0.275, 0.05], [0.086, 0.066, 0.034], p.ramp("face"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
       for (const s of [1, -1]) {
-        bead(p, [0.03 * s, 0.28, 0.074], 0.019, p.ramp("eye"));
-        bead(p, [0.03 * s, 0.28, 0.09], 0.008, p.ramp("beak"));
-        cone(p, [0.055 * s, 0.375, 0.0], [0.35 * s, 0.94, 0], 0.055, 0.02, plumage);
+        bead(p, [0.038 * s, 0.288, 0.078], 0.027, p.ramp("eye"));
+        bead(p, [0.038 * s, 0.288, 0.1], 0.011, p.ramp("pupil"));
+        cone(p, [0.075 * s, 0.4, 0.0], [0.4 * s, 0.917, 0], 0.075, 0.03, plumage);
       }
-      cone(p, [0, 0.25, 0.09], [0, -0.5, 0.87], 0.025, 0.01, p.ramp("beak"));
+      cone(p, [0, 0.248, 0.105], [0, -0.5, 0.87], 0.034, 0.014, p.ramp("beak"));
     },
   },
-  { name: "wingR", pivot: [0.075, 0.2, -0.005], build: birdWing(1, [0.075, 0.2, -0.005], 0.2, "plumage") },
-  { name: "wingL", pivot: [-0.075, 0.2, -0.005], build: birdWing(-1, [0.075, 0.2, -0.005], 0.2, "plumage") },
+  { name: "wingR", pivot: [0.085, 0.2, -0.005], build: birdWing(1, [0.085, 0.2, -0.005], 0.21, "plumage") },
+  { name: "wingL", pivot: [-0.085, 0.2, -0.005], build: birdWing(-1, [0.085, 0.2, -0.005], 0.21, "plumage") },
 ];
 
 const SPECS: Record<string, PartSpec[]> = { snail: SNAIL, butterfly: BUTTERFLY, rabbit: RABBIT, bird: BIRD, cat: CAT, fox: FOX, owl: OWL };
@@ -540,9 +569,9 @@ const RIGS: Record<string, Rig> = {
     part: () => chain(rotY(0.3 * Math.sin(0.7 * m.t)), rotX(-0.9 * m.sit + 0.15 * Math.sin(1.3 * m.t))),
   }),
   butterfly: (m) => {
-    // In flight the wings beat; landed they stand closed over the back, now and then opening a little.
-    const beat = 0.3 + 0.85 * (0.5 + 0.5 * Math.sin(TAU * 2.4 * m.t));
-    const rest = 1.4 - 0.25 * Math.max(0, Math.sin(TAU * 0.25 * m.t)) ** 4;
+    // In flight the wings beat; landed they stand in a V over the back, so their colour shows from every side, now and then opening wider.
+    const beat = 0.55 + 0.75 * (0.5 + 0.5 * Math.sin(TAU * 2.4 * m.t));
+    const rest = 1.15 - 0.35 * Math.max(0, Math.sin(TAU * 0.25 * m.t)) ** 4;
     const a = m.fly * beat + (1 - m.fly) * rest;
     return { body: rotX(-0.2 * m.fly), part: (name) => (name === "wingR" ? rotZ(a) : name === "wingL" ? rotZ(-a) : still()) };
   },
@@ -645,14 +674,17 @@ export function footprintOf(project: Project, x: number, y: number, z: number, t
 
 /** Limbs shorter than this carry no perch. */
 const PERCH_MIN_LEN = 0.6;
-/** A perch sits on the limb's outer end, just inside its pad of leaves: this share of the pad's radius back from the tip, at most PERCH_BACK of the limb. */
-export const PERCH_IN = 0.8;
+/**
+ * A perch sits on the limb's outer end, on the bare wood just short of its pad of leaves: this share of the pad's radius back from the tip, at most
+ * PERCH_BACK of the limb. Inside the pad (0.8, as it was) a bird sat among the leaves and could not be seen from any side.
+ */
+export const PERCH_IN = 1.2;
 export const PERCH_BACK = 0.45;
 /** A limb steeper than this (its run's upward share) is no perch: nothing sits on a pole. */
 const PERCH_STEEP = 0.85;
 
 /**
- * The perches of a tree: one on the outer end of each limb long enough, on its top, just under its pad of leaves, so a bird there shows under the
+ * The perches of a tree: one on the outer end of each limb long enough, on its top, just short of its pad of leaves, so a bird there shows under the
  * crown instead of hiding in it. Each lies on its limb's line.
  */
 export function perchesOf(shape: TreeShape): Perch[] {
@@ -771,6 +803,12 @@ const FLIGHT = 3;
 /** A celebration runs this many times as fast. */
 const DASH = 3;
 const TRIES = 14;
+/** How far an animal's own body reaches toward the eye from its middle, as a share of its height: what is drawn nearer than that is in front of it. */
+const OWN_FRONT = 0.5;
+/** A perch is open when nothing is drawn nearer than this in front of where the animal would sit (its limb and twigs are about this near). */
+const PERCH_OPEN = 0.12;
+/** An animal that came out before the first frame may be placed again, with sight, within this many updates while paused. */
+const BLIND_FRAMES = 30;
 /** A leg is planned this much clear of every rule's edge, so the path between the points it was checked at keeps the rules too. */
 const SAFE = 0.03;
 
@@ -790,6 +828,8 @@ class Agent {
   leg!: Leg;
   /** Where to come back to after running off. */
   home: End | undefined;
+  /** Updates since it came out before a frame had been drawn, when nothing could say which perches show; 0 once it has been placed with sight. */
+  blind = 0;
 
   constructor(entry: AnimalEntry, seed: number) {
     this.id = entry.id;
@@ -821,6 +861,8 @@ export class Herd {
   private project: Project | undefined;
   private depthAt: ((col: number, row: number) => number) | undefined;
   private sight: Sight | undefined;
+  /** Whether a frame has been drawn that depths can be read from: before the first one, no perch can be told to be in sight. */
+  private drawn = false;
   /** Poses as of the last update, in the order the animals are drawn. */
   poses: Pose[] = [];
 
@@ -855,14 +897,25 @@ export class Herd {
     this.project = o.project;
     this.depthAt = o.depthAt;
     this.sight = o.sight;
+    if (!this.drawn) this.drawn = this.frameDrawn();
     const out = chooseAnimals(this.unlocked, this.cap, o.night, this.seed);
     const keep = new Set(out.map((a) => a.id));
     this.agents = this.agents.filter((a) => keep.has(a.id));
     const at = o.paused ? this.now : t;
+    // One that came out before the first frame was placed without knowing what shows. With motion running it finds its way; paused it never moves
+    // again, so it is placed once more, now that the frame can say which perches are in sight, in the first frames only.
+    for (const a of this.agents) {
+      if (a.blind === 0) continue;
+      if (this.drawn) {
+        if (o.paused) this.spawn(a, at);
+        a.blind = 0;
+      } else if (++a.blind > BLIND_FRAMES) a.blind = 0;
+    }
     for (const entry of out) {
       if (this.agents.some((a) => a.id === entry.id)) continue;
       const agent = new Agent(entry, this.seed);
       this.spawn(agent, at);
+      if (this.project && this.depthAt && !this.drawn) agent.blind = 1;
       this.agents.push(agent);
     }
     // Keep the catalogue's order, so drawing and the check see the same animals the same way round.
@@ -981,15 +1034,52 @@ export class Herd {
   }
 
   /**
-   * Whether an animal on a perch would be seen from where the camera is: a third of the way up its body, nothing was drawn in front of it by more than
-   * 0.4 of its height (its own body may be what was drawn there), or there is no way to tell.
+   * Whether the last frame left depths to read: something was drawn where the camera looks, at the trunk's foot or half way up the trunk. Before the
+   * first frame nothing is, and a perch cannot be told from a hidden one.
    */
-  private inSight(a: Agent, p: Perch): boolean {
+  private frameDrawn(): boolean {
+    if (!this.project || !this.depthAt) return false;
+    const L = this.land;
+    const probes: V3[] = [[0, L.groundAt(0, 0) + 0.05, 0], [0, L.groundAt(0, 0) + L.trunkTop / 2, 0]];
+    if (this.sight) probes.push(this.sight.cam.target);
+    for (const q of probes) {
+      const at = this.project(q[0], q[1], q[2]);
+      if (at && this.depthAt(Math.floor(at[0]), Math.floor(at[1])) !== 0) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether an animal on a perch would be seen from where the camera is, at the size it is drawn there. True when there is no screen to tell by;
+   * false while there is one but no frame has been drawn yet.
+   *
+   * A perch it is not on yet is in sight when the air it would fill is open: at five places over its body (three up its middle, one to each side)
+   * the last frame drew nothing nearer than the perch itself, at four or more. A perch it is sitting on is read more loosely, since its own body
+   * is what the frame drew there: of the three places up its middle, at two or more nothing is nearer than its own front.
+   */
+  private inSight(a: Agent, p: Perch, there = false): boolean {
     if (!this.project || !this.depthAt) return true;
-    const at = this.project(p.x, p.y + a.tall * 0.3, p.z);
-    if (!at || at[2] === undefined) return false;
-    const d = this.depthAt(Math.floor(at[0]), Math.floor(at[1]));
-    return d === 0 || d >= at[2] - Math.max(0.15, a.tall * 0.4);
+    if (!this.drawn) return false;
+    const tall = a.tall * this.drawnBoost(a, p.x, p.y, p.z);
+    const front = there ? Math.max(0.15, tall * OWN_FRONT) : PERCH_OPEN;
+    let seen = 0;
+    let mid: readonly number[] | undefined;
+    for (const f of [0.25, 0.5, 0.8]) {
+      const at = this.project(p.x, p.y + tall * f, p.z);
+      if (!at || at[2] === undefined) return false;
+      if (f === 0.5) mid = at;
+      const d = this.depthAt(Math.floor(at[0]), Math.floor(at[1]));
+      if (d === 0 || d >= at[2] - front) seen++;
+    }
+    if (there || !mid || mid[2] === undefined) return seen >= 2;
+    // To each side, a third of its height out, in cells (a cell is twice as tall as it is wide).
+    const foot = this.project(p.x, p.y, p.z);
+    const out = foot ? Math.max(1, Math.round(Math.abs(foot[1] - mid[1]) * 2 * 0.66)) : 1;
+    for (const side of [-out, out]) {
+      const d = this.depthAt(Math.floor(mid[0]) + side, Math.floor(mid[1]));
+      if (d === 0 || d >= mid[2] - front) seen++;
+    }
+    return seen >= 4;
   }
 
   /**
@@ -1006,7 +1096,7 @@ export class Herd {
     if (e.perch !== undefined) {
       const p = this.perchAt.get(e.perch);
       // A perch that has gone, moved, or come to be hidden behind leaves (the crown grew, the view turned) is left.
-      if (!p || Math.hypot(p.x - e.x, p.z - e.z) > 0.05 || !this.inSight(a, p)) return false;
+      if (!p || Math.hypot(p.x - e.x, p.z - e.z) > 0.05 || !this.inSight(a, p, true)) return false;
     } else if (!this.clear(a, e.x, e.z, e.alt)) return false;
     const [x, z, alt] = legAt(a.leg, t);
     return !this.covered(a, x, this.land.groundAt(x, z) + alt, z);
