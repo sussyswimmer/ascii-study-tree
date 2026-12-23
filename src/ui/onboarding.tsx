@@ -1,13 +1,22 @@
 // Onboarding (spec 2.6): on first launch there are no preset subjects. A calm card over the sprout asks "What are you studying for?"; the user types
 // subjects, makes sections and puts subjects in them, or starts from a template (assets/templates.json, generic names only). Every row stays editable
-// and nothing reaches the store until Next, which creates them in order. Skip leaves the garden empty. Either way 'onboarded' is set to '1'. The tour is P7.
+// and nothing reaches the store until Next, which creates them in order. Skip leaves the garden empty. Either way 'onboarded' is set to '1'.
 // P5 adds a second step, "Which apps count as study?": the seeded allowlist and blocklist as checkboxes (a box left unchecked turns its rule off, as
 // Rules can). Skip leaves them as they are.
+// P7 adds a last step, "Launch Tilth at login?" (spec 2.8): its box starts ticked, and nothing is registered with the system before Done. It is left
+// out where the system cannot register it. The steps this computer has are known before the first one shows, so "Step 1 of 3" is right from the start.
+// It writes the setting tour.done "0": the tour is still to be shown, and the shell shows it once onboarding is gone (tour-signal.ts). That is written
+// as the first step is left (by Next or by Skip), together with 'onboarded', so a garden that is quit before the last step is still owed its tour;
+// and once more as onboarding ends, should the first write have failed.
+// A button that waits for the store is aria-disabled, not disabled: it keeps focus, so a failure is said with the keyboard still on the button.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import templateFile from "../../assets/templates.json";
-import { type Rule, store } from "../state/store";
+import { TOUR_KEY } from "../state/desktop-rules";
+import { type Desktop, type Rule, store } from "../state/store";
 import { Steps } from "./bits";
+import "./settings.css";
+import { forwardWord, nextStep, type OnboardStep, onboardSteps } from "./settings-rules";
 import {
   addDraftSection,
   appChoices,
@@ -26,12 +35,63 @@ import {
 
 const TEMPLATES: readonly Template[] = templateFile.templates;
 
-export function Onboarding({ onFinish }: { onFinish(): void }) {
-  const [step, setStep] = useState<"subjects" | "apps">("subjects");
-  return step === "subjects" ? <SubjectsStep onFinish={() => setStep("apps")} /> : <AppsStep onFinish={onFinish} />;
+/** Where a step stands, and the word on the button that carries it forward. */
+interface StepProps {
+  at: number;
+  of: number;
+  word: "Next" | "Done";
+  onFinish(): void;
 }
 
-function SubjectsStep({ onFinish }: { onFinish(): void }) {
+/** aria-disabled for a button that waits for the store: set while it waits, left out otherwise. The press itself is turned away in the handler. */
+const waits = (busy: boolean): true | undefined => (busy ? true : undefined);
+
+export function Onboarding({ onFinish }: { onFinish(): void }) {
+  const [step, setStep] = useState<OnboardStep>("subjects");
+  /** What this computer's onboarding holds: read once, before the first step shows. A read that fails leaves the apps step in (it says why) and the
+   * login step out. */
+  const [found, setFound] = useState<{ apps: boolean; desktop: Desktop | null } | undefined>(undefined);
+  const ended = useRef(false);
+  /** The write of tour.done "0": made once, and made again only if it failed. */
+  const owed = useRef<Promise<void> | null>(null);
+  const oweTour = (): Promise<void> =>
+    (owed.current ??= store.setSetting(TOUR_KEY, "0").catch((e: unknown) => {
+      owed.current = null;
+      console.error("Tilth: the tour could not be asked for.", e);
+    }));
+  useEffect(() => {
+    let alive = true;
+    const rules = store.listRules().then(
+      (r) => r.some((x) => x.kind !== "map"),
+      () => true,
+    );
+    const desktop = store.getDesktop().catch((e: unknown) => {
+      console.error("Tilth: onboarding could not read the desktop, so it leaves out launch at login.", e);
+      return null;
+    });
+    void Promise.all([rules, desktop]).then(([apps, d]) => alive && setFound({ apps, desktop: d }));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!found) return null;
+  const steps = onboardSteps({ apps: found.apps, login: found.desktop?.autostart.available === true });
+  const forward = (): void => {
+    const next = nextStep(steps, step);
+    if (next !== null) return setStep(next);
+    if (ended.current) return;
+    ended.current = true;
+    // The tour is still to be shown. It is written before the shell reads the garden again, and onboarding ends whether or not it could be.
+    void oweTour().then(onFinish);
+  };
+  const at = { at: steps.indexOf(step) + 1, of: steps.length, word: forwardWord(steps, step), onFinish: forward };
+  if (step === "apps") return <AppsStep {...at} />;
+  if (step === "login" && found.desktop) return <LoginStep {...at} desktop={found.desktop} />;
+  return <SubjectsStep {...at} onLeave={oweTour} />;
+}
+
+/** Step 1. `onLeave` is called as the step is left, before anything is made: from then on the garden is owed its tour. */
+function SubjectsStep({ at, of, word, onFinish, onLeave }: StepProps & { onLeave(): Promise<void> }) {
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [entry, setEntry] = useState("");
   /** The draft section new subjects go into: none, or a section's key. */
@@ -79,6 +139,7 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
     setBusy(true);
     setError("");
     try {
+      await onLeave();
       for (const g of final.sections) {
         if (!created.current.has(g.key)) created.current.set(g.key, (await store.createSection(g.name)).id);
       }
@@ -96,7 +157,9 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
   };
 
   const skip = async (): Promise<void> => {
+    if (busy) return;
     setBusy(true);
+    await onLeave();
     await store.setSetting("onboarded", "1").catch((e: unknown) => console.error("Tilth: onboarding could not be marked done.", e));
     onFinish();
   };
@@ -159,7 +222,7 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
           <span class="mark" aria-hidden="true">
             \|/
           </span>
-          <Steps at={1} of={2} />
+          <Steps at={at} of={of} />
         </header>
         <h1 id="ob-title">What are you studying for?</h1>
         <p id="ob-lede" class="ob-lede">
@@ -298,11 +361,11 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
           </p>
         )}
         <footer class="card-foot">
-          <button type="button" class="btn quiet" disabled={busy} onClick={() => void skip()}>
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => void skip()}>
             Skip
           </button>
-          <button type="button" class="btn primary" disabled={busy || count === 0} onClick={() => void done()}>
-            Next
+          <button type="button" class="btn primary" disabled={count === 0} aria-disabled={waits(busy)} onClick={() => void done()}>
+            {word}
           </button>
         </footer>
       </section>
@@ -311,7 +374,7 @@ function SubjectsStep({ onFinish }: { onFinish(): void }) {
 }
 
 /** Step 2 (P5): which of the seeded apps and sites count as study, and which pull the user away. Every box starts as its rule stands (on). */
-function AppsStep({ onFinish }: { onFinish(): void }) {
+function AppsStep({ at, of, word, onFinish }: StepProps) {
   const [rules, setRules] = useState<Rule[] | undefined>(undefined);
   const [checked, setChecked] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [error, setError] = useState("");
@@ -371,7 +434,7 @@ function AppsStep({ onFinish }: { onFinish(): void }) {
           <span class="mark" aria-hidden="true">
             \|/
           </span>
-          <Steps at={2} of={2} />
+          <Steps at={at} of={of} />
         </header>
         <h1 id="ob-apps-title">Which apps count as study?</h1>
         <p id="ob-apps-lede" class="ob-lede">
@@ -397,11 +460,75 @@ function AppsStep({ onFinish }: { onFinish(): void }) {
           </p>
         )}
         <footer class="card-foot">
-          <button type="button" class="btn quiet" disabled={busy} onClick={onFinish}>
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => !busy && onFinish()}>
             Skip
           </button>
-          <button type="button" class="btn primary" disabled={busy || !rules} onClick={() => void done()}>
-            Done
+          <button type="button" class="btn primary" disabled={!rules} aria-disabled={waits(busy)} onClick={() => void done()}>
+            {word}
+          </button>
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+/**
+ * The last step (P7, spec 2.8): whether Tilth opens at login. The box starts ticked. Nothing is registered with the system before Done, and Skip
+ * registers nothing. Done changes the system's entry only when the box differs from it.
+ */
+function LoginStep({ at, of, word, desktop, onFinish }: StepProps & { desktop: Desktop }) {
+  const [on, setOn] = useState(true);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const box = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => box.current?.focus(), []);
+
+  const done = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (on !== desktop.autostart.on) await store.setAutostart(on);
+      onFinish();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="onboard-wrap">
+      <section class="card onboard" role="dialog" data-own-keys aria-labelledby="ob-login-title" aria-describedby="ob-login-lede">
+        <header class="card-head">
+          <span class="mark" aria-hidden="true">
+            \|/
+          </span>
+          <Steps at={at} of={of} />
+        </header>
+        <h1 id="ob-login-title">Launch Tilth at login?</h1>
+        <p id="ob-login-lede" class="ob-lede">
+          {desktop.tray
+            ? "Tilth can start with your computer and wait in the tray, so study is noticed without opening it first."
+            : "Tilth can start with your computer, so study is noticed without opening it first."}
+        </p>
+        <div class="ob-login">
+          <label class="check ob-check">
+            <input ref={box} type="checkbox" checked={on} onChange={(e) => setOn(e.currentTarget.checked)} />
+            <span>Launch at login</span>
+          </label>
+        </div>
+        <p class="ob-label">You can change this any time in Settings.</p>
+        {error && (
+          <p class="ob-error" role="alert">
+            {error}
+          </p>
+        )}
+        <footer class="card-foot">
+          <button type="button" class="btn quiet" aria-disabled={waits(busy)} onClick={() => !busy && onFinish()}>
+            Skip
+          </button>
+          <button type="button" class="btn primary" aria-disabled={waits(busy)} onClick={() => void done()}>
+            {word}
           </button>
         </footer>
       </section>
