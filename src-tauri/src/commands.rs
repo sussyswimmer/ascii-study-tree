@@ -211,7 +211,7 @@ impl AppState {
     /// Runs `f` on the database under the lock, then sends what it queued.
     pub fn with_db<T>(&self, f: impl FnOnce(&mut Db) -> db::Result<T>) -> Res<T> {
         let mut inner = self.held()?;
-        f(&mut inner.db).map_err(|e| e.0);
+        let out = f(&mut inner.db).map_err(|e| e.0);
         self.send(inner);
         out
     }
@@ -264,7 +264,7 @@ impl AppState {
     /// one reports its tick, an auto one may close.
     pub fn tick(&self, now: i64, mono: Instant) -> Option<Res<Ticked>> {
         let mut inner = self.lock();
-        Self::tick_locked(&mut inner, now, mono);
+        let out = Self::tick_locked(&mut inner, now, mono);
         self.send(inner);
         out
     }
@@ -315,10 +315,10 @@ impl AppState {
     pub fn stop(&self, now: i64, mono: Instant) -> Res<(StopResult, Tick, Option<GoalReached>)> {
         let mut inner = self.held()?;
         let secs = inner.clock.as_ref().map_or(0, |c| c.gap(now, mono).0);
-        match inner.db.stop_session(secs, now) {
-            Ok(()) => {
+        let out = match inner.db.stop_session(secs, now) {
+            Ok(out) => {
                 inner.clock = None;
-                Ok(())
+                Ok(out)
             }
             Err(e) => {
                 if e.0 == db::NO_SESSION {
@@ -340,7 +340,7 @@ impl AppState {
     /// Applies a classed sample taken at `at` (Unix ms on the sample clock).
     pub fn apply_sample(&self, class: &Class, at: i64) -> Res<()> {
         let mut inner = self.held()?;
-        Self::sync(&mut inner, at, Instant::now())
+        let out = Self::sync(&mut inner, at, Instant::now())
             .and_then(|()| inner.db.apply_sample(class, at).map_err(|e| e.0));
         self.send(inner);
         out
@@ -349,7 +349,7 @@ impl AppState {
     /// Classes a sample and applies it, under one lock. Returns its class.
     pub fn sample(&self, sample: &Sample, at: i64) -> Res<Class> {
         let mut inner = self.held()?;
-        Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
+        let out = Self::sync(&mut inner, at, Instant::now()).and_then(|()| {
             let class = inner.db.classifier().map_err(|e| e.0)?.classify(sample);
             inner.db.apply_sample(&class, at).map_err(|e| e.0)?;
             Ok(class)
@@ -362,7 +362,7 @@ impl AppState {
     pub fn set_tracker_available(&self, available: bool, now: i64, mono: Instant) -> Res<()> {
         let mut inner = self.lock();
         inner.db.set_tracker_available(available);
-        Self::sync(&mut inner, now, mono);
+        let out = Self::sync(&mut inner, now, mono);
         self.send(inner);
         out
     }
@@ -370,7 +370,7 @@ impl AppState {
     /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
     pub fn set_setting(&self, key: &str, value: &str, now: i64, mono: Instant) -> Res<()> {
         let mut inner = self.held()?;
-        inner
+        let out = inner
             .db
             .set_setting(key, value, now)
             .map_err(|e| e.0)
@@ -449,7 +449,7 @@ impl AppState {
             return Err(backup::NOT_SHUT.to_string());
         };
         let choice = backup::Choice::parse(action).ok_or(backup::BAD_CHOICE)?;
-        match backup::recover(dir, choice, now) {
+        let out = match backup::recover(dir, choice, now) {
             Ok(db) => {
                 Self::replace(&mut inner, db);
                 Ok(())
@@ -501,7 +501,7 @@ impl AppState {
         let dir = self.dir.as_deref().ok_or(backup::SHUT)?;
         let file = import::read(text).map_err(|e| e.0)?;
         let path = backup::incoming(dir).map_err(not_imported)?;
-        rusqlite::Connection::open(&path)
+        let out = rusqlite::Connection::open(&path)
             .map_err(db::DbError::from)
             .and_then(|conn| file.build(conn, &device, now))
             .map_err(|e| e.0)
@@ -526,7 +526,7 @@ impl AppState {
             eprintln!("tilth: no backup was made before the import: {e}");
             return Err("The backup failed, so nothing was changed.".to_string());
         }
-        Self::swap(&mut inner, dir, now);
+        let out = Self::swap(&mut inner, dir, now);
         // A moment later than the old garden's, so it is the newest.
         if out.is_ok()
             && let Err(e) = backup::make(inner.db.conn(), dir, backup::Why::Daily, now + 1)
