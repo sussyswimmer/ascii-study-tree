@@ -157,11 +157,14 @@ function limb(p: Paint, pts: V3[], r0: number, r1: number, tones: number): void 
   p.k.tube(nodes, tones, { span: SPAN, sides: 5, origin: pts[0] });
 }
 
-/** A flat wing from its root: `along` runs to its tip, `across` its breadth, the outline rounded. Lit on both faces. */
-function wing(p: Paint, root: V3, along: V3, across: V3, len: number, wide: number, tones: number, look: (u: number, v: number) => [number, number], round = 0.7): void {
+/**
+ * A flat wing from its root: `along` runs to its tip, `across` its breadth, the outline rounded. Lit on both faces. `rootWide` is the share of its
+ * breadth it keeps where it meets the body (a bird's wing comes to a point there; a butterfly's does not, or it would hang loose of its body).
+ */
+function wing(p: Paint, root: V3, along: V3, across: V3, len: number, wide: number, tones: number, look: (u: number, v: number) => [number, number], round = 0.7, rootWide = 0): void {
   p.k.sheet(
     (u, v) => {
-      const w = len * wide * Math.sin(Math.PI * Math.min(1, u) ** round) ** 0.8;
+      const w = len * wide * Math.max(rootWide * (1 - u), Math.sin(Math.PI * Math.min(1, u) ** round) ** 0.8);
       return add(add(root, along, len * u), across, w * v);
     },
     4,
@@ -195,11 +198,12 @@ const SNAIL: PartSpec[] = [
       blob(p, [0, 0.03, -0.005], [0.046, 0.03, 0.13], body);
       blob(p, [0, 0.068, 0.1], [0.036, 0.046, 0.042], body, rotX(0.5));
       // The shell: a ball on its side, wider than the foot, with a spiral band wound into its tones.
-      blob(p, [0, 0.115, -0.035], [0.062, 0.088, 0.09], p.ramp("shell"), ident(), (_x, y, z) => {
+      blob(p, [0, 0.122, -0.035], [0.068, 0.098, 0.1], p.ramp("shell"), ident(), (_x, y, z) => {
         const a = Math.atan2(y, z) / (Math.PI * 2);
         const rho = Math.hypot(y, z);
         const band = ((a + 2.3 * rho) % 1 + 1) % 1;
-        return [0.2 + 0.75 * band, 0.75 + 0.35 * (0.5 + 0.5 * y)];
+        // The band is a hard stripe, dark on gold, so the coil shows from the far view.
+        return [band < 0.38 ? 0.08 : 0.55 + 0.4 * band, 0.8 + 0.35 * (0.5 + 0.5 * y)];
       }, 6, 12);
     },
   },
@@ -228,12 +232,13 @@ const butterflyWing = (s: number) => (p: Paint): void => {
   const field = p.ramp("wing");
   const y = BUTTERFLY_Y;
   const n = (x: number, z: number): V3 => { const l = Math.hypot(x, z); return [(x / l) * s, 0, z / l]; };
-  // A broad fore wing and a round hind wing: together a wing nearly as deep as it is long, so it shows as a patch of colour, not a line.
-  wing(p, [0.006 * s, y, 0.014], n(1, 0.55), n(-0.55, 1), 0.14, 0.5, field, butterflyLook, 0.55);
-  wing(p, [0.006 * s, y, -0.012], n(1, -0.7), n(0.7, 1), 0.11, 0.58, field, butterflyLook, 0.8);
+  // A long fore wing swept forward and a round hind wing swept back, with a notch between them: the bow a butterfly makes, not a block. Both are
+  // broad where they meet the body, so with the wings held up it is one creature from the front, not two loose tips.
+  wing(p, [0.008 * s, y, 0.02], n(1, 0.8), n(-0.8, 1), 0.15, 0.46, field, butterflyLook, 0.55, 0.45);
+  wing(p, [0.008 * s, y, -0.016], n(1, -1), n(1, 1), 0.105, 0.56, field, butterflyLook, 0.8, 0.5);
 };
 const BUTTERFLY: PartSpec[] = [
-  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.014, 0.014, 0.065], p.ramp("body"), ident(), undefined, 4, 6) },
+  { name: "body", pivot: [0, BUTTERFLY_Y, 0], build: (p) => blob(p, [0, BUTTERFLY_Y, 0], [0.021, 0.021, 0.078], p.ramp("body"), ident(), (_x, y) => [0.6 + 0.4 * y, 1.2], 4, 6) },
   { name: "wingR", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(1) },
   { name: "wingL", pivot: [0, BUTTERFLY_Y, 0], build: butterflyWing(-1) },
 ];
@@ -288,7 +293,7 @@ const BIRD: PartSpec[] = [
     pivot: [0, 0, 0],
     build: (p) => {
       const back = p.ramp("back");
-      // A round robin: a brown back, and a breast that takes the whole front, bright above and pale under the tail.
+      // A round red bird: a dark red back, and a breast that takes the whole front, bright above and pale under the tail.
       blob(p, [0, 0.075, -0.005], [0.054, 0.052, 0.072], back, rotX(-0.3));
       blob(p, [0, 0.066, 0.028], [0.05, 0.05, 0.046], p.ramp("breast"), ident(), (_x, y, z) => [0.35 + 0.45 * (0.5 + 0.5 * y) + 0.2 * z, 0.9 + 0.25 * (0.5 + 0.5 * y)]);
       blob(p, [0, 0.045, -0.03], [0.036, 0.03, 0.04], p.ramp("vent"), ident(), undefined, 4, 6);
@@ -303,8 +308,9 @@ const BIRD: PartSpec[] = [
     pivot: [0, 0.105, 0.035],
     build: (p) => {
       blob(p, [0, 0.128, 0.05], [0.042, 0.04, 0.042], p.ramp("back"));
-      // The red comes up over the face, as a robin's does.
-      blob(p, [0, 0.116, 0.066], [0.036, 0.03, 0.03], p.ramp("breast"));
+      // A pointed crest swept back, and a black mask round the beak: red all over, it is named by those two.
+      cone(p, [0, 0.15, 0.03], [0, 0.78, -0.62], 0.085, 0.03, p.ramp("breast"));
+      blob(p, [0, 0.118, 0.074], [0.034, 0.024, 0.024], p.ramp("mask"));
       cone(p, [0, 0.122, 0.128], [0, 0, 1], 0.042, 0.015, p.ramp("beak"));
       for (const s of [1, -1]) bead(p, [0.032 * s, 0.138, 0.07], 0.01, p.ramp("eye"));
     },
@@ -399,8 +405,9 @@ const FOX: PartSpec[] = [
     pivot: [0, 0.24, -0.185],
     build: (p) => {
       // The brush: as thick as the body, with a white tip a third of its length.
-      blob(p, [0, 0.2, -0.36], [0.075, 0.072, 0.17], p.ramp("fur"), rotX(-0.4), undefined, 5, 10);
-      blob(p, [0, 0.135, -0.5], [0.06, 0.058, 0.075], p.ramp("belly"), rotX(-0.4), (_x, y) => [0.7 + 0.3 * y, 1.15], 4, 8);
+      // Carried up behind, not trailing: the fox is shorter for it, so from afar it is drawn larger, and the white tip stands clear of the grass.
+      blob(p, [0, 0.3, -0.33], [0.078, 0.075, 0.16], p.ramp("fur"), rotX(0.55), undefined, 5, 10);
+      blob(p, [0, 0.385, -0.455], [0.066, 0.064, 0.08], p.ramp("belly"), rotX(0.55), (_x, y) => [0.7 + 0.3 * y, 1.2], 4, 8);
     },
   },
   ...legs(0.2, 0.052, 0.13, -0.13, 0.024, "fur", "sock"),
