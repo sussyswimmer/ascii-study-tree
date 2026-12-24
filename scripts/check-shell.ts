@@ -2526,8 +2526,10 @@ import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_
   // What the step must say (spec 2.8): what it is for, macOS's name for it and what macOS says of it, the front window only, nothing kept, no hands.
   const said = [M.TITLES_LEDE, ...M.TITLES_POINTS, M.TITLES_WITHOUT].join(" ");
   for (const must of [/any browser/, /Accessibility/, /control this computer/, /only the title of the window in front/, /No title is kept/, /never types, clicks or reads pages/, /app names still work/, /sessions you start still count/]) assert.match(said, must);
-  // The list by both its names, the way in for a Tilth that is not on it, and the restart as what is left to try.
-  for (const must of [/under Accessibility/, /System & App Protection Override/, /plus button/, /within seconds/, /If not, restart Tilth\.$/]) assert.match(M.TITLES_ASKED, must);
+  // The list by all its names, the way in for a Tilth that is not on it, and the restart as what is left to try.
+  for (const must of [/under Accessibility/, /Device Control and Data Access/, /System & App Protection Override/, /At Any Time/, /plus button/, /within seconds/, /If not, restart Tilth\.$/]) assert.match(M.TITLES_ASKED, must);
+  // From macOS 27.3 the permission can be there for some apps alone, and "On" must not promise the others.
+  assert.match(M.titlesNote("on"), /If you picked apps .* only theirs/);
   // A lost permission may still show as on in System Settings, for the build before an update: only taking that entry out brings it back.
   assert.equal(M.titlesRowAsked("off"), M.TITLES_ASKED);
   assert.ok(M.titlesRowAsked("lost").startsWith(M.TITLES_ASKED));

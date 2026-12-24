@@ -52,7 +52,7 @@ export const titlesRowShown = (mac: boolean | undefined, titles: Titles): boolea
 
 export const TITLES_TITLE = "Let Tilth read window titles";
 export const TITLES_LEDE =
-  "Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it Accessibility, and says that it lets an app control this computer.";
+  "Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it Accessibility, or System & App Protection Override from macOS 27.3, and says that it lets an app control this computer.";
 /** What the permission does and does not let Tilth do, one line each. */
 export const TITLES_POINTS: readonly string[] = [
   "Tilth reads only the title of the window in front.",
@@ -60,9 +60,10 @@ export const TITLES_POINTS: readonly string[] = [
   "It never types, clicks or reads pages.",
 ];
 export const TITLES_WITHOUT = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing, so no site is blocked.";
-/** Said once System Settings has been asked for: what to do there, by the list's older and newer name. The page then notices by itself. */
+/** Said once System Settings has been asked for: what to do there, by each name the list has had. macOS 27.3 has a second list called Accessibility, which
+ * takes no app by hand, and an app left at Ask First there never lets its title be read. The page notices the permission by itself. */
 export const TITLES_ASKED =
-  "Turn Tilth on under Accessibility, or add it there with the plus button. macOS 27.3 calls that list System & App Protection Override, and there you can pick just your browsers. It shows here within seconds. If not, restart Tilth.";
+  "Turn Tilth on under Accessibility, or add it there with the plus button. macOS 27 calls that list Device Control and Data Access, and from 27.3 it is System & App Protection Override. There you can pick just your browsers: set each one to At Any Time. It shows here within seconds. If not, restart Tilth.";
 /** Said in its place once titles can be read. */
 export const TITLES_GIVEN = "Tilth can read window titles now.";
 export const TITLES_OPEN = "Open System Settings";
@@ -71,7 +72,7 @@ export const TITLES_LATER = "You can do this any time in Rules.";
 
 /** The row's note in Rules. */
 export function titlesNote(titles: Titles): string {
-  if (titles === "on") return "Rules on titles work. Tilth reads the title of the window in front and keeps none.";
+  if (titles === "on") return "Rules on titles work. Tilth reads the title of the window in front and keeps none. If you picked apps for it in System Settings, it reads only theirs.";
   if (titles === "lost") return "Off. macOS took this permission back, as it can after an update. Until it is on again, rules on titles match nothing.";
   return "Off. Rules on titles match nothing, so sites in a browser are not told apart. Rules on app names still work.";
 }

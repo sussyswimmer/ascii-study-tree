@@ -19,7 +19,9 @@
 //!   `ask_titles` looks whether a window came up, and opens the pane only when none did.
 //! - macOS 27.3 calls the list System & App Protection Override and shows no question: the user adds
 //!   Tilth with the plus button, for every app or for the ones they pick. It says that Tilth is
-//!   trusted in both cases, and an app that was not picked answers API_DISABLED.
+//!   trusted in both cases, and an app that was not picked answers API_DISABLED. So, it seems, does
+//!   one left at Ask First: only asking for that app by name shows a question, and Tilth does not.
+//!   (27.0 to 27.2 call the list Device Control and Data Access.)
 //! - Taking Tilth off the list with the minus button can leave a running Tilth "trusted". Before 27.3
 //!   API_DISABLED can mean only that (`allowed`).
 //! - The role of the app itself is never asked for: that is what makes Chrome and Firefox build the
@@ -33,8 +35,7 @@ use std::path::{Path, PathBuf};
 use crate::classify::normalize_app;
 use crate::tracker::Rect;
 
-pub const NO_PANE: &str =
-    "System Settings did not open. Open it yourself: Privacy & Security, Accessibility.";
+pub const NO_PANE: &str = "System Settings did not open. Open it yourself: Privacy & Security, Accessibility (from macOS 27.3, System & App Protection Override).";
 pub const NO_RESTART: &str = "Tilth could not start itself again. Quit it and open it.";
 
 /// The page of System Settings that holds the permission.
