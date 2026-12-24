@@ -57,7 +57,7 @@ export const TITLES_LEDE =
 export const TITLES_POINTS: readonly string[] = [
   "Tilth reads only the title of the window in front.",
   "No title is kept. Only which rule matched is saved.",
-  "The screen is never recorded.",
+  "Screen and sound are never recorded.",
 ];
 export const TITLES_WITHOUT = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing.";
 /** Said once System Settings has been asked for: what to do there, and why Tilth must start again. */
