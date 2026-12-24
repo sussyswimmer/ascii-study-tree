@@ -833,6 +833,8 @@ export interface Note {
   animals?: string[];
   /** A decorations note: the decorations it names, joined in the same way. */
   decor?: string[];
+  /** A lucky visitor's note (it has come, it has gone): a later one takes the place of one still waiting. */
+  visit?: true;
 }
 
 /** The notes that carry what they name. */
@@ -845,13 +847,16 @@ export const NOTES_WAITING = 3;
  * Notes show one at a time, each for its while; the first in the queue is the one showing and is never moved or cut short. A new note waits behind
  * those queued, except that a plant's note (`first`) goes ahead of every waiting note that is not a plant's. A text already in the queue is not queued
  * again, unless it names something the queued one does not (a second lantern while "a lantern" shows). Past NOTES_WAITING waiting, the oldest goal note
- * goes first, then the oldest animals or decorations note, then the oldest plant note.
+ * goes first, then the oldest animals or decorations note, then the oldest plant note. A lucky visitor's note (`visit`) first drops any visitor's note
+ * still waiting, so an old one never shows beside the visitor that took its place; the note showing stays.
  */
-export function queueNote(queue: readonly Note[], text: string, n: number, opts: { first?: boolean; animals?: readonly string[]; decor?: readonly string[] } = {}): Note[] {
+export function queueNote(queue: readonly Note[], text: string, n: number, opts: { first?: boolean; animals?: readonly string[]; decor?: readonly string[]; visit?: boolean } = {}): Note[] {
+  if (opts.visit) queue = queue.filter((x, i) => i === 0 || !x.visit);
   const adds = (kind: UnlockNote, x: Note): boolean => opts[kind]?.some((id) => !x[kind]?.includes(id)) ?? false;
   if (queue.some((x) => x.text === text && !adds("animals", x) && !adds("decor", x))) return [...queue];
   const note: Note = { text, n };
   if (opts.first) note.first = true;
+  if (opts.visit) note.visit = true;
   if (opts.animals) note.animals = [...opts.animals];
   if (opts.decor) note.decor = [...opts.decor];
   const [head, ...waiting] = queue;

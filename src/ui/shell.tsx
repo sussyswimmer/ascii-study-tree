@@ -15,6 +15,8 @@ import { Composer } from "./composer";
 import type { GardenHost, OpeningState, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
 import { InboxPanel } from "./inbox";
+import { onLuckyAsked } from "./lucky";
+import { luckyPlantNote, visitNotes } from "./lucky-rules";
 import { lostNoteDue, TITLES_LOST_NOTE } from "./mac-rules";
 import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
 import { RulesPanel } from "./rules";
@@ -275,19 +277,23 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
    * ahead of the others, and the queue stays short (queueNote). */
   const [notes, setNotes] = useState<Note[]>([]);
   const noteCount = useRef(0);
-  const pushNote = useCallback((text: string, first = false) => setNotes((q) => queueNote(q, text, ++noteCount.current, { first })), []);
+  const pushNote = useCallback((text: string, first = false, visit = false) => setNotes((q) => queueNote(q, text, ++noteCount.current, { first, visit })), []);
   /** Plants already announced: Stop in this window reports its plant, and "tilth://planted" sends it too. */
   const announced = useRef(new Set<string>());
   const announcePlant = useCallback(
     (p: Planted) => {
       if (announced.current.has(p.id)) return;
       announced.current.add(p.id);
-      pushNote(plantNote(p), true);
+      // A plant luck had a hand in (spec 2.15), when it is rare or better or the first of its species, says so in place of the plain note.
+      pushNote(luckyPlantNote(p) ?? plantNote(p), true);
     },
     [pushNote],
   );
   /** The unlocks of the last read: an animal or a decoration that was not there before is news; on the first read nothing is. */
   const seenUnlocks = useRef<Unlock[] | undefined>(undefined);
+  /** The lucky visitor of the last read (spec 2.15): one that was not there before has come, one that is no longer there has gone; on the first read
+   * neither is news. */
+  const seenVisit = useRef<Garden["visit"] | undefined>(undefined);
   /** Whether onboarding shows: decided once, at the first read of the garden, and kept until it is done or skipped, so the rows Done creates one by one
    * never take it away midway (an error then still shows on it). */
   const [onboarding, setOnboarding] = useState(
@@ -358,6 +364,13 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     if (animals.length > 0) setNotes((q) => queueAnimals(q, animals, ++noteCount.current));
     if (decor.length > 0) setNotes((q) => queueDecor(q, decor, ++noteCount.current));
   }, [garden]);
+  // A lucky visitor come or gone since the last read (spec 2.15). Its coming waits with the plants' notes, ahead of the others.
+  useEffect(() => {
+    const before = seenVisit.current;
+    seenVisit.current = garden.visit;
+    // A visitor's note that still waits is dropped for this one, so no old note shows beside the visitor that took its place.
+    for (const text of visitNotes(before, garden.visit)) pushNote(text, garden.visit !== null, true);
+  }, [garden, pushNote]);
   // The first note shows for its while, then the next one; a note queued behind it never cuts it short. None shows, or is read out, while the garden opens.
   const head = settled ? notes[0] : undefined;
   useEffect(() => {
@@ -404,6 +417,8 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
 
   // Blocking says it needs the window titles (the composer's line, blocking.tsx): Rules opens, and points at their row itself.
   useEffect(() => onTitlesRowAsked(() => setPanel({ kind: "rules" })), [setPanel]);
+  // The composer's line about lucky visitors opens the Collection, which shows their part.
+  useEffect(() => onLuckyAsked(() => setPanel({ kind: "collection" })), [setPanel]);
   // What is new since the garden was last seen (main.ts asks as it comes back into sight).
   useEffect(() => host.onNews(setNews), [host]);
   const closeNews = useCallback(() => setNews(null), []);

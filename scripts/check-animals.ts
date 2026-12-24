@@ -6,16 +6,23 @@
 // afar an animal is drawn larger, up to a readable size across and a limit, and cut out by a halo, without that moving it; near the camera it is never
 // magnified. A box along the bottom of the screen (the composer's) is kept clear by animals at rest, seen through a real camera. Decorations
 // (decorations.ts) are obstacles: animals walk and fly round them, never rest on one, and move off one that comes up under them.
+// Lucky visitors (spec 2.15) are animals of the same make: the catalogue's three build the same every time, larger than the animals that live here and
+// in their own light; one is out at a time, first within the cap and never over it; it keeps every rule of the ground over 10,000 seconds; it comes in
+// from the island's edge with a glint that fades, the animals at rest turning to it, and paused it is simply there; nothing in it is random.
 // Usage: node scripts/check-animals.ts
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import animalsFile from "../assets/catalog/animals.json" with { type: "json" };
+import visitorsFile from "../assets/catalog/visitors.json" with { type: "json" };
 import {
   AIR,
   ANIMALS_MAX_DEFAULT,
   ANIMALS_MAX_LIMIT,
+  ARRIVE_GLINT_S,
+  ARRIVE_LIGHT,
   type Box,
   boostFor,
   chooseAnimals,
@@ -31,13 +38,15 @@ import {
   type Pose,
   type Project,
   rowsAcross,
+  rowsOf,
   scaleOf,
   sizeOf,
   tallOf,
+  VISITORS,
 } from "../src/render/animals.ts";
 import { viewOf } from "../src/render/camera.ts";
 import { DECOR, DecorBed } from "../src/render/decorations.ts";
-import { islandGround, type Mesh } from "../src/render/garden.ts";
+import { BUSH, islandGround, type Mesh, SOLID } from "../src/render/garden.ts";
 import { demoPlants, placeFor, PLANT_REACH } from "../src/render/plants.ts";
 import { type TreeShape, treeShape } from "../src/render/tree.ts";
 
@@ -531,6 +540,329 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
   assert.equal(inBand, 0, "no animal rests under the composer");
   assert.ok(rested > 0 && above > 0, "animals rest, some just above the composer");
   ok(`composer: ${(rested / 10).toFixed(0)} animal-seconds at rest through a real camera, none under the composer's band, ${(above / 10).toFixed(0)} just above it`);
+}
+
+// ---- lucky visitors (spec 2.15) ----
+
+const GUESTS = ["gold-hare", "silver-fox", "white-stag"];
+/** A camera that sees everything, for the meshes a frame would draw. */
+const wideCam = { yaw: 0, pitch: 0.5, dist: 30, target: [0, 0, 0] as [number, number, number], focal: 1000, halfW: 2000, halfH: 2000, home: 30, hazeFrom: 0, hazeDepth: 1, farFrom: 999, farDepth: 1 };
+const wideView = { bx: 0, by: Math.sin(0.5), bz: Math.cos(0.5), rx: 1, rz: 0, ux: 0, uy: Math.cos(0.5), uz: -Math.sin(0.5) };
+const drawn = (h: Herd): Mesh[] => {
+  const out: Mesh[] = [];
+  h.meshes(wideCam, wideView, out);
+  return out;
+};
+const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+// 10. The visitors' catalogue and meshes: the three, built the same in any order, standing on the ground, larger than the animals that live here, each
+// in a colour and a light of its own.
+{
+  const file = visitorsFile as unknown as { visitors: { id: string; look?: { gait?: string; scale?: number; speed?: number; foot?: number; rows?: number; glow?: number; colors?: Record<string, string[]> } }[] };
+  assert.deepEqual(file.visitors.map((v) => v.id), GUESTS, "visitors.json holds the three visitors, the weakest first");
+  assert.deepEqual(VISITORS.map((v) => v.id), GUESTS, "and the renderer has them in that order");
+  for (const v of file.visitors) {
+    const look = v.look;
+    assert.ok(look && typeof look.gait === "string" && look.colors && look.colors.fur && look.colors.glow && look.colors.mote, `${v.id} has a look with its coat and its light`);
+    assert.ok((look.scale ?? 0) > 0 && (look.speed ?? 0) > 0 && (look.foot ?? 0) > 0, `${v.id}'s look has a scale, a speed and a foot`);
+    assert.ok((look.glow ?? 0) > 0 && (look.glow ?? 0) <= 0.3, `${v.id} gives a light of its own, well under the glint of its coming (${look.glow})`);
+    assert.ok((look.rows ?? 0) > MIN_ROWS && rowsOf(v.id) === look.rows, `${v.id} is drawn more rows across from afar than the animals that live here (${look.rows})`);
+  }
+  for (const id of IDS) assert.equal(rowsOf(id), MIN_ROWS, `${id} keeps the ordinary ${MIN_ROWS} rows`);
+  const hashOf = (m: Mesh): string =>
+    createHash("sha256").update(Buffer.from(m.pos.buffer)).update(Buffer.from(m.nrm.buffer)).update(Buffer.from(m.tone.buffer)).update(Buffer.from(m.index.buffer)).update(Buffer.from(m.kind.buffer)).digest("hex");
+  const first = new Map(GUESTS.map((id) => [id, partsOf(id).map((p) => hashOf(p.mesh))]));
+  const fresh = (await import(`../src/render/animals.ts?visitors=${Date.now()}`)) as typeof import("../src/render/animals.ts");
+  for (const id of [...GUESTS].reverse()) assert.deepEqual(fresh.partsOf(id).map((p) => hashOf(p.mesh)), first.get(id), `${id} builds the same meshes in any order`);
+  const sizes: string[] = [];
+  for (const id of GUESTS) {
+    const parts = partsOf(id);
+    const body = parts.filter((p) => !p.aura);
+    assert.ok(body.length >= 2 && body.some((p) => p.name === "body") && body.some((p) => p.name === "head"), `${id} has a body and a head that moves`);
+    assert.deepEqual(parts.filter((p) => p.aura).map((p) => `${p.name} ${p.aura}`), ["pool ground", "motes air"], `${id} stands on a pool of light with motes round it`);
+    let floor = Infinity;
+    let solid = 0;
+    let lit = 0;
+    for (const p of parts) {
+      // Motes are specks: points, with no triangles.
+      assert.ok(p.mesh.verts > 0 && (p.mesh.tris > 0 || p.aura === "air"), `${id} ${p.name} has a mesh`);
+      assert.ok(p.mesh.verts < 2000, `${id} ${p.name} is small (${p.mesh.verts} vertices)`);
+      if (p.aura) continue;
+      for (let i = 1; i < p.mesh.pos.length; i += 3) floor = Math.min(floor, p.mesh.pos[i]);
+      for (let i = 0; i < p.mesh.verts; i++) {
+        if (p.mesh.kind[i] === SOLID) solid++;
+        if (p.mesh.kind[i] === BUSH) lit++;
+        assert.ok(Math.abs(Math.hypot(p.mesh.nrm[i * 3], p.mesh.nrm[i * 3 + 1], p.mesh.nrm[i * 3 + 2]) - 1) < 1e-3, `${id} ${p.name}: every normal has length 1`);
+      }
+    }
+    assert.ok(floor > -0.02 && floor < 0.05, `${id} stands on the ground (lowest point ${floor.toFixed(3)})`);
+    assert.ok(solid === 0 && lit > 0, `${id} takes light as one soft mass on every side (its own light), with no hard shaded side`);
+    const pool = parts.find((p) => p.name === "pool");
+    assert.ok(pool && pool.mesh.top < 0.08, `${id}'s pool of light lies flat on the ground`);
+    // Its size is its body's: the light round it never makes it count as larger than it is.
+    assert.ok(tallOf(id) === Math.max(...body.map((p) => p.mesh.top)) * scaleOf(id), `${id}'s height is its body's`);
+    sizes.push(`${id} ${tallOf(id).toFixed(2)}`);
+  }
+  assert.ok(partsOf("rabbit").some((p) => Array.from(p.mesh.kind).includes(SOLID)), "the animals that live here are lit as before");
+  const tallest = Math.max(...IDS.map(tallOf));
+  for (const id of GUESTS) assert.ok(tallOf(id) > 1.25 * tallest, `${id} (${tallOf(id).toFixed(2)}) stands well over every animal that lives here (${tallest.toFixed(2)})`);
+  assert.ok(tallOf("gold-hare") > 1.5 * tallOf("rabbit"), "the gold hare is half again as tall as the rabbit");
+  assert.ok(tallOf("silver-fox") > 1.5 * tallOf("fox"), "the silver fox is half again as tall as the fox");
+  assert.ok(tallOf("white-stag") > tallOf("silver-fox") && tallOf("white-stag") > tallOf("gold-hare"), "the white stag is the tallest of them");
+  // Each in a colour of its own: no coat is one an animal that lives here wears.
+  const coats = new Set((animalsFile as unknown as { animals: { look: { colors: Record<string, string[]> } }[] }).animals.flatMap((a) => Object.values(a.look.colors).flat()));
+  for (const v of file.visitors) for (const c of (v.look?.colors?.fur ?? []).slice(0, 2)) assert.ok(!coats.has(c), `${v.id}'s coat ${c} is its own (its shade and its body colour; white lights are shared)`);
+  assert.ok(!/Math\.random/.test(readFileSync(new URL("../src/render/animals.ts", import.meta.url), "utf8")), "nothing in the animals is random");
+  ok(`visitors: 3 in order, each built the same in any order, on the ground, self-lit, on a pool of light with motes; heights ${sizes.join(", ")} (tallest that lives here ${tallest.toFixed(2)})`);
+}
+
+// 11. One visitor at a time, first within the cap: the animals that live here share what is left, at a cap of 0 it is not out, and a stronger one takes
+// a weaker one's place. Each is cut out by a number of its own.
+{
+  const halos = new Map<string, number>();
+  for (let seed = 0; seed < 40; seed++) {
+    for (let cap = 0; cap <= 5; cap++) {
+      for (const night of [false, true]) {
+        const h = herdOf(seed, ALL, cap);
+        const id = GUESTS[(seed + cap) % 3];
+        h.setVisitor(id);
+        h.update(0, { night, paused: false });
+        assert.ok(h.count <= cap, `with a visitor, never more than the cap (${h.count} of ${cap})`);
+        if (cap === 0) {
+          assert.equal(h.count, 0, "cap 0 shows none, the visitor neither");
+          assert.equal(h.guest, undefined, "and none is out");
+          continue;
+        }
+        assert.equal(h.poses[0].id, id, "the visitor has the first place");
+        assert.equal(h.guest, id, "and is the one out");
+        assert.deepEqual(h.poses.slice(1).map((p) => p.id), chooseAnimals(ALL, cap - 1, night, seed).map((a) => a.id), "the animals that live here share the other places, chosen as ever");
+        assert.equal(h.poses.filter((p) => GUESTS.includes(p.id)).length, 1, "one visitor at a time");
+        const meshes = drawn(h);
+        for (const m of meshes) assert.ok(m.halo !== undefined && m.halo >= 1 && m.halo < 20, "every part is cut out by its animal's number, under a legendary plant's");
+        const mine = meshes.slice(0, partsOf(id).length).map((m) => m.halo);
+        assert.equal(new Set(mine).size, 1, "a visitor's parts share one number");
+        halos.set(id, mine[0] ?? -1);
+      }
+    }
+  }
+  assert.deepEqual(GUESTS.map((id) => halos.get(id)), [8, 9, 10], "the visitors are cut out by 8, 9 and 10, after the seven animals' 1 to 7");
+  const h = herdOf(3, ALL, 3);
+  h.update(0, { night: false, paused: false });
+  const before = h.poses.map((p) => p.id);
+  assert.equal(before.length, 3, "three animals live here");
+  h.setVisitor("gold-hare");
+  h.update(1, { night: false, paused: false });
+  assert.deepEqual(h.poses.map((p) => p.id), ["gold-hare", ...chooseAnimals(ALL, 2, false, 3).map((a) => a.id)], "the hare takes the first place, and one that lives here gives its place up");
+  h.setVisitor("silver-fox");
+  h.update(2, { night: false, paused: false });
+  assert.deepEqual(h.poses.filter((p) => GUESTS.includes(p.id)).map((p) => p.id), ["silver-fox"], "a stronger one takes the weaker one's place");
+  h.setVisitor("dragon");
+  h.update(3, { night: false, paused: false });
+  assert.equal(h.guest, undefined, "an unknown visitor is none");
+  h.setVisitor("white-stag");
+  h.update(4, { night: false, paused: false });
+  assert.equal(h.guest, "white-stag", "the stag comes");
+  h.setVisitor(null);
+  h.update(5, { night: false, paused: false });
+  assert.equal(h.guest, undefined, "and when it goes it is gone at once");
+  assert.deepEqual(h.poses.map((p) => p.id).sort(), [...before].sort(), "and the animals that live here have their places back");
+  ok("a visitor: one at a time, first within the cap (0 to 5) and never over it, none at 0, a stronger one in a weaker one's place, gone at once, cut out by 8, 9, 10");
+}
+
+// 12. Coming in. With motion on, a visitor that has come stands at the island's edge facing in, grows in and glints, then walks to a clear place toward
+// the middle and rests; the glint fades to its own steady light. The animals at rest on the ground turn to where it is going. The same seed sees the
+// same coming. Paused, it is simply there, and stays still.
+{
+  const l = land(shape);
+  const limbs = new Map(shape.limbs.map((x) => [x.id, x]));
+  const live = { night: false, paused: false, project };
+  let greeted = 0;
+  let came = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const id = GUESTS[seed % 3];
+    /** A garden 40 s old with four animals out, and the visitor about to come (`arrive`) or simply set. */
+    const ready = (arrive: boolean): Herd => {
+      const h = herdOf(seed, ["snail", "rabbit", "cat", "fox"], 5, l);
+      for (let t = 0; t < 40; t += 0.1) h.update(t, live);
+      h.setVisitor(id, arrive);
+      return h;
+    };
+    const h = ready(true);
+    // The animals at rest on the ground as it comes: they are the ones that can turn to it.
+    const resting = h.poses.filter((p) => p.resting && p.alt < AIR && p.perch === undefined).map((p) => ({ ...p }));
+    assert.equal(h.arrivalShowing, true, "a coming that is still to be shown wants frames");
+    h.update(40, live);
+    const at = { ...h.poses[0] };
+    assert.equal(at.id, id, "the visitor is out, first");
+    const edge = Math.hypot(at.x, at.z);
+    const fromEdge = edge > l.radius - 0.05;
+    if (fromEdge) came++;
+    assert.ok(edge <= l.radius, `${id} comes in on the island (${edge.toFixed(2)} of ${l.radius})`);
+    // Facing in: its heading points from where it stands toward the middle.
+    if (fromEdge) assert.ok(turnBetween(at.heading, Math.atan2(-at.x, -at.z)) < 1e-6, `${id} faces in as it comes`);
+    for (const m of drawn(h).slice(0, partsOf(id).length)) {
+      assert.ok((m.glint ?? 0) >= ARRIVE_LIGHT, `${id} glints as it comes (${m.glint})`);
+      assert.ok(m.grow !== undefined && m.grow < 1, `${id} grows in where it stands`);
+    }
+    assert.equal(h.arrivalShowing, true, "while it glints, frames are wanted");
+    let last = Infinity;
+    let turned = false;
+    for (let t = 40.1; t < 40 + ARRIVE_GLINT_S + 3; t += 0.1) {
+      h.update(t, live);
+      for (const p of h.poses) checkPose(p, l, limbs, []);
+      const g = drawn(h)[0].glint ?? 0;
+      if (t < 40 + ARRIVE_GLINT_S) assert.ok(g < last + 0.08, `${id}'s glint fades (${g.toFixed(3)} after ${last.toFixed(3)})`);
+      last = g;
+      // Two seconds in, those that were at rest and have not gone their own way have turned to where it is going.
+      if (!turned && t >= 42) {
+        turned = true;
+        const to = h.poses[0];
+        for (const was of resting) {
+          const now = h.poses.find((p) => p.id === was.id);
+          assert.ok(now, `${was.id} is still out`);
+          if (Math.hypot(now.x - was.x, now.z - was.z) > 1e-6) continue;
+          // The visitor is on its way or there by now: they face along the line to its place, give or take what it still has to walk.
+          if (turnBetween(now.heading, Math.atan2(to.x - now.x, to.z - now.z)) < 0.5) greeted++;
+        }
+      }
+    }
+    assert.equal(h.arrivalShowing, false, "the coming is over");
+    const rest = h.poses[0];
+    if (fromEdge) assert.ok(Math.hypot(rest.x, rest.z) < l.radius - 0.8, `${id} has come in from the edge (${Math.hypot(rest.x, rest.z).toFixed(2)})`);
+    const after = drawn(h);
+    for (const m of after.slice(0, partsOf(id).length)) {
+      assert.ok((m.glint ?? 0) > 0 && (m.glint ?? 0) < 0.45, `${id} keeps a steady light of its own, well under the glint of its coming (${m.glint})`);
+      assert.equal(m.grow, undefined, `${id} is fully grown in`);
+    }
+    for (const m of after.slice(partsOf(id).length)) assert.equal(m.glint, undefined, "the animals that live here give no light");
+    // The same garden sees the same coming.
+    const a = ready(true);
+    const b = ready(true);
+    for (let t = 40; t < 60; t += 0.1) {
+      a.update(t, live);
+      b.update(t, live);
+    }
+    assert.equal(snap(a), snap(b), "the same seed and times give the same coming");
+    // Paused: no coming is made of it. It is where an animal that was simply there would be, and stays.
+    const p = ready(true);
+    p.update(40, { ...live, paused: true });
+    assert.equal(p.arrivalShowing, false, "paused, nothing is shown of its coming");
+    const still = snap(p);
+    for (const m of drawn(p).slice(0, partsOf(id).length)) {
+      assert.ok((m.glint ?? 0) < 0.45, "paused, it does not glint");
+      assert.equal(m.grow, undefined, "paused, it is whole at once");
+    }
+    const posed = drawn(p).map((m) => Array.from(m.pose ?? []).join()).join("|");
+    for (let t = 41; t < 400; t += 9.7) {
+      p.update(t, { ...live, paused: true });
+      assert.equal(snap(p), still, "paused, the visitor and every animal stay exactly where they are");
+    }
+    assert.equal(drawn(p).map((m) => Array.from(m.pose ?? []).join()).join("|"), posed, "paused, every part keeps its pose, the motes too");
+    const q = ready(false);
+    q.update(40, { ...live, paused: true });
+    assert.equal(snap(q), still, "and it is where it would be had it simply been there");
+  }
+  assert.ok(came >= 27, `nearly every coming is from the island's edge (${came} of 30)`);
+  assert.ok(greeted >= 15, `animals at rest turn to where the visitor is going (${greeted} did over 30 comings)`);
+  // One that comes again while it is still here has nowhere to come from: it glints where it stands.
+  const h = herdOf(5, ALL, 4, l);
+  h.setVisitor("gold-hare");
+  for (let t = 0; t < 30; t += 0.1) h.update(t, live);
+  const was = { ...h.poses[0] };
+  h.setVisitor("gold-hare", true);
+  h.update(30, live);
+  assert.ok(Math.hypot(h.poses[0].x - was.x, h.poses[0].z - was.z) < 0.2, "a visitor that comes again stays where it is");
+  assert.ok((drawn(h)[0].glint ?? 0) >= ARRIVE_LIGHT, "and glints anew");
+  assert.equal(drawn(h)[0].grow, undefined, "without growing in again");
+  ok(`coming in: from the island's edge (${came} of 30), facing in, growing in, a glint that fades; ${greeted} animals at rest turned to it; the same every time; paused, simply there and still`);
+}
+
+// 13. 10,000 simulated seconds with a visitor out: it keeps every rule of the ground, as do the animals beside it, through comings, goings, changes of
+// visitor, celebrations and nights.
+{
+  const boxes: Box[] = [
+    { c0: 36, r0: 16, c1: 48, r1: 18 },
+    { c0: 20, r0: 26, c1: 30, r1: 34 },
+  ];
+  const l = land(shape);
+  const limbs = new Map(shape.limbs.map((x) => [x.id, x]));
+  let steps = 0;
+  let walked = 0;
+  let rested = 0;
+  const near = new Map<string, number>();
+  for (const [night, seed] of [[true, 11], [false, 12], [true, 13]] as const) {
+    const h = herdOf(seed, ALL, 5, l);
+    for (let i = 0; i < 100_000 / 3; i++) {
+      const t = i / 10;
+      // Every 400 s another visitor comes (or the same again, or one comes while it is here); now and then there is none for a while.
+      const turn = Math.floor(i / 4000);
+      if (i % 4000 === 0) h.setVisitor(turn % 4 === 3 ? null : GUESTS[(turn + seed) % 3], turn % 2 === 0);
+      if (i % 4000 === 1300) h.setVisitor(h.guest ?? null, true);
+      h.update(t, { night, paused: false, avoid: boxes, project });
+      if (i % 4000 === 2000) h.celebrate(t);
+      steps++;
+      assert.ok(h.count <= 5, "never more than the cap");
+      for (const p of h.poses) {
+        checkPose(p, l, limbs, boxes);
+        if (!GUESTS.includes(p.id)) continue;
+        // A hop at most (the hare's bounds, a jump of joy when a session ends): it never flies or perches.
+        assert.ok(p.alt < 0.3 && p.perch === undefined, `${p.id} keeps to the ground (${p.alt.toFixed(2)} up)`);
+        if (p.resting) rested++;
+        else walked++;
+        near.set(p.id, Math.min(near.get(p.id) ?? Infinity, Math.hypot(p.x, p.z)));
+      }
+    }
+  }
+  assert.ok(walked > 0 && rested > 0, "a visitor walks and rests");
+  for (const id of GUESTS) assert.ok((near.get(id) ?? Infinity) < l.radius - 1.5, `${id} roams the island, not only its edge (nearest ${near.get(id)?.toFixed(2)})`);
+  ok(`a visitor roaming: ${steps} steps of 0.1 s over 10,000 s with 4 animals: on the island, off the trunk and every plant, never flying or perching, never resting over an avoided box (walking ${(walked / 10).toFixed(0)} s, at rest ${(rested / 10).toFixed(0)} s)`);
+}
+
+// 14. Seen from afar a visitor is drawn larger than the animals that live here (its look's rows), by the same rule and limit; close up it is its own
+// size. A frame with a visitor costs what a frame of animals may.
+{
+  const rowPx = 12;
+  const camAt = (dist: number) => ({ yaw: 0, pitch: 0.35, dist, target: [0, 0, 0] as [number, number, number], focal: 1500, halfW: 1280, halfH: 800, home: 26, hazeFrom: 0, hazeDepth: 10, farFrom: 60, farDepth: 10 });
+  for (const dist of [1, 2, 4, 8, 16, 26, 40, 80, 400]) {
+    const cam = camAt(dist);
+    const view = viewOf(cam);
+    for (const id of GUESTS) {
+      const size = sizeOf(id);
+      const least = rowsOf(id);
+      const b = boostFor(cam, view, { x: 0, y: 0, z: 0 }, size, rowPx, least);
+      const own = (size * cam.focal) / cam.dist / rowPx;
+      assert.ok(b >= 1 && b <= MAX_BOOST, `${id} at ${dist}: boost ${b} within 1 to ${MAX_BOOST}`);
+      assert.ok(b === MAX_BOOST || own * b >= least - 1e-9, `${id} at ${dist} is drawn ${(own * b).toFixed(1)} rows across, at least ${least} unless at the most boost`);
+      if (b > 1) assert.ok(own * b <= least + 1e-9, `${id} at ${dist}: boosted to no more than ${least} rows`);
+      if (own >= least) assert.equal(b, 1, `${id} at ${dist} is drawn its own size`);
+      assert.ok(b >= boostFor(cam, view, { x: 0, y: 0, z: 0 }, size, rowPx), `${id} at ${dist} is never drawn smaller for being a visitor`);
+    }
+  }
+  // Through a real camera the herd's own sizes agree, and at the first camera's distance a visitor is the largest animal on screen.
+  const cam = camAt(26);
+  const view = viewOf(cam);
+  const h = herdOf(21, ALL, 5);
+  h.setVisitor("gold-hare");
+  h.update(0, { night: false, paused: false, sight: { cam, view, rowPx } });
+  const guest = h.poses[0];
+  assert.ok(Math.abs(guest.size - sizeOf("gold-hare") * boostFor(cam, view, guest, sizeOf("gold-hare"), rowPx, rowsOf("gold-hare"))) < 1e-9, "the hare's size as drawn is the frame's boost for it");
+  for (const p of h.poses.slice(1)) assert.ok(guest.size > 1.2 * p.size, `from the first camera the hare (${guest.size.toFixed(2)}) is drawn larger than the ${p.id} (${p.size.toFixed(2)})`);
+  const out: Mesh[] = [];
+  const times: number[] = [];
+  const c = herdOf(11, ALL, 5);
+  c.setVisitor("white-stag");
+  for (let i = 0; i < 3000; i++) {
+    const t0 = performance.now();
+    if (i === 1500) c.setVisitor("silver-fox", true);
+    c.update(i / 30, { night: true, paused: false, avoid: [{ c0: 0, r0: 0, c1: 10, r1: 2 }], project });
+    out.length = 0;
+    c.meshes(wideCam, wideView, out);
+    times.push(performance.now() - t0);
+  }
+  times.sort((a, b) => a - b);
+  const median = times[times.length >> 1];
+  assert.ok(median < 0.5, `a frame's animals with a visitor cost under 0.5 ms (median ${median.toFixed(3)} ms)`);
+  ok(`a visitor afar: drawn up to ${GUESTS.map((id) => rowsOf(id)).join(", ")} rows across by the animals' own rule; ${median.toFixed(3)} ms median a frame with 4 animals (${out.length} posed parts)`);
 }
 
 console.log("check:animals passed");

@@ -10,6 +10,7 @@ import type { Garden } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
 import { attempt, Card, Dot, InlineInput } from "./bits";
+import { LuckyPart, useLuckyHead } from "./lucky";
 import { KeywordRules } from "./rules";
 import { localDateOf } from "../state/garden-rules";
 import { agoText, collection, type CollectionRow, dayText, plantedText, paperColor, uiColor, UNFOUND_LABEL, UNFOUND_TEXT } from "./shell-rules";
@@ -170,6 +171,7 @@ const SPECIES_COLOR: ReadonlyMap<string, string> = new Map(
 /** The Collection (spec 2.3): an ASCII herbarium. Every species by rarity; one not yet found shows only ???, and a legendary how to earn it. */
 export function CollectionPanel({ garden, onClose }: { garden: Garden; onClose(): void }) {
   const c = collection(garden.plants, garden.unlocks);
+  const luckyHead = useLuckyHead();
   return (
     <Card
       label="Collection"
@@ -205,6 +207,7 @@ export function CollectionPanel({ garden, onClose }: { garden: Garden; onClose()
         </section>
       ))}
       <p class="panel-note">A species is found the first time it is planted.</p>
+      <LuckyPart garden={garden} head={luckyHead} />
     </Card>
   );
 }

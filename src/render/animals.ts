@@ -9,11 +9,16 @@
 // animal's own stream (the garden's seed, its id and the leg's number), and a leg is taken only if every point of its path keeps the rules: on the
 // ground it stays on the island, off the trunk's foot and off every plant; in the air it keeps out of the trunk. Where an animal comes to rest is also
 // kept clear of the boxes it is told to avoid on screen (branch labels, the newest growth). If one comes to cover it while it rests, it moves off.
+//
+// Lucky visitors (spec 2.15: the gold hare, the silver fox, the white stag) are animals of the same make, from the looks in
+// assets/catalog/visitors.json. One is out at a time (Herd.setVisitor) and takes the first place within the cap. It is larger than the animals that
+// live here, gives its own light, stands on a pool of it with motes drifting round, and can come in from the island's edge with a glint.
 
 import animalsFile from "../../assets/catalog/animals.json" with { type: "json" };
+import visitorsFile from "../../assets/catalog/visitors.json" with { type: "json" };
 import { hash32, rng } from "../world/world.ts";
 import { type Camera, sees, type View } from "./camera.ts";
-import { buildWith, type Kit, type Mesh, SHEET, SOLID } from "./garden.ts";
+import { BUSH, buildWith, type Kit, type Mesh, SHEET, SOLID } from "./garden.ts";
 import { PLANT_REACH } from "./plants.ts";
 import { keyOf, type TreeShape } from "./tree.ts";
 import { add, type V3 } from "./vec.ts";
@@ -34,6 +39,17 @@ export interface AnimalLook {
   speed: number;
   foot: number;
   colors: Record<string, string[]>;
+  /** The rows it spans at least when seen from afar (MIN_ROWS when left out): a lucky visitor is drawn larger than the animals that live here. */
+  rows?: number;
+  /** Its baked light against the other animals' (1 when left out). */
+  bright?: number;
+  /**
+   * Its own light (0 when left out; a lucky visitor's): this much light on all of it whichever way the lamp stands, its shaded side falling off
+   * slowly instead of going dark.
+   */
+  glow?: number;
+  /** The share of its rests on the ground at which it turns side-on or three-quarters to the first camera, so its outline shows (a lucky visitor). */
+  side?: number;
 }
 
 export interface AnimalEntry {
@@ -51,7 +67,22 @@ export const ANIMALS: readonly AnimalEntry[] = FILE.animals;
 /** The on-screen cap: 3 unless the user sets it, from 0 to 5 (spec 2.4). */
 export const ANIMALS_MAX_DEFAULT = FILE.maxDefault;
 export const ANIMALS_MAX_LIMIT = FILE.maxLimit;
-const BY_ID = new Map(ANIMALS.map((a) => [a.id, a]));
+
+/** A lucky visitor as it is drawn (assets/catalog/visitors.json): what it is to the store is state/visitor-rules.ts. */
+export interface VisitorAnimal {
+  id: string;
+  name: string;
+  look: AnimalLook;
+}
+/** The lucky visitors in the catalogue's order, the strongest last: gold hare, silver fox, white stag. */
+export const VISITORS: readonly VisitorAnimal[] = (visitorsFile as unknown as { visitors: VisitorAnimal[] }).visitors;
+const VISITOR_BY_ID = new Map(VISITORS.map((v) => [v.id, v]));
+
+/** Anything the herd can show: an animal that lives here, or a visitor. */
+type Creature = Pick<AnimalEntry, "id" | "look">;
+const BY_ID = new Map<string, Creature>([...ANIMALS, ...VISITORS].map((a) => [a.id, a]));
+/** The number an animal is cut out by (Mesh.halo), one each: the seven animals 1 to 7, the visitors 8 to 10. */
+const HALO = new Map([...ANIMALS, ...VISITORS].map((a, i) => [a.id, i + 1]));
 
 /**
  * Which animals are out: of the unlocked ones (unknown ids ignored, the owl only at night), at most `cap`, chosen by a hash of the garden's seed and the
@@ -182,6 +213,11 @@ interface PartSpec {
   name: string;
   pivot: V3;
   build: (p: Paint) => void;
+  /**
+   * Not of its body but round it (a lucky visitor's): light pooled on the ground under it, or motes in the air about it. It follows where the animal
+   * stands and how it is turned, never its hops, its sitting or its size as measured (tallOf, sizeOf).
+   */
+  aura?: "ground" | "air";
 }
 
 // An animal is small on screen: close up a rabbit is about ten glyphs long, and from the first camera half that. So each is built like a toy, not a
@@ -320,7 +356,7 @@ const BIRD: PartSpec[] = [
 ];
 
 /** A four-footed walker's legs, each a part that swings from its top: the leg in one ramp and, when named, the foot and shin in another (a sock). */
-function legs(hipY: number, x: number, front: number, back: number, r: number, name: string, sock = name): PartSpec[] {
+function legs(hipY: number, x: number, front: number, back: number, r: number, name: string, sock = name, hoof = sock): PartSpec[] {
   const at: [string, number, number][] = [["legFR", x, front], ["legFL", -x, front], ["legBR", x, back], ["legBL", -x, back]];
   return at.map(([n, lx, lz]) => ({
     name: n,
@@ -328,7 +364,7 @@ function legs(hipY: number, x: number, front: number, back: number, r: number, n
     build: (p: Paint) => {
       limb(p, [[lx, hipY, lz], [lx, hipY * 0.5, lz + 0.005]], r * 1.15, r, p.ramp(name));
       limb(p, [[lx, hipY * 0.5, lz + 0.005], [lx, 0.012, lz + 0.01]], r, r * 0.9, p.ramp(sock));
-      blob(p, [lx, 0.014, lz + 0.022], [r * 1.15, r * 0.7, r * 1.6], p.ramp(sock), ident(), undefined, 3, 6);
+      blob(p, [lx, 0.014, lz + 0.022], [r * 1.15, r * 0.7, r * 1.6], p.ramp(hoof), ident(), undefined, 3, 6);
     },
   }));
 }
@@ -444,16 +480,209 @@ const OWL: PartSpec[] = [
   { name: "wingL", pivot: [-0.085, 0.2, -0.005], build: birdWing(-1, [0.085, 0.2, -0.005], 0.21, "plumage") },
 ];
 
-const SPECS: Record<string, PartSpec[]> = { snail: SNAIL, butterfly: BUTTERFLY, rabbit: RABBIT, bird: BIRD, cat: CAT, fox: FOX, owl: OWL };
+// ---- lucky visitors (spec 2.15) ----
+//
+// Each has to be known at a glance from the first camera, told from the rabbit and the fox that live here, and seen to be no ordinary animal. So each
+// is larger, in one colour nothing else in the garden wears (gold, ice silver, white under gold antlers), with its mark made larger still (the hare's
+// ears, as long as the rest of it; the fox's brush, held high; the stag's crown), and each brings its own light: a pool of it on the turf under its
+// feet and a few motes that drift round it.
+
+/** Light pooled on the turf under a visitor: a low disc, bright in the middle and dim at its rim. Lit from both sides, so it never falls dark. */
+const pool = (R: number): PartSpec => ({
+  name: "pool",
+  pivot: [0, 0, 0],
+  aura: "ground",
+  build: (p) =>
+    p.k.sheet((u, v) => [R * u * Math.sin(v * Math.PI), 0.012 + 0.03 * (1 - u * u), R * u * Math.cos(v * Math.PI)], 2, 10, p.ramp("glow"), (u) => [0.8 - 0.55 * u, 0.7 - 0.38 * u], {
+      origin: [0, 0.012, 0],
+      birth: BIRTH,
+      span: SPAN,
+      sway: 0,
+      kind: SHEET,
+      closed: true,
+    }),
+});
+
+/** Motes that drift round a visitor: `n` of them in a ring `r` wide about its middle, from its knees to over its head (`top`). */
+const motes = (n: number, r: number, top: number): PartSpec => ({
+  name: "motes",
+  pivot: [0, 0, 0],
+  aura: "air",
+  build: (p) => {
+    const tones = p.ramp("mote");
+    for (let i = 0; i < n; i++) {
+      // Evenly round, so from any side some stand clear of the body, at heights and distances of their own.
+      const a = ((i + 0.6 * p.k.rand()) / n) * TAU;
+      const d = r * (0.75 + 0.45 * p.k.rand());
+      p.k.speck([Math.sin(a) * d, top * (0.2 + 0.95 * p.k.rand()), Math.cos(a) * d], tones, BIRTH + 0.02 + 0.08 * p.k.rand(), 0.05 + 0.04 * p.k.rand(), 0.9 + 0.4 * p.k.rand());
+    }
+  },
+});
+
+/** A hare's ear from its root: a long blade, with a pale tip a quarter of its length (a dark one is lost against the garden) and a warm inside. */
+function hareEar(p: Paint, root: V3, turn: Mat, len: number): void {
+  const up = apply(turn, [0, 1, 0]);
+  const fore = apply(turn, [0, 0, 1]);
+  const mid = add(root, up, len / 2);
+  // A blade broad from the front and slim from the side, so side-on the two ears stand clear of the round of the head.
+  blob(p, mid, [0.04, len / 2, 0.027], p.ramp("fur"), turn, undefined, 5, 8);
+  blob(p, add(mid, fore, 0.018), [0.021, len * 0.36, 0.016], p.ramp("ear"), turn, undefined, 4, 6);
+  blob(p, add(root, up, len * 0.87), [0.034, len * 0.16, 0.024], p.ramp("tip"), turn, undefined, 4, 6);
+}
+
+// Sitting up tall, as a hare watches: a great round haunch with a white scut, an upright chest on long forelegs, a round head on a narrow neck, and
+// long ears laid back together. The rabbit is a cream loaf with short pink ears; this is gold and stands.
+const GOLD_HARE: PartSpec[] = [
+  {
+    name: "body",
+    pivot: [0, 0, 0],
+    build: (p) => {
+      const fur = p.ramp("fur");
+      const belly = p.ramp("belly");
+      // The haunch: one great round, behind the chest and lower than it, with a thigh standing out to each side.
+      blob(p, [0, 0.14, -0.1], [0.115, 0.14, 0.155], fur, ident(), undefined, 6, 10);
+      // The chest stands up before it, narrower, and a neck narrower still carries the head.
+      blob(p, [0, 0.24, 0.05], [0.072, 0.125, 0.074], fur, rotX(0.25));
+      blob(p, [0, 0.205, 0.105], [0.046, 0.09, 0.034], belly, rotX(0.25), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
+      limb(p, [[0, 0.32, 0.062], [0, 0.4, 0.085]], 0.05, 0.044, fur);
+      for (const s of [1, -1]) {
+        blob(p, [0.086 * s, 0.115, -0.08], [0.05, 0.1, 0.105], fur, ident(), undefined, 4, 8);
+        // A long hind foot, and the forelegs straight down under the chest.
+        blob(p, [0.076 * s, 0.024, -0.005], [0.03, 0.024, 0.115], fur, ident(), undefined, 4, 6);
+        limb(p, [[0.04 * s, 0.2, 0.092], [0.042 * s, 0.09, 0.115], [0.042 * s, 0.014, 0.12]], 0.026, 0.019, fur);
+        blob(p, [0.042 * s, 0.014, 0.135], [0.022, 0.014, 0.03], belly, ident(), undefined, 3, 6);
+      }
+      // The scut: a white tuft high on the back of the haunch.
+      blob(p, [0, 0.13, -0.265], [0.06, 0.06, 0.052], p.ramp("scut"), ident(), (_x, y) => [0.75 + 0.25 * y, 1.2], 4, 6);
+    },
+  },
+  {
+    name: "head",
+    pivot: [0, 0.37, 0.075],
+    build: (p) => {
+      // A round head, clearly wider than the neck under it.
+      blob(p, [0, 0.46, 0.11], [0.094, 0.092, 0.115], p.ramp("fur"), rotX(0.15));
+      for (const s of [1, -1]) blob(p, [0.054 * s, 0.435, 0.15], [0.044, 0.04, 0.044], p.ramp("belly"), ident(), undefined, 4, 6);
+      blob(p, [0, 0.435, 0.21], [0.044, 0.036, 0.038], p.ramp("belly"), ident(), undefined, 4, 6);
+      bead(p, [0, 0.445, 0.246], 0.012, p.ramp("eye"));
+      for (const s of [1, -1]) bead(p, [0.07 * s, 0.482, 0.15], 0.018, p.ramp("eye"));
+      // The ears together, rising from the back of the head and leaning back, one a little further than the other.
+      hareEar(p, [0.032, 0.525, 0.04], chain(rotZ(-0.08), rotX(-0.3)), 0.28);
+      hareEar(p, [-0.032, 0.525, 0.04], chain(rotZ(0.08), rotX(-0.52)), 0.28);
+    },
+  },
+  pool(0.27),
+  motes(7, 0.3, 0.7),
+];
+
+// A fox on long black legs, the colour of ice, with a brush as big as its body carried high and tipped white. The fox that lives here is orange, low,
+// and half its size.
+const SILVER_FOX: PartSpec[] = [
+  {
+    name: "body",
+    pivot: [0, 0, 0],
+    build: (p) => {
+      blob(p, [0, 0.31, 0], [0.1, 0.096, 0.225], p.ramp("fur"), ident(), undefined, 6, 12);
+      // A deep white chest, and a pale saddle of frost along the back.
+      blob(p, [0, 0.27, 0.15], [0.082, 0.092, 0.088], p.ramp("belly"), ident(), (_x, y) => [0.6 + 0.4 * (0.5 + 0.5 * y), 1.1]);
+      blob(p, [0, 0.365, -0.02], [0.07, 0.05, 0.17], p.ramp("belly"), ident(), (_x, y) => [0.45 + 0.5 * (0.5 + 0.5 * y), 1.05], 4, 8);
+    },
+  },
+  {
+    name: "head",
+    pivot: [0, 0.39, 0.2],
+    build: (p) => {
+      const fur = p.ramp("fur");
+      const belly = p.ramp("belly");
+      blob(p, [0, 0.45, 0.275], [0.105, 0.084, 0.09], fur);
+      // White cheeks that flare to each side, the mark of a fox's face from the front.
+      for (const s of [1, -1]) blob(p, [0.07 * s, 0.42, 0.3], [0.06, 0.04, 0.05], belly, rotZ(-0.3 * s), (_x, y) => [0.65 + 0.35 * y, 1.1], 4, 6);
+      cone(p, [0, 0.4, 0.475], [0, -0.1, 0.995], 0.15, 0.05, fur);
+      cone(p, [0, 0.386, 0.47], [0, -0.1, 0.995], 0.14, 0.037, belly);
+      bead(p, [0, 0.404, 0.478], 0.02, p.ramp("sock"));
+      for (const s of [1, -1]) {
+        // Great pointed ears, dark at the tips.
+        cone(p, [0.1 * s, 0.73, 0.25], [0.3 * s, 0.954, 0], 0.23, 0.07, fur);
+        cone(p, [0.1 * s, 0.732, 0.25], [0.3 * s, 0.954, 0], 0.075, 0.026, p.ramp("sock"));
+        bead(p, [0.052 * s, 0.475, 0.345], 0.017, p.ramp("eye"));
+      }
+    },
+  },
+  {
+    name: "tail",
+    pivot: [0, 0.32, -0.2],
+    build: (p) => {
+      // The brush rises behind it in a curve, thicker than its body, the last third white.
+      blob(p, [0, 0.37, -0.36], [0.085, 0.082, 0.18], p.ramp("fur"), rotX(0.35), undefined, 5, 10);
+      blob(p, [0, 0.48, -0.56], [0.105, 0.1, 0.17], p.ramp("fur"), rotX(0.7), undefined, 5, 10);
+      blob(p, [0, 0.61, -0.68], [0.086, 0.082, 0.12], p.ramp("belly"), rotX(0.95), (_x, y) => [0.7 + 0.3 * y, 1.2], 4, 8);
+    },
+  },
+  ...legs(0.28, 0.06, 0.15, -0.15, 0.028, "sock", "sock"),
+  pool(0.36),
+  motes(8, 0.42, 0.78),
+];
+
+/** One antler: a beam that sweeps up, out and back, then forward at its top, with three tines standing from it. Thick enough to hold a cell from afar. */
+function antler(p: Paint, s: number): void {
+  const horn = p.ramp("antler");
+  limb(p, [[0.03 * s, 0.93, 0.3], [0.1 * s, 1.03, 0.25], [0.19 * s, 1.15, 0.22], [0.25 * s, 1.27, 0.25], [0.26 * s, 1.36, 0.32]], 0.024, 0.014, horn);
+  limb(p, [[0.05 * s, 0.96, 0.29], [0.085 * s, 1.01, 0.38], [0.1 * s, 1.09, 0.43]], 0.019, 0.011, horn);
+  limb(p, [[0.19 * s, 1.15, 0.22], [0.28 * s, 1.21, 0.15], [0.34 * s, 1.31, 0.12]], 0.018, 0.01, horn);
+  limb(p, [[0.25 * s, 1.27, 0.25], [0.2 * s, 1.35, 0.19], [0.16 * s, 1.43, 0.17]], 0.017, 0.01, horn);
+}
+
+// A white stag, head high on a long neck: tall legs, a deep chest, and a crown of gold antlers as wide as it is long. Nothing else in the garden is
+// white, or stands a third as tall.
+const WHITE_STAG: PartSpec[] = [
+  {
+    name: "body",
+    pivot: [0, 0, 0],
+    build: (p) => {
+      const fur = p.ramp("fur");
+      blob(p, [0, 0.51, 0], [0.1, 0.105, 0.24], fur, ident(), undefined, 6, 12);
+      blob(p, [0, 0.5, 0.15], [0.096, 0.125, 0.1], fur);
+      blob(p, [0, 0.53, -0.16], [0.1, 0.105, 0.1], fur);
+      blob(p, [0, 0.56, -0.265], [0.032, 0.05, 0.03], p.ramp("antler"), ident(), undefined, 3, 6);
+    },
+  },
+  {
+    name: "head",
+    pivot: [0, 0.56, 0.19],
+    build: (p) => {
+      const fur = p.ramp("fur");
+      limb(p, [[0, 0.54, 0.18], [0, 0.69, 0.255], [0, 0.84, 0.3]], 0.078, 0.05, fur);
+      // A ruff down the front of the neck.
+      blob(p, [0, 0.62, 0.25], [0.066, 0.11, 0.05], fur, rotX(0.4), (_x, y) => [0.7 + 0.3 * y, 1.15], 4, 8);
+      blob(p, [0, 0.88, 0.335], [0.054, 0.054, 0.086], fur, rotX(0.3));
+      cone(p, [0, 0.83, 0.475], [0, -0.3, 0.954], 0.11, 0.038, fur);
+      bead(p, [0, 0.832, 0.476], 0.016, p.ramp("hoof"));
+      for (const s of [1, -1]) {
+        blob(p, [0.09 * s, 0.905, 0.295], [0.05, 0.02, 0.024], fur, rotZ(0.45 * s), undefined, 3, 6);
+        bead(p, [0.047 * s, 0.9, 0.375], 0.013, p.ramp("hoof"));
+        antler(p, s);
+      }
+    },
+  },
+  ...legs(0.42, 0.056, 0.17, -0.17, 0.025, "fur", "fur", "hoof"),
+  pool(0.34),
+  motes(9, 0.4, 1.3),
+];
+
+const SPECS: Record<string, PartSpec[]> = { snail: SNAIL, butterfly: BUTTERFLY, rabbit: RABBIT, bird: BIRD, cat: CAT, fox: FOX, owl: OWL, "gold-hare": GOLD_HARE, "silver-fox": SILVER_FOX, "white-stag": WHITE_STAG };
 
 export interface Part {
   name: string;
   pivot: V3;
   mesh: Mesh;
+  /** A lucky visitor's light on the ground or motes in the air: round its body, not of it. */
+  aura?: "ground" | "air";
 }
 
 /** Baked light on animals: a little over the garden's, so a small creature's top shades lift toward white and it stands out from the grass. */
 const LIFT = 1.2;
+/** How far the normals of an animal that gives its own light lean to the sky, where the lamp always is: no side of it then falls into shade. */
+const GLOW_LEAN = 0.3;
 
 const built = new Map<string, Part[]>();
 
@@ -464,16 +693,31 @@ export function partsOf(id: string): Part[] {
   const entry = BY_ID.get(id);
   const specs = SPECS[id];
   if (!entry || !specs) return [];
-  const parts = specs.map((s, i) => ({
-    name: s.name,
-    pivot: s.pivot,
-    mesh: buildWith(hash32(keyOf(id), i), 1, LIFT, (k) => {
+  const parts = specs.map((s, i): Part => {
+    const mesh = buildWith(hash32(keyOf(id), i), 1, LIFT * (entry.look.bright ?? 1), (k) => {
       const grey = ["#202020", "#808080", "#e0e0e0"];
       s.build({ k, ramp: (name) => k.ramp(entry.look.colors[name] ?? grey) });
-    }),
-  }));
+    });
+    if (entry.look.glow) selfLit(mesh);
+    return s.aura ? { name: s.name, pivot: s.pivot, mesh, aura: s.aura } : { name: s.name, pivot: s.pivot, mesh };
+  });
   built.set(id, parts);
   return parts;
+}
+
+/** Makes a mesh's solid parts take light as one soft mass (wrapped, as a leaf clump does), with its normals leaning to the sky. */
+function selfLit(mesh: Mesh): void {
+  for (let i = 0; i < mesh.verts; i++) {
+    if (mesh.kind[i] !== SOLID) continue;
+    mesh.kind[i] = BUSH;
+    const x = mesh.nrm[i * 3] * (1 - GLOW_LEAN);
+    const y = mesh.nrm[i * 3 + 1] * (1 - GLOW_LEAN) + GLOW_LEAN;
+    const z = mesh.nrm[i * 3 + 2] * (1 - GLOW_LEAN);
+    const l = Math.hypot(x, y, z) || 1;
+    mesh.nrm[i * 3] = x / l;
+    mesh.nrm[i * 3 + 1] = y / l;
+    mesh.nrm[i * 3 + 2] = z / l;
+  }
 }
 
 /** How much larger an animal is drawn than built. */
@@ -481,9 +725,17 @@ export function scaleOf(id: string): number {
   return BY_ID.get(id)?.look.scale ?? 1;
 }
 
+/** An animal's own parts: its body, not the light and motes round a visitor. */
+const bodyOf = (id: string): Part[] => partsOf(id).filter((p) => !p.aura);
+
 /** Height of an animal standing, ground to its highest point, from its meshes, as drawn. */
 export function tallOf(id: string): number {
-  return Math.max(0, ...partsOf(id).map((p) => p.mesh.top)) * scaleOf(id);
+  return Math.max(0, ...bodyOf(id).map((p) => p.mesh.top)) * scaleOf(id);
+}
+
+/** The rows an animal spans at least when it is seen from afar: MIN_ROWS, or more for a lucky visitor (its look's `rows`). */
+export function rowsOf(id: string): number {
+  return Math.max(MIN_ROWS, BY_ID.get(id)?.look.rows ?? MIN_ROWS);
 }
 
 const sizes = new Map<string, number>();
@@ -496,7 +748,7 @@ export function sizeOf(id: string): number {
   const known = sizes.get(id);
   if (known !== undefined) return known;
   let x0 = Infinity, x1 = -Infinity, y1 = 0, z0 = Infinity, z1 = -Infinity;
-  for (const p of partsOf(id)) {
+  for (const p of bodyOf(id)) {
     const q = p.mesh.pos;
     for (let i = 0; i < q.length; i += 3) {
       if (q[i] < x0) x0 = q[i];
@@ -546,10 +798,11 @@ const birdRig = (fold: number, flapHz: number) => (m: Motion) => ({
   },
 });
 
-const walkerRig = (tailSway: number, curl: number): Rig => (m) => {
+/** `size`: how much taller than a cat or the fox it stands, for how far it sinks and where it folds when it sits. */
+const walkerRig = (tailSway: number, curl: number, size = 1): Rig => (m) => {
   const swing = 0.55 * Math.sin(TAU * m.phase) * m.move;
   // Sitting, the front rises about the hips, the hind legs fold forward and the front legs stay upright.
-  const body = chain(moveBy(0, -0.04 * m.sit, 0), about([0, 0.14, -0.12], rotX(-0.5 * m.sit)));
+  const body = chain(moveBy(0, -0.04 * size * m.sit, 0), about([0, 0.14 * size, -0.12 * size], rotX(-0.5 * m.sit)));
   return {
     body,
     part: (name) => {
@@ -587,6 +840,29 @@ const RIGS: Record<string, Rig> = {
   owl: (m) => {
     const r = birdRig(1.5, 2.2)(m);
     return { body: r.body, part: (name) => (name === "head" ? rotY(2.2 * m.look) : r.part(name)) };
+  },
+  // The hare bounds as the rabbit hops. At rest it is already sitting up, so a sit only lifts it a little further to look round.
+  "gold-hare": (m) => {
+    const pitch = 0.32 * Math.sin(TAU * (m.phase % 1)) * m.move;
+    return { body: about([0, 0, -0.1], rotX(pitch - 0.12 * m.sit)), part: (name) => (name === "head" ? chain(rotY(1.2 * m.look), rotX(m.nod - 0.1 * m.sit)) : name === "motes" ? rotY(0.35 * m.t) : still()) };
+  },
+  "silver-fox": (m) => {
+    const r = walkerRig(0.35, 1.0, 1.4)(m);
+    return { body: r.body, part: (name) => (name === "motes" ? rotY(0.3 * m.t) : r.part(name)) };
+  },
+  // The stag never sits: where another would, it lowers its head to the grass.
+  "white-stag": (m) => {
+    const swing = 0.42 * Math.sin(TAU * m.phase) * m.move;
+    return {
+      body: still(),
+      part: (name) => {
+        if (name === "head") return chain(rotY(0.8 * m.look * (1 - m.sit)), rotX(1.15 * m.sit + 0.05 * Math.sin(0.6 * m.t)));
+        if (name === "legFR" || name === "legBL") return rotX(swing);
+        if (name === "legFL" || name === "legBR") return rotX(-swing);
+        if (name === "motes") return rotY(0.25 * m.t);
+        return still();
+      },
+    };
   },
 };
 
@@ -647,17 +923,20 @@ export function rowsAcross(cam: Camera, view: View, at: { x: number; y: number; 
   return (size * cam.focal) / depth / rowPx;
 }
 
-/** The boost for an animal that spans `rows` rows on screen at its own size: up to MIN_ROWS across, 1 to MAX_BOOST, 1 when it cannot be told. */
-export function boostOfRows(rows: number): number {
-  return rows > 0 ? Math.min(MAX_BOOST, Math.max(1, MIN_ROWS / rows)) : 1;
+/**
+ * The boost for an animal that spans `rows` rows on screen at its own size: up to `least` across (MIN_ROWS; a lucky visitor's rowsOf is more), 1 to
+ * MAX_BOOST, 1 when it cannot be told.
+ */
+export function boostOfRows(rows: number, least = MIN_ROWS): number {
+  return rows > 0 ? Math.min(MAX_BOOST, Math.max(1, least / rows)) : 1;
 }
 
 /**
  * How much larger an animal `size` across (sizeOf), at a place, is drawn: so it spans MIN_ROWS rows of `rowPx` device pixels, from the camera's own
  * depth to it (not to the target); 1 to MAX_BOOST, and 1 for one that already spans MIN_ROWS or more.
  */
-export function boostFor(cam: Camera, view: View, at: { x: number; y: number; z: number }, size: number, rowPx: number): number {
-  return boostOfRows(rowsAcross(cam, view, at, size, rowPx));
+export function boostFor(cam: Camera, view: View, at: { x: number; y: number; z: number }, size: number, rowPx: number, least = MIN_ROWS): number {
+  return boostOfRows(rowsAcross(cam, view, at, size, rowPx), least);
 }
 
 /**
@@ -813,6 +1092,14 @@ const PERCH_OPEN = 0.12;
 const BLIND_FRAMES = 30;
 /** A leg is planned this much clear of every rule's edge, so the path between the points it was checked at keeps the rules too. */
 const SAFE = 0.03;
+/** A visitor that comes in stands at the island's edge this long, growing in, then makes for the middle this many times its pace. */
+const ARRIVE_WAIT = 0.55;
+const ARRIVE_PACE = 1.8;
+/** It glints for this long from its coming, starting this much brighter (seconds of motion). */
+export const ARRIVE_GLINT_S = 2.6;
+export const ARRIVE_LIGHT = 0.9;
+/** An animal on the ground that sees it come waits up to this long, turns to it with a hop, and watches for a few seconds. */
+const GREET_WAIT = 0.6;
 
 class Agent {
   readonly id: string;
@@ -832,8 +1119,15 @@ class Agent {
   home: End | undefined;
   /** Updates since it came out before a frame had been drawn, when nothing could say which perches show; 0 once it has been placed with sight. */
   blind = 0;
+  /** The rows it spans at least from afar (rowsOf), and its own light (a lucky visitor's; 0 for the animals that live here). */
+  readonly rows: number;
+  readonly glow: number;
+  /** When a visitor came in from the island's edge, seconds of motion: it grows in and glints from then. Undefined when it was simply there. */
+  came: number | undefined;
+  /** Whether that coming is its first sight here, so it grows in: one that comes again while it is here only glints. */
+  fresh = false;
 
-  constructor(entry: AnimalEntry, seed: number) {
+  constructor(entry: Creature, seed: number) {
     this.id = entry.id;
     this.scale = scaleOf(entry.id);
     this.look = { ...entry.look, foot: entry.look.foot * this.scale };
@@ -841,8 +1135,10 @@ class Agent {
     this.parts = partsOf(entry.id);
     this.tall = tallOf(entry.id);
     this.size = sizeOf(entry.id);
+    this.rows = rowsOf(entry.id);
+    this.glow = entry.look.glow ?? 0;
     // Drawn cut out, a black outline around it, so a small animal still reads against a bed of plants or the grass's busy glyphs.
-    this.posed = this.parts.map((p) => ({ ...p.mesh, ball: [...p.mesh.ball] as Mesh["ball"], pose: new Float32Array(12), halo: 1 + Math.max(0, ANIMALS.findIndex((x) => x.id === entry.id)) }));
+    this.posed = this.parts.map((p) => ({ ...p.mesh, ball: [...p.mesh.ball] as Mesh["ball"], pose: new Float32Array(12), halo: HALO.get(entry.id) ?? 1 }));
   }
 
   get gait(): Gait {
@@ -855,6 +1151,9 @@ export class Herd {
   private agents: Agent[] = [];
   private unlocked: string[] = [];
   private cap = ANIMALS_MAX_DEFAULT;
+  /** The lucky visitor that is here, and whether its coming in is still to be shown. */
+  private visitor: VisitorAnimal | undefined;
+  private arriving = false;
   private land: Land = { radius: 4.8, groundAt: () => 0, trunk: 0.1, trunkTop: 0.45, plants: [], perches: [] };
   /** The land's obstacles on the ground the animals walk, those past it within a flight, and how near the trunk the nearest of those comes. */
   private obstacles: NonNullable<Land["obstacles"]> = [];
@@ -880,6 +1179,27 @@ export class Herd {
   setAnimals(unlocked: readonly string[], cap: number): void {
     this.unlocked = [...unlocked];
     this.cap = cap;
+  }
+
+  /**
+   * The lucky visitor that is here (an id of visitors.json), or null for none: an unknown id is none. It takes the first place within the cap, so
+   * with one out the animals that live here have one place fewer, and at a cap of 0 it is not out either. With `arrive` it comes in at the next
+   * update: from the island's edge, growing in and glinting, and the animals at rest on the ground turn to watch it; if that update is paused it is
+   * simply there. One that goes is gone at the next update, with nothing made of it.
+   */
+  setVisitor(id: string | null, arrive = false): void {
+    this.visitor = id === null ? undefined : VISITOR_BY_ID.get(id);
+    this.arriving = arrive && this.visitor !== undefined;
+  }
+
+  /** The visitor that is out now (its id), if one is. */
+  get guest(): string | undefined {
+    return this.agents.find((a) => a.id === this.visitor?.id)?.id;
+  }
+
+  /** Whether a visitor's coming is still to be shown or is being shown: frames are wanted for it. */
+  get arrivalShowing(): boolean {
+    return this.arriving || this.agents.some((a) => a.came !== undefined && this.now - a.came < ARRIVE_GLINT_S);
   }
 
   /** The garden as the animals find it. One standing on a place this takes away (a new plant, a decoration, a thicker trunk) moves off at the next update. */
@@ -911,10 +1231,14 @@ export class Herd {
     this.depthAt = o.depthAt;
     this.sight = o.sight;
     if (!this.drawn) this.drawn = this.frameDrawn();
-    const out = chooseAnimals(this.unlocked, this.cap, o.night, this.seed);
+    // The visitor has the first place within the cap; the animals that live here share the rest.
+    const guest = this.visitor && Math.floor(this.cap) >= 1 ? this.visitor : undefined;
+    const out: Creature[] = guest ? [guest, ...chooseAnimals(this.unlocked, this.cap - 1, o.night, this.seed)] : chooseAnimals(this.unlocked, this.cap, o.night, this.seed);
     const keep = new Set(out.map((a) => a.id));
     this.agents = this.agents.filter((a) => keep.has(a.id));
     const at = o.paused ? this.now : t;
+    const arriving = this.arriving && !o.paused;
+    this.arriving = false;
     // One that came out before the first frame was placed without knowing what shows. With motion running it finds its way; paused it never moves
     // again, so it is placed once more, now that the frame can say which perches are in sight, in the first frames only.
     for (const a of this.agents) {
@@ -925,9 +1249,21 @@ export class Herd {
       } else if (++a.blind > BLIND_FRAMES) a.blind = 0;
     }
     for (const entry of out) {
-      if (this.agents.some((a) => a.id === entry.id)) continue;
+      const here = this.agents.find((a) => a.id === entry.id);
+      if (here) {
+        // The same visitor come again while it was still here: it has nowhere to come in from, so it glints where it stands.
+        if (entry === guest && arriving) {
+          here.fresh = false;
+          this.hail(here, at);
+        }
+        continue;
+      }
       const agent = new Agent(entry, this.seed);
-      this.spawn(agent, at);
+      if (entry === guest && arriving) {
+        if (!this.arrive(agent, at)) this.spawn(agent, at);
+        agent.fresh = true;
+        this.hail(agent, at);
+      } else this.spawn(agent, at);
       if (this.project && this.depthAt && !this.drawn) agent.blind = 1;
       this.agents.push(agent);
     }
@@ -981,15 +1317,25 @@ export class Herd {
       const a = this.agents[i];
       const pose = this.poses[i];
       if (!pose) continue;
-      const boost = rowPx ? boostFor(cam, view, pose, a.size, rowPx) : 1;
+      const boost = rowPx ? boostFor(cam, view, pose, a.size, rowPx, a.rows) : 1;
       const tall = a.tall * boost;
       if (!sees(cam, view, pose.x, pose.y + tall / 2, pose.z, Math.max(tall, a.size * boost) + 0.3)) continue;
       const mats = this.partMats(a, this.now, boost);
+      // A visitor's own light breathes slowly. One that has just come in grows in where it stands and glints, as a new plant does.
+      const age = a.came === undefined ? Infinity : this.now - a.came;
+      if (age >= ARRIVE_GLINT_S) a.came = undefined;
+      const flash = age < ARRIVE_GLINT_S ? ARRIVE_LIGHT * (1 - Math.max(0, age) / ARRIVE_GLINT_S) ** 2 : 0;
+      const light = a.glow > 0 ? a.glow * (1 + 0.35 * Math.sin(0.9 * this.now + (a.seed % 7))) + flash : flash;
+      const grown = a.fresh && age < ARRIVE_WAIT ? BIRTH + (1 - BIRTH) * Math.max(0, age) / ARRIVE_WAIT : undefined;
       a.parts.forEach((p, j) => {
         const m = mats[j];
         const mesh = a.posed[j];
         const pf = mesh.pose;
         if (!pf) return;
+        if (light > 0) mesh.glint = light;
+        else delete mesh.glint;
+        if (grown !== undefined) mesh.grow = grown;
+        else delete mesh.grow;
         for (let k = 0; k < 12; k++) pf[k] = m[k];
         const c = apply(m, [p.mesh.ball[0], p.mesh.ball[1], p.mesh.ball[2]]);
         mesh.ball[0] = c[0];
@@ -1031,11 +1377,11 @@ export class Herd {
    */
   private drawnBoost(a: Agent, x: number, y: number, z: number): number {
     const s = this.sight;
-    if (s) return boostFor(s.cam, s.view, { x, y, z }, a.size, s.rowPx);
+    if (s) return boostFor(s.cam, s.view, { x, y, z }, a.size, s.rowPx, a.rows);
     if (!this.project) return 1;
     const foot = this.project(x, y, z);
     const top = this.project(x, y + a.size, z);
-    return boostOfRows(foot && top ? Math.abs(foot[1] - top[1]) : 0);
+    return boostOfRows(foot && top ? Math.abs(foot[1] - top[1]) : 0, a.rows);
   }
 
   /** The screen box an animal at a place covers, at the size it is drawn there. */
@@ -1133,9 +1479,70 @@ export class Herd {
     return turnTo(leg.h1, leg.h2, (t - leg.t1) / 0.8);
   }
 
+  /**
+   * The way an animal faces once at rest, from the way it came. One whose look has `side` turns that share of its rests side-on or three-quarters
+   * to the first camera (on +z), to the side it already leans, so its outline shows; the others stay as they came.
+   */
+  private settled(a: Agent, h: number, fly = false): number {
+    const side = a.look.side ?? 0;
+    if (fly || side <= 0) return h;
+    const r = rng(hash32(a.seed, 0x51de + a.legs));
+    if (r() >= side) return h;
+    return (Math.sin(h) >= 0 ? 1 : -1) * (0.96 + 0.7 * r());
+  }
+
   private restLeg(a: Agent, t: number, at: End, rest: number): Leg {
-    const h = a.leg ? this.headingAt(a.leg, t) : (hash32(a.seed, 7) / 4294967296) * TAU;
+    const h = a.leg ? this.headingAt(a.leg, t) : this.settled(a, (hash32(a.seed, 7) / 4294967296) * TAU, at.alt >= AIR);
     return { t0: t, tm: t, t1: t, t2: t + rest, from: at, to: at, h0: h, h1: h, h2: h, arc: 0, hop: 0, hops: 0, bob: 0, fly: false, hover: at.alt >= AIR && at.perch === undefined, sit: false, strides: 0 };
+  }
+
+  /**
+   * A visitor comes in: it stands a moment at the island's edge, facing in, then makes for a clear place a short way toward the middle and rests
+   * there. Drawn from its own stream, so the same garden always sees it come the same way. False when no way in keeps the rules (the caller then
+   * places it as any animal).
+   */
+  private arrive(a: Agent, t: number): boolean {
+    const L = this.land;
+    const r = rng(hash32(a.seed, 0xa771));
+    const rim = L.radius - 0.01;
+    const first = r() * TAU;
+    const STEPS = 24;
+    for (let i = 0; i < STEPS; i++) {
+      const ang = first + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (TAU / STEPS);
+      const from: End = { x: Math.sin(ang) * rim, z: Math.cos(ang) * rim, alt: 0 };
+      if (!this.clear(a, from.x, from.z, 0)) continue;
+      const inward = wrapAngle(ang + Math.PI);
+      a.leg = { ...this.restLeg(a, t, from, 0), h0: inward, h1: inward, h2: inward };
+      for (let k = 0; k < 6; k++) {
+        const far = 1.4 + 1.5 * r();
+        const way = inward + (r() - 0.5) * 0.9;
+        const to: End = { x: from.x + Math.sin(way) * far, z: from.z + Math.cos(way) * far, alt: 0 };
+        const leg = this.tryLeg(a, t, from, to, { speed: a.look.speed * ARRIVE_PACE, fly: false, rest: 2.5 + 1.5 * r(), turn: ARRIVE_WAIT });
+        if (!leg) continue;
+        a.leg = leg;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * A visitor has come (at t): it glints from now, and each animal at rest on the ground, after a moment of its own, turns to where it is going
+   * with a hop and watches a while. One walking, in the air or on a perch goes on as it was.
+   */
+  private hail(guest: Agent, t: number): void {
+    guest.came = t;
+    const to = guest.leg.to;
+    for (const b of this.agents) {
+      if (b === guest || t < b.leg.t1 || b.leg.to.alt >= AIR || b.leg.to.perch !== undefined) continue;
+      const here = b.leg.to;
+      if (Math.hypot(to.x - here.x, to.z - here.z) < 1e-3) continue;
+      const r = rng(hash32(b.seed, 0x6e77));
+      const turned = t + GREET_WAIT * r() + 0.3;
+      const h = Math.atan2(to.x - here.x, to.z - here.z);
+      const hop = b.gait === "crawl" ? 0 : 0.1;
+      b.leg = { ...this.restLeg(b, t, here, 0), tm: turned, t1: turned + (hop > 0 ? 0.45 : 0), t2: turned + 2.5 + 2 * r(), h1: h, h2: h, hop, hops: hop > 0 ? 1 : 0 };
+    }
   }
 
   /** A first place for an animal coming out: a perch for a percher, or somewhere clear on the ground, drawn from its own stream. */
@@ -1196,7 +1603,7 @@ export class Herd {
       to,
       h0,
       h1,
-      h2: o.restHeading ?? h1,
+      h2: o.restHeading ?? this.settled(a, h1, o.fly),
       arc: o.arc ?? (o.fly && from.perch === undefined && to.perch === undefined ? 0.15 + 0.2 * flat : o.fly ? 0.12 * flat : 0),
       hop: hopping ? (a.gait === "hop" ? 0.09 : 0.03) : 0,
       hops: hopping ? Math.max(1, Math.round(flat / H.stride)) : 0,
@@ -1351,7 +1758,9 @@ export class Herd {
     };
     const rig = RIGS[a.id] ?? ((): ReturnType<Rig> => ({ body: still(), part: still }));
     const { body, part } = rig(m);
-    const place = chain(moveBy(x, y, z), rotY(this.headingAt(leg, t)), scaleBy(a.scale * boost), body);
-    return a.parts.map((p) => (p.name === "body" ? place : chain(place, about(p.pivot, part(p.name)))));
+    const stand = (h: number): Mat => chain(moveBy(x, h, z), rotY(this.headingAt(leg, t)), scaleBy(a.scale * boost));
+    const place = chain(stand(y), body);
+    // What is round it and not of it stays level: the light on the ground under it, the motes at its height.
+    return a.parts.map((p) => (p.aura ? chain(stand(p.aura === "ground" ? y - alt : y), part(p.name)) : p.name === "body" ? place : chain(place, about(p.pivot, part(p.name)))));
   }
 }

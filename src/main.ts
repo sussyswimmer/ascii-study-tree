@@ -3,6 +3,7 @@
 // ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI),
 // ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
 // ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max),
+// ?visitor=gold-hare, silver-fox or white-stag (that lucky visitor in the garden instead of the store's Garden.visit; ?visitor=none shows none),
 // ?decor=all or ?decor=bench,pond (those decorations instead of the store's; the land grows to at least the 30 hours the first one takes),
 // ?opening=1.5 (the opening held still at that second, for pictures; ?opening=0 leaves the launch's out).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
@@ -337,6 +338,21 @@ function showAnimals(from: Garden | undefined): void {
   herd.setAnimals(ids, Math.min(ANIMALS_MAX_LIMIT, Math.max(0, Math.floor(cap))));
 }
 showAnimals(garden);
+/** ?visitor: the dev flag's lucky visitor instead of the store's (any other word, such as "none", shows none). */
+const askedVisitor = query.get("visitor");
+/** The visit the garden last showed, as its visitor and when it came: a read that finds another has seen one arrive. */
+let visitShown: string | null = null;
+const visitKey = (from: Garden | undefined): string | null => (from?.visit ? `${from.visit.visitor}@${from.visit.arrivedAt}` : null);
+/**
+ * Shows the lucky visitor that is here (spec 2.15): the store's Garden.visit, or ?visitor's. One that has come since the last read (`news`) comes in
+ * from the island's edge with a glint, unless motion is paused: then it is simply there. One that was here when the garden was opened is simply there too.
+ */
+function showVisitor(from: Garden | undefined, news = false): void {
+  const key = askedVisitor !== null ? askedVisitor : visitKey(from);
+  const came = news && key !== null && key !== visitShown;
+  visitShown = key;
+  herd.setVisitor(askedVisitor !== null ? askedVisitor : (from?.visit?.visitor ?? null), came && !paused);
+}
 /** The decorations round the garden (spec 2.5): the store's unlocks of kind 'decor', or ?decor's. Each stands where the seed and its id put it. */
 let decor = new DecorBed(seed);
 decor.setLand(land);
@@ -391,6 +407,7 @@ function saveMotion(next: "on" | "paused"): void {
 const storedPause = (): boolean => motionWish === "paused";
 // A held growth value is a still to look at, so it starts paused too; so does the opening held at one second.
 let paused = calm.matches || heldGrow !== null || heldOpening !== null || storedPause();
+showVisitor(garden);
 let cell: { w: number; h: number } | undefined;
 let origin = { x: 0, y: 0 };
 /** Device pixels the scene is fitted to. The sky sizes its disc against it. */
@@ -926,6 +943,15 @@ export function setAnimals(unlocked: readonly string[], cap: number): void {
   redraw();
 }
 
+/**
+ * Shows a lucky visitor (an id of visitors.json), or none (null): what the store's Garden.visit does. With `arrive` and motion on it comes in from the
+ * island's edge and glints; otherwise it is simply there, or gone.
+ */
+export function setVisitor(id: string | null, arrive = false): void {
+  herd.setVisitor(id, arrive && !paused);
+  redraw();
+}
+
 /** A session has ended (the store's stop event): the animals run off a short way and come back. With motion paused they stay where they are. */
 export function celebrate(): void {
   if (paused) return;
@@ -1001,6 +1027,7 @@ function replant(next: Garden): void {
   decor.set(decorIds);
   herd = new Herd(seed);
   showAnimals(next);
+  showVisitor(next);
   showLand();
   labels = [];
   heldLabels.clear();
@@ -1033,6 +1060,11 @@ function apply(next: Garden, swaps: number): void {
   // The store's plants and animals (P4): a new plant grows in, and when a session has just ended the animals run off and come back (spec 2.4).
   if (demoPlantCount === null && plantKeys(next.plants) !== plantKeys(plantList)) setPlants(next.plants);
   showAnimals(next);
+  // The lucky visitor (spec 2.15): one that has come since the last read comes in from the island's edge; one that has gone is gone.
+  if (askedVisitor === null && visitKey(next) !== visitShown) {
+    showVisitor(next, true);
+    redraw();
+  }
   // The store's decorations (P7b): one earned since the last read grows in where it has always been going to stand.
   const earned = decorOf(next);
   if (earned.join("\n") !== decorIds.join("\n")) setDecor(earned);
@@ -1564,6 +1596,12 @@ if (query.has("dev")) {
         return bed.count;
       },
       setAnimals,
+      /** Shows this lucky visitor (or none, null) instead of the one shown; with `arrive` it comes in from the island's edge. */
+      setVisitor,
+      /** The lucky visitor that is out among the animals, if one is. */
+      get visitor() {
+        return herd.guest;
+      },
       /** Shows these decorations (ids of decorations.json) instead of the ones shown, as the store's unlocks would. */
       setDecor,
       /** The decorations shown: where each stands, and whether the land has grown under it. */
