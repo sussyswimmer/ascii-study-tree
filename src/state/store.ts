@@ -298,6 +298,7 @@ function makeDevStore(): DevStore {
   const flags = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const trouble = flags.get("recovery");
   const titles = flags.get("titles");
+  const list = flags.get("list");
   const options: Omit<DevStoreOptions, "storage"> = {
     clock: () => Date.now(),
     random: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
@@ -310,6 +311,7 @@ function makeDevStore(): DevStore {
       installed: flags.get("installed") !== "0",
       mac: flags.has("mac") || (typeof navigator !== "undefined" && navigator.userAgent.includes("Mac")),
       titles: titles === "off" || titles === "lost" ? titles : "on",
+      titlesList: list === "control" || list === "override" ? list : "accessibility",
       stays: flags.get("stays") !== "0",
     },
     restart: () => window.location.reload(),

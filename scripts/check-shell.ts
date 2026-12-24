@@ -1693,6 +1693,7 @@ import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotke
   assert.deepEqual(desktopFrom({}, { ...mac, stays: false }).autostart, { on: false, available: false, move: true });
   assert.deepEqual(desktopFrom({}, { ...mac, installed: false, stays: false }).autostart, { on: false, available: false }, "moving a debug build would not help");
   assert.deepEqual([desktopFrom({}, mac).mac, desktopFrom({}, { ...mac, mac: false }).mac], [true, false]);
+  assert.deepEqual([desktopFrom({}, mac).titlesList, desktopFrom({}, { ...mac, titlesList: "control" }).titlesList, "titlesList" in desktopFrom({}, { ...mac, mac: false })], ["accessibility", "control", false]);
   ok("launch at login is off until a Mac's Tilth is moved to Applications");
 
   // The desktop's rows.
@@ -2622,32 +2623,40 @@ import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_
     [[true, false, false], [true, true, true], [true, true, true]],
     "Rules has the row on a Mac, and hides it on Windows and Linux, where titles are always on",
   );
-  assert.match(M.titlesNote("on"), /^Rules on titles work\./);
-  assert.match(M.titlesNote("off"), /^Off\. .*match nothing/);
-  assert.match(M.titlesNote("lost"), /^Off\. .*match nothing/);
-  assert.notEqual(M.titlesNote("off"), M.titlesNote("lost"));
+  const LISTS = ["accessibility", "control", "override", undefined] as const;
+  for (const l of LISTS) assert.match(M.titlesNote("on", l), /^Rules on titles work\./);
+  assert.match(M.titlesNote("off", undefined), /^Off\. .*match nothing/);
+  assert.match(M.titlesNote("lost", undefined), /^Off\. .*match nothing/);
+  assert.notEqual(M.titlesNote("off", undefined), M.titlesNote("lost", undefined));
   assert.equal(M.restartNote(null), "");
   assert.equal(M.restartNote(undefined), "");
   assert.equal(M.restartNote({ source: "manual" }), "Your session ends when Tilth restarts.");
   assert.equal(M.restartNote({ source: "auto" }), "The tracked session ends when Tilth restarts.");
   assert.deepEqual([M.lostNoteDue("lost", false), M.lostNoteDue("lost", true), M.lostNoteDue("off", false), M.lostNoteDue("on", false)], [true, false, false, false]);
   // What the step must say (spec 2.8): what it is for, macOS's name for it and what macOS says of it, the front window only, nothing kept, no hands.
-  const said = [M.TITLES_LEDE, ...M.TITLES_POINTS, M.TITLES_WITHOUT].join(" ");
+  const said = [M.titlesLede(undefined), ...M.TITLES_POINTS, M.TITLES_WITHOUT].join(" ");
   for (const must of [/any browser/, /Accessibility/, /control this computer/, /only the title of the window in front/, /No title is kept/, /never types, clicks or reads pages/, /app names still work/, /sessions you start still count/]) assert.match(said, must);
   // The list by all its names, the way in for a Tilth that is not on it, and the restart as what is left to try.
-  for (const must of [/under Accessibility/, /Device Control and Data Access/, /System & App Protection Override/, /At Any Time/, /plus button/, /within seconds/, /If not, restart Tilth\.$/]) assert.match(M.TITLES_ASKED, must);
+  for (const must of [/under Accessibility/, /Device Control and Data Access/, /System & App Protection Override/, /At Any Time/, /plus button/, /within seconds/, /If not, restart Tilth\.$/]) assert.match(M.titlesAsked(undefined), must);
+  // Where this macOS is known, its one name and no other, and picking apps only where macOS lets them be picked.
+  const NAMES = { accessibility: "Accessibility", control: "Device Control and Data Access", override: "System & App Protection Override" };
+  for (const l of ["accessibility", "control", "override"] as const) {
+    for (const text of [M.titlesLede(l), M.titlesAsked(l)]) assert.deepEqual(Object.values(NAMES).filter((n) => text.includes(n)), [NAMES[l]], `"${text}"`);
+    assert.match(M.titlesAsked(l), /plus button.*within seconds\. If not, restart Tilth\.$/);
+    assert.deepEqual([/At Any Time/.test(M.titlesAsked(l)), /only theirs/.test(M.titlesNote("on", l))], [l === "override", l === "override"]);
+  }
   // From macOS 27.3 the permission can be there for some apps alone, and "On" must not promise the others.
-  assert.match(M.titlesNote("on"), /If you picked apps .* only theirs/);
+  assert.match(M.titlesNote("on", undefined), /If you picked apps .* only theirs/);
   // A lost permission may still show as on in System Settings, for the build before an update: only taking that entry out brings it back.
-  assert.equal(M.titlesRowAsked("off"), M.TITLES_ASKED);
-  assert.ok(M.titlesRowAsked("lost").startsWith(M.TITLES_ASKED));
-  assert.match(M.titlesRowAsked("lost"), /minus button and add it again/);
+  assert.equal(M.titlesRowAsked("off", "control"), M.titlesAsked("control"));
+  assert.ok(M.titlesRowAsked("lost", "control").startsWith(M.titlesAsked("control")));
+  assert.match(M.titlesRowAsked("lost", "control"), /minus button and add it again/);
   // The line that says what to do next is read out only if it was there, empty, before it filled: out of sight, but never display: none.
   const empty = /#shell :is\(\.ob-asked, \.titles-row \.hint\)\.none \{([^}]*)\}/.exec(readFileSync(new URL("../src/ui/titles.css", import.meta.url), "utf8"));
   assert.ok(empty, "titles.css has a rule for the empty line");
   assert.ok(!/display|visibility/.test(empty[1]) && /position: absolute/.test(empty[1]));
   // UI copy: plain, no em dashes, no emoji.
-  const copy = [said, M.TITLES_TITLE, M.TITLES_ASKED, M.TITLES_GIVEN, M.TITLES_OPEN, M.TITLES_RESTART, M.TITLES_LATER, M.TITLES_LOST_NOTE, M.AUTOSTART_MOVE, ...(["on", "off", "lost"] as const).flatMap((t) => [M.titlesNote(t), M.titlesRowAsked(t)])];
+  const copy = [said, M.TITLES_TITLE, M.TITLES_GIVEN, M.TITLES_OPEN, M.TITLES_RESTART, M.TITLES_LATER, M.TITLES_LOST_NOTE, M.AUTOSTART_MOVE, ...(["on", "off", "lost"] as const).flatMap((t) => LISTS.flatMap((l) => [M.titlesNote(t, l), M.titlesRowAsked(t, l), M.titlesLede(l)]))];
   for (const text of copy) assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
   ok("window titles: asked for on a Mac alone, with what the permission is and is not");
 

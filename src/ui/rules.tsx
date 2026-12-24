@@ -148,7 +148,7 @@ function Tracking({ garden, pointed, onUnpoint }: { garden: Garden; /** The "Win
           onToggle={() => void set(TRACKER_KEY, tracking ? "0" : "1")}
         />
       </SetRow>
-      {titlesRowShown(desktop?.mac, garden.tracker.titles) && <TitlesRow titles={garden.tracker.titles} open={garden.openSession} pointed={pointed} onLeave={onUnpoint} />}
+      {titlesRowShown(desktop?.mac, garden.tracker.titles) && <TitlesRow titles={garden.tracker.titles} list={desktop?.titlesList} open={garden.openSession} pointed={pointed} onLeave={onUnpoint} />}
       <IdleRow seconds={idleLimitFrom(garden.settings)} onSave={(s) => set(IDLE_KEY, String(s))} />
       <SetRow
         label="Lock-in during sessions you start"

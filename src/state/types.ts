@@ -355,7 +355,12 @@ export interface Desktop {
   };
   /** P8: whether this is a Mac: "menu bar" for "tray", Cmd and Opt for Win and Alt, and the window titles step. */
   mac: boolean;
+  /** P8, sent only on a Mac: the list in System Settings that holds the window titles' permission, by the name this macOS gives it (mac.rs). */
+  titlesList?: TitlesList;
 }
+
+/** Accessibility up to macOS 26, Device Control and Data Access from 27.0, System & App Protection Override from 27.3. */
+export type TitlesList = "accessibility" | "control" | "override";
 
 /** What changed while the garden was out of sight (get_whats_new; seen.rs and seen-rules.ts). */
 export interface WhatsNew {

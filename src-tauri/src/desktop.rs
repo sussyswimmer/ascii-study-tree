@@ -130,6 +130,9 @@ pub struct Desktop {
     pub notify: Notify,
     /// Whether this is a Mac: its menu bar for the tray, Cmd and Opt for Win and Alt.
     pub mac: bool,
+    /// On a Mac: which list of System Settings holds the window titles' permission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub titles_list: Option<crate::mac::TitlesList>,
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -1383,6 +1386,7 @@ fn desktop(app: &AppHandle) -> Desktop {
         close_to_tray: settings.close_to_tray,
         notify: settings.notify,
         mac: cfg!(target_os = "macos"),
+        titles_list: crate::mac::titles_list(),
     }
 }
 
@@ -1899,6 +1903,7 @@ mod tests {
             close_to_tray: settings.close_to_tray,
             notify: settings.notify,
             mac: true,
+            titles_list: Some(crate::mac::TitlesList::Control),
         };
         let row = |action| serde_json::json!({ "action": action, "keys": "", "problem": null });
         assert_eq!(
@@ -1911,6 +1916,7 @@ mod tests {
                 "closeToTray": true,
                 "notify": { "plant": true, "goal": true, "streak": true, "quiet": "22:00-08:00" },
                 "mac": true,
+                "titlesList": "control",
             })
         );
     }

@@ -3,7 +3,7 @@
 //
 // No browser can hold a global hotkey, so another app's are made up here: the ones in OTHER_APPS are always "in use", so that a refusal can be seen.
 
-import type { Desktop, Hotkey, HotkeyAction } from "./types.ts";
+import type { Desktop, Hotkey, HotkeyAction, TitlesList } from "./types.ts";
 
 export const CLOSE_KEY = "close.tray";
 export const WIDGET_KEY = "widget.on";
@@ -132,7 +132,7 @@ export function checkQuiet(value: string): string {
  * The desktop as the settings have it, on a system with (or without) a tray and a login entry of its own. `stays` is false for a Mac's copy that has yet to
  * be moved to Applications.
  */
-export function desktopFrom(settings: Settings, system: { tray: boolean; installed: boolean; atLogin: boolean; mac: boolean; stays?: boolean }): Desktop {
+export function desktopFrom(settings: Settings, system: { tray: boolean; installed: boolean; atLogin: boolean; mac: boolean; stays?: boolean; titlesList?: TitlesList }): Desktop {
   const on = (key: string, or: boolean): boolean => {
     const value = get(settings, key);
     return value === undefined ? or : value === "1";
@@ -141,6 +141,7 @@ export function desktopFrom(settings: Settings, system: { tray: boolean; install
   const available = system.installed && !move;
   return {
     mac: system.mac,
+    ...(system.mac ? { titlesList: system.titlesList ?? "accessibility" } : {}),
     tray: system.tray,
     autostart: { on: available && system.atLogin, available, ...(move ? { move } : {}) },
     hotkeys: hotkeyRows(settings, system.mac),
