@@ -121,12 +121,28 @@ export function TitlesStep({ at, of, open, onFinish }: { at: number; of: number;
 }
 
 /** The "Window titles" row of the Rules panel's Detection section: On, or Off with what stops working and the way to turn it on. */
-export function TitlesRow({ titles, open }: { titles: Titles; open: Open }) {
+export function TitlesRow({
+  titles,
+  open,
+  pointed,
+  onLeave,
+}: {
+  titles: Titles;
+  open: Open;
+  /** Just pointed at from where blocking says it needs this (blocking.tsx): lit, until focus leaves the row (`onLeave`). */
+  pointed?: boolean;
+  onLeave?(): void;
+}) {
   const { asked, busy, error, ask, restart } = useTitles();
   const ends = restartNote(open);
   const described = ["rules-titles-note", asked ? "rules-titles-asked" : "", error ? "rules-titles-err" : ""].filter(Boolean).join(" ");
   return (
-    <div class={titles === "on" ? "set-row titles-row" : "set-row titles-row off"}>
+    <div
+      class={`set-row titles-row${titles === "on" ? "" : " off"}${pointed ? " pointed" : ""}`}
+      onFocusOut={(e) => {
+        if (pointed && !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) onLeave?.();
+      }}
+    >
       <div class="set-text">
         <p class="set-label" id="rules-titles-label">
           Window titles

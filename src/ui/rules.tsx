@@ -8,6 +8,8 @@ import { IDLE_KEY, idleLimitFrom, LOCKIN_KEY, switchOn, TRACKER_KEY } from "../s
 import type { Garden, Rule, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Card, Icon, InlineInput, SetRow, Switch, useEscape } from "./bits";
+import { BlockStatus, onTitlesRowAsked, rulesChanged, takeTitlesWish } from "./blocking";
+import { type Blocking, blockingOf, blockingStatus } from "./blocking-rules";
 import { altWord, titlesRowShown } from "./mac-rules";
 import { onMac, useDesktop } from "./settings-desktop";
 import {
@@ -44,6 +46,8 @@ function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; 
         setRules(next);
         setFailed("");
       }
+      // The composer says what the blocklist cannot do (blocking.tsx): it takes the rules as they now are.
+      rulesChanged(next);
     } catch (e) {
       if (alive.current) setFailed(e instanceof Error ? e.message : String(e));
     }
@@ -62,12 +66,32 @@ function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; 
 
 export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): void }) {
   const { rules, failed, reload } = useRules(garden);
+  // The "Window titles" row, pointed at from the composer's line or the Blocklist's status (blocking.tsx): brought into sight, and its first button
+  // (Open System Settings) given focus, the row lit until focus leaves it. Asked for as the panel opens, or while it is open.
+  const [pointed, setPointed] = useState(false);
+  const point = useCallback(() => {
+    const row = document.querySelector<HTMLElement>(".rules-panel .titles-row");
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    const button = row.querySelector<HTMLElement>("button");
+    if (!button) return;
+    setPointed(true);
+    button.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    // After the card has taken focus for itself (its effect runs before this one).
+    if (takeTitlesWish()) point();
+    return onTitlesRowAsked(() => {
+      takeTitlesWish();
+      point();
+    });
+  }, [point]);
   return (
     <Card label="Rules" class="rules-panel" rail="rules" ownKeys onClose={onClose} title={<h2 class="panel-title">Rules</h2>}>
-      <Tracking garden={garden} />
+      <Tracking garden={garden} pointed={pointed} onUnpoint={() => setPointed(false)} />
       <TryTitle rules={rules ?? []} subjects={garden.subjects} />
       {rules && <RuleList kind="allow" rules={rules} reload={reload} />}
-      {rules && <RuleList kind="block" rules={rules} reload={reload} />}
+      {rules && <RuleList kind="block" rules={rules} reload={reload} status={blockingStatus({ ...blockingOf(garden), rules })} onTitles={point} />}
       <p class="panel-note rules-foot">Keyword rules that sort study to a subject are in each subject's panel.</p>
       {failed && (
         <p class="panel-error" role="alert">
@@ -80,7 +104,7 @@ export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): voi
 
 // ---- the tracker's settings ----
 
-function Tracking({ garden }: { garden: Garden }) {
+function Tracking({ garden, pointed, onUnpoint }: { garden: Garden; /** The "Window titles" row has just been pointed at. */ pointed: boolean; onUnpoint(): void }) {
   const [error, setError] = useState("");
   const tracking = garden.tracker.on;
   const lockin = switchOn(garden.settings, LOCKIN_KEY);
@@ -122,7 +146,7 @@ function Tracking({ garden }: { garden: Garden }) {
           onToggle={() => void set(TRACKER_KEY, tracking ? "0" : "1")}
         />
       </SetRow>
-      {titlesRowShown(desktop?.mac, garden.tracker.titles) && <TitlesRow titles={garden.tracker.titles} open={garden.openSession} />}
+      {titlesRowShown(desktop?.mac, garden.tracker.titles) && <TitlesRow titles={garden.tracker.titles} open={garden.openSession} pointed={pointed} onLeave={onUnpoint} />}
       <IdleRow seconds={idleLimitFrom(garden.settings)} onSave={(s) => set(IDLE_KEY, String(s))} />
       <SetRow
         label="Lock-in during sessions you start"
@@ -292,7 +316,20 @@ const LIST_TEXT: Record<"allow" | "block", { title: string; lede: string; add: s
   block: { title: "Blocklist", lede: "These count as distracted, and bring up lock-in.", add: "Add to blocklist", empty: "No blocklist rules." },
 };
 
-function RuleList({ kind, rules, reload }: { kind: "allow" | "block"; rules: Rule[]; reload(): Promise<void> }) {
+function RuleList({
+  kind,
+  rules,
+  reload,
+  status,
+  onTitles,
+}: {
+  kind: "allow" | "block";
+  rules: Rule[];
+  reload(): Promise<void>;
+  /** The Blocklist only: whether blocking works as things stand, and the way to the "Window titles" row. */
+  status?: Blocking;
+  onTitles?(): void;
+}) {
   const mine = rulesOf(rules, kind);
   const words = LIST_TEXT[kind];
   const [editing, setEditing] = useState<string | null>(null);
@@ -380,6 +417,7 @@ function RuleList({ kind, rules, reload }: { kind: "allow" | "block"; rules: Rul
       <p class="panel-note top" id={`rules-${kind}-lede`}>
         {words.lede} Drag, or press {altWord(onMac())} with Up or Down, to change the order.
       </p>
+      {status && <BlockStatus status={status} onTitles={() => onTitles?.()} />}
       {mine.length === 0 && editing !== "new" && <p class="panel-note">{words.empty}</p>}
       <ul class="rule-list" ref={list} aria-labelledby={`rules-${kind}`} aria-describedby={`rules-${kind}-lede`}>
         {mine.map((r) =>

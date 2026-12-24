@@ -8,6 +8,7 @@
 // sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts);
 // and after review a recording saved by a modifier's release, a hotkey row's trouble, an import's stages and the hotkey beside Stop; and a Mac's
 // words, its window titles' step and row, a pinch, and which web view is a Mac's (P8, mac-rules.ts and webkit-rules.ts).
+// And whether blocking can work as things stand, the one sentence that says why not, and when the composer says so too (blocking-rules.ts).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -2588,6 +2589,127 @@ import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_
     { tauriMac: true, safari: true, chromeMac: false, webview2: false, webkitGtk: false, chromeLinux: false, ipad: false },
   );
   ok("only a Mac's own web view is set up as one");
+}
+
+// ---- Blocking that says when it cannot work (src/ui/blocking-rules.ts) ----
+import * as B from "../src/ui/blocking-rules.ts";
+import { classify } from "../src/state/classify.ts";
+
+{
+  const seeded = JSON.parse(readFileSync(new URL("../assets/seeds.json", import.meta.url), "utf8")) as {
+    allowlist: { label: string; match: "app" | "title"; pattern: string; flag?: "manual" | "mapped" }[];
+    blocklist: { label: string; match: "app" | "title"; pattern: string; flag?: "manual" | "mapped" }[];
+  };
+  const seeds: Rule[] = [...seeded.allowlist.map((e) => ({ ...e, kind: "allow" as const })), ...seeded.blocklist.map((e) => ({ ...e, kind: "block" as const }))].map(
+    (e, i) => ({ id: `r${i}`, kind: e.kind, matchOn: e.match, pattern: e.pattern, label: e.label, subjectId: null, enabled: true, flag: e.flag ?? null, sort: i }),
+  );
+  const all = { tracking: true, available: true, lockin: true, titles: "on" as const, rules: seeds };
+  const off = (r: Rule): Rule => ({ ...r, enabled: false });
+  const appsOf = seeds.filter((r) => r.kind !== "block" || r.matchOn === "app");
+  const titlesOf = seeds.filter((r) => r.kind !== "block" || r.matchOn === "title");
+
+  // All in place: it works, there is nothing to fix, and the composer says nothing.
+  assert.deepEqual(B.blockingStatus(all), { works: true, why: null, text: B.BLOCKING_WORKS, toTitles: false, cue: false });
+
+  // One reason at a time, the nearest first: Tracking, this computer, Lock-in, the list, and only then the titles.
+  const worst = { tracking: false, available: false, lockin: false, titles: "off" as const, rules: [] as Rule[] };
+  assert.equal(B.blockingStatus(worst).why, "tracker-off");
+  assert.equal(B.blockingStatus({ ...worst, tracking: true }).why, "unavailable");
+  assert.equal(B.blockingStatus({ ...worst, tracking: true, available: true }).why, "lockin-off");
+  assert.equal(B.blockingStatus({ ...worst, tracking: true, available: true, lockin: true }).why, "empty");
+  assert.equal(B.blockingStatus({ ...all, titles: "off", rules: seeds.map(off) }).why, "all-off");
+  assert.equal(B.blockingStatus({ ...all, titles: "off" }).why, "titles");
+  // The allowlist does not count as something to block, and neither does a subject's keyword rule.
+  assert.equal(B.blockingStatus({ ...all, rules: seeds.filter((r) => r.kind === "allow") }).why, "empty");
+  assert.equal(B.blockingStatus({ ...all, rules: [{ kind: "map", matchOn: "title", enabled: true }] }).why, "empty");
+  // Each has its own sentence, and none of them is the titles' doing: no way to their row, and nothing at the composer.
+  for (const [input, why, text] of [
+    [{ ...all, tracking: false }, "tracker-off", B.BLOCKING_TRACKER_OFF],
+    [{ ...all, available: false }, "unavailable", B.BLOCKING_UNAVAILABLE],
+    [{ ...all, lockin: false }, "lockin-off", B.BLOCKING_LOCKIN_OFF],
+    [{ ...all, rules: [] }, "empty", B.BLOCKING_EMPTY],
+    [{ ...all, rules: seeds.map(off) }, "all-off", B.BLOCKING_ALL_OFF],
+  ] as const) {
+    assert.deepEqual(B.blockingStatus(input), { works: false, why, text, toTitles: false, cue: false }, text);
+  }
+  ok("blocking: it works, or the one nearest reason it does not");
+
+  // Titles that cannot be read (a Mac without the permission): sites are never blocked, apps still are.
+  for (const titles of ["off", "lost"] as const) {
+    const both = B.blockingStatus({ ...all, titles });
+    assert.deepEqual(both, { works: true, why: "titles", text: B.blockingAppsOnly(titles), toTitles: true, cue: true }, "apps still block, sites do not");
+    const sites = B.blockingStatus({ ...all, titles, rules: titlesOf });
+    assert.deepEqual(sites, { works: false, why: "titles", text: B.blockingNoTitles(titles), toTitles: true, cue: true }, "only rules on titles: nothing blocks");
+    const apps = B.blockingStatus({ ...all, titles, rules: appsOf });
+    assert.deepEqual(apps, { works: true, why: "titles", text: B.blockingAppsFine(titles), toTitles: true, cue: false }, "only rules on apps: all of them block");
+    // A rule on titles that is turned off waits for nothing.
+    assert.equal(B.blockingStatus({ ...all, titles, rules: seeds.map((r) => (r.kind === "block" && r.matchOn === "title" ? off(r) : r)) }).cue, false);
+    for (const text of [both.text, sites.text, apps.text]) assert.match(text, titles === "lost" ? /macOS no longer allows\.$/ : /macOS has not allowed yet\.$/);
+  }
+  // What the status says is what the classifier does: with no title to read, a seed that names a site is not a distraction and one that names an app is.
+  const untitled = (app: string) => classify({ app, title: "", idleS: 0 }, seeds, 120, true).state;
+  const titled = (app: string, title: string) => classify({ app, title, idleS: 0 }, seeds, 120, true).state;
+  assert.equal(titled("Google Chrome", "cats - YouTube"), "distract");
+  assert.equal(untitled("Google Chrome"), "neutral", "a browser with no title read is no rule's");
+  assert.equal(untitled("Discord"), "distract", "an app is still told by its name");
+  assert.ok(seeds.some((r) => r.kind === "block" && r.matchOn === "title") && seeds.some((r) => r.kind === "block" && r.matchOn === "app"), "the seeds hold both kinds");
+  ok("blocking without window titles: apps only, and the way to the row");
+
+  // The composer's line: only where nobody chose it. Never where titles can be read (every Windows and Linux computer), never with Tracking or Lock-in
+  // switched off, not before the rules are read, not once put away, and not while something else speaks over the composer.
+  const garden = (titles: "on" | "off" | "lost", settings: Record<string, string> = {}, tracker: { on?: boolean; available?: boolean } = {}) =>
+    B.blockingOf({ tracker: { on: tracker.on ?? true, available: tracker.available ?? true, titles }, settings });
+  assert.deepEqual(garden("off"), { tracking: true, available: true, lockin: true, titles: "off" });
+  assert.equal(garden("off", { "lockin.on": "0" }).lockin, false);
+  assert.equal(garden("off", { "lockin.on": "1" }).lockin, true);
+  assert.deepEqual(
+    [garden("on"), garden("off"), garden("lost"), garden("off", { "lockin.on": "0" }), garden("off", {}, { on: false }), garden("off", {}, { available: false })].map(B.cueMayApply),
+    [false, true, true, false, false, false],
+    "the rules are read for the composer only where its line could show",
+  );
+  const cue = (titles: "on" | "off" | "lost", rules: readonly B.BlockRule[] = seeds, settings: Record<string, string> = {}) => B.blockingStatus({ ...garden(titles, settings), rules });
+  assert.equal(B.cueShown(cue("off"), false, false), true);
+  assert.equal(B.cueShown(cue("lost"), false, false), true);
+  assert.equal(B.cueShown(cue("on"), false, false), false, "titles are read: nothing to say");
+  assert.equal(B.cueShown(cue("off", seeds, { "lockin.on": "0" }), false, false), false, "Lock-in was switched off on purpose");
+  assert.equal(B.cueShown(B.blockingStatus({ ...garden("off", {}, { on: false }), rules: seeds }), false, false), false, "Tracking was switched off on purpose");
+  assert.equal(B.cueShown(cue("off", appsOf), false, false), false, "no rule waits for a title");
+  assert.equal(B.cueShown(cue("off", []), false, false), false);
+  assert.equal(B.cueShown(undefined, false, false), false, "the rules are not read yet");
+  assert.equal(B.cueShown(cue("off"), true, false), false, "put away until Tilth starts again");
+  assert.equal(B.cueShown(cue("off"), false, true), false, "something else is speaking there");
+  // Read out once, and not at all where the launch's own note has already said the permission is gone.
+  assert.equal(B.cueSaid("off"), "Sites cannot be blocked yet. Rules has the way.");
+  assert.equal(B.cueSaid("lost"), "");
+  assert.equal(B.cueSaid("on"), "");
+  assert.notEqual(B.cueText("off"), B.cueText("lost"));
+  ok("the composer's line: on a Mac without titles alone, and never where blocking was switched off");
+
+  // UI copy: plain, short, no em dashes, no emoji; "cannot", as everywhere else in the shell.
+  const blockCopy = [
+    B.BLOCKING_WORKS,
+    B.BLOCKING_TRACKER_OFF,
+    B.BLOCKING_UNAVAILABLE,
+    B.BLOCKING_LOCKIN_OFF,
+    B.BLOCKING_EMPTY,
+    B.BLOCKING_ALL_OFF,
+    B.CUE_FIX,
+    B.CUE_HIDE,
+    B.STATUS_FIX,
+    ...(["off", "lost"] as const).flatMap((t) => [B.blockingAppsFine(t), B.blockingAppsOnly(t), B.blockingNoTitles(t), B.cueText(t), B.cueSaid("off")]),
+  ];
+  for (const text of blockCopy) {
+    assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
+    assert.doesNotMatch(text, /n't|--/, `"${text}"`);
+    assert.ok(text.length <= 100, `"${text}" is one short sentence or two`);
+  }
+  for (const t of ["off", "lost"] as const) assert.ok(B.cueText(t).length <= 30, "the composer's line is a few words");
+  // The row the status and the composer's line point at is the one titles.tsx draws, and the slip is the one every card leaves room for.
+  assert.ok(readFileSync(new URL("../src/ui/titles.tsx", import.meta.url), "utf8").includes("titles-row"));
+  assert.ok(readFileSync(new URL("../src/ui/rules.tsx", import.meta.url), "utf8").includes('".rules-panel .titles-row"'));
+  assert.ok(readFileSync(new URL("../src/ui/blocking.tsx", import.meta.url), "utf8").includes('class="tracking block-cue"'));
+  assert.ok(readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8").includes("#shell:has(.tracking) .panel"), "cards leave room for a slip over the composer");
+  ok("blocking's words are plain and short");
 }
 
 console.log("check:shell passed");
