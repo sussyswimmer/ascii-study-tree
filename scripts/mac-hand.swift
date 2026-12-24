@@ -4,8 +4,8 @@
 //
 // Started as `mac-hand --desk <folder>` it is instead a plain app with one window to type in: the other app a student has open. It does what
 // <folder>/order.json says ({ "title": "...", "full": true }) and writes what became of it to <folder>/state.json, where "full" is
-// true once macOS is done with the way into full screen, and false once it is done with the way back. try-mac.sh puts it in bundles of their own, so
-// that Tilth sees two apps with names of their own.
+// true once macOS is done with the way into full screen, and false once it is done with the way back ("moving" is true on the way). try-mac.sh puts
+// it in bundles of their own, so that Tilth sees two apps with names of their own.
 import AppKit
 import ApplicationServices
 import IOKit
@@ -24,8 +24,8 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var awake: NSObjectProtocol?
   /// Not the window's style, which changes while macOS still slides the window over and shows another one in its place.
   var full = false
-  /// On the way into full screen or back, when macOS does not listen to being asked again.
-  var moving = false
+  /// Since when it is on the way into full screen or back. macOS does not listen to being asked again meanwhile.
+  var moving: Date?
   var written = ""
 
   init(folder: URL) { self.folder = folder }
@@ -50,10 +50,10 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
     self.timer = timer
   }
 
-  func windowDidEnterFullScreen(_ note: Notification) { (full, moving) = (true, false) }
-  func windowDidExitFullScreen(_ note: Notification) { (full, moving) = (false, false) }
-  func windowDidFailToEnterFullScreen(_ window: NSWindow) { moving = false }
-  func windowDidFailToExitFullScreen(_ window: NSWindow) { moving = false }
+  func windowDidEnterFullScreen(_ note: Notification) { (full, moving) = (true, nil) }
+  func windowDidExitFullScreen(_ note: Notification) { (full, moving) = (false, nil) }
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) { moving = nil }
+  func windowDidFailToExitFullScreen(_ window: NSWindow) { moving = nil }
 
   @objc func look() {
     if let data = try? Data(contentsOf: folder.appendingPathComponent("order.json")),
@@ -61,14 +61,16 @@ final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
     {
       if let title = order["title"] as? String, title != window.title { window.title = title }
       let wanted = order["full"] as? Bool ?? false
-      if wanted != full, !moving {
-        moving = true
+      // macOS may drop an order without a word, and no way takes this long.
+      if let since = moving, Date().timeIntervalSince(since) > 6 { moving = nil }
+      if wanted != full, moving == nil {
+        moving = Date()
         window.toggleFullScreen(nil)
       }
     }
     let state: [String: Any] = [
       "title": window.title, "active": NSApp.isActive, "key": window.isKeyWindow, "full": full, "text": text.string,
-      "window": window.windowNumber,
+      "moving": moving != nil, "window": window.windowNumber,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), let line = String(data: data, encoding: .utf8) else { return }
     if line != written, (try? data.write(to: folder.appendingPathComponent("state.json"), options: .atomic)) != nil { written = line }

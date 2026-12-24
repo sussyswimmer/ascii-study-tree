@@ -319,6 +319,8 @@ interface DeskState {
   active: boolean;
   key: boolean;
   full: boolean;
+  /** On its way into full screen or back. */
+  moving: boolean;
   text: string;
   /** Its window's number, as the list of windows has it. */
   window: number;
@@ -348,7 +350,7 @@ class Desk {
     this.write();
     await until(`${this.name} is as asked: ${JSON.stringify(this.order)}`, 12, () => {
       const s = this.state();
-      return s.title === this.order.title && s.full === this.order.full;
+      return s.title === this.order.title && s.full === this.order.full && !s.moving;
     });
   }
   /** Its window, if that is on screen: told by its number, because macOS shows others of this app's on the way into full screen and back. */
