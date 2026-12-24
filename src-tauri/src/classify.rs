@@ -17,6 +17,12 @@
 //!   "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the
 //!   counter stands behind the dash: when what follows the title's first spaced dash begins with
 //!   one, its first part may be the name too ("Personal — (3) YouTube").
+//! - The end of a page's title (title rules of every kind): an alternative that begins with a slash
+//!   and a space ("/ X") matches only where the page's title ends, since that is where X puts its
+//!   name and "1 / x - Google Search" is maths. After it may come only what a browser adds
+//!   (`only_browser`): its name, the words Chromium has for a tab, Edge's "and 3 more pages", and one
+//!   profile's name, which stands behind an em dash (Firefox), behind the browser's name, or before
+//!   Edge's. Before Edge's name, a part that begins with "Google " is a site ("Google Search").
 //! - Lowercasing is Rust's `str::to_lowercase` and JavaScript's `toLowerCase`: full Unicode case
 //!   mapping, Final_Sigma included, no locale.
 //! - The app name (`normalize_app`) is the part after the last `/` or `\`, lowercased, with a
@@ -311,14 +317,100 @@ fn is_page_of(title: &str, name: &str) -> bool {
         })
 }
 
-/// Whether any alternative matches a window title already lowercased: as a substring, or as a
-/// site's name (see the module notes on sites).
-pub fn title_matches(alternatives: &[String], title: &str) -> bool {
-    if matches(alternatives, title) {
-        return true;
+/// Browsers' own names, as they end a lowercased title.
+const BROWSERS: [&str; 14] = [
+    "google chrome",
+    "chromium",
+    "brave",
+    "microsoft edge",
+    "opera",
+    "vivaldi",
+    "yandex browser",
+    "comet",
+    "mozilla firefox",
+    "firefox",
+    "librewolf",
+    "waterfox",
+    "zen browser",
+    "tor browser",
+];
+
+/// What a browser says of a tab or a window after the page's title: Chromium's words for screen
+/// readers, which a Mac gives as the title, and Firefox's private window. English only.
+const LABELS: [&str; 17] = [
+    "left view",
+    "right view",
+    "top view",
+    "bottom view",
+    "part of unnamed group",
+    "part of group",
+    "pinned",
+    "permission requested,",
+    "audio playing",
+    "audio muted",
+    "video playing in picture-in-picture mode",
+    "camera and microphone recording",
+    "microphone recording",
+    "camera recording",
+    "tab content shared",
+    "high memory usage",
+    "private browsing",
+];
+
+/// Whether `part` is one of `names`, alone or with more words after it ("google chrome (incognito)").
+fn is_named(part: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        part.strip_prefix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    })
+}
+
+/// Whether what follows a page's title in a lowercased window title is a browser's alone (see the
+/// module notes on the end of a page's title).
+fn only_browser(after: &str) -> bool {
+    // Edge writes a zero-width space in its name.
+    let after = after.replace('\u{200b}', "").replace(" \u{2013} ", " - ");
+    // Each part, and whether an em dash stands before it.
+    let mut parts = Vec::new();
+    for (i, group) in after.split(" \u{2014} ").enumerate() {
+        for (j, part) in group.split(" - ").enumerate() {
+            parts.push((part, i > 0 && j == 0));
+        }
     }
+    if !without_pages(parts[0].0).is_empty() {
+        return false;
+    }
+    let mut profile = false;
+    (1..parts.len()).all(|i| {
+        let (part, em_dash) = parts[i];
+        let before = parts[i - 1].0;
+        // The amount of memory is a part of its own.
+        if is_named(part, &BROWSERS) || is_named(part, &LABELS) || before == "high memory usage" {
+            return true;
+        }
+        let edge = parts
+            .get(i + 1)
+            .is_some_and(|(next, _)| *next == "microsoft edge");
+        let named =
+            em_dash || is_named(before, &BROWSERS) || (edge && !part.starts_with("google "));
+        named && !std::mem::replace(&mut profile, true)
+    })
+}
+
+/// Whether any alternative matches a window title already lowercased: as a substring, as a site's
+/// name, or at the end of the page's title (see the module notes).
+pub fn title_matches(alternatives: &[String], title: &str) -> bool {
+    let whole = title.trim_end();
     let title = plain_dashes(title);
     alternatives.iter().any(|a| {
+        if a.starts_with("/ ") {
+            return whole
+                .rfind(a.as_str())
+                .is_some_and(|at| only_browser(&whole[at + a.len()..]));
+        }
+        if whole.contains(a.as_str()) {
+            return true;
+        }
         let site = plain_dashes(a);
         site.strip_prefix("- ")
             .is_some_and(|name| title.contains(&site) || is_page_of(&title, trim(name)))
