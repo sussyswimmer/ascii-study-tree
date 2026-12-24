@@ -131,6 +131,8 @@ function Picker({
   const chosen = picked ? subjects.find((s) => s.id === picked && !s.archived) : undefined;
   /** What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one last started. */
   const target = chosen ?? exactSubject(subjects, text) ?? (text.trim() === "" ? last : undefined);
+  // Start takes the colour of the subject it is about to start, and is plain bone with none.
+  const box = useColor<HTMLDivElement>(target?.color);
   const options = useMemo((): Option[] => {
     const found: Option[] = findSubjects(subjects, text)
       .slice(0, SHOWN)
@@ -259,7 +261,7 @@ function Picker({
           ))}
         </ul>
       )}
-      <div class="composer-box">
+      <div class="composer-box" ref={box}>
         {target ? (
           // A pointer's way to the list; the keyboard's is the arrow keys in the box, so this is no tab stop of its own. What it says is read with the box.
           <span
@@ -405,7 +407,8 @@ function Running({
   const [now, setNow] = useState(() => store.now());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const bar = useColor<HTMLSpanElement>(subject?.color);
+  // The subject's colour, for the state's mark and the focused part of the bar.
+  const box = useColor<HTMLDivElement>(subject?.color);
   // When its focused seconds were last seen to change, so the timer runs on from there between samples, or between the clock's ticks (`tick`: at first
   // sight, when the last one came as near as the session can tell).
   const seen = useRef({ focusedS: session.focusedS, at: store.now(), tick: lastTickAt(session, store.now()) });
@@ -476,7 +479,7 @@ function Running({
 
   return (
     <div class="composer running" role="group" aria-label="Session running" tabIndex={-1}>
-      <div class="composer-box">
+      <div class="composer-box" ref={box}>
         {word && (
           <p class={`run-state state-${word.toLowerCase()}`}>
             <span class="live" aria-hidden="true" />
@@ -490,7 +493,7 @@ function Running({
         </p>
         <p class="run-bar" ref={room}>
           <span class="bar" role="img" aria-label={legend} title={legend} ref={cellsEl}>
-            <span class="bar-f" ref={bar}>
+            <span class="bar-f">
               {BAR_GLYPH.focused.repeat(f)}
             </span>
             <span class="bar-i">{BAR_GLYPH.idle.repeat(i)}</span>

@@ -42,9 +42,9 @@
   top: var(--y, 0);
   width: var(--w, auto);
   overflow: hidden;
-  background: var(--paper-raise);
-  border-radius: var(--r-group);
-  box-shadow: 0 0 0 1px rgba(28, 52, 33, 0.18), 0 10px 30px rgba(0, 0, 0, 0.35);
+  background: var(--ground);
+  border-radius: var(--r-ctl);
+  box-shadow: 0 0 0 1px var(--edge-line);
 }
 
 .app-pop.up {
@@ -65,7 +65,7 @@
 .app-list .opt {
   height: 34px;
   padding: 0 10px;
-  border-radius: 9px;
+  border-radius: var(--r-ctl);
   font-size: var(--t-body);
 }
 
@@ -80,7 +80,7 @@
   width: 64px;
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .try-more {

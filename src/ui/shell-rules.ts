@@ -378,16 +378,11 @@ export function stopText(name: string, stopped: { session: { focusedS: number };
   return stopped.counted ? `${name}: ${Math.floor(stopped.session.focusedS / 60)} min. Counted.` : "Under 10 minutes, so this one does not count.";
 }
 
-/** A subject's colour as the UI shows it on black: lifted to full strength as its leaves and label are, as CSS. Grey for a colour that cannot be read. */
-export function uiColor(hex: string): string {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return "rgb(142 149 140)";
-  const [r, g, b] = subjectGlow(hex).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255));
-  return `rgb(${r} ${g} ${b})`;
-}
-
-/** The paper the shell's cards are made of (tokens.css --paper), and the least a subject's colour must stand off it to be seen as a shape (WCAG 1.4.11). */
-export const PAPER = "#e9f2de";
-const PAPER_LEAST = 3;
+/** The ground the shell is made of (tokens.css --ground), and the least a subject's colour must stand off it to be seen as a shape (WCAG 1.4.11). */
+export const GROUND = "#0e0d0b";
+const GROUND_LEAST = 3;
+/** The grey of a colour that cannot be read. */
+const NO_COLOR = [142 / 255, 149 / 255, 140 / 255];
 
 function luminance(rgb: readonly number[]): number {
   const [r, g, b] = rgb.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
@@ -405,40 +400,44 @@ export function contrast(a: string, b: string): number {
 }
 
 /**
- * A subject's colour as the UI shows it on paper, as CSS: the pigment itself, which is what the user picked, deepened only as far as it takes to stand
- * 3:1 off the paper (a pale colour from an import). Its hue is kept, so it is still the colour its branch has in the garden. Grey for a colour that
- * cannot be read.
+ * A subject's colour in the shell as numbers, 0 to 1 each: lifted to full strength as its leaves and label are in the garden, and then, for the
+ * few colours still too dark to be seen as a shape on the shell's ground (a deep blue or a black from an import), paled a tenth at a time until
+ * it stands 3:1 off it. Every pigment is far past that as it is, so a pigment is exactly its garden colour.
  */
-export function paperColor(hex: string): string {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return "rgb(69 96 72)";
-  let rgb = hexRgb(hex);
-  const paper = luminance(hexRgb(PAPER));
-  // Each step keeps the hue and takes a tenth of the light; 40 steps reach black, which stands 18:1 off the paper.
-  for (let i = 0; i < 40 && (paper + 0.05) / (luminance(rgb) + 0.05) < PAPER_LEAST; i++) rgb = rgb.map((v) => v * 0.9);
-  const [r, g, b] = rgb.map((v) => Math.round(v * 255));
+function uiRgb(hex: string): number[] {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return NO_COLOR;
+  let rgb = subjectGlow(hex).map((v) => Math.min(1, Math.max(0, v)));
+  const ground = luminance(hexRgb(GROUND));
+  // 40 steps reach white to within a sixtieth, which stands 19:1 off the ground.
+  // Measured as it will be shown, in whole steps of 255.
+  const shown = (c: readonly number[]): number[] => c.map((v) => Math.round(v * 255) / 255);
+  for (let i = 0; i < 40 && (luminance(shown(rgb)) + 0.05) / (ground + 0.05) < GROUND_LEAST; i++) rgb = rgb.map((v) => v + (1 - v) * 0.1);
+  return shown(rgb);
+}
+
+/**
+ * A subject's colour as the shell and the charts show it, as CSS: the colour its leaves have in the garden, never under 3:1 off the shell's
+ * ground. Grey for a colour that cannot be read.
+ */
+export function uiColor(hex: string): string {
+  const [r, g, b] = uiRgb(hex).map((v) => Math.round(v * 255));
   return `rgb(${r} ${g} ${b})`;
 }
 
-/** The inks a subject's short name may be written in on its disc: the rail's own deep green, white, and black for the few colours between. */
-export const BADGE_INKS = ["#0c1a0e", "#ffffff", "#000000"] as const;
+/** The inks a word may be written in on a subject's colour (a disc's short name, Start): the shell's own black, white, and black for the few colours between. */
+export const BADGE_INKS = ["#0e0d0b", "#ffffff", "#000000"] as const;
 
 /** The least a short name stands off its disc (WCAG 1.4.3, small text). */
 export const BADGE_LEAST = 4.5;
 
-/** A subject's colour on black as numbers, 0 to 1 each. */
-function uiRgb(hex: string): number[] {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return [142 / 255, 149 / 255, 140 / 255];
-  return subjectGlow(hex).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255) / 255);
-}
-
-/** How far an ink stands off a subject's disc on the rail (the disc is `uiColor`), 1 to 21. */
+/** How far an ink stands off a subject's colour in the shell (`uiColor`), 1 to 21. */
 export function badgeContrast(hex: string, ink: string): number {
   const [hi, lo] = [luminance(uiRgb(hex)), luminance(hexRgb(ink))].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 }
 
 /**
- * The ink a subject's short name is written in on its disc: the first of the deep green, white and black that stands 4.5:1 off the disc. Black or
+ * The ink a word is written in on a subject's colour: the first of the shell's black, white and black that stands 4.5:1 off it. Black or
  * white always does (the worse of the two is never under 4.58:1), so every colour a subject can have gets a name that reads.
  */
 export function badgeInk(hex: string): string {

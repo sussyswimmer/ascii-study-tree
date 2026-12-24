@@ -10,8 +10,8 @@ body {
   margin: 0;
   overflow: hidden;
   background: var(--sheet);
-  color: var(--dusk-ink-2);
-  font: 500 14px/1.45 var(--sans);
+  color: var(--ink-2);
+  font: 400 14px/1.45 var(--sans);
 }
 
 /* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and light
@@ -54,7 +54,7 @@ canvas {
   right: 12px;
   z-index: 5;
   pointer-events: none;
-  color: var(--dusk-ink-2);
+  color: var(--ink-2);
   font: 12px/1.4 var(--mono);
 }
 

@@ -89,7 +89,7 @@ import {
   termOpened,
   termSettle,
   termTyped,
-  paperColor,
+  uiColor,
   WEEKDAYS,
 } from "./shell-rules";
 
@@ -99,7 +99,7 @@ const REREAD_MS = 4000;
 const SESSIONS_SHOWN = 30;
 /** Idle and distracted time, as the composer's bar colours them. */
 const IDLE_COLOR = LOOK.ink2;
-const DISTRACTED_COLOR = "#9c4511";
+const DISTRACTED_COLOR = "#e39a63";
 /** The weekly trend's smooth line: the mean of this many days back from a week's last day (13 weeks), drawn once it has this many to stand on. */
 const SMOOTH = { days: 91, least: 28, name: "13-week average" };
 /** A run this many minutes long counts as lock-in: the first of the three marks the view counts runs from. */
@@ -457,7 +457,7 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
       <Figure
         id="subjects"
         title="Time by subject"
-        build={(cols) => barChart({ cols, unit: "minutes", bars: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: paperColor(s.color), note: `${percent(s.share)} of the time` })) })}
+        build={(cols) => barChart({ cols, unit: "minutes", bars: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color), note: `${percent(s.share)} of the time` })) })}
         table={table}
         csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
         save={save}
@@ -477,7 +477,7 @@ function SubjectsView({ data, query, range, save }: ViewProps) {
         <Figure
           id="share"
           title="Share of the time"
-          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: paperColor(s.color) })) })}
+          build={(cols) => donutChart({ cols, unit: "minutes", center: "in all", slices: v.subjects.map((s) => ({ label: s.label, value: mins(s.focusedS), color: uiColor(s.color) })) })}
           table={table}
           csv={csvOf("time-by-subject", range, () => subjectsCsv(v))}
           save={save}
@@ -817,7 +817,7 @@ function GardenView({ garden, save }: { garden: Garden; save: Save }) {
         <Figure
           id="branches"
           title="Branch length by subject"
-          build={(cols) => barChart({ cols, unit: "count", bars: v.branches.map((b) => ({ label: b.label, value: Math.round(b.length * 10) / 10, color: paperColor(b.color), note: countText(b.limbs, "limb") })) })}
+          build={(cols) => barChart({ cols, unit: "count", bars: v.branches.map((b) => ({ label: b.label, value: Math.round(b.length * 10) / 10, color: uiColor(b.color), note: countText(b.limbs, "limb") })) })}
           table={{ head: ["Subject", "Length in units", "Limbs"], rows: v.branches.map((b) => [b.label, length(b.length), String(b.limbs)]) }}
           csv={csvOf("branches", day, () => branchesCsv(v))}
           save={save}

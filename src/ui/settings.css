@@ -30,17 +30,17 @@
   gap: 2px 2px;
   margin: 0 -16px;
   padding: 0 12px 8px;
-  background: var(--paper);
+  background: var(--ground);
   border-bottom: 1px solid var(--line);
 }
 
 #shell .set-jump {
   height: 26px;
   padding: 0 8px;
-  border-radius: 13px;
+  border-radius: var(--r-ctl);
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
+  font-weight: 500;
   white-space: nowrap;
   transition: color 120ms, background-color 120ms;
 }
@@ -53,8 +53,8 @@
 /* The section in sight: on a plate and in heavier letters, as a tab in sight is. It is said too (aria-current). */
 #shell .set-jump.on {
   background: var(--ink);
-  color: var(--paper);
-  font-weight: 750;
+  color: var(--ground);
+  font-weight: 600;
 }
 
 #shell .set-index + .panel-block {
@@ -65,7 +65,7 @@
 /* A heading the index jumped to holds focus, so the next Tab is its first setting. Its ring hugs the words. */
 #shell .settings-panel .panel-block > h3 {
   width: fit-content;
-  border-radius: 4px;
+  border-radius: var(--r-ctl);
 }
 
 :root[data-still] #shell .set-jump {
@@ -118,7 +118,7 @@
   min-width: 140px;
   height: 34px;
   background: var(--well);
-  border: 1.5px solid var(--edge-line);
+  border: 1px solid var(--edge-line);
   border-radius: var(--r-ctl);
   transition: border-color 120ms;
 }
@@ -142,7 +142,7 @@
 #shell .recorder.unset,
 #shell .keys-field.on .recorder {
   color: var(--ink-3);
-  font: 600 var(--t-small) / 1 var(--sans);
+  font: 500 var(--t-small) / 1 var(--sans);
 }
 
 /* The field shows where focus is; the button inside it has no ring of its own. */
@@ -155,7 +155,7 @@
   outline-offset: 2px;
 }
 
-/* Recording: a dark edge twice over, and the row's note says what to do. Not the accent, which is kept for what grows the tree. */
+/* Recording: a bright edge twice over, and the row's note says what to do. Not the accent, which is kept for what grows the tree. */
 #shell .keys-field.on {
   border-color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--ink);
@@ -252,18 +252,16 @@
 #shell .data-blocked {
   margin: 0 0 8px;
   padding-left: 10px;
-  border-left: 3px solid var(--ink-4);
+  border-left: 2px solid var(--ink-4);
   color: var(--ink-2);
 }
 
 /* The question an import asks: the file, what it holds, what Replace does, and the two answers, the quiet way out first. */
 #shell .import-ask {
-  --well: #ffffff;
-  --raise: #ffffff;
   margin-top: 4px;
   padding: 12px 14px 14px;
-  background: var(--paper-raise);
-  border-radius: var(--r-group);
+  background: var(--raise);
+  border-radius: var(--r-ctl);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
@@ -273,7 +271,7 @@
 
 #shell .import-file {
   color: var(--ink);
-  font-weight: 750;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -300,7 +298,7 @@
 #shell .import-ask .import-why {
   margin: 8px 0 0;
   padding-left: 10px;
-  border-left: 3px solid var(--ink-4);
+  border-left: 2px solid var(--ink-4);
 }
 
 #shell .import-ask .import-why:empty {
@@ -331,7 +329,7 @@
 
 #shell .onboard .btn.primary[aria-disabled="true"]:hover {
   background: var(--accent);
-  border-color: var(--accent-edge);
+  border-color: var(--accent);
 }
 
 
@@ -350,9 +348,8 @@
 #shell .composer-key {
   flex: none;
   padding: 4px 8px 3px;
-  background: var(--raise);
-  border-radius: 7px;
-  box-shadow: inset 0 0 0 1px var(--line-2), 0 1.5px 0 var(--line-2);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-ctl);
   color: var(--ink-3);
   font: 11px/1.4 var(--mono);
   white-space: nowrap;

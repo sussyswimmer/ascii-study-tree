@@ -1,6 +1,6 @@
 /* The mini widget (widget.html, src-tauri/src/widget.rs): 240 x 200, no frame, always on top. The tree's newest growth in the garden's own glyphs,
-   and under it a label of the shell's paper: a bar of glyphs (a session's focus, or today against its goal), then the subject, the time and Start or
-   Stop. It is the shell's look at a small size: the picture is the garden's night, the label daylight. Typefaces and tokens are in tokens.css. */
+   and under it a label of the shell's ground: a bar of glyphs (a session's focus, or today against its goal), then the subject, the time and Start or
+   Stop. It is the shell's look at a small size: one dark, a hairline between the picture and the label. Typefaces and tokens are in tokens.css. */
 
 html,
 body {
@@ -9,7 +9,7 @@ body {
   overflow: hidden;
   background: #000000;
   color: var(--ink-2);
-  font: 600 13px/1.35 var(--sans);
+  font: 400 13px/1.35 var(--sans);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -40,12 +40,12 @@ body {
   background: #000000;
 }
 
-/* A window with no frame needs an edge of its own: a hair of pale green. Over the picture, and never in the pointer's way. */
+/* A window with no frame needs an edge of its own: the shell's hairline. Over the picture, and never in the pointer's way. */
 #widget::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 1px solid rgba(190, 230, 170, 0.28);
+  border: 1px solid var(--rim);
   pointer-events: none;
 }
 
@@ -81,14 +81,14 @@ body {
   white-space: nowrap;
 }
 
-/* On the label a subject's colour is its pigment (--cp), as on any paper of the shell. */
+/* A subject's colour, as its leaves have it in the garden. */
 .dot {
   flex: none;
   display: inline-block;
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--cp, var(--c, var(--ink-3)));
+  background: var(--c, var(--ink-3));
 }
 
 .ico {
@@ -154,8 +154,7 @@ body {
   top: 5px;
   right: 5px;
   display: flex;
-  background: rgba(6, 12, 6, 0.8);
-  border-radius: 13px;
+  background: #000000;
 }
 
 #widget .w-tool {
@@ -163,7 +162,6 @@ body {
   place-items: center;
   width: 26px;
   height: 26px;
-  border-radius: 50%;
   color: var(--ink-3);
   transition: background-color 120ms, color 120ms;
 }
@@ -188,15 +186,14 @@ body {
 /* ---------- The bar: one more row of glyphs, the first line of the label ---------- */
 
 /* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. The label
-   starts here: paper, its top corners round against the picture. */
+   starts here, under a hairline. */
 .w-bar {
   flex: none;
   height: 13px;
   padding: 4px 12px 0;
   overflow: hidden;
-  background: var(--paper);
-  border-radius: 12px 12px 0 0;
-  box-shadow: 0 -6px 14px rgba(170, 222, 140, 0.12);
+  background: var(--ground);
+  box-shadow: 0 -1px 0 var(--rim);
   font: 11px/9px var(--mono);
   letter-spacing: -0.6px;
   white-space: pre;
@@ -211,7 +208,7 @@ body {
 }
 
 .w-bar-f {
-  color: var(--cp, var(--c, var(--ink-2)));
+  color: var(--c, var(--ink-2));
 }
 
 .w-bar-i {
@@ -231,7 +228,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 0 9px 3px 12px;
-  background: var(--paper);
+  background: var(--ground);
 }
 
 .w-words {
@@ -244,14 +241,14 @@ body {
   align-items: center;
   gap: 6px;
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 500;
   line-height: 16px;
 }
 
 /* Words that are not a subject's name. */
 .w-name.plain {
   color: var(--ink-2);
-  font-weight: 600;
+  font-weight: 400;
   font-size: 12.5px;
   line-height: 15px;
 }
@@ -277,10 +274,7 @@ body {
 
 .w-time b {
   color: var(--ink);
-  font-size: 18px;
-  font-weight: 800;
-  line-height: 21px;
-  font-variant-numeric: tabular-nums;
+  font: 17px/21px var(--mono);
 }
 
 /* Idle or distracted, the timer stands still, and looks it. */
@@ -309,7 +303,7 @@ body {
 /* A problem said in place: a bright line at its left and bright text, never colour alone. */
 .w-note {
   padding-left: 8px;
-  border-left: 3px solid var(--warn);
+  border-left: 2px solid var(--warn);
   color: var(--ink);
   font-size: 12.5px;
   line-height: 14px;
@@ -317,41 +311,40 @@ body {
   -webkit-user-select: text;
 }
 
-/* Start grows the tree: the young leaf, on its lip. Stop is plain paper. */
+/* Start grows the tree: filled with the colour of the subject it starts, or bone with none. Stop is a ruled box. */
 #widget .w-go {
   flex: none;
   min-width: 58px;
   height: 30px;
   margin-bottom: 2px;
   padding: 0 13px;
-  border: 1.5px solid var(--accent-edge);
-  border-radius: 15px;
-  background: var(--accent);
-  box-shadow: 0 2px 0 var(--accent-edge);
-  color: var(--on-accent);
-  font-weight: 800;
+  border: 1px solid var(--c, var(--accent));
+  border-radius: var(--r-ctl);
+  background: var(--c, var(--accent));
+  color: var(--ci, var(--on-accent));
+  font-weight: 600;
   white-space: nowrap;
   transition: background-color 120ms, border-color 120ms;
 }
 
 #widget .w-go:hover {
-  background: var(--accent-hover);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.16));
 }
 
 #widget .w-go.stop {
   border-color: var(--edge-line);
-  background: var(--raise);
-  box-shadow: 0 2px 0 var(--line-2);
+  background: none;
   color: var(--ink);
 }
 
 #widget .w-go.stop:hover {
   border-color: var(--ink-2);
-  background-image: linear-gradient(var(--hover), var(--hover));
+  background-color: var(--hover);
+  background-image: none;
 }
 
 #widget .w-go[aria-disabled="true"] {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 
