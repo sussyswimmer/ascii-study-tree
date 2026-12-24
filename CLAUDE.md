@@ -79,7 +79,8 @@ Every completed session plants one plant around the base, chosen from a catalogu
 | Epic | starbloom, aurora orchid, ember rose | Chance with 90+ min unbroken; at most 2 a week |
 | Legendary | phoenix lily, glasswing sapling, comet vine | Only from milestones: a 30-day streak, or 100 and 250 total hours |
 
-- Rarity is rolled from a weighted table that depends on the session. The roll is seeded by the session id, so it can be reproduced.
+- Rarity is rolled from a weighted table that depends on the session's longest unbroken run. The roll is seeded by the session id, so it can be reproduced. `[DEFAULT]` weights (common, uncommon, rare, epic): 78/20/2/0 to start with, 60/34/6/0 from 25 min, 44/38/18/0 from 60 min, 36/36/22/6 from 90 min. Once a week has its 2 epics, their weight goes to rare.
+- A lucky visitor betters these odds (2.14).
 - The first time you get a species, it's announced and added to a **Collection** screen (an ASCII herbarium) where species you haven't found yet show as `???`.
 - Plants are placed in slots around the base and arranged so they never cover the trunk.
 
@@ -87,11 +88,13 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - Animals roam around the tree. **At most 3 are on screen at once by default**, and the user can set this from 0 to 5.
 - They unlock with total hours: snail at 1h, butterfly at 5h, rabbit at 10h, bird at 20h (it perches on branches), cat at 40h, fox at 75h, owl at 100h (night only).
 - Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
+- Lucky visitors (2.14) are separate from the animals above. One counts toward the on-screen cap and takes the first place in it. With the cap at 0 it is not drawn, but its luck still works.
 - They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
 
 ### 2.5 Growth rules
 - 1 growth point = 1 focused minute.
 - Multipliers: x1.25 during an unbroken run of 25+ min, x1.1 on a streak day. The combined multiplier never goes above x1.5. `[DEFAULT]`
+- Luck (2.14) changes which plants you get. It never changes growth points.
 - A session counts only if it has at least 10 focused minutes. `[DEFAULT]`
 - Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
 - **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
@@ -163,7 +166,7 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 | Subjects | Sections and subjects, drag to sort, colour, rules, merge, archive |
 | Rules | Allowlist, blocklist, idle threshold, minimum session length, lock-in mode |
 | Stats | Section 2.10 |
-| Collection | Species found and not yet found, grouped by rarity |
+| Collection | Species found and not yet found, grouped by rarity; the lucky visitors that have come (2.14) |
 | Settings | Daily goal per weekday, hotkeys, motion, animal cap, widget, autostart, notifications, export/import, trash, account (later) |
 | What's new card | Shown on opening after time away: "Econ branch grew 4 cells, new rare: moonflower" |
 | Onboarding and tour | Enter subjects and sections, choose allowlist apps, a 4-step tour |
@@ -195,6 +198,24 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 - **Cost follows the view**, not the size of the garden: `npm run check:world` asserts that finding the plots in a 60 x 40 area at a million points takes under 5 ms (median).
 - Until real points exist (P2, P3), the point total comes from the `?points=` dev flag and is 0 by default.
 
+### 2.14 Lucky visitors `[LOCKED: a lucky animal after 2 hours in a row]`
+The owner asked for this on 2026-12-24: study for over 2 hours in a row and a lucky animal comes to the garden and boosts collection luck. Everything below is `[DEFAULT]`. The numbers live in `assets/catalog/visitors.json`, which `growth.rs` and `world/visitors.ts` both read.
+
+| Focused time in one stretch | Visitor | Luck | Rare or better at 90+ min (28% without luck) |
+|---|---|---|---|
+| 2 h | Gold hare | x2 | 44% |
+| 3 h | Silver fox | x3 | 54% |
+| 4 h | White stag | x4 | 61% |
+
+- **A stretch** is the focus runs of one manual session with only short pauses between them. A pause of up to 10 minutes keeps it going, so getting up for water costs nothing, but the pause itself does not count. A blocked app left in front for over 1 minute ends it. Auto-detected sessions bring no visitor, because nobody has confirmed them yet.
+- **Luck** multiplies the rare and epic weights (2.3), and within a rarity it multiplies the odds of species not found yet, so the Collection fills faster. The session id fixes the draw, so luck can only keep a roll or better it. Luck never lifts the limit of 2 epics a week and never brings a legendary.
+- **How long it stays**: the visitor covers 3 plants, starting with the one from the session under way, and leaves after 24 hours at the latest. Once it has come it is yours: stopping right then loses nothing.
+- **One at a time**: a stronger visitor replaces a weaker one and brings its own 3 plants. A weaker one never replaces a stronger one. Each comes at most once a stretch.
+- **It stops at 4 hours.** Nothing past the stag pays for going on, and nothing in the UI pushes the user to.
+- **What you see**: a progress bar toward the next visitor during a session; when it comes, the animal springs up on the island by the tree with a ripple through the glyphs and one short announcement; then its name, its luck and the plants it covers. The first visit of each is added to the Collection.
+- It follows Pause motion and reduced motion: the animal is simply there, with no ripple.
+- **Until sessions exist** (P2), the stretch comes from the `?run=` dev flag and nothing shows without it. The rules are done and tested in `growth.rs`; P4 joins them to real sessions and plants.
+
 ---
 
 ## 3. Architecture
@@ -215,12 +236,14 @@ tilth/
     sprites/decor/
     catalog/species.json    # id, name, rarity, palette, sprite, droptable weight (P4)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
+    catalog/visitors.json   # lucky visitors: marks, luck, how long they stay (2.14)
     catalog/demo.json       # P0 placeholder data; the tree's subjects and seed still come from it; removed in P2
     fonts/JetBrainsMono-Regular.ttf
   src/
     main.ts                 # frame loop, input (click, drag, wheel, keys), pause, dev flags
     world/
       world.ts              # seeded endless plots: plot i from (seed, i), growth curve, culling (pure)
+      visitors.ts           # lucky visitors: which one a stretch has earned, which is next (pure)
     render/
       camera.ts             # orbit camera, fit to window, travel limit, glide, ground under the pointer
       garden.ts             # meshes: island, placeholder tree, flowers, specks, ground plots at 3 details
@@ -239,7 +262,7 @@ tilth/
       main.rs
       tracker.rs            # sampling loop, idle, classification
       classify.rs           # rule matching (pure, unit-tested)
-      growth.rs             # points, multipliers, rarity rolls (pure, unit-tested)
+      growth.rs             # points, multipliers (P3), rarity rolls, lucky visitors (pure, unit-tested)
       lockin.rs             # overlay window on blocked apps
       stats.rs              # aggregate queries for charts
       db.rs                 # migrations, queries
@@ -250,8 +273,8 @@ tilth/
 
 ### 3.1 Data flow
 Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory -> if DISTRACT and lock-in mode is on, `lockin.rs` shows the overlay and logs a `blocked` event.
-Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place and redraws only the cells that changed.
-When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
+Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place and redraws only the cells that changed. `growth::greet` checks whether the stretch has passed a visitor's mark (2.14); if so, write the visit and emit `tilth://visitor`.
+When a session ends: `growth.rs` rolls a base plant with the luck of the visit in force and takes one plant off that visit, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
 
 ### 3.2 IPC commands (initial)
 `start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
@@ -278,12 +301,16 @@ CREATE TABLE sessions (id TEXT PRIMARY KEY, subject_id TEXT REFERENCES subjects(
   status TEXT CHECK(status IN ('open','inbox','planted','discarded')) NOT NULL,
   updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
 CREATE TABLE runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
-  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs
+  started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, ended_by TEXT);   -- unbroken focus runs; ended_by is idle, locked or blocked (2.14)
 CREATE TABLE blocks (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
   rule_id TEXT NOT NULL REFERENCES rules(id), at INTEGER NOT NULL,
   response TEXT CHECK(response IN ('back','allow5','ignored')), device_id TEXT NOT NULL);
+CREATE TABLE visits (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id),
+  visitor TEXT NOT NULL, arrived_at INTEGER NOT NULL, plants_left INTEGER NOT NULL,   -- lucky visitors (2.14)
+  updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
 CREATE TABLE plants (id TEXT PRIMARY KEY, session_id TEXT REFERENCES sessions(id),
   species TEXT NOT NULL, rarity TEXT NOT NULL, slot INTEGER NOT NULL, planted_at INTEGER NOT NULL,
+  visit_id TEXT REFERENCES visits(id),   -- whose luck it was rolled with, so the roll can be reproduced
   updated_at INTEGER NOT NULL, deleted_at INTEGER, device_id TEXT NOT NULL);
 CREATE TABLE tree (id TEXT PRIMARY KEY, seed INTEGER NOT NULL, total_points INTEGER NOT NULL,
   updated_at INTEGER NOT NULL, device_id TEXT NOT NULL);
@@ -311,7 +338,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Growth and sway**: on opening, the garden grows in over 7 s and new growth flashes brighter (**Replay growth** shows it again). Each vertex sways by its own amount on a shared wind wave, phased by its place so neighbours move together like a gust, more with height and distance from the trunk.
 - **Ripple**: a ring spreading 6 units from the clicked spot over 0.6 s, lighting the glyphs it crosses and making them heavier.
 - **Frame loop**: at most 30 fps. No frames while the window is hidden. When motion is paused (the button, remembered between runs) or the OS asks for reduced motion (the button is disabled and a note says why), sway, drift, the growth intro, the glide and the ripple stop, the finished garden shows, and a frame is drawn only when something changes. Each drawn frame repaints every cell.
-- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer).
+- **Dev flags** in the address: `?fps` (frame cost readout), `?grow=0.5` (a still at that growth), `?yaw=40`, `?zoom=2`, `?hour=22`, `?points=600` (growth to show), `?run=118` (focused minutes in the stretch, which then ticks on), `?seed=7` (which garden), `?cell=3` (glyph width in CSS px), `?glow=1` (share of the glow layer).
 - **Sprite files**: `assets/sprites/` is no longer drawn by the garden. `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`), so they stay valid until it is decided whether species and animals (2.3, 2.4) come back as sprites or are built as meshes.
 
 ### 3.5 Tracker edge cases
@@ -334,7 +361,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P1 | Renderer | The garden draws as dense shaded 3D ASCII on black at 6 x 12 px cells (2.9, 3.4); the sky follows the real clock (sun by day, moon and stars at night); leaves and flowers sway; Pause motion and the OS reduced-motion setting stop all motion; frames are capped at 30 fps and stop while the window is hidden; the world grows outward from the point total in seeded plots (2.13) and `check:world` passes; a click glides the camera to the clicked spot with a ripple, drag turns, the wheel zooms, arrow keys and Home move the view; memory stays bounded however large the world grows |
 | P2 | Data + manual sessions | Migrations; onboarding where you enter subjects and sections; drag-sorting; Start/Stop focus; the app survives a restart |
 | P3 | Tree + growth | `tree.ts` draws the same tree every time from seed and points; growth appears live during a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule |
-| P4 | Plants + animals | Species catalogue (24+), rarity rolls, the Collection screen, animals with unlocks, the on-screen cap and avoidance |
+| P4 | Plants + animals | Species catalogue (24+), rarity rolls, the Collection screen, animals with unlocks, the on-screen cap and avoidance; lucky visitors come from real stretches and better real rolls (2.14) |
 | P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that searches the DB for window-title text and finds none |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
 | P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
@@ -403,6 +430,7 @@ py -3 scripts/gen-banners.py
 | 36 | Public release later |
 | 37 | The garden grows outward without limit: one ground plot per 4 points in rings around the one tree; each garden draws a random seed once, and plot `i` depends only on the seed and `i` (see 2.2, 2.13) |
 | 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). `[DEFAULT]` The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it |
+| 39 | Lucky visitors: over 2 hours in a row brings a lucky animal that boosts collection luck (asked for 2026-12-24). `[DEFAULT]` Three of them at 2, 3 and 4 hours, 10 minute breaks allowed, 3 plants or 24 hours each, nothing past 4 hours (see 2.14) |
 
 ## 7. Still open
 - A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.

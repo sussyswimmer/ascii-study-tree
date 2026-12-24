@@ -1,0 +1,10 @@
+{
+  "note": "Lucky visitors (spec 2.14), weakest first. Read by both growth.rs and world/visitors.ts. afterMinutes is focused minutes in one stretch; luck multiplies the rare and epic odds and the odds of species not found yet; the visit covers this many plants, within this many hours. A pause longer than breakMinutes ends the stretch, and so does a blocked app left in front for longer than slipMinutes.",
+  "breakMinutes": 10,
+  "slipMinutes": 1,
+  "visitors": [
+    { "id": "hare", "name": "Gold hare", "afterMinutes": 120, "luck": 2, "plants": 3, "hours": 24 },
+    { "id": "fox", "name": "Silver fox", "afterMinutes": 180, "luck": 3, "plants": 3, "hours": 24 },
+    { "id": "stag", "name": "White stag", "afterMinutes": 240, "luck": 4, "plants": 3, "hours": 24 }
+  ]
+}
