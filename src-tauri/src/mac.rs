@@ -95,6 +95,8 @@ const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Priv
 /// A window's shorter side under which it is not one the user works in (active-win-pos-rs has the
 /// same limit).
 const SMALL: f64 = 50.0;
+/// The height under which a browser's front window can be its toolbar in full screen, not a page.
+const TOOLBAR: f64 = 200.0;
 /// The level macOS draws screen savers at (kCGScreenSaverWindowLevel).
 const SAVER_LEVEL: i64 = 1000;
 
@@ -157,13 +159,27 @@ pub fn saver_up(windows: &[Seen]) -> bool {
 /// The window the user is in, of the app in front: where it is, and its title if one is found. It is
 /// the app's first ordinary window. What floats above those (Picture in Picture, menus, tips) has a
 /// title of its own, or none, and is not what the user works in. In full screen a browser's toolbar
-/// is a window over the page's and has no title, so the title is that of the first titled window
-/// under the middle of the one in front.
+/// is a window of its own in front of the page's, without a title, and Chrome keeps it above the top of
+/// the screen while a video fills that (as far up again as the notch is high, where there is one). So
+/// the window meant is the page's then. The title is that of the first titled window under its middle.
 pub fn working_window(windows: &[Seen], pid: i64) -> Option<(Rect, Option<String>)> {
     let mut own = windows
         .iter()
         .filter(|w| w.pid == pid && w.level == 0 && !w.small());
-    let front = own.clone().next()?.rect;
+    let first = own.clone().next()?.rect;
+    let foot = first.y + first.height;
+    let front = own
+        .clone()
+        .map(|w| w.rect)
+        .find(|r| {
+            first.height < TOOLBAR
+                && r.height >= TOOLBAR
+                && r.x <= first.x + 1.0
+                && r.x + r.width >= first.x + first.width - 1.0
+                && r.y <= foot + 2.0 * SMALL
+                && r.y + r.height > foot
+        })
+        .unwrap_or(first);
     let (x, y) = (front.x + front.width / 2.0, front.y + front.height / 2.0);
     let title = own
         .find(|w| !w.name.is_empty() && w.holds(x, y))
@@ -893,6 +909,21 @@ mod tests {
         let windows = [toolbar.clone(), page, other.clone()];
         assert_eq!(title_below(&windows, 7).as_deref(), Some("Essay - Docs"));
         assert_eq!(title_below(&windows, 8), None, "another app");
+        // The place is the page's too, with the toolbar in sight or waiting above the screen: right
+        // over it, or higher by a notch.
+        for (y, page) in [(0.0, 0.0), (-88.0, 0.0), (-126.0, 0.0), (-126.0, 38.0)] {
+            let bar = win(1, 7, "Browser", "", 0, [0.0, y, 1440.0, 88.0]);
+            let page = win(2, 7, "Browser", "Lo-fi", 0, [0.0, page, 1440.0, 862.0]);
+            let (at, title) = working_window(&[bar, page.clone()], 7).unwrap();
+            assert_eq!((at, title.as_deref()), (page.rect, Some("Lo-fi")), "{y}");
+        }
+        // Two windows that fill screens one above the other: the front one is meant.
+        let upper = win(1, 7, "Browser", "", 0, [0.0, -900.0, 1440.0, 900.0]);
+        let lower = win(2, 7, "Browser", "Videos", 0, FULL);
+        assert_eq!(
+            working_window(&[upper.clone(), lower], 7),
+            Some((upper.rect, None))
+        );
         // A titled window elsewhere on the screen is not the one the user is in.
         let aside = win(4, 7, "Browser", "Videos", 0, [900.0, 400.0, 300.0, 300.0]);
         assert_eq!(title_below(&[toolbar.clone(), aside], 7), None);
