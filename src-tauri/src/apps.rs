@@ -285,7 +285,7 @@ fn link_path(info: &[u8]) -> Option<String> {
     let part = |field: usize, wide: bool| -> Option<String> {
         let text = info.get(usize::try_from(u32_at(info, field)?).ok()?..)?;
         if wide {
-            let end = text.chunks_exact(2).position(|c| c == [0, 0])?;
+            let end = text.as_chunks::<2>().0.iter().position(|c| *c == [0, 0])?;
             utf16(&text[..end * 2])
         } else {
             ascii(&text[..text.iter().position(|&b| b == 0)?])
@@ -310,8 +310,10 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 fn utf16(bytes: &[u8]) -> Option<String> {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     String::from_utf16(&units).ok()
 }
