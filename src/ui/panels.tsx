@@ -9,11 +9,11 @@ import { hoursText } from "../render/labels";
 import type { Garden } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
-import { attempt, Card, Dot, InlineInput } from "./bits";
+import { attempt, Card, Dot, InlineInput, useColor } from "./bits";
 import { LuckyPart, useLuckyHead } from "./lucky";
 import { KeywordRules } from "./rules";
 import { localDateOf } from "../state/garden-rules";
-import { agoText, collection, type CollectionRow, dayText, plantedText, paperColor, uiColor, UNFOUND_LABEL, UNFOUND_TEXT } from "./shell-rules";
+import { agoText, collection, type CollectionRow, dayText, plantedText, uiColor, UNFOUND_LABEL, UNFOUND_TEXT } from "./shell-rules";
 
 export { SettingsPanel } from "./settings";
 
@@ -22,6 +22,8 @@ export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: stri
   const [mode, setMode] = useState<"main" | "rename" | "colour" | "delete">("main");
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => store.now());
+  // Start takes the subject's own colour.
+  const tint = useColor<HTMLButtonElement>(s?.color);
   useEffect(() => {
     setNow(store.now());
     const t = setInterval(() => setNow(store.now()), 30_000);
@@ -116,7 +118,7 @@ export function SubjectPanel({ garden, id, onClose }: { garden: Garden; id: stri
       ) : (
         <div class="actions">
           {!s.archived && (
-            <button type="button" class="btn primary" disabled={running !== null} onClick={() => void act(() => store.startSession(s.id))}>
+            <button ref={tint} type="button" class="btn primary" disabled={running !== null} onClick={() => void act(() => store.startSession(s.id))}>
               Start
             </button>
           )}
@@ -150,7 +152,6 @@ function PanelSwatch({ color, name, checked, onPick }: { color: string; name: st
   const ref = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     ref.current?.style.setProperty("--c", uiColor(color));
-    ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return (
     <button ref={ref} type="button" class="swatch" aria-pressed={checked} aria-label={name} title={name} onClick={onPick}>

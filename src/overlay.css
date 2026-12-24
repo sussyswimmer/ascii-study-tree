@@ -1,15 +1,14 @@
-/* The lock-in overlay (overlay.html, src-tauri/src/lockin.rs): the garden's dark over the app that pulled you away, the TILTH banner in glyphs, and
-   under it one sheet of the shell's paper with the way back to work. Typefaces and tokens are in tokens.css. */
+/* The lock-in overlay (overlay.html, src-tauri/src/lockin.rs): the garden's black over the app that pulled you away, the TILTH banner in glyphs, and
+   under it one ruled sheet of the shell's ground with the way back to work. Typefaces and tokens are in tokens.css. */
 
 html,
 body {
   height: 100%;
   margin: 0;
   overflow: hidden;
-  /* Dusk, deepest at the edges: the paper sits in it and is not cut out of plain black. */
-  background: radial-gradient(ellipse 70% 62% at 50% 46%, #18281b 0%, #080d08 70%, #000000 100%);
+  background: #000000;
   color: var(--ink-2);
-  font: 500 15px/1.5 var(--sans);
+  font: 400 15px/1.5 var(--sans);
 }
 
 /* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and text
@@ -28,7 +27,6 @@ body {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  text-align: center;
 }
 
 /* The sheet: what happened, what is left of today, and the two answers. */
@@ -36,33 +34,31 @@ body {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 6px;
   width: min(460px, 100%);
-  padding: 30px 32px 22px;
-  background: var(--paper);
-  border-radius: 28px;
-  box-shadow: var(--lit);
+  padding: 26px 28px 20px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
 }
 
 /* The banner's strokes join: its letters are pulled a hair together so the underscores meet, and its lines so the bars do. */
 .banner {
-  margin: 0 0 30px;
-  color: var(--dusk-leaf);
+  box-sizing: border-box;
+  width: min(460px, 100%);
+  margin: 0 0 26px;
+  /* Its left edge on the words' under it. */
+  padding-left: 28px;
+  color: var(--ink);
   font: 16px/1.02 var(--mono);
   letter-spacing: -0.09em;
-  /* The lines share one width; the block is centred, the lines are not. */
-  text-align: left;
   white-space: pre;
 }
 
 h1 {
   margin: 0 0 4px;
   color: var(--ink);
-  font-size: 28px;
-  font-weight: 800;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
+  font: 22px/1.25 var(--mono);
 }
 
 p {
@@ -71,69 +67,62 @@ p {
 
 .rule {
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .goal {
   color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.6 var(--mono);
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
   gap: 10px;
   margin-top: 22px;
 }
 
-/* A button stands a little proud of the paper, on a lip of shade, and sinks onto it when pressed (as in the shell). */
+/* A button is a ruled box, as in the shell. */
 button {
-  min-width: 168px;
+  flex: 1 1 168px;
   height: 46px;
   padding: 0 22px;
-  border: 1.5px solid var(--edge-line);
-  border-radius: 23px;
-  background: var(--raise);
-  box-shadow: 0 2px 0 var(--line-2);
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
+  background: none;
   color: var(--ink);
   font: inherit;
-  font-weight: 700;
+  font-weight: 500;
   cursor: pointer;
-  transition: background-color 120ms, border-color 120ms, transform 80ms, box-shadow 80ms;
+  transition: background-color 120ms, border-color 120ms;
 }
 
 button:hover {
-  background-image: linear-gradient(var(--hover), var(--hover));
+  background-color: var(--hover);
   border-color: var(--ink-2);
 }
 
 button:active {
-  background-image: linear-gradient(var(--press), var(--press));
-  box-shadow: none;
-  transform: translateY(1px);
+  background-color: var(--press);
 }
 
-/* Back to work: the choice that grows the tree. */
+/* Back to work: the choice that grows the tree, filled bone. */
 button.primary {
-  border-color: var(--accent-edge);
+  border-color: var(--accent);
   background: var(--accent);
-  box-shadow: 0 2px 0 var(--accent-edge);
   color: var(--on-accent);
-  font-weight: 800;
+  font-weight: 600;
 }
 
 button.primary:hover,
 button.primary:active {
   background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
-button.primary:active {
-  box-shadow: none;
-}
 
 button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 

@@ -2,7 +2,7 @@
 
 /* ---------- The composer's line ---------- */
 
-/* It is the shell's slip over the composer (.tracking, whose place, paper and room under every card it keeps), made a button: it opens the
+/* It is the shell's slip over the composer (.tracking, whose place, ground and room under every card it keeps), made a button: it opens the
    Collection's part. One line however narrow the window: the next visitor is left out whole (.cut) before anything is cut short. */
 #shell .lucky {
   display: flex;
@@ -13,7 +13,7 @@
   color: var(--ink-2);
   font: inherit;
   font-size: var(--t-small);
-  font-weight: 600;
+  font-weight: 400;
   line-height: inherit;
   white-space: nowrap;
   cursor: pointer;
@@ -29,7 +29,7 @@
 
 .lucky-mark {
   flex: none;
-  color: var(--leaf);
+  color: var(--ink);
   font: 9px/1 var(--mono);
 }
 
@@ -46,7 +46,7 @@
   align-items: center;
   gap: 8px;
   padding-left: 10px;
-  box-shadow: inset 1.5px 0 0 var(--line-2);
+  box-shadow: inset 1px 0 0 var(--line-2);
   color: var(--ink-2);
 }
 
@@ -73,6 +73,6 @@
 
 .lucky-here {
   display: block;
-  color: var(--leaf);
-  font-weight: 700;
+  color: var(--ink);
+  font-weight: 500;
 }

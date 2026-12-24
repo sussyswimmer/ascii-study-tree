@@ -35,7 +35,7 @@ import {
 } from "../src/render/charts.ts";
 import { GLYPHS, HOUSE, LEVELS, pickRamp } from "../src/render/ramp.ts";
 import { CELL, PIGMENTS } from "../src/theme.ts";
-import { paperColor } from "../src/ui/shell-rules.ts";
+import { uiColor } from "../src/ui/shell-rules.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const SX = 4;
@@ -524,10 +524,10 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const c = barChart({ cols: 80, unit: "count", bars: WIDE.map((label, i) => ({ label, value: 10, color: HUES[i] })) });
   const starts = WIDE.map((_, i) => c.cells[i * 2].findIndex((cell) => cell.ch === LOOK.solid));
   assert.equal(new Set(starts).size, 1, "bars line up beside names in any script");
-  // A colour is let back into the sheet it is drawn on (LOOK.ground), not into black: half of it is half way to the sheet.
-  assert.equal(LOOK.ground, "#f8fbf2");
-  assert.deepEqual([dim("#ff8000", 0.5), dim("rgb(255 128 0)", 0.5), dim("teal", 0.5)], ["rgb(252 190 121)", "rgb(252 190 121)", "teal"]);
-  assert.deepEqual([dim("#ff8000", 1), dim("#ff8000", 0)], ["rgb(255 128 0)", "rgb(248 251 242)"]);
+  // A colour is let back into the ground it is drawn on (LOOK.ground), the shell's own and not pure black: half of it is half way there.
+  assert.equal(LOOK.ground, "#0e0d0b");
+  assert.deepEqual([dim("#ff8000", 0.5), dim("rgb(255 128 0)", 0.5), dim("teal", 0.5)], ["rgb(135 71 6)", "rgb(135 71 6)", "teal"]);
+  assert.deepEqual([dim("#ff8000", 1), dim("#ff8000", 0)], ["rgb(255 128 0)", "rgb(14 13 11)"]);
   ok("words: amounts read well, wide letters take two cells, and long names are cut to fit");
 }
 
@@ -803,8 +803,8 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   ok("fit: a chart with a height keeps to the rows it has, the plot alone gives way, never under a few rows, and it reads the same");
 }
 
-// 17. Contrast: every mark, quiet or not, is at least 3 to 1 on the sheet the charts are drawn on, and text 4.5 to 1. The sheet is the Stats panel's
-// (tokens.css --paper-raise), and a chart's CSS and its painter must agree on it.
+// 17. Contrast: every mark, quiet or not, is at least 3 to 1 on the ground the charts are drawn on, and text 4.5 to 1. The ground is the Stats panel's
+// own (tokens.css --ground), and a chart's CSS and its painter must agree on it.
 {
   const channel = (v: number): number => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
   const rgbOf = (color: string): number[] => {
@@ -822,10 +822,12 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const onSheet = (color: string): number => between(color, LOOK.ground);
   assert.ok(Math.abs(between("#ffffff", "#000000") - 21) < 0.01 && between("#777777", "#777777") === 1);
   const tokens = readFileSync(new URL("../src/tokens.css", import.meta.url), "utf8");
-  assert.equal(/--paper-raise:\s*(#[0-9a-f]{6})/i.exec(tokens)?.[1], LOOK.ground, "the charts' ground is the sheet's colour");
+  assert.equal(/--ground:\s*(#[0-9a-f]{6})/i.exec(tokens)?.[1], LOOK.ground, "the charts' ground is the shell's");
   const css = readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8");
-  assert.match(/\.stats-body \{[^}]*\}/.exec(css)?.[0] ?? "", /background: var\(--raise\);/, "the Stats view is that sheet");
-  for (const [name, ink] of [["--paper-ink", LOOK.ink], ["--paper-ink-2", LOOK.ink2], ["--paper-ink-3", LOOK.ink3]] as const) {
+  assert.match(/\n\.panel \{[^}]*\}/.exec(css)?.[0] ?? "", /background: var\(--ground\);/, "the Stats panel is made of that ground");
+  assert.doesNotMatch(/\n\.stats-body \{[^}]*\}/.exec(css)?.[0] ?? "background", /background/, "and the view lays nothing over it");
+  assert.match(/\n\.chart-read\.on \{[^}]*\}/.exec(css)?.[0] ?? "", /background: var\(--ground\);/, "nor does the line that reads a mark out");
+  for (const [name, ink] of [["--ink", LOOK.ink], ["--ink-2", LOOK.ink2], ["--ink-3", LOOK.ink3]] as const) {
     assert.equal(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, "i").exec(tokens)?.[1], ink, `${name} is the charts' ink too`);
   }
   const marks: [string, string][] = [
@@ -848,8 +850,9 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   // The outline round a picked mark shows against the sheet and against a quiet mark.
   assert.ok(onSheet(LOOK.pick) >= 4.5 && between(LOOK.pick, dim(LOOK.accent, LOOK.quiet)) >= 3);
 
-  // Subjects: on the sheet a subject is its pigment (shell-rules paperColor), a mark of 3 to 1 or more whatever the colour, and the eight
-  // pigments stand well apart from one another there (CIE L*a*b*, 25 or more between any two) and from the charts' own green and straw.
+  // Subjects: on the ground a subject is the colour its leaves have in the garden (shell-rules uiColor), a mark of 3 to 1 or more whatever the
+  // colour, and the eight pigments stand well apart from one another there (CIE L*a*b*, 25 or more between any two) and from the charts' own
+  // bone and straw.
   const hexOf = (color: string): string => `#${rgbOf(color).map((v) => v.toString(16).padStart(2, "0")).join("")}`;
   const lab = (color: string): number[] => {
     const [r, g, b] = rgbOf(color).map(channel);
@@ -858,15 +861,16 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
   };
   const apart = (a: string, b: string): number => Math.hypot(...lab(a).map((v, i) => v - lab(b)[i]));
-  const pigments = PIGMENTS.map((c) => hexOf(paperColor(c)));
+  const pigments = PIGMENTS.map((c) => hexOf(uiColor(c)));
   for (const c of pigments) assert.ok(onSheet(c) >= 4.5, `pigment ${c} is ${onSheet(c).toFixed(2)} to 1 on the sheet`);
-  for (const pale of ["#ffffff", "#ffe98a", "#b4e2a8", "#9fd0ff", "#000000"]) {
-    assert.ok(onSheet(hexOf(paperColor(pale))) >= 3, `${pale}, an imported colour, still shows as a mark (${onSheet(hexOf(paperColor(pale))).toFixed(2)})`);
+  for (const odd of ["#ffffff", "#ffe98a", "#000000", "#00007f", "#0e0d0b", "#2b0057"]) {
+    assert.ok(onSheet(hexOf(uiColor(odd))) >= 3, `${odd}, an imported colour, still shows as a mark (${onSheet(hexOf(uiColor(odd))).toFixed(2)})`);
   }
   let nearest = Infinity;
   pigments.forEach((a, i) => pigments.slice(i + 1).forEach((b) => void (nearest = Math.min(nearest, apart(a, b)))));
   assert.ok(nearest >= 25, `the two pigments most alike are ${nearest.toFixed(1)} apart`);
-  ok("contrast: quiet marks stay 3 to 1 on the sheet, text 4.5 to 1, and the pigments are told apart");
+  for (const c of pigments) for (const own of [LOOK.accent, LOOK.goal]) assert.ok(apart(c, own) >= 25, `pigment ${c} is ${apart(c, own).toFixed(1)} from the charts' own ${own}`);
+  ok("contrast: quiet marks stay 3 to 1 on the ground, text 4.5 to 1, and the pigments are told apart");
 }
 
 // 18. The garden's glyph ramp (src/render/ramp.ts) is one ramp, the house's, at every scale and in every engine. The measurements are recorded

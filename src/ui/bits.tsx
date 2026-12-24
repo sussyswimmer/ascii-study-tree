@@ -5,15 +5,14 @@
 // CSP: nothing here writes a style attribute. A subject's colour and a menu's place go in through CSS custom properties set with the CSSOM.
 
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { badgeInk, paperColor, uiColor } from "./shell-rules";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { badgeInk, uiColor } from "./shell-rules";
 
-/** A subject's colour as a small dot: --c as the garden shows it (for dusk), --cp as its pigment (for paper). Its name is always written next to it: colour is never the only cue. */
+/** A subject's colour as a small dot: --c, as the garden shows it. Its name is always written next to it: colour is never the only cue. */
 export function Dot({ color, class: extra }: { color: string; class?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     ref.current?.style.setProperty("--c", uiColor(color));
-    ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return <span ref={ref} class={extra ? `dot ${extra}` : "dot"} aria-hidden="true" />;
 }
@@ -35,21 +34,26 @@ export function Disc({ color, text }: { color: string; text: string }) {
   );
 }
 
-/** Sets a subject's colour on an element: --c as the garden shows it (for dusk), --cp as its pigment (for paper). */
-export function useColor<T extends HTMLElement>(color: string | undefined) {
-  const ref = useRef<T>(null);
-  useLayoutEffect(() => {
-    const style = ref.current?.style;
-    if (!style) return;
-    if (color) {
-      style.setProperty("--c", uiColor(color));
-      style.setProperty("--cp", paperColor(color));
-    } else {
-      style.removeProperty("--c");
-      style.removeProperty("--cp");
-    }
-  }, [color]);
-  return ref;
+/**
+ * A ref that sets a subject's colour on an element and all inside it: --c as the garden shows it, and --ci, the ink that reads on it (shell-rules badgeInk).
+ * A primary button there takes the two; with no colour they are taken away, and it is plain bone.
+ */
+export function useColor<T extends HTMLElement>(color: string | undefined): (el: T | null) => void {
+  // A ref that is called: it colours the element whenever it comes to the page, not only when the colour changes.
+  return useCallback(
+    (el: T | null) => {
+      const style = el?.style;
+      if (!style) return;
+      if (color) {
+        style.setProperty("--c", uiColor(color));
+        style.setProperty("--ci", badgeInk(color));
+      } else {
+        style.removeProperty("--c");
+        style.removeProperty("--ci");
+      }
+    },
+    [color],
+  );
 }
 
 /**

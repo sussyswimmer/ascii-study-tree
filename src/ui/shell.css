@@ -1,9 +1,9 @@
-/* The app shell (decision 40): a slim rail, the sidebar that slides out of it, the composer and the cards over the garden.
-   The garden is night and stays as it is. The shell is daylight: pale green paper with deep green ink, in a round friendly typeface, lit against the
-   dark like a window. Typefaces and tokens are in ../tokens.css, where each token has a paper value (the default) and a dusk value for the few
-   parts that lie on the garden itself: the rail, the top line, a hint in the sky.
-   Two kinds of colour reach the page besides: a subject's own (--c as the garden shows it, --cp as its pigment for paper; both set with the CSSOM,
-   never a style attribute: CSP), and one accent, a young leaf's green, for whatever grows the tree: Start, Plant, focus, today's goal.
+/* The app shell (decision 40): a slim rail, the sidebar that opens out of it, the composer and the cards over the garden.
+   One night world: the shell is made of the garden's own dark, near-black with a barely warm cast, and each part is parted from the garden by one
+   hairline (tokens.css --rim), never by a shadow or a glow. It has no hue. Ink is bone white; rules are hairlines; corners are square. Names of
+   screens, figures, times and keys are in the garden's hand (JetBrains Mono), running words in IBM Plex Sans.
+   The only strong colour is a subject's own: --c as the garden shows it, with --ci the ink that reads on it (both set with the CSSOM, never a
+   style attribute: CSP). The button that grows the tree takes it, and is plain bone where no subject is in sight.
    The order: layout tokens, small parts every screen shares, then the rail, sidebar, menus, composer, top line, cards, and each card's own rules. */
 
 :root {
@@ -45,7 +45,7 @@
 
 #shell {
   color: var(--ink);
-  font: 500 var(--t-body) / 1.45 var(--sans);
+  font: 400 var(--t-body) / 1.45 var(--sans);
 }
 
 /* Resets at no specificity, so every class below wins over them. */
@@ -77,6 +77,12 @@
   outline-offset: 2px;
 }
 
+/* A ring on a button that fills the bar's end is drawn inside it, in the ink of its word. */
+:where(#shell) :is(.btn-start, .btn-stop):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+
 :where(#shell) :is(h1, h2, h3, p, ul, dl, dd, pre) {
   margin: 0;
   padding: 0;
@@ -87,7 +93,7 @@
 }
 
 :where(#shell) b {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* ---------- Small parts ---------- */
@@ -114,30 +120,27 @@
   transition: transform 120ms;
 }
 
-/* A subject's colour. On paper it is the pigment, deep enough to read there; on dusk the lifted colour its leaves have in the garden. */
+/* A subject's colour, as its leaves have it in the garden. */
 .dot {
   flex: none;
   display: inline-block;
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--cp, var(--c, var(--ink-3)));
-}
-
-:is(.rail, .topline, .dusk) .dot {
   background: var(--c, var(--ink-3));
 }
 
+
 .dot.ring {
   background: none;
-  border: 2px solid var(--ink-4);
+  border: 1px solid var(--edge-line);
 }
 
 /* The brand mark: three strokes of a sprout, in glyphs as the garden is. */
 .mark {
   font: 13px/1 var(--mono);
   white-space: pre;
-  color: var(--leaf);
+  color: var(--ink);
 }
 
 /* A meter in glyphs, like the garden: heavy cells lit, light cells not. Cells overlap a hair, so neighbours join with no seam at any pixel ratio. */
@@ -164,14 +167,14 @@
   left: 50%;
   bottom: 16px;
   transform: translateX(-50%);
-  padding: 12px 18px;
-  background: var(--paper);
+  padding: 10px 14px;
+  background: var(--ground);
   border-radius: var(--r-card);
-  box-shadow: var(--lit-small);
+  box-shadow: var(--hair);
   color: var(--ink);
 }
 
-/* A problem said in place: a warm line at its left, a warm ground and dark text, never colour alone. */
+/* A problem said in place: a warm line at its left, a warm ground and plain ink, never colour alone. */
 .side-notice,
 .inline-error,
 .menu-error,
@@ -180,9 +183,8 @@
 .ob-error,
 .ob-problem {
   padding: 6px 10px;
-  background: rgba(196, 98, 30, 0.1);
-  border-left: 3px solid var(--warn);
-  border-radius: 3px 8px 8px 3px;
+  background: var(--warn-ground);
+  border-left: 2px solid var(--warn);
   color: var(--ink);
   font-size: var(--t-small);
   line-height: 1.45;
@@ -190,68 +192,58 @@
 
 /* ---------- Buttons ---------- */
 
-/* A button stands a little proud of the paper, on a lip of shade, and sinks onto it when pressed. */
+/* A button is a ruled box: a hairline edge, its word, nothing else. */
 .btn {
   flex: none;
   height: 36px;
-  padding: 0 16px;
-  background: var(--raise);
-  border: 1.5px solid var(--edge-line);
-  border-radius: 18px;
-  box-shadow: 0 2px 0 var(--line);
+  padding: 0 14px;
+  background: none;
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 500;
   white-space: nowrap;
-  transition: background-color 120ms, border-color 120ms, color 120ms, transform 80ms, box-shadow 80ms;
+  transition: background-color 120ms, border-color 120ms, color 120ms;
 }
 
 .btn:hover:not(:disabled) {
-  background-image: linear-gradient(var(--hover), var(--hover));
+  background-color: var(--hover);
   border-color: var(--ink-2);
 }
 
 .btn:active:not(:disabled) {
-  background-image: linear-gradient(var(--press), var(--press));
-  box-shadow: none;
-  transform: translateY(1px);
+  background-color: var(--press);
 }
 
-/* The one button that grows the tree, or carries a screen forward: the young leaf, on a lip of its deeper green. */
+/* The one button that grows the tree, or carries a screen forward: filled. With a subject in sight it takes the subject's colour (--c, and --ci
+   for its word); with none it is bone. Lit a little on hover, whatever its colour. */
 .btn.primary {
-  background: var(--accent);
-  border-color: var(--accent-edge);
-  box-shadow: 0 2px 0 var(--accent-edge);
-  color: var(--on-accent);
-  font-weight: 750;
+  background: var(--c, var(--accent));
+  border-color: var(--c, var(--accent));
+  color: var(--ci, var(--on-accent));
+  font-weight: 600;
 }
 
 .btn.primary:hover:not(:disabled),
 .btn.primary:active:not(:disabled) {
-  background: var(--accent-hover);
-  border-color: var(--accent-edge);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.16));
 }
 
-.btn.primary:active:not(:disabled) {
-  box-shadow: none;
-}
 
-/* A choice that takes something away: a dark edge, said in its word. */
+/* A choice that takes something away: a bright edge, said in its word. */
 .btn.strong {
   border-color: var(--ink);
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .btn.small {
   height: 30px;
-  padding: 0 12px;
-  border-radius: 15px;
+  padding: 0 10px;
   font-size: var(--t-small);
 }
 
 .btn.quiet {
-  background: none;
   border-color: transparent;
-  box-shadow: none;
   color: var(--ink-3);
 }
 
@@ -261,7 +253,7 @@
 }
 
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
 }
 
 .icon-btn {
@@ -270,7 +262,7 @@
   place-items: center;
   width: 34px;
   height: 34px;
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   color: var(--ink-3);
   transition: background-color 120ms, color 120ms;
 }
@@ -282,7 +274,7 @@
 
 .icon-btn.pinned {
   background: var(--press);
-  color: var(--leaf);
+  color: var(--ink);
 }
 
 .icon-btn:focus-visible {
@@ -299,9 +291,9 @@
   height: 36px;
   min-width: 0;
   padding: 0 12px;
-  /* One step lighter than the paper it lies in. */
+  /* One step darker than the ground it lies in. */
   background: var(--well);
-  border: 1.5px solid var(--edge-line);
+  border: 1px solid var(--edge-line);
   border-radius: var(--r-ctl);
   color: var(--ink);
   transition: border-color 120ms;
@@ -336,7 +328,7 @@ select.field,
   appearance: none;
   -webkit-appearance: none;
   padding-right: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%2338533c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 .9 5 4.9 9 .9'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23beb6a6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 .9 5 4.9 9 .9'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 11px center;
   text-overflow: ellipsis;
@@ -367,7 +359,7 @@ select.field,
 
 :where(#shell) input[type="checkbox"],
 :where(#shell) input[type="range"] {
-  accent-color: var(--leaf);
+  accent-color: var(--ink);
 }
 
 :where(#shell) input[type="checkbox"] {
@@ -381,45 +373,40 @@ select.field,
 /* A small word on a plate: what kind of thing a row is. */
 .tag {
   flex: none;
-  padding: 1px 8px;
-  background: var(--hover);
-  border-radius: 9px;
+  padding: 0 6px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-ctl);
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
-  line-height: 1.4;
+  font-weight: 500;
+  line-height: 1.45;
 }
 
-/* A pattern's words, one chip each. */
+/* A pattern's words, one chip each: what is looked for in a title, letter for letter, so in the garden's hand. */
 .chip {
   display: inline-block;
   max-width: 100%;
   margin: 2px 4px 2px 0;
-  padding: 1px 9px;
+  padding: 1px 6px;
   background: var(--press);
-  border-radius: 9px;
+  border-radius: var(--r-ctl);
   color: var(--ink);
-  font-size: var(--t-small);
-  font-weight: 600;
+  font: 12px/1.5 var(--mono);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-/* A count on a round plate, in the accent: something waits for you. On the rail it sits at the icon's corner; in a row, at its end. */
+/* A count on a small bright plate: something waits for you. On the rail it sits at the icon's corner; in a row, at its end. */
 .badge,
 .count {
   min-width: 18px;
   height: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
+  padding: 0 4px;
+  border-radius: var(--r-ctl);
   background: var(--accent);
-  box-shadow: 0 0 0 1.5px var(--accent-edge);
   color: var(--on-accent);
-  font-size: 12.5px;
-  font-weight: 800;
-  line-height: 18px;
+  font: 12px/18px var(--mono);
   text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 
 .badge {
@@ -434,7 +421,6 @@ select.field,
 
 /* ---------- A settings row (bits.tsx SetRow): a name and a note on the left, the control on the right ---------- */
 
-/* Rows are told apart by the room between them, not by lines. */
 .set-row {
   display: flex;
   flex-wrap: wrap;
@@ -453,7 +439,7 @@ select.field,
 .set-label {
   display: block;
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .set-note {
@@ -476,8 +462,7 @@ select.field,
 /* A value that is only shown. */
 .set-value {
   color: var(--ink);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.45 var(--mono);
 }
 
 /* A few words under a control that say its value another way. */
@@ -492,17 +477,17 @@ select.field,
   flex-basis: 100%;
 }
 
-/* An on/off switch: its state in a word, then the track; the knob at the right when on. */
+/* An on/off switch: its state in a word, then a ruled track with a square knob, at the right when on. */
 .switch {
   display: flex;
   align-items: center;
   gap: 8px;
   height: 32px;
   padding: 0 4px 0 8px;
-  border-radius: 16px;
+  border-radius: var(--r-ctl);
   color: var(--ink-3);
   font-size: var(--t-small);
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .switch:hover:not(:disabled) {
@@ -521,21 +506,21 @@ select.field,
 .switch-track {
   position: relative;
   flex: none;
-  width: 38px;
-  height: 22px;
-  background: var(--raise);
-  border: 1.5px solid var(--edge-line);
-  border-radius: 11px;
+  width: 36px;
+  height: 20px;
+  background: var(--well);
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
   transition: background-color 120ms, border-color 120ms;
 }
 
 .switch-knob {
   position: absolute;
-  top: 2.5px;
-  left: 2.5px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 1px;
   background: var(--edge-line);
   transition: transform 120ms, background-color 120ms;
 }
@@ -544,10 +529,10 @@ select.field,
   color: var(--ink);
 }
 
-/* On: filled with new growth, the knob the paper's own colour. */
+/* On: the track filled bone, the knob the ground's own black. */
 .switch.on .switch-track {
-  background: var(--leaf);
-  border-color: var(--leaf);
+  background: var(--ink);
+  border-color: var(--ink);
 }
 
 .switch.on .switch-knob {
@@ -567,23 +552,20 @@ select.field,
   flex: none;
   width: 30px;
   height: 30px;
-  background: var(--raise);
-  border: 1.5px solid var(--edge-line);
-  border-radius: 50%;
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
   color: var(--ink);
-  font-size: 17px;
-  font-weight: 700;
-  line-height: 1;
+  font: 16px/1 var(--mono);
   transition: background-color 120ms, border-color 120ms, color 120ms;
 }
 
 .step:hover:not([aria-disabled="true"]) {
-  background-image: linear-gradient(var(--hover), var(--hover));
+  background-color: var(--hover);
   border-color: var(--ink-2);
 }
 
 .step:active:not([aria-disabled="true"]) {
-  background-image: linear-gradient(var(--press), var(--press));
+  background-color: var(--press);
 }
 
 /* At its limit a stepper stays in the tab order (aria-disabled), so focus is never dropped to the page; it only looks and reads as unavailable. */
@@ -597,8 +579,7 @@ select.field,
   height: 32px;
   padding: 0 6px;
   text-align: center;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1 var(--mono);
 }
 
 .goal-in[aria-invalid="true"] {
@@ -620,7 +601,7 @@ select.field,
   gap: 10px;
   color: var(--ink-3);
   font-size: var(--t-small);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .steps-marks {
@@ -635,7 +616,7 @@ select.field,
 }
 
 .steps-mark.on {
-  color: var(--leaf);
+  color: var(--ink);
 }
 
 /* ---------- Motion ---------- */
@@ -656,9 +637,8 @@ select.field,
 
 /* ---------- Rail (B, at rest) ---------- */
 
-/* The rail belongs to the garden: a hedge at dusk, deep moss with pale leaves for icons. What is open is lit, a small window of paper. */
+/* The rail: a strip of the shell's own dark at the window's left, a hairline at its right. What is open is brighter and marked at the edge. */
 .rail {
-  --rail-ground: #0e170d;
   position: fixed;
   z-index: 20;
   top: 0;
@@ -669,11 +649,10 @@ select.field,
   flex-direction: column;
   align-items: center;
   padding: 8px 0;
-  /* Dark enough that garden glyphs behind it never read as part of its icons; the garden still shows through faintly. */
-  background: linear-gradient(180deg, rgba(22, 36, 20, 0.9), rgba(11, 19, 10, 0.92));
-  box-shadow: inset -1px 0 0 rgba(190, 230, 170, 0.1);
+  background: var(--ground);
+  box-shadow: inset -1px 0 0 var(--rim);
   color: var(--ink-2);
-  font: 500 var(--t-body) / 1.45 var(--sans);
+  font: 400 var(--t-body) / 1.45 var(--sans);
 }
 
 .rail-btn {
@@ -683,7 +662,7 @@ select.field,
   place-items: center;
   width: 44px;
   height: 44px;
-  border-radius: 14px;
+  border-radius: var(--r-ctl);
   color: var(--ink-2);
   transition: background-color 120ms, color 120ms;
 }
@@ -698,11 +677,9 @@ select.field,
   color: var(--ink);
 }
 
-/* What is open: lit. */
+/* What is open: bright. */
 .rail-btn.current {
-  background: var(--paper);
-  box-shadow: 0 0 16px rgba(170, 222, 140, 0.22);
-  color: var(--paper-ink);
+  color: var(--ink);
 }
 
 /* The nav's buttons and Settings: the height the sidebar's rows of the same names have. The opener keeps the top row's. */
@@ -710,23 +687,21 @@ select.field,
   height: var(--nav-h);
 }
 
-/* What is open has a mark of new growth at its left edge, as in the sidebar: place as well as shade. */
+/* What is open has a bright mark at its left edge, as in the sidebar: place as well as shade. */
 .rail-btn.current::before,
 .row-main.current::before {
   content: "";
   position: absolute;
   left: 0;
   top: 50%;
-  width: 3px;
+  width: 2px;
   height: 18px;
   margin-top: -9px;
-  border-radius: 0 2px 2px 0;
-  background: var(--leaf);
+  background: var(--ink);
 }
 
 .rail-btn.current::before {
   left: -4px;
-  background: var(--accent);
 }
 
 .rail-btn:focus-visible {
@@ -779,12 +754,12 @@ select.field,
 
 .rail-list::before {
   top: 0;
-  background: linear-gradient(var(--rail-ground), rgba(14, 23, 13, 0));
+  background: linear-gradient(var(--ground), rgba(14, 13, 11, 0));
 }
 
 .rail-list::after {
   bottom: 0;
-  background: linear-gradient(rgba(14, 23, 13, 0), var(--rail-ground));
+  background: linear-gradient(rgba(14, 13, 11, 0), var(--ground));
 }
 
 /* More subjects than the rail is tall: the end that runs on fades, and only that end. */
@@ -853,7 +828,7 @@ select.field,
 .dot-btn {
   width: 44px;
   height: var(--row-h);
-  border-radius: 17px;
+  border-radius: var(--r-ctl);
 }
 
 .disc {
@@ -863,11 +838,9 @@ select.field,
   height: 28px;
   border-radius: 50%;
   background: var(--c, var(--ink-3));
-  color: var(--ci, #0c1a0e);
-  font-size: 11.5px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.1px;
+  color: var(--ci, #0e0d0b);
+  font: 11px/1 var(--mono);
+  letter-spacing: -0.2px;
   white-space: nowrap;
   transition: transform 120ms;
 }
@@ -876,26 +849,26 @@ select.field,
   transform: scale(1.07);
 }
 
-/* A subject's own panel is open: lit as the other buttons are, by a rim of paper round its disc, with the mark at the rail's edge. */
+/* A subject's own panel is open: a bone ring round its disc, with the mark at the rail's edge. */
 .dot-btn.current {
   background: none;
   box-shadow: none;
 }
 
 .dot-btn.current .disc {
-  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--paper);
+  box-shadow: 0 0 0 2px var(--ground), 0 0 0 3px var(--ink);
 }
 
 /* The subject being studied: a ring of its own colour, a hair off the disc. */
 .dot-btn.now .disc {
-  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--c);
+  box-shadow: 0 0 0 2px var(--ground), 0 0 0 3px var(--c);
 }
 
 .srow.now .dot {
-  box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px var(--cp, var(--c));
+  box-shadow: 0 0 0 2px var(--ground), 0 0 0 3px var(--c);
 }
 
-/* A name beside a rail button, on hover and focus: a slip of paper. Fixed, so the dots' scrolling list does not clip it; its height comes in as
+/* A name beside a rail button, on hover and focus: a ruled slip. Fixed, so the dots' scrolling list does not clip it; its height comes in as
    --tip-y. */
 .tip {
   position: fixed;
@@ -905,13 +878,13 @@ select.field,
   max-width: min(320px, calc(100vw - var(--rail) - 20px));
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 5px 12px;
-  background: var(--paper);
-  border-radius: 12px;
-  box-shadow: var(--lit-small);
+  padding: 4px 10px;
+  background: var(--ground);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--hair);
   color: var(--ink);
   font-size: var(--t-body);
-  font-weight: 650;
+  font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
   visibility: hidden;
@@ -925,8 +898,8 @@ select.field,
 /* ---------- Sidebar (A, out over the garden) ---------- */
 
 /* It opens out of the rail rather than sliding over it: its mark, icons and Settings sit exactly where the rail's do, so as it is uncovered from the
-   left the rail reads as widening and names appear beside icons that never moved, and as it widens the hedge turns to a page in the light. Shut, only
-   the rail's own strip of it would show, and it is hidden. Open, the clip reaches past its right edge, where its glow and shadow fall. */
+   left the rail reads as widening and names appear beside icons that never moved. Shut, only the rail's own strip of it would show, and it is
+   hidden. */
 .sidebar {
   position: fixed;
   z-index: 30;
@@ -937,9 +910,8 @@ select.field,
   max-width: calc(100vw - 24px);
   display: flex;
   flex-direction: column;
-  background: var(--paper);
-  border-radius: 0 var(--r-card) var(--r-card) 0;
-  box-shadow: var(--lit);
+  background: var(--ground);
+  box-shadow: inset -1px 0 0 var(--rim);
   clip-path: inset(0 calc(100% - var(--rail)) 0 0);
   opacity: 0;
   visibility: hidden;
@@ -947,7 +919,7 @@ select.field,
 }
 
 .sidebar.open {
-  clip-path: inset(0 -80px 0 0);
+  clip-path: inset(0);
   opacity: 1;
   visibility: visible;
   transition: clip-path var(--slide), opacity 90ms ease-out;
@@ -968,8 +940,7 @@ select.field,
   align-items: baseline;
   gap: 11px;
   margin-right: auto;
-  font-size: 18px;
-  font-weight: 800;
+  font: 15px/1 var(--mono);
   color: var(--ink);
 }
 
@@ -993,8 +964,7 @@ select.field,
   flex: 1 1 auto;
   min-width: 0;
   color: var(--ink);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .side-goal.met .side-goal-fig {
@@ -1017,14 +987,14 @@ select.field,
   padding: 4px 8px 8px;
 }
 
-/* A list longer than the sidebar is tall runs out under Settings: its last row in sight fades into the paper there, as the rail's does. */
+/* A list longer than the sidebar is tall runs out under Settings: its last row in sight fades into the ground there, as the rail's does. */
 .side-foot::before {
   position: absolute;
   left: 0;
   right: 10px;
   bottom: 100%;
   height: 18px;
-  background: linear-gradient(rgba(233, 242, 222, 0), var(--paper));
+  background: linear-gradient(rgba(14, 13, 11, 0), var(--ground));
   content: "";
   pointer-events: none;
 }
@@ -1041,10 +1011,10 @@ select.field,
   height: var(--row-h);
   /* A subject's dot stands on the icons' line (26 px from the window's edge). */
   padding: 0 10px 0 13px;
-  border-radius: 12px;
+  border-radius: var(--r-ctl);
   color: var(--ink);
   font-size: var(--t-row);
-  font-weight: 600;
+  font-weight: 400;
   text-align: left;
   user-select: none;
   -webkit-user-select: none;
@@ -1062,7 +1032,7 @@ select.field,
 }
 
 .row-main.current {
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .row-main:focus-visible {
@@ -1074,7 +1044,7 @@ select.field,
   height: var(--nav-h);
   gap: 13px;
   padding: 0 12px 0 9px;
-  border-radius: 14px;
+  border-radius: var(--r-ctl);
 }
 
 .nav-row .ico {
@@ -1091,15 +1061,12 @@ select.field,
 
 .row-fig {
   flex: none;
-  font-size: var(--t-small);
-  font-weight: 600;
   color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .row-fig.now {
-  color: var(--leaf);
-  font-weight: 750;
+  color: var(--ink);
 }
 
 .lists-head {
@@ -1121,7 +1088,7 @@ select.field,
 .panel-label,
 .herb-head {
   font-size: var(--t-small);
-  font-weight: 750;
+  font-weight: 600;
   color: var(--ink-2);
 }
 
@@ -1129,7 +1096,7 @@ select.field,
 .head-main,
 .menu-title {
   font-size: var(--t-small);
-  font-weight: 750;
+  font-weight: 600;
   color: var(--ink-3);
 }
 
@@ -1157,7 +1124,7 @@ select.field,
   height: 30px;
   /* Its arrow stands on the icons' line too. */
   padding: 0 6px 0 11px;
-  border-radius: 12px;
+  border-radius: var(--r-ctl);
   text-align: left;
   user-select: none;
   -webkit-user-select: none;
@@ -1200,7 +1167,7 @@ select.field,
   place-items: center;
   width: 28px;
   height: 28px;
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   color: var(--ink-2);
   opacity: 0;
 }
@@ -1257,10 +1224,9 @@ select.field,
   left: 10px;
   right: 10px;
   top: var(--y, 0);
-  height: 3px;
-  margin-top: -1.5px;
-  border-radius: 2px;
-  background: var(--leaf);
+  height: 2px;
+  margin-top: -1px;
+  background: var(--ink);
   pointer-events: none;
 }
 
@@ -1292,7 +1258,7 @@ select.field,
   width: 14px;
   height: 14px;
   stroke-width: 2.2;
-  color: var(--leaf);
+  color: var(--ink-2);
 }
 
 .adds .inline {
@@ -1324,10 +1290,10 @@ select.field,
   max-width: 280px;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
-  padding: 6px;
-  background: var(--paper-raise);
-  border-radius: 16px;
-  box-shadow: 0 0 0 1px rgba(28, 52, 33, 0.14), 0 10px 30px rgba(0, 0, 0, 0.45);
+  padding: 4px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: 0 0 0 1px var(--edge-line);
   outline: none;
 }
 
@@ -1336,11 +1302,11 @@ select.field,
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 400;
   text-align: left;
   white-space: nowrap;
 }
@@ -1361,13 +1327,13 @@ select.field,
 }
 
 .mi.strong {
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .mi[aria-checked="true"]::after {
   content: "\25cf";
   margin-left: auto;
-  color: var(--leaf);
+  color: var(--ink);
   font: 9px/1 var(--mono);
 }
 
@@ -1398,15 +1364,15 @@ select.field,
   padding: 6px 12px 10px;
 }
 
-/* A pigment to pick: as it will show on paper. The one picked wears a ring and a pale seed. */
+/* A pigment to pick: as its leaves will show in the garden. The one picked wears a ring and a dark seed. */
 .swatch {
   display: grid;
   place-items: center;
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: var(--cp, var(--c));
-  color: var(--paper-raise);
+  background: var(--c);
+  color: var(--ground);
   font: 10px/1 var(--mono);
   transition: transform 100ms;
 }
@@ -1417,7 +1383,7 @@ select.field,
 
 .swatch[aria-checked="true"],
 .swatch[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px var(--paper-raise), 0 0 0 4px var(--ink);
+  box-shadow: 0 0 0 2px var(--ground), 0 0 0 3px var(--ink);
 }
 
 /* ---------- Composer ---------- */
@@ -1444,51 +1410,51 @@ select.field,
   z-index: 26;
 }
 
-/* A long seed packet lying at the foot of the garden, lit. Its height and the gap under it are what the camera frames the island above
-   (render/camera.ts COMPOSER_PX). */
+/* One ruled bar at the foot of the garden: what will be studied, the question, and at its right end Start, a block as tall as the bar. Its
+   height and the gap under it are what the camera frames the island above (render/camera.ts COMPOSER_PX). */
 .composer-box {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   height: 52px;
-  padding: 0 6px 0 8px;
-  background: var(--paper);
-  border-radius: 26px;
-  box-shadow: var(--lit);
-  /* Over its own list of subjects, whose shadow would else fall on it. */
+  padding: 0 0 0 14px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
+  /* Over its own list of subjects. */
   position: relative;
   z-index: 1;
 }
 
 /* Nothing to start yet: an empty ring where the subject's chip will be. */
 .composer .lead {
-  width: 11px;
-  height: 11px;
-  margin-left: 12px;
+  width: 10px;
+  height: 10px;
+  margin-left: 2px;
 }
 
-/* What Start will start: a subject's dot and name on a chip. A click opens the list; the keyboard's way is the arrows in the box. */
+/* What Start will start: a subject's dot and name, ruled off from the question. A click opens the list; the keyboard's way is the arrows in
+   the box. */
 .target {
   flex: 0 1 auto;
+  align-self: stretch;
   min-width: 64px;
   max-width: 46%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 8px 0 13px;
-  background: var(--raise);
-  border-radius: 19px;
-  box-shadow: inset 0 0 0 1.5px var(--line-2);
+  gap: 9px;
+  margin-left: -14px;
+  padding: 0 10px 0 16px;
+  border-right: 1px solid var(--line-2);
   color: var(--ink);
   font-size: var(--t-row);
-  font-weight: 700;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms;
 }
 
 .target:hover {
-  background-image: linear-gradient(var(--hover), var(--hover));
+  background-color: var(--hover);
 }
 
 .target-name {
@@ -1500,7 +1466,7 @@ select.field,
 
 .target .ico {
   color: var(--ink-3);
-  transform: rotate(-90deg);
+  transform: rotate(90deg);
 }
 
 /* The box keeps room for its whole question; a long name on the chip gives way to it. */
@@ -1508,12 +1474,12 @@ select.field,
   flex: 1 0 22ch;
   min-width: 0;
   height: 40px;
-  padding: 0 0 0 2px;
+  padding: 0;
   background: none;
   border: 0;
   color: var(--ink);
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .composer input:focus-visible {
@@ -1521,53 +1487,48 @@ select.field,
 }
 
 /* The box shows where focus is: the input inside it has no ring of its own, and neither has the composer when Start or Stop leaves focus on it. The
-   ring is ink inside the paper's edge, where it shows whatever the garden is doing behind. */
+   ring is the bar's own hairline made bright and two wide, so it shows whatever the garden is doing behind. */
 .composer:focus-visible {
   outline: none;
 }
 
 .composer:focus-visible .composer-box,
 .composer-box:has(input:focus-visible) {
-  box-shadow: inset 0 0 0 2px var(--focus-ring), var(--lit);
+  box-shadow: inset 0 0 0 1px var(--focus-ring), 0 0 0 1px var(--focus-ring);
 }
 
 .btn-start,
 .btn-stop {
   flex: none;
-  height: 40px;
-  padding: 0 22px;
-  border-radius: 20px;
+  align-self: stretch;
+  min-width: 92px;
+  padding: 0 24px;
+  border-radius: 0 var(--r-card) var(--r-card) 0;
   font-size: 15px;
-  font-weight: 800;
-  transition: background-color 120ms, border-color 120ms, transform 80ms, box-shadow 80ms;
+  font-weight: 600;
+  transition: background-color 120ms, color 120ms;
 }
 
 .btn-start {
-  background: var(--accent);
-  border: 1.5px solid var(--accent-edge);
-  box-shadow: 0 2px 0 var(--accent-edge);
-  color: var(--on-accent);
+  background: var(--c, var(--accent));
+  color: var(--ci, var(--on-accent));
 }
 
 .btn-start:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background-image: linear-gradient(rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.16));
 }
 
 .btn-stop {
-  background: var(--raise);
-  border: 1.5px solid var(--edge-line);
-  box-shadow: 0 2px 0 var(--line-2);
+  border-left: 1px solid var(--line-2);
   color: var(--ink);
 }
 
 .btn-stop:hover:not(:disabled) {
-  background-image: linear-gradient(var(--hover), var(--hover));
-  border-color: var(--ink-2);
+  background-color: var(--hover);
 }
 
 :is(.btn-start, .btn-stop):active:not(:disabled) {
-  box-shadow: none;
-  transform: translateY(1px);
+  background-image: linear-gradient(var(--press), var(--press));
 }
 
 .btn-start:disabled,
@@ -1582,10 +1543,10 @@ select.field,
   bottom: calc(100% + 8px);
   max-height: min(296px, calc(100vh - 120px));
   overflow-y: auto;
-  padding: 6px;
-  background: var(--paper);
-  border-radius: 20px;
-  box-shadow: var(--lit);
+  padding: 4px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
 }
@@ -1594,12 +1555,12 @@ select.field,
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 14px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--r-ctl);
   color: var(--ink);
   font-size: var(--t-row);
-  font-weight: 600;
+  font-weight: 400;
   cursor: pointer;
 }
 
@@ -1615,9 +1576,9 @@ select.field,
 
 .opt-plus {
   width: 10px;
-  color: var(--leaf);
-  font-weight: 800;
+  color: var(--ink);
   text-align: center;
+  font: 14px/1 var(--mono);
 }
 
 .composer-error {
@@ -1626,10 +1587,7 @@ select.field,
   right: 18px;
   bottom: calc(100% + 8px);
   padding: 8px 12px;
-  /* The warm ground of a problem, made solid: it lies on the garden. */
-  background: #f3e7d6;
-  border-radius: 4px 12px 12px 4px;
-  box-shadow: var(--lit-small);
+  box-shadow: var(--hair);
 }
 
 .picker ~ .composer-error {
@@ -1637,7 +1595,7 @@ select.field,
 }
 
 /* A garden nobody has studied in yet: how to begin, written in the sky over the island (it rides with the composer, so the sidebar never covers it)
-   until something is typed or picked. On the dark, with no card: the garden under it stays whole. */
+   until something is typed or picked. Its plate is the garden's own black, with no edge: the garden under it stays whole. */
 .composer-hint {
   position: absolute;
   left: 50%;
@@ -1645,13 +1603,11 @@ select.field,
   width: max-content;
   max-width: 100%;
   transform: translateX(-50%);
-  padding: 8px 16px 10px;
-  background: rgba(0, 0, 0, 0.72);
-  border-radius: 16px;
+  padding: 8px 14px 10px;
+  background: #000000;
   color: var(--ink-2);
   font-size: var(--t-body);
   line-height: 1.6;
-  text-align: center;
   pointer-events: none;
 }
 
@@ -1659,28 +1615,26 @@ select.field,
   display: block;
   margin-bottom: 2px;
   color: var(--ink);
-  font-size: var(--t-title);
-  font-weight: 800;
+  font: var(--t-title) / 1.5 var(--mono);
 }
 
 /* An auto session: a quiet slip over the composer. */
 .tracking {
   position: absolute;
-  left: 20px;
+  left: 0;
   bottom: calc(100% + 6px);
-  padding: 3px 12px;
-  background: var(--paper);
-  border-radius: 11px;
-  box-shadow: var(--lit-small);
+  padding: 3px 10px;
+  background: var(--ground);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--hair);
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 600;
   white-space: pre;
 }
 
 .tracking-mark {
   margin-right: 7px;
-  color: var(--leaf);
+  color: var(--ink);
   font: 9px/1 var(--mono);
   vertical-align: 1px;
 }
@@ -1689,36 +1643,35 @@ select.field,
 
 .composer.running .composer-box {
   gap: 12px;
-  padding-left: 18px;
 }
 
-/* Focused, idle or distracted, as the tracker last saw: a word, and a mark whose shade follows it. */
+/* Focused, idle or distracted, as the tracker last saw: a word, and a square mark. Focused, the mark is in the subject's colour. */
 .run-state {
   flex: none;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding-right: 12px;
-  border-right: 1.5px solid var(--line-2);
+  padding-right: 14px;
+  border-right: 1px solid var(--line-2);
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 750;
+  font-weight: 500;
+  align-self: stretch;
 }
 
 .live {
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: 7px;
+  height: 7px;
   background: var(--ink-3);
 }
 
 .state-focused {
-  color: var(--leaf);
+  color: var(--ink);
 }
 
 .state-focused .live {
-  background: var(--leaf);
+  background: var(--c, var(--ink));
   animation: live 2.4s ease-in-out infinite;
 }
 
@@ -1756,7 +1709,7 @@ select.field,
   white-space: nowrap;
   color: var(--ink);
   font-size: var(--t-row);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 /* The bar and, under it, its figures. It takes the room the rest leave, never less than the bar's fewest cells (composer.tsx BAR_LEAST), and the
@@ -1771,20 +1724,20 @@ select.field,
   overflow: hidden;
 }
 
-/* The bar is glyphs, like the garden: one a slice of the session, each part its own glyph as well as its own shade. On paper the subject's part is
-   in its pigment. */
+/* The bar is glyphs, like the garden: one a slice of the session, each part its own glyph as well as its own shade. The focused part
+   is in the subject's colour. */
 .bar {
   flex: none;
   font: 12px/12px var(--mono);
   letter-spacing: -0.6px;
   white-space: pre;
-  color: var(--cp, var(--c, var(--ink-2)));
+  color: var(--c, var(--ink-2));
   user-select: none;
   -webkit-user-select: none;
 }
 
 .bar-f {
-  color: var(--cp, var(--c, var(--ink-2)));
+  color: var(--c, var(--ink-2));
 }
 
 .bar-i {
@@ -1816,10 +1769,7 @@ select.field,
 .run-time {
   flex: none;
   color: var(--ink);
-  font-size: var(--t-clock);
-  font-weight: 800;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
+  font: var(--t-clock) / 1 var(--mono);
 }
 
 /* Idle or distracted, the timer stands still, and looks it. */
@@ -1831,27 +1781,26 @@ select.field,
 @media (max-width: 900px) {
   :root[data-side-open] .composer.running .composer-box {
     gap: 8px;
-    padding-left: 14px;
   }
   :root[data-side-open] .run-state {
     padding-right: 8px;
   }
   :root[data-side-open] .btn-stop {
+    min-width: 0;
     padding: 0 14px;
   }
 }
 
 /* ---------- Notes: what a stopped session came to, and news from the garden ---------- */
 
-/* A slip of paper that comes and goes. */
+/* A ruled slip that comes and goes. */
 .result,
 .goal-note {
-  padding: 7px 14px;
-  background: var(--paper);
-  border-radius: 14px;
-  box-shadow: var(--lit-small);
+  padding: 7px 12px;
+  background: var(--ground);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--hair);
   color: var(--ink);
-  font-weight: 650;
   animation: note 4.5s forwards;
 }
 
@@ -1893,8 +1842,8 @@ select.field,
 
 /* ---------- Top line (spec 2.12, P3) ---------- */
 
-/* Small and quiet at the top right: the streak and today against its goal, one short line on a faint plate, so it reads over the garden without
-   drawing the eye from it. It lies on the garden, in dusk ink. Never over the rail; beside a card at the top right, it moves left of it. */
+/* Small and quiet at the top right: the streak and today against its goal, one short line in the garden's hand on a plate of the garden's
+   own black, so it reads over the garden without drawing the eye from it. Never over the rail; beside a card at the top right, it moves left of it. */
 .topline {
   /* How far a card at the top right pushes it left. */
   --beside: 0px;
@@ -1913,13 +1862,10 @@ select.field,
 .top-text {
   display: flex;
   align-items: baseline;
-  padding: 3px 12px 4px;
-  background: rgba(8, 14, 7, 0.72);
-  border-radius: 13px;
+  padding: 3px 8px;
+  background: #000000;
   color: var(--ink-2);
-  font-size: var(--t-small);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1.5 var(--mono);
   white-space: nowrap;
 }
 
@@ -1940,8 +1886,7 @@ select.field,
 }
 
 .top-day.met {
-  color: var(--leaf);
-  font-weight: 750;
+  color: var(--ink);
 }
 
 .topline.beside {
@@ -1974,8 +1919,8 @@ select.field,
 
 /* ---------- Cards beside the garden (bits.tsx Card) ---------- */
 
-/* A card at the top right, over the garden: a head that stays put (its name, a count, Close) and a body that scrolls under it. A sheet of paper,
-   solid, so the garden's glyphs never run through its text, and lit at its edge so it sits on the dark and is not cut out of it. */
+/* A card at the top right, over the garden: a head that stays put (its name, a count, Close) and a body that scrolls under it. Solid, so the
+   garden's glyphs never run through its text, and ruled round with the shell's one hairline. */
 .panel {
   position: fixed;
   z-index: 25;
@@ -1987,9 +1932,9 @@ select.field,
   max-height: calc(100vh - 16px - 88px);
   overflow-y: auto;
   padding: 6px 16px 16px;
-  background: var(--paper);
+  background: var(--ground);
   border-radius: var(--r-card);
-  box-shadow: var(--lit);
+  box-shadow: var(--hair);
   outline: none;
   scrollbar-width: thin;
   scrollbar-color: var(--line-2) transparent;
@@ -2033,33 +1978,23 @@ select.field,
   /* The card's own padding is above it: it sticks at the card's edge, so nothing shows over it. */
   top: -6px;
   z-index: 2;
-  margin-bottom: 6px;
+  margin-bottom: 12px;
   background: inherit;
 }
 
-/* The head's ground, out to the card's edges, and a short fade under it for what scrolls beneath. */
-.panel:not(.stats-panel) > .panel-head::before,
-.panel:not(.stats-panel) > .panel-head::after {
+/* The head's ground, out to the card's edges, and the rule under it that what scrolls beneath goes behind. */
+.panel:not(.stats-panel) > .panel-head::before {
   content: "";
   position: absolute;
-  left: -16px;
-  right: -8px;
-  background: inherit;
-  pointer-events: none;
-}
-
-.panel:not(.stats-panel) > .panel-head::before {
   top: 0;
   bottom: 0;
+  left: -16px;
+  right: -8px;
   z-index: -1;
+  background: inherit;
+  border-bottom: 1px solid var(--line-2);
   border-radius: var(--r-card) var(--r-card) 0 0;
-}
-
-.panel:not(.stats-panel) > .panel-head::after {
-  top: 100%;
-  height: 8px;
-  -webkit-mask-image: linear-gradient(#000, transparent);
-  mask-image: linear-gradient(#000, transparent);
+  pointer-events: none;
 }
 
 .panel-head > :first-child {
@@ -2071,9 +2006,7 @@ select.field,
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: var(--t-title);
-  font-weight: 800;
-  line-height: 1.25;
+  font: var(--t-title) / 1.25 var(--mono);
   color: var(--ink);
 }
 
@@ -2084,21 +2017,16 @@ select.field,
 }
 
 .panel-title .dot {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
 }
 
 /* A count beside a card's name: "4 of 24", "2 waiting". */
 .herb-count {
   flex: none;
   margin-left: auto;
-  padding: 2px 10px;
-  background: var(--hover);
-  border-radius: 11px;
   color: var(--ink-2);
-  font-size: var(--t-small);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .panel-sub {
@@ -2124,8 +2052,7 @@ select.field,
 
 .facts dd {
   color: var(--ink);
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.45 var(--mono);
 }
 
 .panel .actions {
@@ -2147,7 +2074,6 @@ select.field,
 .subject-panel > .actions .primary {
   grid-column: 1 / -1;
   height: 40px;
-  border-radius: 20px;
   font-size: 15px;
 }
 
@@ -2155,14 +2081,18 @@ select.field,
   padding: 0;
 }
 
-/* A section of a card: a sturdy small heading, then rows. Sections are set apart by room, not by lines. */
+/* A section of a card: a rule, a sturdy small heading, then rows. */
 .panel-block {
-  margin-top: 22px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }
 
 .panel-block.first,
 .panel-head + .panel-block {
   margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 .panel-head + .panel-block {
@@ -2170,8 +2100,8 @@ select.field,
 }
 
 .panel-block h3 {
-  font-size: 15.5px;
-  font-weight: 800;
+  font-size: var(--t-body);
+  font-weight: 600;
   line-height: 1.3;
   color: var(--ink);
 }
@@ -2193,7 +2123,7 @@ select.field,
 }
 
 .panel-block .swatch[aria-pressed="true"] {
-  box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--ink);
+  box-shadow: 0 0 0 2px var(--ground), 0 0 0 3px var(--ink);
 }
 
 .panel-block.confirm p {
@@ -2234,7 +2164,7 @@ select.field,
   width: 64px;
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
+  font-weight: 400;
 }
 
 .form-row .field {
@@ -2266,23 +2196,23 @@ select.field,
 .goal-day {
   width: 34px;
   color: var(--ink-2);
-  font-weight: 650;
+  font-weight: 400;
 }
 
-/* Today's row: darker and underlined, and "today" written beside it, so colour is not the only cue. */
+/* Today's row: brighter and underlined, and "today" written beside it, so colour is not the only cue. */
 .goal.today .goal-day {
   color: var(--ink);
-  font-weight: 800;
+  font-weight: 600;
   text-decoration: underline;
   text-decoration-color: var(--leaf);
-  text-decoration-thickness: 2px;
+  text-decoration-thickness: 1px;
   text-underline-offset: 4px;
 }
 
 .goal-today {
-  color: var(--leaf);
+  color: var(--ink);
   font-size: var(--t-small);
-  font-weight: 700;
+  font-weight: 400;
 }
 
 .goal .stepper {
@@ -2292,9 +2222,8 @@ select.field,
 .animals-n {
   width: 28px;
   color: var(--ink);
-  font-weight: 750;
   text-align: center;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1 var(--mono);
 }
 
 .trash li {
@@ -2314,7 +2243,7 @@ select.field,
   min-width: 0;
   display: flex;
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 400;
   white-space: pre;
 }
 
@@ -2332,13 +2261,13 @@ select.field,
 .trash-words {
   flex: 0 1000 auto;
   color: var(--ink-2);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .trash-kind {
   flex: none;
   color: var(--ink-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 /* ---------- Collection (P4, spec 2.3): a herbarium ---------- */
@@ -2357,23 +2286,21 @@ select.field,
   align-items: center;
   gap: 10px;
   margin-bottom: 4px;
-  font-size: 15.5px;
-  font-weight: 800;
+  font-size: var(--t-body);
+  font-weight: 600;
   color: var(--ink);
 }
 
-/* A dotted rule between the rarity and its count, like a label line on a herbarium sheet. */
+/* A dotted leader between the rarity and its count, like a label line on a herbarium sheet. */
 .herb-rule {
   flex: 1 1 auto;
   height: 0;
-  border-top: 2px dotted var(--line-2);
+  border-top: 1px dotted var(--edge-line);
 }
 
 .herb-found {
   color: var(--ink-3);
-  font-size: var(--t-small);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .herb-row {
@@ -2384,16 +2311,14 @@ select.field,
   padding: 5px 0;
 }
 
-/* A found species' mark is a pinned specimen: its own colour as it glows in the garden, on a seed of the garden's dark. */
+/* A found species' mark is a glyph in its own colour, as it glows in the garden. */
 .herb-mark {
   display: grid;
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: #0c130b;
-  color: var(--c, var(--dusk-ink-3));
-  font: 11px/1 var(--mono);
+  color: var(--c, var(--ink-3));
+  font: 13px/1 var(--mono);
 }
 
 .herb-name {
@@ -2402,14 +2327,12 @@ select.field,
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 400;
 }
 
 .herb-n {
   color: var(--ink-2);
-  font-size: var(--t-small);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .herb-meta {
@@ -2418,22 +2341,19 @@ select.field,
   font-size: var(--t-small);
 }
 
-/* Not found yet: an empty ring, three marks where its name will be, and nothing else. */
+/* Not found yet: a faint mark, three marks where its name will be, and nothing else. */
 .unfound {
   padding-top: 3px;
   padding-bottom: 3px;
 }
 
 .unfound .herb-mark {
-  background: none;
-  box-shadow: inset 0 0 0 2px var(--ink-4);
-  color: transparent;
+  color: var(--ink-4);
 }
 
 .unfound .herb-name {
   color: var(--ink-3);
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font: 13px/1.45 var(--mono);
 }
 
 .herb-hint {
@@ -2474,19 +2394,19 @@ select.field,
   margin-top: 8px;
   padding: 9px 12px;
   background: var(--well);
-  border-left: 3px solid var(--ink-4);
-  border-radius: 3px var(--r-ctl) var(--r-ctl) 3px;
+  border-left: 2px solid var(--ink-4);
+  border-radius: 0;
   color: var(--ink-2);
   line-height: 1.5;
 }
 
 .try-verdict {
   color: var(--ink);
-  font-weight: 750;
+  font-weight: 600;
 }
 
 .try-study {
-  border-left-color: var(--leaf);
+  border-left-color: var(--ink);
 }
 
 .try-distract {
@@ -2530,9 +2450,8 @@ select.field,
   position: absolute;
   left: 0;
   right: 0;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--leaf);
+  height: 2px;
+  background: var(--ink);
   pointer-events: none;
 }
 
@@ -2548,7 +2467,7 @@ select.field,
   display: grid;
   place-items: center;
   height: 24px;
-  color: var(--ink-4);
+  color: var(--ink-3);
   cursor: grab;
   touch-action: none;
 }
@@ -2569,7 +2488,7 @@ select.field,
   white-space: normal;
   overflow-wrap: anywhere;
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 500;
   cursor: pointer;
 }
 
@@ -2603,14 +2522,12 @@ select.field,
   display: block;
 }
 
-/* A small form opened in place: a rule being edited, an inbox choice being made. A lighter slip laid on the card. */
+/* A small form opened in place: a rule being edited, an inbox choice being made. A raised slip, ruled round. */
 .rule-form,
 .inbox-more {
-  --well: #ffffff;
-  --raise: #ffffff;
   padding: 12px;
-  background: var(--paper-raise);
-  border-radius: var(--r-group);
+  background: var(--raise);
+  border-radius: var(--r-ctl);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
@@ -2658,14 +2575,12 @@ select.field,
   color: var(--ink-2);
 }
 
-/* A session that waits: a lighter slip of its own, so each reads as one thing to decide. */
+/* A session that waits: a raised slip of its own, so each reads as one thing to decide. */
 .inbox-item {
-  --well: #ffffff;
-  --raise: #ffffff;
   margin-top: 10px;
   padding: 12px 14px 14px;
-  background: var(--paper-raise);
-  border-radius: var(--r-group);
+  background: var(--raise);
+  border-radius: var(--r-ctl);
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
@@ -2682,8 +2597,8 @@ select.field,
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink);
-  font-size: 15.5px;
-  font-weight: 750;
+  font-size: var(--t-body);
+  font-weight: 600;
 }
 
 /* No rule named its subject: said in the word, and set apart by its slant. */
@@ -2695,8 +2610,7 @@ select.field,
 .inbox-min {
   flex: none;
   color: var(--ink);
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.45 var(--mono);
 }
 
 .inbox-when {
@@ -2713,7 +2627,7 @@ select.field,
 
 .inbox-more {
   margin-top: 10px;
-  background: #ffffff;
+  background: var(--ground);
 }
 
 .split-row {
@@ -2723,8 +2637,7 @@ select.field,
 
 .split-time {
   color: var(--ink);
-  font-weight: 750;
-  font-variant-numeric: tabular-nums;
+  font: 13px/1.45 var(--mono);
 }
 
 .split-range {
@@ -2736,8 +2649,7 @@ select.field,
   display: flex;
   justify-content: space-between;
   color: var(--ink-3);
-  font-size: var(--t-small);
-  font-variant-numeric: tabular-nums;
+  font: 12px/1.45 var(--mono);
 }
 
 .split-preview {
@@ -2756,17 +2668,17 @@ select.field,
   display: grid;
   /* One row as tall as the window lets it be, so the card's own max-height holds and its list gives way, not its buttons. */
   grid-template-rows: minmax(0, 1fr);
-  place-items: center;
+  place-items: center start;
   padding: 24px;
-  background: rgba(3, 8, 3, 0.55);
+  background: rgba(0, 0, 0, 0.6);
 }
 
 /* A card that stands on its own: onboarding here, and the pattern for a tour step or a what's-new card. Its head holds the mark and where a
    sequence stands (or a Close); its foot the quiet way out, then the primary button. */
 .card {
-  background: var(--paper);
-  border-radius: 24px;
-  box-shadow: var(--lit);
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
 }
 
 .card-head {
@@ -2797,10 +2709,7 @@ select.field,
 }
 
 .onboard h1 {
-  font-size: 25px;
-  font-weight: 800;
-  line-height: 1.2;
-  letter-spacing: -0.01em;
+  font: 21px/1.25 var(--mono);
   color: var(--ink);
 }
 
@@ -2828,7 +2737,6 @@ select.field,
 
 .ob-entry .btn {
   height: 40px;
-  border-radius: 20px;
 }
 
 .ob-templates {
@@ -2842,7 +2750,7 @@ select.field,
   margin-right: 4px;
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
+  font-weight: 400;
 }
 
 .ob-rows {
@@ -2872,14 +2780,14 @@ select.field,
 .ob-gname {
   flex: 1 1 200px;
   width: auto;
-  font-weight: 750;
+  font-weight: 600;
 }
 
 /* A section's subjects hang from it on a soft line, as branches do. */
 .ob-ghead + ul {
   margin: 2px 0 0 10px;
   padding-left: 12px;
-  border-left: 2px solid var(--line-2);
+  border-left: 1px solid var(--line-2);
 }
 
 .ob-row {
@@ -2918,7 +2826,7 @@ select.field,
     padding: 14px 22px;
   }
   .onboard h1 {
-    font-size: 21px;
+    font-size: 18px;
   }
   .ob-lede {
     margin-top: -4px;
@@ -2949,7 +2857,7 @@ select.field,
   flex-wrap: wrap;
   padding: 5px 0;
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 400;
 }
 
 .ob-check input {
@@ -2961,19 +2869,19 @@ select.field,
   padding-left: 28px;
   color: var(--ink-3);
   font-size: var(--t-small);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .ob-sub {
   margin: 14px 0 4px;
-  font-size: 17px;
-  font-weight: 800;
+  font-size: var(--t-body);
+  font-weight: 600;
   color: var(--ink);
 }
 
 /* ---------- P6: Stats (spec 2.10) ---------- */
 
-/* Wide, over the garden: paper, and on it a lighter sheet where the charts are drawn in ink and pigment, as a page of a notebook. The range beside
+/* Wide, over the garden, and the charts drawn straight on its ground in bone and the subjects' colours, as the garden is. The range beside
    its name, one row of filters and the tabs stay put, and the sheet scrolls under them: three short rows, so a short window keeps its height for
    the charts, and what is picked always shows. */
 .stats-panel {
@@ -3035,9 +2943,7 @@ select.field,
 .range-days {
   margin-left: auto;
   color: var(--ink-3);
-  font-size: var(--t-small);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font: 12px/1 var(--mono);
 }
 
 .filter-row {
@@ -3047,25 +2953,25 @@ select.field,
   gap: 8px 10px;
 }
 
-/* The range: one long pill, the part picked filled with the young leaf. */
+/* The range: a ruled strip of cells, the one picked in bone with the ground's black for its word. */
 .ranges {
   display: flex;
   margin: 0;
-  padding: 3px;
-  background: var(--raise);
-  border: 0;
-  border-radius: 17px;
-  box-shadow: inset 0 0 0 1.5px var(--line-2);
+  padding: 0;
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
 }
 
 .range {
   position: relative;
-  padding: 3px 11px;
-  border-radius: 14px;
+  padding: 4px 10px;
   color: var(--ink-2);
   font-size: var(--t-small);
-  font-weight: 650;
   cursor: pointer;
+}
+
+.range + .range {
+  border-left: 1px solid var(--line-2);
 }
 
 .range:hover {
@@ -3074,9 +2980,8 @@ select.field,
 
 .range.on {
   background: var(--accent);
-  box-shadow: inset 0 0 0 1.5px var(--accent-edge);
   color: var(--on-accent);
-  font-weight: 800;
+  font-weight: 600;
 }
 
 .range:has(:focus-visible) {
@@ -3089,7 +2994,7 @@ select.field,
   align-items: center;
   gap: 8px;
   color: var(--ink-2);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .date-box {
@@ -3117,10 +3022,8 @@ select.field,
 }
 
 .filters .field {
-  height: 32px;
-  border-radius: 16px;
+  height: 30px;
   font-size: var(--t-small);
-  font-weight: 600;
 }
 
 /* They give way before the days at the row's end go to a line of their own. */
@@ -3131,51 +3034,46 @@ select.field,
   text-overflow: ellipsis;
 }
 
-/* The nine views: words in a row, the one in sight on a plate and in heavier letters. */
+/* The nine views: words in a row on a rule, the one in sight brighter, heavier and underlined on it. */
 .tabs {
   flex: none;
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
-  margin: 0 16px 8px -4px;
+  gap: 0 2px;
+  margin: 0 16px 0 -8px;
 }
 
 .tab {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 15px;
-  color: var(--ink-2);
-  font-weight: 650;
-  transition: background-color 120ms;
+  height: 32px;
+  padding: 0 9px;
+  color: var(--ink-3);
+  transition: color 120ms;
 }
 
 .tab:hover {
-  background: var(--hover);
   color: var(--ink);
 }
 
 .tab.on {
-  background: var(--ink);
-  color: var(--paper);
-  font-weight: 750;
+  box-shadow: inset 0 -2px 0 var(--ink);
+  color: var(--ink);
+  font-weight: 600;
 }
 
 :where(#shell) .tab:focus-visible {
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
-/* The view is the one part that scrolls: a sheet a step lighter than the panel's paper, where the charts are drawn in ink and pigment
-   (render/charts.ts LOOK.ground is this sheet's colour). The room on its left and right is where a chart's focus ring shows whole. */
+/* The view is the one part that scrolls, under the rule the tabs stand on. The charts are drawn on the panel's own ground (render/charts.ts
+   LOOK.ground is that colour). The room on its left and right is where a chart's focus ring shows whole. */
 .stats-body {
   position: relative;
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
-  margin: 0 12px 0 -4px;
-  padding: 16px 8px 4px 16px;
-  background: var(--raise);
-  border-radius: 16px;
-  box-shadow: inset 0 0 0 1px var(--line);
+  margin: 0 0 0 -16px;
+  padding: 18px 8px 4px 16px;
+  border-top: 1px solid var(--line-2);
   color: var(--ink);
   scrollbar-gutter: stable;
   scrollbar-width: thin;
@@ -3183,7 +3081,7 @@ select.field,
 }
 
 :where(#shell) .stats-body:focus-visible {
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .stats-empty {
@@ -3227,15 +3125,15 @@ select.field,
   align-items: center;
   gap: 12px;
   min-width: 0;
-  font-size: 15.5px;
-  font-weight: 800;
+  font-size: var(--t-body);
+  font-weight: 600;
   color: var(--ink);
 }
 
 .chart-head h3::after {
   flex: 1 1 24px;
   height: 1px;
-  background: var(--line);
+  background: var(--line-2);
   content: "";
 }
 
@@ -3243,7 +3141,6 @@ select.field,
 .chart-head .btn {
   flex: none;
   border-color: var(--line-2);
-  box-shadow: none;
   color: var(--ink-3);
 }
 
@@ -3288,10 +3185,10 @@ select.field,
 .chart-read.on {
   position: sticky;
   bottom: 0;
-  background: var(--raise);
+  background: var(--ground);
   color: var(--ink);
   font-size: var(--t-body);
-  font-weight: 650;
+  font-weight: 500;
   /* It may lie over the mark it reads: the pointer goes through it, so it never takes its own mark away. */
   pointer-events: none;
 }
@@ -3312,12 +3209,12 @@ select.field,
 
 .stat-facts dd {
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 500;
 }
 
 .fact-note {
   color: var(--ink-3);
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .stat-unlocks {
@@ -3334,7 +3231,7 @@ select.field,
 
 .stat-unlocks .here {
   color: var(--ink);
-  font-weight: 650;
+  font-weight: 500;
 }
 
 /* A narrow window: the nine tabs keep to one line, and the range stays beside the panel's name. */
@@ -3344,7 +3241,7 @@ select.field,
   }
 
   .range {
-    padding: 3px 7px;
+    padding: 4px 7px;
   }
 }
 

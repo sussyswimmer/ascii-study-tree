@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Garden, InboxSession, Planted, Resolved, Subject } from "../state/store";
 import { store } from "../state/store";
-import { attempt, Card, Dot } from "./bits";
+import { attempt, Card, Dot, useColor } from "./bits";
 import { inboxAside, inboxWhen, lists, minText, splitCut, splitMiddle, splitPreview, splitRange, splitText, timeText } from "./shell-rules";
 
 export function InboxPanel({ garden, onClose, onPlanted }: { garden: Garden; onClose(): void; onPlanted(p: Planted): void }) {
@@ -89,6 +89,8 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const subject = s.subjectId === null ? undefined : subjects.find((x) => x.id === s.subjectId);
+  // Plant takes the colour of the subject it grows.
+  const tint = useColor<HTMLButtonElement>(subject?.color);
   /** Its subject can be planted as it is: live and not archived. */
   const plantable = subject !== undefined && !subject.archived;
   const [picked, setPick] = useState<string>("");
@@ -191,6 +193,7 @@ function InboxItem({ session: s, subjects, live, onResolved }: { session: InboxS
         <div class="inbox-acts" role="group" aria-label={`${name}, ${minText(s.focusedS)}`}>
           <button
             type="button"
+            ref={tint}
             class="btn small primary"
             data-act="plant"
             disabled={busy}

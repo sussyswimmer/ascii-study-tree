@@ -36,9 +36,9 @@
   translate: 0 calc((1 - var(--opening-rail, 1)) * 10px);
 }
 
-/* The name and a greeting by the time of day, for a moment: a slip of paper lying where the composer is about to arrive, so it reads over a
+/* The name and a greeting by the time of day, for a moment: a ruled slip lying where the composer is about to arrive, so it reads over a
    garden of any size (the foot of the window is turf in all of them, never the tree's crown) and hands its place on. The mark, the name and the
-   greeting are the sidebar's own: glyph mark, round letters, deep green ink. Not for screen readers: the wait is short, and nothing is said. */
+   greeting are the sidebar's own: the glyph mark and the name in the garden's hand, bone ink. Not for screen readers: the wait is short, and nothing is said. */
 #opening {
   position: fixed;
   z-index: 14;
@@ -48,11 +48,11 @@
   align-items: center;
   gap: 11px;
   height: 52px;
-  padding: 0 28px 0 24px;
-  background: var(--paper);
-  border-radius: 26px;
-  box-shadow: var(--lit);
-  color: var(--paper-ink);
+  padding: 0 24px 0 20px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
+  color: var(--ink);
   font-family: var(--sans);
   white-space: nowrap;
   pointer-events: none;
@@ -71,16 +71,13 @@
 }
 
 .opening-mark {
-  color: var(--paper-leaf);
+  color: var(--ink);
   font: 15px/1 var(--mono);
   white-space: pre;
 }
 
 .opening-name {
-  font-size: 21px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: 0.01em;
+  font: 17px/1 var(--mono);
 }
 
 /* The greeting after a short rule, a step quieter. */
@@ -88,16 +85,15 @@
   display: flex;
   align-items: center;
   gap: 13px;
-  color: var(--paper-ink-2);
-  font-size: 16.5px;
-  font-weight: 600;
+  color: var(--ink-2);
+  font-size: 15px;
+  font-weight: 400;
   line-height: 1;
 }
 
 .opening-greeting::before {
-  width: 1.5px;
+  width: 1px;
   height: 20px;
-  border-radius: 1px;
-  background: var(--paper-ink-4);
+  background: var(--line-2);
   content: "";
 }

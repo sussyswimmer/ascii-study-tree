@@ -9,26 +9,26 @@
 // ---- the look ----
 
 /**
- * Every look choice of the charts. Colours are CSS colours on the sheet the Stats panel lays its charts on (tokens.css --paper-raise): ink and
- * pigment on pale paper, as a page of a notebook, where the garden beside it is light on black. The painter leaves the ground clear, so the
- * sheet itself shows under the glyphs; `ground` is what the colours are mixed toward and measured against (check:charts).
+ * Every look choice of the charts. Colours are CSS colours on the Stats panel's own ground (tokens.css --ground): bone and the subjects'
+ * colours on near-black, as the garden beside it is drawn. The painter leaves the ground clear, so the panel itself shows under the glyphs;
+ * `ground` is what the colours are mixed toward and measured against (check:charts).
  */
 export const LOOK = {
   /** One cell in CSS pixels. */
   cell: { w: 8, h: 16 },
   family: "JetBrains Mono",
-  ground: "#f8fbf2",
-  /** Text: values, names, axis and legend text, and what is barely there. The shell's three inks on paper. */
-  ink: "#1c3421",
-  ink2: "#38533c",
-  ink3: "#456048",
+  ground: "#0e0d0b",
+  /** Text: values, names, axis and legend text, and what is barely there. The shell's three inks. */
+  ink: "#ece5d6",
+  ink2: "#beb6a6",
+  ink3: "#a49c8d",
   /** Hairlines at the axis ticks, and the line the marks stand on. */
-  grid: "#dde6d3",
-  base: "#8aa386",
-  /** Marks that belong to no subject: a leaf green, deep enough that a quiet column of it still shows and a lit one stands well off it. */
-  accent: "#205d29",
-  /** The goal line, and the name beside it: straw, as ink. */
-  goal: "#8c6200",
+  grid: "#2a2722",
+  base: "#6e685c",
+  /** Marks that belong to no subject: bone, as the shell's ink is, so a quiet column of it still shows and a lit one stands well off it. */
+  accent: "#e2dbcb",
+  /** The goal line, and the name beside it: pale straw. */
+  goal: "#e8d27c",
   /** Its dashes and the gaps between them, in 2 px squares. */
   goalDash: [3, 2],
   /** Shades, lightest first, and the order touching marks take them in: heavy and light by turns, so neighbours are told apart without colour. */
@@ -40,19 +40,19 @@ export const LOOK = {
   /** The histogram's fill: its columns are wide, and a full block that size would shout. */
   bin: "▓",
   /** How bright each of the four heatmap steps is, on top of its shade. */
-  heat: [0.75, 0.82, 0.9, 1],
+  heat: [0.52, 0.68, 0.84, 1],
   /** A heatmap cell with nothing in it. */
-  none: "#80927b",
-  /** How much of their colour a line chart's columns and the ground behind its line keep: quiet, so the line in front leads, and still 3 to 1 on the sheet, as marks must be. */
-  quiet: 0.62,
-  /** Columns that stand out among the quiet ones (a day that reached its goal): deeper, and still behind the line. */
+  none: "#6a645a",
+  /** How much of their colour a line chart's columns and the ground behind its line keep: quiet, so the line in front leads, and still 3 to 1 on the ground, as marks must be. */
+  quiet: 0.5,
+  /** Columns that stand out among the quiet ones (a day that reached its goal): brighter, and still behind the line. */
   lit: 0.95,
-  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on the sheet. */
+  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on the ground. */
   faint: 0.75,
   /** A row's track from its value to what it is out of. */
   track: 0.34,
   /** A donut's slice of everything too small to name: it stands back behind the named ones. */
-  rest: "#7d8f79",
+  rest: "#857e71",
   /** Lines are one square thick. Each series' dashes and gaps, in squares, so lines that cross differ in more than colour. */
   lineDash: [
     [1, 0],
@@ -85,7 +85,7 @@ export const LOOK = {
   /** Up to this many days along the bottom are each named by weekday; more, and only the Mondays are, by their number. */
   fewDays: 10,
   /** Around the picked mark. */
-  pick: "#1c3421",
+  pick: "#ffffff",
   empty: "Nothing in this range yet.",
   /** Stat tile digits, five squares tall; two squares share a cell, one above the other. */
   digits: {
@@ -1514,7 +1514,7 @@ export function drawChart(canvas: ChartCanvas, chart: Chart, dpr: number, select
   canvas.style.setProperty("height", `${size.height}px`);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2D canvas is not available");
-  // Sizing a canvas clears it, and it is left clear: the sheet it lies on is its ground.
+  // Sizing a canvas clears it, and it is left clear: the panel it lies on is its ground.
   const px = (cw / FONT.advance) * 1000;
   ctx.font = `${px}px "${LOOK.family}", monospace`;
   ctx.textBaseline = "alphabetic";

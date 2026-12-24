@@ -171,6 +171,8 @@ function Widget() {
   const paused = calm || garden?.settings.motion === "paused";
   const secs = useSeconds(garden);
   const face = faceOf(garden, secs, BAR_CELLS, shut);
+  // Start takes the colour of the subject it names.
+  const foot = useColor<HTMLDivElement>(face.color ?? undefined);
   const [busy, setBusy] = useState(false);
   /** A problem, shown in the name's place for a while, and what a press came to, said to a screen reader. */
   const [note, setNote] = useState<{ text: string; n: number } | null>(null);
@@ -283,7 +285,7 @@ function Widget() {
           <span class="w-bar-off">{GLYPH.off.repeat(face.bar.cells[1])}</span>
         </p>
       )}
-      <div class="w-foot">
+      <div class="w-foot" ref={foot}>
         <div class="w-words">
           {note ? (
             <p class="w-note" role="alert" key={note.n}>

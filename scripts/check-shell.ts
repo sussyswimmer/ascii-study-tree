@@ -66,13 +66,12 @@ import {
   THROUGH_MS,
   THROUGH_PX,
   uiColor,
-  paperColor,
   contrast,
   badgeInk,
   badgeContrast,
   BADGE_INKS,
   BADGE_LEAST,
-  PAPER,
+  GROUND,
   stepPress,
   fitCells,
   meterCells,
@@ -461,23 +460,25 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(uiColor("#12345"), "rgb(142 149 140)");
   ok("uiColor");
 
-  // On paper a subject's colour is its pigment, deepened only when it would not stand 3:1 off the paper.
-  assert.equal(paperColor("#A63A2B"), "rgb(166 58 43)", "a pigment deep enough is kept as it is");
-  assert.equal(paperColor("#a63a2b"), paperColor("#A63A2B"));
-  for (const pale of ["#ffffff", "#ffe98a", "#b4e2a8", "#e9f2de", "#9fd0ff"]) {
-    const [r, g, b] = (paperColor(pale).match(/\d+/g) ?? []).map(Number);
-    const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
-    assert.ok(contrast(hex, PAPER) >= 2.95, `${pale} is deepened until it shows on paper (${contrast(hex, PAPER).toFixed(2)})`);
-    assert.ok(contrast(hex, PAPER) < 4, `${pale} is deepened no further than it must be`);
+  // In the shell a subject's colour is the one its leaves have in the garden, paled only when it would not stand 3:1 off the shell's ground.
+  const hexOf = (css: string): string => `#${(css.match(/\d+/g) ?? []).map((v) => Number(v).toString(16).padStart(2, "0")).join("")}`;
+  assert.equal(uiColor("#A63A2B"), "rgb(255 106 85)", "a pigment bright enough is kept as the garden shows it");
+  for (const c of PIGMENTS) assert.ok(contrast(hexOf(uiColor(c)), GROUND) >= 4.5, `${c} stands ${contrast(hexOf(uiColor(c)), GROUND).toFixed(2)} off the ground`);
+  for (const dark of ["#000000", "#0000ff", "#00007f", "#0010ff", "#3000ff", "#2b0057"]) {
+    const hex = hexOf(uiColor(dark));
+    assert.ok(contrast(hex, GROUND) >= 3, `${dark} is paled until it shows on the ground (${contrast(hex, GROUND).toFixed(2)})`);
+    assert.ok(contrast(hex, GROUND) < 4, `${dark} is paled no further than it must be`);
   }
-  assert.equal(paperColor("blue"), "rgb(69 96 72)", "an unreadable colour is grey");
+  let dimmest = 21;
+  for (let r = 0; r < 256; r += 15) for (let g = 0; g < 256; g += 15) for (let b = 0; b < 256; b += 15) dimmest = Math.min(dimmest, contrast(hexOf(uiColor(hexOf(`${r} ${g} ${b}`))), GROUND));
+  assert.ok(dimmest >= 3, `the darkest colour of 5,832 still shows on the ground (${dimmest.toFixed(2)})`);
   assert.ok(Math.abs(contrast("#000000", "#ffffff") - 21) < 1e-9 && contrast("#777777", "#777777") === 1);
-  ok("paperColor");
+  ok("uiColor on the ground");
 
   // A subject's short name on its disc on the rail: every pigment, and any colour an import may bring, reads at 4.5:1 or more.
   assert.equal(BADGE_LEAST, 4.5);
   for (const c of PIGMENTS) {
-    assert.equal(badgeInk(c), BADGE_INKS[0], `${c}: a pigment's disc takes the rail's own deep ink`);
+    assert.equal(badgeInk(c), BADGE_INKS[0], `${c}: a pigment's disc takes the shell's own black`);
     assert.ok(badgeContrast(c, badgeInk(c)) >= BADGE_LEAST, `${c}: ${badgeContrast(c, badgeInk(c)).toFixed(2)}`);
   }
   let least = 21;
