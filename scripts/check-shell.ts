@@ -3006,6 +3006,14 @@ import type { Rarity as LuckyRarity } from "../src/state/types.ts";
   assert.ok(readFileSync(new URL("../src/ui/panels.tsx", import.meta.url), "utf8").includes("<LuckyPart garden={garden} head={luckyHead} />"), "the Collection has the part");
   const shellPage = readFileSync(new URL("../src/ui/shell.tsx", import.meta.url), "utf8");
   assert.ok(shellPage.includes("visitNotes(before, garden.visit)") && shellPage.includes("luckyPlantNote(p) ?? plantNote(p)"), "the shell queues the notes");
+  // The rule that hides the line under the blocking cue outweighs the one that lays it out (an id each, and more behind it).
+  assert.match(readFileSync(new URL("../src/ui/lucky.css", import.meta.url), "utf8"), /#shell \.composer:has\(\.block-cue\) \.lucky \{\s*display: none;/, "the blocking cue has the place");
+  // With nothing being studied the clock alone ends a visitor's stay and a stretch, so the garden is read again.
+  const leaves = { visitor: "gold-hare", arrivedAt: 0, leavesAt: 1000, plantsLeft: 2, luck: 2 };
+  assert.deepEqual([999, 1000].map((now) => L.visitDue({ visit: leaves, stretchS: 0, openSession: null }, now)), [false, true]);
+  assert.equal(L.visitDue({ visit: null, stretchS: 6000, openSession: null }, 0), true, "a stretch that waits may lapse");
+  assert.equal(L.visitDue({ visit: null, stretchS: 0, openSession: null }, 0), false);
+  assert.equal(L.visitDue({ visit: leaves, stretchS: 6000, openSession: {} as import("../src/state/types.ts").Garden["openSession"] }, 5000), false, "a session's own ticks have it read");
   ok("lucky visitors: the line is a quiet button over the composer, with no live region, and gives way");
 }
 

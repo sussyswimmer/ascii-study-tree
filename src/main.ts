@@ -28,6 +28,7 @@ import { inTreeOrder } from "./state/garden-rules";
 import { devStore, type Garden, type Recovery, store, type WhatsNew } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
 import type { Box as Spot, GardenHost, OpeningState } from "./ui/host";
+import { visitDue } from "./ui/lucky-rules";
 import { pinchDist } from "./ui/mac-rules";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
@@ -136,7 +137,7 @@ const liveRate = flag("live", 0);
 const demoPlantCount = flag("plants", null);
 /** Checks and screenshots show demo.json's placeholder subjects, not the store's: with ?points, ?subjects or ?live. */
 const placeholder = givenPoints !== null || query.has("subjects") || liveRate > 0;
-/** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
+/** Glyph cell in CSS pixels. The height keeps the theme's shape. */
 const cellWidth = Math.min(12, Math.max(2, flag("cell", CELL.w)));
 const cellCss = { w: cellWidth, h: (cellWidth * CELL.h) / CELL.w };
 /** Share of the glow layer drawn, 0 to 1. Less glow shows each glyph more plainly. */
@@ -1278,7 +1279,7 @@ function setShown(up: boolean): void {
   if (!up) return;
   // A garden first shown after a hidden start plays its opening then, not unseen at login: its clock starts with the first frame drawn.
   refreshSky();
-  checkDay();
+  checkClock();
   schedule();
 }
 
@@ -1305,6 +1306,7 @@ function setPaused(next: boolean): void {
   rainFrom = 0;
   bed.settle();
   decor.settle();
+  herd.settle();
   showMotion();
   viewMoved();
   redraw();
@@ -1558,8 +1560,13 @@ const checkDay = dayWatch(
     if (!shut) store.notify();
   },
 );
-setInterval(checkDay, DAY_CHECK_MS);
-document.addEventListener("visibilitychange", checkDay);
+/** What runs out by the clock alone: the day, and with nothing being studied a lucky visitor's stay or a stretch (lucky-rules.ts visitDue). */
+function checkClock(): void {
+  checkDay();
+  if (!shut && garden && visitDue(garden, store.now())) store.notify();
+}
+setInterval(checkClock, DAY_CHECK_MS);
+document.addEventListener("visibilitychange", checkClock);
 // The window's life (spec 2.8): hidden to the tray it draws nothing, and the garden counts as seen only while it is in sight. The page has listened
 // since it began to load; from here each event is acted on, and so is one that came while the garden was being built.
 shownSaid.heard = setShown;

@@ -913,7 +913,7 @@ export type Project = (x: number, y: number, z: number) => readonly [col: number
  * The readable size on screen, in rows: a boost brings an animal seen small up to this many rows across (its sizeOf), never past it, and at most
  * MAX_BOOST times its size (Herd.meshes). One already this big or bigger is drawn its own size: a boost never enlarges a near animal.
  */
-export const MIN_ROWS = 6;
+export const MIN_ROWS = 7;
 export const MAX_BOOST = 3;
 
 /** Rows of `rowPx` device pixels that `size` world units at a place span on screen, at the camera's depth to that place; 0 behind the eye. */
@@ -1285,6 +1285,11 @@ export class Herd {
     this.poses = this.agents.map((a) => this.poseOf(a, this.now));
   }
 
+  /** Motion has been paused: a visitor that had just come is simply there, whole and in its ordinary light, not held half grown in. */
+  settle(): void {
+    for (const a of this.agents) a.came = undefined;
+  }
+
   /** A session has ended: every animal runs off a short way, rests a moment, and comes back. Does nothing to an animal already in the air. */
   celebrate(t: number): void {
     for (const a of this.agents) {
@@ -1498,10 +1503,19 @@ export class Herd {
 
   /**
    * A visitor comes in: it stands a moment at the island's edge, facing in, then makes for a clear place a short way toward the middle and rests
-   * there. Drawn from its own stream, so the same garden always sees it come the same way. False when no way in keeps the rules (the caller then
-   * places it as any animal).
+   * there. Drawn from its own stream, so the same garden always sees it come the same way. The boxes on screen do not count on the way in: on a full
+   * island the only way may be from the front, behind the composer, and once at rest it moves off as any animal does. False when no way in keeps
+   * the rules (the caller then places it as any animal).
    */
   private arrive(a: Agent, t: number): boolean {
+    const boxes = this.avoid;
+    this.avoid = [];
+    const came = this.wayIn(a, t);
+    this.avoid = boxes;
+    return came;
+  }
+
+  private wayIn(a: Agent, t: number): boolean {
     const L = this.land;
     const r = rng(hash32(a.seed, 0xa771));
     const rim = L.radius - 0.01;

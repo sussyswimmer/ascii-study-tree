@@ -3,9 +3,17 @@
 
 import { COUNT_FROM_S } from "../state/garden-rules.ts";
 import { SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
-import type { Rarity } from "../state/types.ts";
+import type { Garden, Rarity } from "../state/types.ts";
 import { VISITOR_CATALOG, type Visit, type VisitorCatalog, type VisitorEntry } from "../state/visitor-rules.ts";
 import { article, minutesText, NOTE_MAX, rarityTitle, speciesName, timeText } from "./shell-rules.ts";
+
+/**
+ * Whether what the last read said of visitors may have run out by the clock alone: with no session open nothing else has the garden read again, while
+ * a visitor goes after its day and a stretch lapses with a long pause.
+ */
+export function visitDue(g: Pick<Garden, "visit" | "stretchS" | "openSession">, now: number): boolean {
+  return g.openSession === null && (g.stretchS > 0 || (g.visit !== null && now >= g.visit.leavesAt));
+}
 
 // ---- words ----
 

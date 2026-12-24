@@ -56,7 +56,7 @@
 
 /* The blocking cue has the place while it shows; so do what a session came to and the tour's own words about the composer. Out of sight it is out
    of the Tab order too. */
-.composer:has(.block-cue) .lucky {
+#shell .composer:has(.block-cue) .lucky {
   display: none;
 }
 
