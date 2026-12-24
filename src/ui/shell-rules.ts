@@ -86,7 +86,7 @@ function firstGrapheme(text: string): string {
 }
 
 /**
- * A subject's short name beside its dot on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
+ * A subject's short name on its disc on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
  * Knowledge" TK), or the first two letters of a single word ("Economics" gives EC), in capitals. A script without case gives its first letter alone,
  * since two letters cut out of a word there may join or read as another word, and a wide letter fills the room of two. Words are runs of letters and
  * digits. A name with none gives its first character. The dot's colour and the full name (the button's name, and beside it on hover) tell two alike apart.
@@ -129,7 +129,7 @@ export interface Lists {
   /** Each section in order with its live subjects, then the live subjects in no section (always last, even when empty, so a row can be dropped there). */
   groups: Group[];
   archived: Subject[];
-  /** Every live subject in the tree's order: the rail's dots. */
+  /** Every live subject in the tree's order: the rail's discs. */
   live: Subject[];
 }
 
