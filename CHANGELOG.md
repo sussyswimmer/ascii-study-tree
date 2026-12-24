@@ -6,6 +6,7 @@ At the owner's request, a session can be locked to one page. Press the link butt
 - **Two ways out**: `Cmd+Opt+Shift+U` (`Ctrl+Alt+Shift+U` on Windows) unlocks the link and locks it again, and **Stop focus** in the top right corner of the widget ends the session. The keys can be changed in Settings.
 - **An app that keeps the front** is covered by the overlay, with the way back to the link.
 - **It takes a small browser extension** in Chrome, Edge or Brave, added by hand once. The link slip shows the folder and the three steps.
+- A pop-up the page opens, such as a sign-in, counts as the page. What you typed in a page is still there when Tilth brings you back to it.
 - **Whole site** lets any page of the site count, for sites that give each question its own address.
 - Time on the link counts as study, and time away as distracted. The link is kept in memory only and is gone with the session.
 - One new direct dependency, `tokio`, which Tauri already brings. `npm run check:link` holds what counts as the link.
@@ -13,7 +14,7 @@ At the owner's request, a session can be locked to one page. Press the link butt
 Demo: `npm run dev`, then `?dev&link=ready`: the link button, paste a link, Start. `__tilth.turnLink()` is the hotkey.
 
 Known limits:
-- Tried with the real app and a real Chromium on Linux, and by script only: nobody has used it on their own Mac or on Windows yet. On that Linux screen the browser was back about 1.3 s after another app came up.
+- Tried with the real app and a real Chromium on Linux, and by script only: nobody has used it on their own Mac or on Windows yet. On that Linux screen the browser was back about 1 s after another app came up.
 - Safari and Firefox cannot be locked.
 - Until the extension is in the Chrome Web Store, the browser's Developer mode has to stay on, and the browser may remind you of that.
 - After Tilth starts, the browser can take up to half a minute to answer.
