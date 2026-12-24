@@ -2068,6 +2068,150 @@
         "subjectId": null,
         "ruleId": null
       }
+    },
+    {
+      "name": "YouTube's home page with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page with a counter past 99 in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (99+) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "Discord with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (1) Discord | Friends",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "a Discord channel with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (1) Discord | #general | Study",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "a video with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (3) Funny cats - YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a page about YouTube with a number in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Notes — (3) YouTube essay plan",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a bracket that is no counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (a) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a counter in the third part of a title",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Essay — Notes — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a document about YouTube with a number",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Notes - (3) YouTube essay plan - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
     }
   ],
   "appKeys": [

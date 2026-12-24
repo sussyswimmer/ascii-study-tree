@@ -23,7 +23,8 @@
 // an em dash before a space are then the same in it and in the title, so "Personal — YouTube" (a Safari profile's window) holds "- YouTube". It also
 // matches the site's own home page, whose title begins with the name: the title's first part, which is what is left of it up to the first spaced dash or
 // spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages" are taken off, is exactly the name ("(3) YouTube - Google
-// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's.
+// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the counter stands behind
+// the dash: when what follows the title's first spaced dash begins with one, its first part may be the name too ("Personal — (3) YouTube").
 //
 // App names (appKey): lowercased, everything up to the last `/` or `\` dropped, then one trailing `.exe` or `.app` dropped.
 
@@ -109,12 +110,26 @@ export function patternMatches(pattern: string, lowered: string): boolean {
 /** En and em dashes that stand before a space, as hyphens. */
 const plainDashes = (text: string): string => text.replace(/[\u2013\u2014](?= )/g, "-");
 
+/** A leading "(3)" or "(99+)". */
+const COUNTER = /^\([0-9]+\+?\)/;
+
 /** The first part of a lowercased title with plain dashes: where a home page has its site's name (see the notes on sites at the top). */
 function firstPart(title: string): string {
-  const rest = title.replace(EDGE_SPACE, "").replace(/^\([0-9]+\+?\)/, "").replace(EDGE_SPACE, "");
+  const rest = title.replace(EDGE_SPACE, "").replace(COUNTER, "").replace(EDGE_SPACE, "");
   const cuts = [rest.indexOf(" - "), rest.indexOf(" | ")].filter((i) => i >= 0);
   const part = cuts.length > 0 ? rest.slice(0, Math.min(...cuts)) : rest;
   return part.replace(EDGE_SPACE, "").replace(/ and [0-9]+ more pages?$/, "").replace(EDGE_SPACE, "");
+}
+
+/**
+ * Whether a lowercased title with plain dashes is of the site's own page: its first part is the name, or the part after a Safari profile's name is, when
+ * that begins with a counter. Without one the title holds "- name" and matches as a substring.
+ */
+function isPageOf(title: string, name: string): boolean {
+  if (firstPart(title) === name) return true;
+  const dash = title.indexOf(" - ");
+  const page = dash < 0 ? "" : title.slice(dash + 3).replace(EDGE_SPACE, "");
+  return COUNTER.test(page) && firstPart(page) === name;
 }
 
 /** Whether a pattern matches a window title already lowercased: as a substring, or as a site's name (see the notes on sites at the top). */
@@ -123,7 +138,7 @@ export function titleMatches(pattern: string, lowered: string): boolean {
   return alternatives(pattern).some((alt) => {
     if (lowered.includes(alt)) return true;
     const site = plainDashes(alt);
-    return site.startsWith("- ") && (title.includes(site) || firstPart(title) === site.slice(2).replace(EDGE_SPACE, ""));
+    return site.startsWith("- ") && (title.includes(site) || isPageOf(title, site.slice(2).replace(EDGE_SPACE, "")));
   });
 }
 

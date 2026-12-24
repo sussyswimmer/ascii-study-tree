@@ -14,7 +14,9 @@
 //!   name: the title's first part, which is what is left of it up to the first spaced dash or
 //!   spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages"
 //!   are taken off, is exactly the name ("(3) YouTube - Google Chrome", "Discord | Friends"). So
-//!   "YouTube essay plan - Google Docs" is no page of YouTube's.
+//!   "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the
+//!   counter stands behind the dash: when what follows the title's first spaced dash begins with
+//!   one, its first part may be the name too ("Personal — (3) YouTube").
 //! - Lowercasing is Rust's `str::to_lowercase` and JavaScript's `toLowerCase`: full Unicode case
 //!   mapping, Final_Sigma included, no locale.
 //! - The app name (`normalize_app`) is the part after the last `/` or `\`, lowercased, with a
@@ -298,6 +300,17 @@ fn first_part(title: &str) -> &str {
     trim(without_pages(trim(&rest[..cut.unwrap_or(rest.len())])))
 }
 
+/// Whether a lowercased title with plain dashes is of the site's own page: its first part is the
+/// name, or the part after a Safari profile's name is, when that begins with a counter. Without one
+/// the title holds "- name" and matches as a substring.
+fn is_page_of(title: &str, name: &str) -> bool {
+    first_part(title) == name
+        || title.split_once(" - ").is_some_and(|(_, page)| {
+            let page = trim(page);
+            without_counter(page) != page && first_part(page) == name
+        })
+}
+
 /// Whether any alternative matches a window title already lowercased: as a substring, or as a
 /// site's name (see the module notes on sites).
 pub fn title_matches(alternatives: &[String], title: &str) -> bool {
@@ -308,7 +321,7 @@ pub fn title_matches(alternatives: &[String], title: &str) -> bool {
     alternatives.iter().any(|a| {
         let site = plain_dashes(a);
         site.strip_prefix("- ")
-            .is_some_and(|name| title.contains(&site) || first_part(&title) == trim(name))
+            .is_some_and(|name| title.contains(&site) || is_page_of(&title, trim(name)))
     })
 }
 
