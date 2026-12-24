@@ -40,19 +40,22 @@ let lostTold = false;
 /** How long a stopped session's result, or a note (the goal met, a plant, an animal, a decoration), shows before it fades away. */
 const RESULT_MS = 4500;
 
-/** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. */
+/** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. A garden with
+ * no subjects has nothing to count yet, and shows a note alone. */
 function TopLine({ garden, beside, note }: { garden: Garden; beside: false | "panel" | "wide" | "stats"; note: Note | undefined }) {
   const line = topLine(garden.today, garden.streak);
   return (
     <div class={beside === "wide" || beside === "stats" ? `topline beside ${beside}` : beside ? "topline beside" : "topline"}>
-      <p class="top-text">
-        <span title={line.best}>
-          {line.streak}
-          <span class="unseen">, {line.best.toLowerCase()}</span>
-        </span>
-        <span class="unseen">, today </span>
-        <span class={garden.today.streakDay ? "top-day met" : "top-day"}>{line.day}</span>
-      </p>
+      {garden.subjects.length > 0 && (
+        <p class="top-text">
+          <span title={line.best}>
+            {line.streak}
+            <span class="unseen">, {line.best.toLowerCase()}</span>
+          </span>
+          <span class="unseen">, today </span>
+          <span class={garden.today.streakDay ? "top-day met" : "top-day"}>{line.day}</span>
+        </p>
+      )}
       {note && (
         <p class="goal-note" key={note.n} aria-hidden="true">
           {note.text}
@@ -493,7 +496,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
         home={() => host.home()}
         say={setSaid}
       />
-      {garden.subjects.length > 0 && <TopLine garden={garden} beside={besideOf(panel)} note={head} />}
+      {(garden.subjects.length > 0 || head) && <TopLine garden={garden} beside={besideOf(panel)} note={head} />}
       <Composer garden={garden} onStopped={onStopped} />
       {result && (
         <p class="result" key={result.n}>

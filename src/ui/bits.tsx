@@ -189,7 +189,7 @@ export interface MenuProps {
 
 const ITEMS = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [data-menu-focus]:not(:disabled)';
 
-/** A popup menu: arrows, Home and End move through it, Escape and Tab close it, a click outside closes it. */
+/** A popup menu: arrows, Home and End move through it, Escape and Tab close it, a click outside closes it, and so does focus moving elsewhere. */
 export function Menu(p: MenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(p.onClose);
@@ -213,6 +213,10 @@ export function Menu(p: MenuProps) {
     document.addEventListener("pointerdown", outside, true);
     return () => document.removeEventListener("pointerdown", outside, true);
   }, []);
+  // A Mac's Cmd+, opens Settings with the menu still up. With no new focus named, the window lost focus or an item went as the view changed.
+  const onFocusOut = (e: FocusEvent): void => {
+    if (e.relatedTarget instanceof Node && !ref.current?.contains(e.relatedTarget)) p.onClose(false);
+  };
   const onKeyDown = (e: KeyboardEvent): void => {
     const items = [...(ref.current?.querySelectorAll<HTMLElement>(ITEMS) ?? [])];
     const at = items.indexOf(document.activeElement as HTMLElement);
@@ -230,7 +234,7 @@ export function Menu(p: MenuProps) {
     items[next]?.focus();
   };
   return (
-    <div ref={ref} class="menu" role="menu" aria-label={p.label} tabIndex={-1} onKeyDown={onKeyDown} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={ref} class="menu" role="menu" aria-label={p.label} tabIndex={-1} onKeyDown={onKeyDown} onFocusOut={onFocusOut} onContextMenu={(e) => e.preventDefault()}>
       {p.children}
     </div>
   );
@@ -258,12 +262,14 @@ export function Card(p: { label: string; title: ComponentChildren; onClose(): vo
     return () => {
       // Focus goes back where it came from, if that is still there and focus was in the card. Where it came from may have gone inert (a row in the sidebar
       // that closed as the card took focus): then it goes to the rail button that opens this card, or the rail's opener, never the page.
+      // With the sidebar out it is the rail that is inert (Settings opened over a row's menu, which closed): then to the sidebar's own entry, or its first.
       const lost = (): boolean => document.activeElement === document.body || document.activeElement === null;
       if (!lost()) return;
       if (before?.isConnected) before.focus();
-      for (const want of [p.rail, "opener"]) {
+      const ways = [`[data-rail="${CSS.escape(p.rail)}"]`, '[data-rail="opener"]', `.sidebar.open .nav-row:has(.ico-${CSS.escape(p.rail)})`, ".sidebar.open .nav-row"];
+      for (const way of ways) {
         if (!lost()) break;
-        document.querySelector<HTMLElement>(`[data-rail="${CSS.escape(want)}"]`)?.focus();
+        document.querySelector<HTMLElement>(way)?.focus();
       }
     };
   }, []);

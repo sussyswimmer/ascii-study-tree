@@ -76,6 +76,13 @@ export function titlesNote(titles: Titles): string {
 /** Under the row once System Settings has been asked for. */
 export const TITLES_ROW_ASKED = "Turn Tilth on under Screen Recording, then restart Tilth: macOS shows a new permission only after that.";
 
+/**
+ * That line for the permission as it stands. After an update of a Tilth that macOS knows only by its exact build, System Settings still shows the old
+ * one as on and refuses the new one, so a lost permission also says how to clear the old entry.
+ */
+export const titlesRowAsked = (titles: Titles): string =>
+  titles === "lost" ? `${TITLES_ROW_ASKED} If it is on there already, take Tilth out with the minus button and add it again first.` : TITLES_ROW_ASKED;
+
 /** What a restart costs while a session is open: it ends there, as it does when Tilth quits. "" with none open. */
 export function restartNote(open: Pick<Session, "source"> | null | undefined): string {
   if (!open) return "";

@@ -14,10 +14,10 @@ import {
   TITLES_OPEN,
   TITLES_POINTS,
   TITLES_RESTART,
-  TITLES_ROW_ASKED,
   TITLES_TITLE,
   TITLES_WITHOUT,
   titlesNote,
+  titlesRowAsked,
 } from "./mac-rules";
 import "./titles.css";
 
@@ -153,7 +153,7 @@ export function TitlesRow({ titles, open }: { titles: Titles; open: Open }) {
       </div>
       {titles !== "on" && (
         <p class={asked ? "set-note set-wide hint" : "set-note set-wide hint none"} id="rules-titles-asked" role="status">
-          {asked && (ends ? `${TITLES_ROW_ASKED} ${ends}` : TITLES_ROW_ASKED)}
+          {asked && (ends ? `${titlesRowAsked(titles)} ${ends}` : titlesRowAsked(titles))}
         </p>
       )}
       {error && (
