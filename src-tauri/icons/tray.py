@@ -10,7 +10,14 @@ tray.png is the mark and tray-running.png the mark with a dot, while a manual se
 are 32 x 32 on the black tile, so they are clear on a light and on a dark taskbar. The app icon
 (scripts/gen-icon.py) is the same drawing, larger, standing on a row of dashes for the ground.
 
+tray-mac.png and tray-mac-running.png are for a Mac's menu bar, which takes neither a tile nor a
+colour: macOS tints one black shape for a light or a dark bar. They are 44 x 44 px, drawn at 22 pt.
+The mark is redrawn for that size: 16 pt tall, the strokes heavy enough to stand beside the
+system's own icons and leaning less, so that it fits the square with air between its feet. The
+running dot stands beside the mark, not on it.
+
 Needs Pillow; run it only to change the icons: python3 src-tauri/icons/tray.py"""
+import math
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -68,7 +75,44 @@ def draw(size: int, running: bool = False, soil: bool = False, up: int = 8) -> I
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
-if __name__ == "__main__":
-    here = Path(__file__).parent
+# The menu bar's mark, in px of its 44 px square (2 px are 1 pt): 16 pt tall, the strokes 2.5 pt
+# thick, 18.5 pt across the tops.
+MAC_SIZE, MAC_TOP, MAC_FOOT = 44, 6, 38
+MAC_STROKE, MAC_FEET, MAC_TOPS = 5, 8, 16
+# The dot of a running session stands on the mark's own line, in the corner the right stroke leans
+# away from, 1 pt clear of it. Under the stroke it would make the stroke an exclamation mark.
+MAC_DOT, MAC_DOT_AT = 4, (40, 34)
+
+
+def draw_mac(running: bool = False, up: int = 8) -> Image.Image:
+    """The menu bar icon: the mark in black on nothing, for macOS to tint."""
+    n = MAC_SIZE * up
+    mask = Image.new("L", (n, n), 0)
+    d = ImageDraw.Draw(mask)
+    mid = MAC_SIZE / 2
+    lean = math.atan2(MAC_TOPS - MAC_FEET, MAC_FOOT - MAC_TOP)
+    for side in (-1, 0, 1):
+        # A leaning stroke is cut wider across, so it is as thick as the upright one.
+        half = MAC_STROKE / 2 / (math.cos(lean) if side else 1)
+        foot, top = mid + side * MAC_FEET, mid + side * MAC_TOPS
+        # Pillow fills the last row and column it is given too, so those stop one short: the feet end sharp.
+        y0, y1 = MAC_TOP * up, MAC_FOOT * up - 1
+        d.polygon([((top - half) * up, y0), ((top + half) * up - 1, y0), ((foot + half) * up - 1, y1), ((foot - half) * up, y1)], fill=255)
+    if running:
+        x, y = MAC_DOT_AT
+        d.ellipse(((x - MAC_DOT) * up, (y - MAC_DOT) * up, (x + MAC_DOT) * up - 1, (y + MAC_DOT) * up - 1), fill=255)
+    img = Image.new("RGBA", (MAC_SIZE, MAC_SIZE), (0, 0, 0, 0))
+    img.putalpha(mask.resize((MAC_SIZE, MAC_SIZE), Image.Resampling.BOX))
+    return img
+
+
+def save_all(here: Path) -> None:
+    """Writes the four tray icons."""
     draw(32).save(here / "tray.png", optimize=True)
     draw(32, running=True).save(here / "tray-running.png", optimize=True)
+    draw_mac().save(here / "tray-mac.png", optimize=True)
+    draw_mac(running=True).save(here / "tray-mac-running.png", optimize=True)
+
+
+if __name__ == "__main__":
+    save_all(Path(__file__).parent)
