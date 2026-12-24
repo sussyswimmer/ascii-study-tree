@@ -1,5 +1,29 @@
 # Changelog
 
+## P7b: decorations (2026-12-24)
+
+Every 10 total hours from 10 to 250 now bring something: four of the marks are animals, the other 21 a decoration (spec 2.5). In order: a bench at 30 hours, a lantern, a fence, a pond, a birdbath, a beehive, then a lantern every 10 hours until 16 stand round the garden.
+- **Earned** in both stores in the transaction of the credit that reaches the mark, once. A garden that already has the hours gets them when it is next opened. No migration and no new dependency.
+- **In the garden**: 3D meshes in the glyph renderer, dull by day, with only the lanterns' lamps lit from 18:00 to 06:00. Places come from the seed and the decoration's id alone, so nothing ever moves. Animals walk round them.
+- **Told of** in a note ("New in the garden: a bench."), on the what's-new card, and in Stats under Garden.
+- **The opening camera leaves the composer free.** It used to frame the garden to the whole window, so the island's front edge, and earned plants with it, sat behind the composer. Trees over about 10 units are drawn up to 10 % smaller for it; smaller ones keep their size.
+- New check: `npm run check:decor`. `check:camera` now holds the island, the pond and all 48 plants above the composer.
+
+Demo: `npm run dev`, then `http://localhost:1420/?decor=all&plants=24&points=6000`, and again with `&hour=22`.
+
+Checked:
+- `npm run check` in its two halves: every check script, clippy and 282 Rust tests. The three built pages have no inline style or script.
+- Exports with decorations moved between both stores agreed exactly.
+- The real window (WebKitGTK under Xvfb): a session planted from the inbox took a garden from 29 h 55 min past 30 hours, the bench came and the note said so. A garden of 131 hours with no decorations was given its nine on opening, at night.
+- Three reviews of the look in Chromium. The first two sent it back: lanterns stood like tombstones before the plants, and the bench was a block.
+
+Known limits:
+- In a thickly grown garden low ferns or wild flowers may brush a decoration. About one garden in 10,000 has a fence of only 5 panels.
+- As the view drifts, a lantern at the back may pass behind the bench, the birdbath or the beehive.
+- Laying out a garden's decorations takes up to about 0.1 s, once, on opening.
+- The "Tracking" line of a detected session covers a short stretch of the island's front edge, but no plant.
+- Not seen on a real Windows PC or a Mac.
+
 ## P7 closed (2026-12-24)
 
 The owner closed P7. The owner then opened P7b, a short phase for the decorations of spec 2.5, which no phase had listed. P8 (the macOS port) comes after it. A try on a real Windows PC is still owed.
