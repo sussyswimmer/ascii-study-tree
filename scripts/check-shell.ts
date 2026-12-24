@@ -1135,6 +1135,7 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.deepEqual([also("dia"), also("arc"), also("code")], ["Also matches Obsidian.", "Also matches Archive Utility.", "Also matches Visual Studio Code and Xcode."]);
   assert.deepEqual([also("Dia"), also(" steam | DIA ")], ["Also matches Obsidian.", "Also matches Obsidian."], "a name typed in full is the app too");
   assert.equal(also("dia|obsidian"), "", "both are meant");
+  assert.equal(also("whatsapp", [{ name: "WhatsApp", key: "whatsapp" }, { name: "WhatsApp", key: "whatsapp.root" }]), "", "two programs of one name are one app to the user");
   assert.deepEqual([also(""), also("obs"), also("discord"), also("dia", [])], ["", "", "", ""], "no app's word, nothing else, or no list to go by");
   assert.equal(also("Visual Studio Code", [...win, { name: "Xcode", key: "xcode" }]), "Also matches Xcode.", "by the key it is saved as");
   for (const app of alsoMatched("dia", more)) assert.ok(patternMatches("dia", app.key), "the rule does match it");

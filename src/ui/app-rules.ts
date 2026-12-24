@@ -159,15 +159,15 @@ export const swapWord = (pattern: string, word: string, key: string): string =>
 
 /**
  * The other apps here that a rule's words catch as well, in the list's order. A word that stands for an app (exactApp: picked, or typed in full) matches any
- * part of a key, as every word does: "dia" is Dia's, and is in "obsidian" too. An app that another of the words stands for is meant, and a word that is no
- * app's was typed as part of a name, so nothing is said of either.
+ * part of a key, as every word does: "dia" is Dia's, and is in "obsidian" too. An app that another of the words stands for is meant, as is one of the
+ * same name (two programs may share one), and a word that is no app's was typed as part of a name, so nothing is said of any of them.
  */
 export function alsoMatched(pattern: string, apps: readonly App[]): App[] {
   const words = patternWords(settleWords(pattern, apps).pattern).flatMap((word) => {
     const app = exactApp(apps, word);
-    return app ? [{ word, key: app.key }] : [];
+    return app ? [{ word, app }] : [];
   });
-  return apps.filter((a) => words.some((w) => patternMatches(w.word, a.key)) && words.every((w) => w.key !== a.key));
+  return apps.filter((a) => words.some((w) => patternMatches(w.word, a.key)) && words.every((w) => w.app.key !== a.key && w.app.name !== a.name));
 }
 
 /** How many of them are named. */
