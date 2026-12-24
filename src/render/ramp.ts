@@ -16,7 +16,7 @@ const HOUSE_REACH = 2;
 const TWINS = "/\\";
 
 /**
- * The house ramps, by a cell's height in device pixels: what the free choice picks in Chromium at scales 1, 1.25, 1.5, 1.75, 2, 2.5 and 3, which is the
+ * The house ramps, by a cell's height in device pixels: what the free choice picks in Chromium at scales 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5 and 3, which is the
  * look the owner picked. The free choice turns on small differences in ink, and engines weigh glyphs differently (antialiasing, hinting, a baseline
  * half a pixel off): left to it, WebKit scatters `?` over the sky and builds the ground of X, Y and Z. So every engine starts from these glyphs and
  * keeps each one that still serves its level there.
@@ -27,6 +27,7 @@ export const HOUSE: readonly (readonly [height: number, glyphs: string])[] = [
   [18, "`'~\\/v4XO%NW"],
   [21, "`'~\\/v7XK%NW"],
   [24, "`'~>\\y4XK%NW"],
+  [27, "`'^\\/v4XG%NW"],
   [30, "`'^\\/y46K%NW"],
   [36, "`'^\\/v4XK%NW"],
 ];

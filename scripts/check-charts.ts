@@ -871,20 +871,20 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   };
 
   // The house ramps are whole: a row for each scale Chromium was measured at, twelve glyphs each, in order of height.
-  assert.deepEqual(HOUSE.map(([height]) => height), [12, 15, 18, 21, 24, 30, 36]);
+  assert.deepEqual(HOUSE.map(([height]) => height), [12, 15, 18, 21, 24, 27, 30, 36]);
   for (const [height, glyphs] of HOUSE) assert.ok(glyphs.length === LEVELS && new Set(glyphs).size === LEVELS && [...glyphs].every((glyph) => GLYPHS.includes(glyph)), `the house ramp for ${height} px`);
   assert.ok(GLYPHS.length === 94 && GLYPHS[0] === "!" && GLYPHS[93] === "~");
 
   // Chromium is unchanged, byte for byte: at each scale the house ramp is its free choice, which is what the app showed before, and it is what it gets.
   const chromium = measures.filter((m) => m.engine === "chromium" && m.drawn === "as measured");
-  assert.deepEqual(chromium.map((m) => m.cell), [[6, 12], [8, 15], [9, 18], [11, 21], [12, 24], [15, 30], [18, 36]], "Chromium is recorded at scales 1, 1.25, 1.5, 1.75, 2, 2.5 and 3");
+  assert.deepEqual(chromium.map((m) => m.cell), [[6, 12], [8, 15], [9, 18], [11, 21], [12, 24], [14, 27], [15, 30], [18, 36]], "Chromium is recorded at scales 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5 and 3");
   for (const m of chromium) {
     const row = rowOf(m.cell[1]);
     assert.equal(text(pickRamp(m.ink, m.even, m.cell[1], [])), row, `${name(m)}: the free choice is the house ramp`);
     assert.equal(text(pickRamp(m.ink, m.even, m.cell[1])), row, `${name(m)}: and so is what Chromium gets`);
     sane(m.ink, row, name(m));
   }
-  ok("ramp: Chromium keeps its own glyphs at scales 1 to 3, each scale's house ramp being its free choice there");
+  ok("ramp: Chromium keeps its own glyphs at the eight scales recorded, each scale's house ramp being its free choice there");
 
   // The mirrored pair is why a ramp is not held to rise strictly: Chromium itself weighs / and \ alike at scales 1.5 and 2.5 and has both, side by side.
   const tied = chromium.filter((m) => inkOf(m, "/") === inkOf(m, "\\")).map((m) => m.cell[1]);
@@ -981,7 +981,7 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   // A cell height with no row of its own starts from the nearest, the lower of two as near; the measure's own height is not asked for.
   const at2 = chromium.find((m) => m.cell[1] === 24);
   assert.ok(at2);
-  assert.equal(text(pickRamp(at2.ink, at2.even, 27)), rowOf(24));
+  assert.equal(text(pickRamp(at2.ink, at2.even, 25)), rowOf(24));
   assert.equal(text(pickRamp(at2.ink, at2.even, 23)), rowOf(24));
   for (const [height, nearest] of [[4, 12], [13, 12], [14, 15], [48, 36]]) {
     const m = chromium.find((c) => c.cell[1] === nearest);
