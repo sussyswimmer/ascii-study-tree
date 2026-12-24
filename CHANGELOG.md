@@ -1,5 +1,16 @@
 # Changelog
 
+## Lucky visitors (2026-12-24)
+
+At the owner's request, a long stretch of study now brings a lucky animal that boosts Collection luck (spec 2.15, decision 51).
+- Two hours in a row bring a gold hare (luck x2), three a silver fox (x3), four a white stag (x4). A break of up to 10 minutes keeps the stretch, and so does changing subject.
+- The visitor stays for 3 plants or 24 hours. Luck makes rare and epic plants and species you have not found likelier. After 90 minutes unbroken, the chance of rare or better goes from 30% to 46%, 56% or 63%.
+- The timer bar counts down to the next one, a note and a notification tell of its coming, and the Collection explains it.
+- Nothing new is stored: a visit is worked out from the runs and plants already kept, the same way in the app and the browser store.
+- Sessions the tracker noticed by itself bring nobody, because nobody has confirmed them. Growth points, the limit of 2 epics a week and the milestone legendaries are unchanged.
+
+Demo: `npm run dev`, then `?dev`, Start, and `__tilth.skip(60)` twice in the console. `?visitor=white-stag` shows one at once.
+
 ## On a Mac, sites are blocked in any browser (2026-12-24)
 
 The owner's sites were not blocked on their Mac, and they asked for it to work in every browser. Tilth now asks for macOS's Accessibility permission instead of Screen Recording, and sees it within seconds, without a restart. It reads only the title of the window in front and keeps none. If you gave Screen Recording before, it still works.
