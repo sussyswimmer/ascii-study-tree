@@ -11,9 +11,15 @@
 //!
 //! What is known of macOS and what is only believed `[2026-12-24]`:
 //! - The permission asked for is Accessibility. With it an app says the title of its own window, so
-//!   it works for every app and every browser. Asking whether it is there never prompts, and a
-//!   program that runs sees it given. Screen Recording, which Tilth asked for before, puts titles in
-//!   the list of windows (`Seen::name`), and where it was given it still does.
+//!   it works for every app and every browser. Asking whether it is there never prompts. Screen
+//!   Recording, which Tilth asked for before, puts titles in the list of windows (`Seen::name`), and
+//!   where it was given it still does.
+//! - A program that runs may never hear that it was given: `AXIsProcessTrusted` keeps its answer until
+//!   System Settings announces a change, and at the first switch, the one that takes a password or a
+//!   finger, that comes about a second before macOS has written the permission down. A look in that
+//!   second keeps the old no for as long as the program runs. (Seen on macOS 26.7 with the answer kept
+//!   from before; the order is as AltTab and others measured it on macOS 27.) So a no is checked with
+//!   tccd, which keeps the permissions and answers each time anew (`tccd_allows`).
 //! - Asking with the prompt shows macOS's own question, which has an Open System Settings button, and
 //!   puts Tilth on the list there. Later it may show nothing, and it does not say which it did. So
 //!   `ask_titles` looks whether a window came up, and opens the pane only when none did.
@@ -199,6 +205,14 @@ pub fn title_among(
     Ok(None)
 }
 
+/// Whether Tilth has the permission, by what the system's own check says (`AXIsProcessTrusted`), which can
+/// be an old no, and by what tccd says, where that can be asked. An old yes shows by itself: the
+/// apps refuse (`allowed`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn given(kept: bool, tccd: impl FnOnce() -> Option<bool>) -> bool {
+    kept || tccd() == Some(true)
+}
+
 /// Whether Tilth may ask apps for their titles: macOS says so (`trusted`), and does not refuse look
 /// after look all the same (`refused`, in a row), as it does once Tilth was taken off the list. Where
 /// the user picks the apps (`by_app`, macOS 27.3) a refusal is about that app alone.
@@ -347,11 +361,12 @@ pub fn login_refused(_entry: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 mod sys {
+    use std::ffi::{CStr, c_char, c_int, c_void};
     use std::path::Path;
     use std::process::Command;
     use std::ptr::NonNull;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use objc2::rc::{Retained, autoreleasepool};
@@ -373,7 +388,7 @@ mod sys {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{
-        PANE, Rect, Seen, TitlesList, Untold, allowed, idle_from, no_pane, prompt_showed,
+        PANE, Rect, Seen, TitlesList, Untold, allowed, given, idle_from, no_pane, prompt_showed,
         session_away, title_among,
     };
 
@@ -396,15 +411,75 @@ mod sys {
         ) -> i32;
     }
 
+    /// `audit_token_t`: how the system tells which process asks.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AuditToken([u32; 8]);
+
+    // From `dlfcn.h`, `mach/mach_init.h` and `mach/task.h`, in the library every program has.
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut AuditToken, count: *mut u32) -> c_int;
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// `Boolean TCCAccessCheckAuditToken(CFStringRef service, audit_token_t token, CFDictionaryRef options)`
+    type TccCheck = unsafe extern "C" fn(&CFString, AuditToken, Option<&CFDictionary>) -> u8;
+
+    /// The check of TCC.framework, which is Apple's own and undocumented. It is looked up as Tilth runs,
+    /// so a macOS without it only leaves the answer out.
+    fn tcc_check() -> Option<TccCheck> {
+        const TCC: &CStr = c"/System/Library/PrivateFrameworks/TCC.framework/TCC";
+        const RTLD_LAZY: c_int = 1;
+        static FOUND: OnceLock<Option<TccCheck>> = OnceLock::new();
+        *FOUND.get_or_init(|| {
+            // SAFETY: both names end in a NUL, and a library that is not there gives null. What is
+            // found is the function above, whose shape other apps use as it stands here.
+            unsafe {
+                let library = NonNull::new(dlopen(TCC.as_ptr(), RTLD_LAZY))?;
+                let check = NonNull::new(dlsym(
+                    library.as_ptr(),
+                    c"TCCAccessCheckAuditToken".as_ptr(),
+                ))?;
+                Some(std::mem::transmute::<*mut c_void, TccCheck>(check.as_ptr()))
+            }
+        })
+    }
+
+    /// Whether tccd, which keeps the permissions, says that Tilth has Accessibility now; None where it
+    /// cannot be asked. Never prompts. Takes about 10 ms.
+    fn tccd_allows() -> Option<bool> {
+        const TASK_AUDIT_TOKEN: u32 = 15;
+        let check = tcc_check()?;
+        let mut token = AuditToken([0; 8]);
+        let mut count = 8;
+        // SAFETY: `token` is ours and as long as `count` says.
+        let error = unsafe { task_info(mach_task_self_, TASK_AUDIT_TOKEN, &mut token, &mut count) };
+        if error != 0 {
+            return None;
+        }
+        let service = CFString::from_static_str("kTCCServiceAccessibility");
+        // SAFETY: the service is a string, the token is this process's, and no options are given.
+        Some(unsafe { check(&service, token, None) } != 0)
+    }
+
+    /// Whether macOS says that Tilth has the Accessibility permission. Never prompts.
+    fn trusted() -> bool {
+        // SAFETY: no options are asked for.
+        given(
+            unsafe { AXIsProcessTrustedWithOptions(None) } != 0,
+            tccd_allows,
+        )
+    }
+
     /// Looks in a row at which macOS did not let Tilth ask the app in front.
     static REFUSED: AtomicU8 = AtomicU8::new(0);
 
-    /// Whether Tilth has the Accessibility permission. Never prompts.
+    /// Whether Tilth has the Accessibility permission, and apps do not refuse it all the same.
     fn may_ask_apps() -> bool {
-        // SAFETY: no options are asked for.
-        let trusted = unsafe { AXIsProcessTrustedWithOptions(None) } != 0;
         let refused = REFUSED.load(Ordering::Relaxed);
-        allowed(trusted, refused, refused > 0 && apps_are_picked())
+        allowed(trusted(), refused, refused > 0 && apps_are_picked())
     }
 
     /// Whether this macOS lets the user give the permission for some apps alone.
@@ -581,8 +656,7 @@ mod sys {
     /// None without it, and for an app that says none. For the tracker's thread alone, and never
     /// about Tilth itself, whose main thread would have to answer while a quit waits for this one.
     pub fn front_title(pid: i64) -> Result<Option<String>, Untold> {
-        // SAFETY: no options are asked for.
-        if unsafe { AXIsProcessTrustedWithOptions(None) } == 0 {
+        if !trusted() {
             REFUSED.store(0, Ordering::Relaxed);
             return Ok(None);
         }
@@ -687,6 +761,8 @@ mod sys {
         #[test]
         fn the_system_answers() {
             assert!(titles_readable().is_some());
+            // Apple's own check is there, and answers.
+            assert!(tccd_allows().is_some());
             assert!(idle_s().is_some());
             if !away() {
                 assert!(windows().iter().all(|w| w.id > 0 && w.pid > 0));
@@ -889,6 +965,19 @@ mod tests {
             title(Err(API_DISABLED), Ok("Notes")),
             (Err(Untold::Refused), 1)
         );
+    }
+
+    #[test]
+    fn a_permission_given_while_tilth_runs_is_seen_past_an_old_no() {
+        assert!(
+            given(false, || Some(true)),
+            "the answer kept is from before"
+        );
+        assert!(!given(false, || Some(false)));
+        assert!(!given(false, || None), "nobody to ask but the old answer");
+        assert!(given(true, || panic!(
+            "a yes is not checked: apps refuse if it is old"
+        )));
     }
 
     #[test]
