@@ -4,7 +4,7 @@
 // then Steps or a Close), the body, and a .card-foot with the quiet way out first and the primary button last.
 // CSP: nothing here writes a style attribute. A subject's colour and a menu's place go in through CSS custom properties set with the CSSOM.
 
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { badgeInk, paperColor, uiColor } from "./shell-rules";
 
@@ -50,6 +50,17 @@ export function useColor<T extends HTMLElement>(color: string | undefined) {
     }
   }, [color]);
   return ref;
+}
+
+/**
+ * Keeps focus when what it is on goes: `box` or the buttons in it are left out from the render that makes `gone` true, and `rescue` then gives focus a
+ * place. Asked during that render, while they are still in the page: once they are gone focus is on the page itself, and WebKit sends no focusout for it.
+ */
+export function useFocusKept(box: RefObject<HTMLElement | null>, gone: boolean, rescue: () => void): void {
+  const held = box.current?.contains(document.activeElement) ?? false;
+  useLayoutEffect(() => {
+    if (gone && held) rescue();
+  }, [gone]);
 }
 
 const PATHS = {

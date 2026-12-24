@@ -5,9 +5,9 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import browsersFile from "../../assets/browsers.json";
-import type { App, Rule, Subject } from "../state/store";
+import type { App, Rule, Subject, Titles } from "../state/store";
 import { store } from "../state/store";
-import { findApps, settleWords, swapWord, tryApp } from "./app-rules";
+import { alsoMatched, alsoText, findApps, settleWords, swapWord, tryApp } from "./app-rules";
 import { Icon } from "./bits";
 import "./apps.css";
 import { pointerMoved } from "./composer";
@@ -264,8 +264,8 @@ export function TryApp({ value, apps, onValue }: { value: AppTry; apps: App[] | 
 }
 
 /** The verdict on an app: the class in a word and why, in words, whatever was typed. */
-export function AppVerdict(p: { value: AppTry; apps: App[] | undefined; rules: Rule[]; subjects: Subject[]; manual: boolean; onValue(next: AppTry): void }) {
-  const tried = tryApp(p.value.text, p.value.picked, p.apps ?? [], browsersFile.keys, p.rules, p.subjects, p.manual);
+export function AppVerdict(p: { value: AppTry; apps: App[] | undefined; rules: Rule[]; subjects: Subject[]; manual: boolean; titles: Titles; onValue(next: AppTry): void }) {
+  const tried = tryApp(p.value.text, p.value.picked, p.apps ?? [], browsersFile.keys, p.rules, p.subjects, p.manual, p.titles);
   const meant = tried?.meant;
   return (
     <div class={tried ? `try-out try-${tried.state}` : "try-out"}>
@@ -334,6 +334,16 @@ export interface UnknownWord {
 export function checkWords(pattern: string, apps: App[] | undefined, had: string[], kept: string | undefined): { pattern: string; unknown?: UnknownWord } {
   const settled = settleWords(pattern, apps ?? [], had);
   return kept === settled.pattern ? { pattern: settled.pattern } : settled;
+}
+
+/** Says which other apps the words match too, as any part of a name does. Here from the start, so that it is read out when it fills. */
+export function AlsoNote({ pattern, apps }: { pattern: string; apps: App[] | undefined }) {
+  const text = alsoText(alsoMatched(pattern, apps ?? []));
+  return (
+    <p class={text ? "panel-note app-also" : "unseen"} role="status">
+      {text}
+    </p>
+  );
 }
 
 export function UnknownNote({ unknown, pattern, onPattern }: { unknown: UnknownWord; pattern: string; onPattern(pattern: string): void }) {

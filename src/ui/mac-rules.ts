@@ -86,11 +86,14 @@ export const TITLES_OPEN = "Open System Settings";
 export const TITLES_RESTART = "Restart Tilth";
 export const TITLES_LATER = "You can do this any time in Rules.";
 
+/** Whether the user may have picked single apps for Tilth to read (macOS 27.3 and later), going by the list; so too while this macOS is not known. */
+export const appsPicked = (list: TitlesList | undefined): boolean => list === undefined || list === "override";
+
 /** The row's note in Rules. */
 export function titlesNote(titles: Titles, list: TitlesList | undefined): string {
   if (titles === "on") {
     const works = "Rules on titles work. Tilth reads the title of the window in front and keeps none.";
-    return list === undefined || list === "override" ? `${works} If you picked apps for it in System Settings, it reads only theirs.` : works;
+    return appsPicked(list) ? `${works} If you picked apps for it in System Settings, it reads only theirs.` : works;
   }
   if (titles === "lost") return "Off. macOS took this permission back, as it can after an update. Until it is on again, rules on titles match nothing.";
   return "Off. Rules on titles match nothing, so sites in a browser are not told apart. Rules on app names still work.";

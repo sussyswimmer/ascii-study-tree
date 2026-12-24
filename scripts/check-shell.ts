@@ -162,16 +162,18 @@ import {
   trackedSeconds,
   trackingText,
   trashText,
+  titleCaveat,
+  TITLES_UNREAD,
   tryText,
   withKindOrder,
 } from "../src/ui/shell-rules.ts";
-import { alternatives, appKey, classify } from "../src/state/classify.ts";
+import { alternatives, appKey, classify, patternMatches } from "../src/state/classify.ts";
 import { devApps } from "../src/state/dev-apps.ts";
-import { appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWords, slipsAllowed, slipsTo, swapWord, tryApp } from "../src/ui/app-rules.ts";
+import { alsoMatched, alsoText, appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWords, slipsAllowed, slipsTo, swapWord, tryApp } from "../src/ui/app-rules.ts";
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
-import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
+import type { Rule, Section, Subject, Titles, Unlock } from "../src/state/types.ts";
 import { PIGMENTS } from "../src/theme.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -1042,6 +1044,10 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(sorted?.state, "neutral");
   assert.match(sorted?.detail ?? "", /Sorted to Econ/);
   for (const t of [docs, yt, ytEcon, sorted]) assert.ok(t && !/\u2014/.test(t.detail + t.verdict), "no em dashes");
+  // While no title can be read, no rule on titles matches anything: a verdict that names one says so, a neutral one sorted to a subject too. With no rule there is nothing to take back.
+  for (const t of ["off", "lost"] as const) assert.deepEqual([docs, yt, ytEcon, sorted, tryText("My Notion page", "title", rules, subjects, true), undefined].map((x) => titleCaveat(x, t)), [TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, "", ""]);
+  assert.deepEqual([docs, yt, sorted].map((x) => titleCaveat(x, "on")), ["", "", ""]);
+  assert.match(TITLES_UNREAD, /^macOS does not let Tilth read window titles.*match nothing for now\.$/);
   ok("tryText: the pure classify on typed text, archived keywords left out, manual-only rules");
 
   // The apps on this computer (app-rules.ts): found as they are typed, slips forgiven, and never "nothing happens".
@@ -1073,7 +1079,7 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   const browsers = (JSON.parse(readFileSync(new URL("../assets/browsers.json", import.meta.url), "utf8")) as { keys: string[] }).keys;
   assert.deepEqual(browsers, [...new Set(browsers.map(appKey))].sort(), "browser keys are as the tracker gives them, in order, once each");
   for (const apps of [win, mac]) assert.ok(apps.some((a) => browsers.includes(a.key)));
-  const tryIt = (text: string, apps = win, by = rules, manual = true, picked?: (typeof win)[number]) => tryApp(text, picked, apps, browsers, by, subjects, manual);
+  const tryIt = (text: string, apps = win, by = rules, manual = true, picked?: (typeof win)[number], titles: Titles = "on") => tryApp(text, picked, apps, browsers, by, subjects, manual, titles);
   assert.equal(tryIt("  "), undefined);
   const slip = tryIt("googl ehcorme");
   assert.equal(slip?.state, "neutral");
@@ -1085,6 +1091,12 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.match(chrome?.detail ?? "", /^No rule names Google Chrome\. /);
     assert.equal(chrome?.more, BROWSER_NOTE);
     assert.equal(chrome?.meant, undefined);
+    // No title to try where none can be read: the browser says that instead.
+    for (const t of ["off", "lost"] as const) {
+      assert.equal(tryIt("Google Chrome", apps, rules, true, undefined, t)?.more, TITLES_UNREAD);
+      assert.equal(tryIt("Notion", apps, rules, true, undefined, t)?.more, undefined, "no browser");
+      assert.equal(tryIt("Discord", apps, rules, true, undefined, t)?.more, undefined, "a rule on apps still matches");
+    }
     assert.equal(tryIt("Discord", apps)?.state, "distract");
     assert.equal(tryIt("Discord", apps)?.more, undefined);
     assert.equal(tryIt("Notion", apps)?.more, undefined, "no browser");
@@ -1117,6 +1129,19 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     const rule = { id: "r", kind: "block" as const, matchOn: "app" as const, pattern: putWord("", app.key) ?? "", enabled: true, flag: null, subjectId: null, sort: 0 };
     assert.equal(classify({ app: app.key, title: "", idleS: 0 }, [rule], 120, true).state, "distract", app.name);
   }
+  // What such a word catches besides, since a rule matches any part of a name: said as the app is picked.
+  const more = [...mac, ...["Dia", "Obsidian", "Arc", "Archive Utility", "Xcode", "Code"].map((name) => ({ name, key: name.toLowerCase() }))];
+  const also = (pattern: string, apps = more): string => alsoText(alsoMatched(pattern, apps));
+  assert.deepEqual([also("dia"), also("arc"), also("code")], ["Also matches Obsidian.", "Also matches Archive Utility.", "Also matches Visual Studio Code and Xcode."]);
+  assert.deepEqual([also("Dia"), also(" steam | DIA ")], ["Also matches Obsidian.", "Also matches Obsidian."], "a name typed in full is the app too");
+  assert.equal(also("dia|obsidian"), "", "both are meant");
+  assert.equal(also("whatsapp", [{ name: "WhatsApp", key: "whatsapp" }, { name: "WhatsApp", key: "whatsapp.root" }]), "", "two programs of one name are one app to the user");
+  assert.deepEqual([also(""), also("obs"), also("discord"), also("dia", [])], ["", "", "", ""], "no app's word, nothing else, or no list to go by");
+  assert.equal(also("Visual Studio Code", [...win, { name: "Xcode", key: "xcode" }]), "Also matches Xcode.", "by the key it is saved as");
+  for (const app of alsoMatched("dia", more)) assert.ok(patternMatches("dia", app.key), "the rule does match it");
+  const many = ["Word", "Pages", "Mail", "Notes", "Books"].map((name) => ({ name, key: name.toLowerCase() }));
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => alsoText(many.slice(0, n))), ["Also matches Word.", "Also matches Word and Pages.", "Also matches Word, Pages and Mail.", "Also matches Word, Pages, Mail and Notes.", "Also matches Word, Pages, Mail and 2 more."]);
+  assert.equal(alsoText([many[0], many[0]]), "Also matches Word.", "one name once");
   ok("an app as a word of a rule: its key, once, and a slip held back");
 }
 
@@ -2699,6 +2724,18 @@ import * as B from "../src/ui/blocking-rules.ts";
   // All in place: it works, there is nothing to fix, and the composer says nothing.
   assert.deepEqual(B.blockingStatus(all), { works: true, why: null, text: B.BLOCKING_WORKS, toTitles: false, cue: false });
 
+  // Where the user picks the apps Tilth reads (macOS 27.3), titles are "on" with a browser left out: sites are not promised in every browser.
+  const some = { ...all, picked: true };
+  assert.deepEqual(B.blockingStatus(some), { works: true, why: null, text: B.BLOCKING_PICKED, toTitles: false, cue: false });
+  assert.match(B.BLOCKING_PICKED, /only in browsers macOS lets Tilth read\.$/);
+  assert.equal(B.blockingStatus({ ...some, rules: appsOf }).text, B.BLOCKING_WORKS, "apps are told by their names, whatever was picked");
+  assert.equal(B.blockingStatus({ ...some, lockin: false }).text, B.BLOCKING_LOCKIN_OFF_PICKED);
+  assert.equal(B.blockingStatus({ ...some, lockin: false, rules: appsOf }).text, B.BLOCKING_LOCKIN_OFF);
+  assert.equal(B.blockingStatus({ ...some, titles: "off" }).text, B.blockingAppsOnly("off"), "with no title at all, that comes first");
+  assert.deepEqual((["accessibility", "control", "override", undefined] as const).map(M.appsPicked), [false, false, true, true]);
+  // The panel asks for it on a Mac alone, and does not promise more while the desktop is not read yet.
+  assert.match(readFileSync(new URL("../src/ui/rules.tsx", import.meta.url), "utf8"), /picked: mac && appsPicked\(/);
+
   // One reason at a time, the nearest first: Tracking, this computer, Lock-in, the list, and only then the titles.
   const worst = { tracking: false, available: false, lockin: false, titles: "off" as const, rules: [] as Rule[] };
   assert.equal(B.blockingStatus(worst).why, "tracker-off");
@@ -2732,6 +2769,15 @@ import * as B from "../src/ui/blocking-rules.ts";
     assert.deepEqual(apps, { works: true, why: "titles", text: B.blockingAppsFine(titles), toTitles: true, cue: false }, "only rules on apps: all of them block");
     // A rule on titles that is turned off waits for nothing.
     assert.equal(B.blockingStatus({ ...all, titles, rules: seeds.map((r) => (r.kind === "block" && r.matchOn === "title" ? off(r) : r)) }).cue, false);
+    // With Lock-in off as well, rules on titles do not pause focus either: the line does not say that they do, and has the way out. The composer keeps quiet.
+    const unlocked = { ...all, titles, lockin: false };
+    assert.deepEqual(B.blockingStatus(unlocked), { works: false, why: "lockin-off", text: B.lockinOffAppsOnly(titles), toTitles: true, cue: false });
+    assert.deepEqual(B.blockingStatus({ ...unlocked, rules: titlesOf }), { works: false, why: "lockin-off", text: B.lockinOffNoTitles(titles), toTitles: true, cue: false });
+    assert.match(B.lockinOffAppsOnly(titles), /Only apps pause focus/);
+    assert.match(B.lockinOffNoTitles(titles), /do not pause focus/);
+    assert.equal(B.blockingStatus({ ...unlocked, rules: appsOf }).text, B.BLOCKING_LOCKIN_OFF, "rules on apps do pause focus");
+    // With no rule turned on nothing pauses focus, whatever the titles.
+    for (const t of ["on", titles] as const) for (const none of [[], seeds.map(off)]) assert.deepEqual(B.blockingStatus({ ...unlocked, titles: t, rules: none }), { works: false, why: "lockin-off", text: B.BLOCKING_LOCKIN_OFF_NO_RULE, toTitles: false, cue: false });
     for (const text of [both.text, sites.text, apps.text]) assert.match(text, titles === "lost" ? /macOS no longer allows\.$/ : /macOS has not allowed yet\.$/);
   }
   // What the status says is what the classifier does: with no title to read, a seed that names a site is not a distraction and one that names an app is.
@@ -2776,6 +2822,9 @@ import * as B from "../src/ui/blocking-rules.ts";
   // UI copy: plain, short, no em dashes, no emoji; "cannot", as everywhere else in the shell.
   const blockCopy = [
     B.BLOCKING_WORKS,
+    B.BLOCKING_PICKED,
+    B.BLOCKING_LOCKIN_OFF_PICKED,
+    B.BLOCKING_LOCKIN_OFF_NO_RULE,
     B.BLOCKING_TRACKER_OFF,
     B.BLOCKING_UNAVAILABLE,
     B.BLOCKING_LOCKIN_OFF,
@@ -2784,7 +2833,7 @@ import * as B from "../src/ui/blocking-rules.ts";
     B.CUE_FIX,
     B.CUE_HIDE,
     B.STATUS_FIX,
-    ...(["off", "lost"] as const).flatMap((t) => [B.blockingAppsFine(t), B.blockingAppsOnly(t), B.blockingNoTitles(t), B.cueText(t), B.cueSaid("off")]),
+    ...(["off", "lost"] as const).flatMap((t) => [B.blockingAppsFine(t), B.blockingAppsOnly(t), B.blockingNoTitles(t), B.lockinOffAppsOnly(t), B.lockinOffNoTitles(t), B.cueText(t), B.cueSaid("off")]),
   ];
   for (const text of blockCopy) {
     assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
@@ -2795,7 +2844,13 @@ import * as B from "../src/ui/blocking-rules.ts";
   // The row the status and the composer's line point at is the one titles.tsx draws, and the slip is the one every card leaves room for.
   assert.ok(readFileSync(new URL("../src/ui/titles.tsx", import.meta.url), "utf8").includes("titles-row"));
   assert.ok(readFileSync(new URL("../src/ui/rules.tsx", import.meta.url), "utf8").includes('".rules-panel .titles-row"'));
-  assert.ok(readFileSync(new URL("../src/ui/blocking.tsx", import.meta.url), "utf8").includes('class="tracking block-cue"'));
+  const page = (file: string): string => readFileSync(new URL(`../src/ui/${file}`, import.meta.url), "utf8");
+  assert.ok(page("blocking.tsx").includes('class="tracking block-cue"'));
+  // The permission takes buttons away that may have focus: each place keeps it, and the row is no longer lit. WebKit sends no focusout for either.
+  assert.match(page("titles.tsx"), /useFocusKept\(ctl, given, /, "the row's buttons");
+  assert.match(page("titles.tsx"), /if \(given\) onLeave\?\.\(\);/, "the row's light");
+  assert.match(page("blocking.tsx"), /useFocusKept\(slip, !shown, toComposer\)/, "the composer's slip");
+  assert.match(page("blocking.tsx"), /useFocusKept\(box, !status\.toTitles, /, "the Blocklist's button");
   assert.ok(readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8").includes("#shell:has(.tracking) .panel"), "cards leave room for a slip over the composer");
   ok("blocking's words are plain and short");
 }
