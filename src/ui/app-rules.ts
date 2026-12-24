@@ -4,8 +4,8 @@
 
 import { appKey, inRuleOrder, patternMatches } from "../state/classify.ts";
 import { RULE_TEXT_MAX } from "../state/engine-rules.ts";
-import type { App, Rule, Subject } from "../state/types.ts";
-import { matchRank, patternWords, type Tried, tryText } from "./shell-rules.ts";
+import type { App, Rule, Subject, Titles } from "../state/types.ts";
+import { matchRank, patternWords, TITLES_UNREAD, type Tried, tryText } from "./shell-rules.ts";
 
 // ---- finding an app ----
 
@@ -115,6 +115,7 @@ function noRule(key: string, name: string, rules: readonly Rule[]): string {
 /**
  * What "Try a title" says of an app: tryText on its key, and in words what stands behind a Neutral. `picked` is the app chosen from the list; typed text that
  * is an app's whole name counts as that app, and any other is tried as it is. `apps` is empty while the list is not known: then nothing is said of it.
+ * A browser is pointed to titles, or told that none can be read (`titles`).
  */
 export function tryApp(
   text: string,
@@ -124,6 +125,7 @@ export function tryApp(
   rules: readonly Rule[],
   subjects: readonly Subject[],
   manual: boolean,
+  titles: Titles,
 ): TriedApp | undefined {
   const typed = text.trim();
   const app = picked ?? exactApp(apps, typed);
@@ -135,7 +137,7 @@ export function tryApp(
     const none = `No app called "${typed}" was found here.`;
     return { ...tried, detail: tried.state === "neutral" ? none : `${tried.detail} ${none}`, meant: findApps(apps, typed)[0] };
   }
-  return tried.state === "neutral" && browsers.includes(key) ? { ...tried, more: BROWSER_NOTE } : tried;
+  return tried.state === "neutral" && browsers.includes(key) ? { ...tried, more: titles === "on" ? BROWSER_NOTE : TITLES_UNREAD } : tried;
 }
 
 // ---- an app as a word of a rule ----

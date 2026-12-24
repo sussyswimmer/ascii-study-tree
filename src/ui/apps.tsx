@@ -5,7 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import browsersFile from "../../assets/browsers.json";
-import type { App, Rule, Subject } from "../state/store";
+import type { App, Rule, Subject, Titles } from "../state/store";
 import { store } from "../state/store";
 import { findApps, settleWords, swapWord, tryApp } from "./app-rules";
 import { Icon } from "./bits";
@@ -264,8 +264,8 @@ export function TryApp({ value, apps, onValue }: { value: AppTry; apps: App[] | 
 }
 
 /** The verdict on an app: the class in a word and why, in words, whatever was typed. */
-export function AppVerdict(p: { value: AppTry; apps: App[] | undefined; rules: Rule[]; subjects: Subject[]; manual: boolean; onValue(next: AppTry): void }) {
-  const tried = tryApp(p.value.text, p.value.picked, p.apps ?? [], browsersFile.keys, p.rules, p.subjects, p.manual);
+export function AppVerdict(p: { value: AppTry; apps: App[] | undefined; rules: Rule[]; subjects: Subject[]; manual: boolean; titles: Titles; onValue(next: AppTry): void }) {
+  const tried = tryApp(p.value.text, p.value.picked, p.apps ?? [], browsersFile.keys, p.rules, p.subjects, p.manual, p.titles);
   const meant = tried?.meant;
   return (
     <div class={tried ? `try-out try-${tried.state}` : "try-out"}>

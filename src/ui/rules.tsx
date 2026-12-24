@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { inRuleOrder, type MatchOn, type RuleKind } from "../state/classify";
 import { IDLE_KEY, idleLimitFrom, LOCKIN_KEY, switchOn, TRACKER_KEY } from "../state/engine-rules";
-import type { Desktop, Garden, Rule, Subject } from "../state/store";
+import type { Desktop, Garden, Rule, Subject, Titles } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Card, Icon, InlineInput, SetRow, Switch, useEscape } from "./bits";
 import { BlockStatus, onTitlesRowAsked, rulesChanged, takeTitlesWish } from "./blocking";
@@ -30,6 +30,7 @@ import {
   type Span,
   stepIdle,
   stepRule,
+  titleCaveat,
   tryText,
 } from "./shell-rules";
 import { TitlesRow } from "./titles";
@@ -96,7 +97,7 @@ export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): voi
   return (
     <Card label="Rules" class="rules-panel" rail="rules" ownKeys onClose={onClose} title={<h2 class="panel-title">Rules</h2>}>
       <Tracking garden={garden} desktop={desktop} pointed={pointed} onUnpoint={() => setPointed(false)} />
-      <TryTitle rules={rules ?? []} subjects={garden.subjects} />
+      <TryTitle rules={rules ?? []} subjects={garden.subjects} titles={garden.tracker.titles} />
       {rules && <RuleList kind="allow" rules={rules} reload={reload} />}
       {rules && <RuleList kind="block" rules={rules} reload={reload} status={status} onTitles={point} />}
       <p class="panel-note rules-foot">Keyword rules that sort study to a subject are in each subject's panel.</p>
@@ -279,14 +280,15 @@ function IdleRow({ seconds, onSave }: { seconds: number; onSave(seconds: number)
 
 // ---- Try a title ----
 
-/** Classes typed text with the rules as they stand. The text stays in this component's state and goes nowhere else. */
-function TryTitle({ rules, subjects }: { rules: Rule[]; subjects: Subject[] }) {
+/** Classes typed text with the rules as they stand, and says so where no title can be read for them just now. The text stays in this component's state and goes nowhere else. */
+function TryTitle({ rules, subjects, titles }: { rules: Rule[]; subjects: Subject[]; titles: Titles }) {
   const [text, setText] = useState("");
   const [as, setAs] = useState<MatchOn>("title");
   const [app, setApp] = useState<AppTry>({ text: "" });
   const [manual, setManual] = useState(true);
   const apps = useApps(as === "app" || text.trim() !== "");
   const tried = tryText(text, "title", rules, subjects, manual);
+  const caveat = titleCaveat(tried, titles);
   /** An app's name typed as a title matches no title: it is offered as the app. */
   const meant = as === "title" && tried?.state === "neutral" ? appMeant(apps ?? [], text) : undefined;
   // The verdict comes into the panel's sight with what it is about: under its edge, typing would seem to do nothing.
@@ -324,13 +326,14 @@ function TryTitle({ rules, subjects }: { rules: Rule[]; subjects: Subject[] }) {
         <span>In a session you start</span>
       </label>
       {as === "app" ? (
-        <AppVerdict value={app} apps={apps} rules={rules} subjects={subjects} manual={manual} onValue={setApp} />
+        <AppVerdict value={app} apps={apps} rules={rules} subjects={subjects} manual={manual} titles={titles} onValue={setApp} />
       ) : (
         <div class={tried ? `try-out try-${tried.state}` : "try-out"}>
           <p role="status">
             {tried ? (
               <>
                 <b class="try-verdict">{tried.verdict}.</b> {tried.detail}
+                {caveat && <span class="try-more">{caveat}</span>}
               </>
             ) : (
               "Type a title to see how it would count."

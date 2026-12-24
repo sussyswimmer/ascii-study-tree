@@ -10,7 +10,7 @@ import { ANIMAL_CATALOG, type AnimalCatalog, DECOR_CATALOG, type DecorCatalog, d
 import { classify, inRuleOrder, type MatchOn, type RuleFlag, type RuleKind, rulesInForce, type SampleState } from "../state/classify.ts";
 import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S, splitSession } from "../state/engine-rules.ts";
 import type { StatsQuery } from "../state/stats-rules.ts";
-import type { Garden, InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Today, Unlock } from "../state/types.ts";
+import type { Garden, InboxSession, Plant, Rarity, Rule, Section, Streak, Subject, Titles, Today, Unlock } from "../state/types.ts";
 
 // ---- finding a subject ----
 
@@ -1056,6 +1056,12 @@ export function tryText(
     detail: `${subject ? `No allow or block rule matches.${forSubject}` : noRule} ${manual ? "In a session you start it counts as focused." : "It starts nothing on its own."}`,
   };
 }
+
+/** Said while window titles cannot be read: what "Try a title" answers is what the rules say, and none of them gets a title to go by. */
+export const TITLES_UNREAD = "macOS does not let Tilth read window titles, so rules on titles match nothing for now.";
+
+/** The line under the verdict on a title: TITLES_UNREAD where a rule matched that matches nothing just now, else "". */
+export const titleCaveat = (tried: Tried | undefined, titles: Titles): string => (tried && tried.state !== "neutral" && titles !== "on" ? TITLES_UNREAD : "");
 
 // ---- P5: the idle limit ----
 

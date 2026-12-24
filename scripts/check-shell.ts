@@ -162,6 +162,8 @@ import {
   trackedSeconds,
   trackingText,
   trashText,
+  titleCaveat,
+  TITLES_UNREAD,
   tryText,
   withKindOrder,
 } from "../src/ui/shell-rules.ts";
@@ -171,7 +173,7 @@ import { appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWo
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
-import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
+import type { Rule, Section, Subject, Titles, Unlock } from "../src/state/types.ts";
 import { PIGMENTS } from "../src/theme.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -1042,6 +1044,10 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(sorted?.state, "neutral");
   assert.match(sorted?.detail ?? "", /Sorted to Econ/);
   for (const t of [docs, yt, ytEcon, sorted]) assert.ok(t && !/\u2014/.test(t.detail + t.verdict), "no em dashes");
+  // While no title can be read, no rule on titles matches anything: a verdict that names one says so. A neutral one has nothing to take back.
+  for (const t of ["off", "lost"] as const) assert.deepEqual([docs, yt, ytEcon, sorted, undefined].map((x) => titleCaveat(x, t)), [TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, "", ""]);
+  assert.deepEqual([docs, yt, sorted].map((x) => titleCaveat(x, "on")), ["", "", ""]);
+  assert.match(TITLES_UNREAD, /^macOS does not let Tilth read window titles.*match nothing for now\.$/);
   ok("tryText: the pure classify on typed text, archived keywords left out, manual-only rules");
 
   // The apps on this computer (app-rules.ts): found as they are typed, slips forgiven, and never "nothing happens".
@@ -1073,7 +1079,7 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   const browsers = (JSON.parse(readFileSync(new URL("../assets/browsers.json", import.meta.url), "utf8")) as { keys: string[] }).keys;
   assert.deepEqual(browsers, [...new Set(browsers.map(appKey))].sort(), "browser keys are as the tracker gives them, in order, once each");
   for (const apps of [win, mac]) assert.ok(apps.some((a) => browsers.includes(a.key)));
-  const tryIt = (text: string, apps = win, by = rules, manual = true, picked?: (typeof win)[number]) => tryApp(text, picked, apps, browsers, by, subjects, manual);
+  const tryIt = (text: string, apps = win, by = rules, manual = true, picked?: (typeof win)[number], titles: Titles = "on") => tryApp(text, picked, apps, browsers, by, subjects, manual, titles);
   assert.equal(tryIt("  "), undefined);
   const slip = tryIt("googl ehcorme");
   assert.equal(slip?.state, "neutral");
@@ -1085,6 +1091,12 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.match(chrome?.detail ?? "", /^No rule names Google Chrome\. /);
     assert.equal(chrome?.more, BROWSER_NOTE);
     assert.equal(chrome?.meant, undefined);
+    // No title to try where none can be read: the browser says that instead.
+    for (const t of ["off", "lost"] as const) {
+      assert.equal(tryIt("Google Chrome", apps, rules, true, undefined, t)?.more, TITLES_UNREAD);
+      assert.equal(tryIt("Notion", apps, rules, true, undefined, t)?.more, undefined, "no browser");
+      assert.equal(tryIt("Discord", apps, rules, true, undefined, t)?.more, undefined, "a rule on apps still matches");
+    }
     assert.equal(tryIt("Discord", apps)?.state, "distract");
     assert.equal(tryIt("Discord", apps)?.more, undefined);
     assert.equal(tryIt("Notion", apps)?.more, undefined, "no browser");
