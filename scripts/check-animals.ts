@@ -692,6 +692,37 @@ const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.s
     // The animals at rest on the ground as it comes: they are the ones that can turn to it.
     const resting = h.poses.filter((p) => p.resting && p.alt < AIR && p.perch === undefined).map((p) => ({ ...p }));
     assert.equal(h.arrivalShowing, true, "a coming that is still to be shown wants frames");
+    // No animal jerks as the visitor comes: one that rests rises from its pose, and in the next frames no part of it has moved far.
+    const calm = ready(true);
+    calm.setVisitor(null);
+    calm.update(40 - 1 / 30, live);
+    calm.setVisitor(id, true);
+    const places = new Map(calm.poses.map((p) => [p.id, [p.x, p.z]]));
+    const atRest = calm.poses.filter((p) => p.resting).map((p) => p.id);
+    const matsOf = (): Map<string, number[][]> => {
+      const all = drawn(calm);
+      const out = new Map<string, number[][]>();
+      let i = calm.poses.some((p) => p.id === id) ? partsOf(id).length : 0;
+      for (const p of calm.poses) {
+        if (p.id === id) continue;
+        out.set(p.id, all.slice(i, i + partsOf(p.id).length).map((m) => [...(m.pose ?? [])]));
+        i += partsOf(p.id).length;
+      }
+      return out;
+    };
+    let before = matsOf();
+    for (let t = 40; t < 40.1; t += 1 / 30) {
+      calm.update(t, live);
+      const now = matsOf();
+      for (const who of atRest) {
+        const p = calm.poses.find((q) => q.id === who);
+        const was = places.get(who);
+        // One that was about to walk off anyway walks.
+        if (!p || !was || Math.hypot(p.x - was[0], p.z - was[1]) > 1e-6) continue;
+        now.get(who)?.forEach((m, j) => m.forEach((v, k) => assert.ok(Math.abs(v - (before.get(who)?.[j][k] ?? v)) < 0.15, `${who} does not jerk as ${id} comes (part ${j}, ${Math.abs(v - (before.get(who)?.[j][k] ?? v)).toFixed(2)} in a frame)`)));
+      }
+      before = now;
+    }
     h.update(40, live);
     const at = { ...h.poses[0] };
     assert.equal(at.id, id, "the visitor is out, first");

@@ -1099,7 +1099,9 @@ const ARRIVE_PACE = 1.8;
 export const ARRIVE_GLINT_S = 2.6;
 export const ARRIVE_LIGHT = 0.9;
 /** An animal on the ground that sees it come waits up to this long, turns to it with a hop, and watches for a few seconds. */
-const GREET_WAIT = 0.6;
+const GREET_WAIT = 0.4;
+/** Seconds a rest takes to settle into its own pose, and out of it again (poseOf). */
+const REST_EASE = 0.6;
 
 class Agent {
   readonly id: string;
@@ -1126,6 +1128,8 @@ class Agent {
   came: number | undefined;
   /** Whether that coming is its first sight here, so it grows in: one that comes again while it is here only glints. */
   fresh = false;
+  /** A visitor to turn to once it has risen from the pose it rests in: where that one is going. */
+  greet: End | undefined;
 
   constructor(entry: Creature, seed: number) {
     this.id = entry.id;
@@ -1277,6 +1281,7 @@ export class Herd {
         // At rest somewhere it may no longer be: under a label, on a new plant, on a perch that has gone. It moves off now.
         if (t >= a.leg.t1 && !this.restOk(a, t)) {
           a.leg = { ...a.leg, t2: t };
+          a.greet = undefined;
           a.leg = this.plan(a, t);
         }
       }
@@ -1297,6 +1302,7 @@ export class Herd {
       const r = rng(hash32(a.seed, 0xce1e + a.legs++));
       const ground = here.alt < AIR && here.perch === undefined;
       a.home = ground ? here : undefined;
+      a.greet = undefined;
       const out = Math.hypot(here.x, here.z) > 1e-6 ? Math.atan2(here.x, here.z) : r() * TAU;
       const far = a.gait === "crawl" ? 0.15 + 0.1 * r() : 0.9 + 0.7 * r();
       const stuck = here.perch === undefined && !this.clear(a, here.x, here.z, here.alt);
@@ -1551,12 +1557,20 @@ export class Herd {
       if (b === guest || t < b.leg.t1 || b.leg.to.alt >= AIR || b.leg.to.perch !== undefined) continue;
       const here = b.leg.to;
       if (Math.hypot(to.x - here.x, to.z - here.z) < 1e-3) continue;
-      const r = rng(hash32(b.seed, 0x6e77));
-      const turned = t + GREET_WAIT * r() + 0.3;
-      const h = Math.atan2(to.x - here.x, to.z - here.z);
-      const hop = b.gait === "crawl" ? 0 : 0.1;
-      b.leg = { ...this.restLeg(b, t, here, 0), tm: turned, t1: turned + (hop > 0 ? 0.45 : 0), t2: turned + 2.5 + 2 * r(), h1: h, h2: h, hop, hops: hop > 0 ? 1 : 0 };
+      // It rises from the pose it rests in first, as at the end of any rest, and turns then (plan).
+      b.greet = to;
+      b.leg = { ...b.leg, t2: Math.min(b.leg.t2, t + REST_EASE) };
     }
+  }
+
+  /** The turn of an animal at rest toward a visitor, from time t: a moment of its own, a hop, and a while of watching. */
+  private greeting(b: Agent, t: number, to: End): Leg {
+    const r = rng(hash32(b.seed, 0x6e77));
+    const here = this.endAt(b, t);
+    const turned = t + GREET_WAIT * r() + 0.3;
+    const h = Math.atan2(to.x - here.x, to.z - here.z);
+    const hop = b.gait === "crawl" ? 0 : 0.1;
+    return { ...this.restLeg(b, t, here, 0), tm: turned, t1: turned + (hop > 0 ? 0.45 : 0), t2: turned + 2.5 + 2 * r(), h1: h, h2: h, hop, hops: hop > 0 ? 1 : 0 };
   }
 
   /** A first place for an animal coming out: a perch for a percher, or somewhere clear on the ground, drawn from its own stream. */
@@ -1643,6 +1657,9 @@ export class Herd {
 
   /** The next leg for an animal from where it rests, at time t, drawn from its own stream. */
   private plan(a: Agent, t: number): Leg {
+    const greet = a.greet;
+    a.greet = undefined;
+    if (greet) return this.greeting(a, t, greet);
     const r = rng(hash32(a.seed, a.legs++));
     const L = this.land;
     const H = HABITS[a.gait];
@@ -1757,7 +1774,7 @@ export class Herd {
     const leg = a.leg;
     const [x, z, alt, s] = legAt(leg, t);
     const y = this.land.groundAt(x, z) + alt;
-    const restIn = clamp01((t - leg.t1) / 0.6) * clamp01((leg.t2 - t) / 0.6);
+    const restIn = clamp01((t - leg.t1) / REST_EASE) * clamp01((leg.t2 - t) / REST_EASE);
     const moving = t > leg.tm && t < leg.t1 ? clamp01(Math.min(t - leg.tm, leg.t1 - t) / 0.25) : 0;
     const fly = leg.fly ? clamp01((t - leg.tm + 0.2) / 0.25) * (leg.hover ? 1 : clamp01((leg.t1 + 0.2 - t) / 0.25)) : leg.hover ? 1 : 0;
     const ph = (a.seed % 1000) / 159;
