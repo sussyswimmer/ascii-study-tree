@@ -39,7 +39,7 @@ export function loginLede(tray: boolean, mac: boolean): string {
     : "Tilth can start with your computer, so study is noticed without opening it first.";
 }
 
-// ---- window titles (macOS's Screen Recording permission) ----
+// ---- window titles (macOS's Accessibility permission) ----
 
 /** Whether onboarding asks for window titles: on a Mac where they cannot be read. Nowhere else is there anything to ask for. */
 export const titlesStepWanted = (mac: boolean, titles: Titles): boolean => mac && titles !== "on";
@@ -52,16 +52,19 @@ export const titlesRowShown = (mac: boolean | undefined, titles: Titles): boolea
 
 export const TITLES_TITLE = "Let Tilth read window titles";
 export const TITLES_LEDE =
-  "Tilth tells study from the rest by the title of the window in front: the name of a document, a site or a video. On a Mac that takes a permission, which macOS calls Screen Recording.";
+  "Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it Accessibility, and says that it lets an app control this computer.";
 /** What the permission does and does not let Tilth do, one line each. */
 export const TITLES_POINTS: readonly string[] = [
   "Tilth reads only the title of the window in front.",
   "No title is kept. Only which rule matched is saved.",
-  "Screen and sound are never recorded.",
+  "It never types, clicks or reads pages.",
 ];
-export const TITLES_WITHOUT = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing.";
-/** Said once System Settings has been asked for: what to do there, and why Tilth must start again. */
-export const TITLES_ASKED = "In System Settings, turn Tilth on under Screen Recording. macOS shows a new permission to an app only after it starts again.";
+export const TITLES_WITHOUT = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing, so no site is blocked.";
+/** Said once System Settings has been asked for: what to do there, by the list's older and newer name. The page then notices by itself. */
+export const TITLES_ASKED =
+  "Turn Tilth on under Accessibility, or add it there with the plus button. macOS 27.3 calls that list System & App Protection Override, and there you can pick just your browsers. It shows here within seconds. If not, restart Tilth.";
+/** Said in its place once titles can be read. */
+export const TITLES_GIVEN = "Tilth can read window titles now.";
 export const TITLES_OPEN = "Open System Settings";
 export const TITLES_RESTART = "Restart Tilth";
 export const TITLES_LATER = "You can do this any time in Rules.";
@@ -69,19 +72,16 @@ export const TITLES_LATER = "You can do this any time in Rules.";
 /** The row's note in Rules. */
 export function titlesNote(titles: Titles): string {
   if (titles === "on") return "Rules on titles work. Tilth reads the title of the window in front and keeps none.";
-  if (titles === "lost") return "Off. macOS asks for this permission again now and then, and after an update. Until then, rules on titles match nothing.";
+  if (titles === "lost") return "Off. macOS took this permission back, as it can after an update. Until it is on again, rules on titles match nothing.";
   return "Off. Rules on titles match nothing, so sites in a browser are not told apart. Rules on app names still work.";
 }
 
-/** Under the row once System Settings has been asked for. */
-export const TITLES_ROW_ASKED = "Turn Tilth on under Screen Recording, then restart Tilth: macOS shows a new permission only after that.";
-
 /**
- * That line for the permission as it stands. After an update of a Tilth that macOS knows only by its exact build, System Settings still shows the old
+ * That line in the row, for the permission as it stands. After an update of a Tilth that macOS knows only by its exact build, System Settings still shows the old
  * one as on and refuses the new one, so a lost permission also says how to clear the old entry.
  */
 export const titlesRowAsked = (titles: Titles): string =>
-  titles === "lost" ? `${TITLES_ROW_ASKED} If it is on there already, take Tilth out with the minus button and add it again first.` : TITLES_ROW_ASKED;
+  titles === "lost" ? `${TITLES_ASKED} If Tilth is on there already, take it out with the minus button and add it again.` : TITLES_ASKED;
 
 /** What a restart costs while a session is open: it ends there, as it does when Tilth quits. "" with none open. */
 export function restartNote(open: Pick<Session, "source"> | null | undefined): string {
