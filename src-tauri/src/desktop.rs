@@ -86,9 +86,16 @@ const MOVE_FIRST: &str = "Move Tilth to Applications first.";
 /// A Mac: the user turned Tilth off in Login Items, which only they can take back.
 const ALLOW_FIRST: &str = "Allow Tilth in System Settings, General, Login Items.";
 
-/// The parts of the main window that are kept. Whether it was hidden is not.
+/// The parts of the main window that are kept. Whether it was hidden is not. A Mac has no maximized
+/// windows: one that fills its screen says it is one, and put back as one it comes back a little
+/// smaller each time. Its size and place say it all there.
 pub fn window_parts() -> StateFlags {
-    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+    let place = StateFlags::SIZE | StateFlags::POSITION;
+    if cfg!(target_os = "macos") {
+        place
+    } else {
+        place | StateFlags::MAXIMIZED
+    }
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -630,16 +637,12 @@ const LEAST: (f64, f64) = (760.0, 520.0);
 /// Where the window-state file puts the main window, in points: its frame's corner, and the size
 /// inside the frame, which is `bar` lower than the frame. It is cut to the free part of the screen
 /// most of it is on (the first one given, when it is on none), and stands in the middle there when
-/// its title bar could not be held where it was. None for a maximized window, and for a file from
-/// before the scale was kept.
+/// its title bar could not be held where it was. None for a file from before the scale was kept.
 #[cfg(any(target_os = "macos", test))]
 fn place_in_points(file: &[u8], bar: f64, screens: &[widget::Screen]) -> Option<widget::Area> {
     let all: serde_json::Value = serde_json::from_slice(file).ok()?;
     let main = all.get(MAIN)?;
     let scale = main.get("scale")?.as_f64().filter(|s| *s > 0.0)?;
-    if main.get("maximized")?.as_bool()? {
-        return None;
-    }
     let points = |key: &str| Some(main.get(key)?.as_f64()? / scale);
     let (x, y) = (points("x")?, points("y")?);
     let (width, height) = (points("width")?, points("height")?);
@@ -1104,6 +1107,21 @@ fn into_dock(app: &AppHandle) {
     });
 }
 
+/// How long after the window closes Tilth leaves the Dock. Cmd+W lights its menu's title for a
+/// moment, and a menu bar taken away meanwhile comes back with it lit.
+#[cfg(target_os = "macos")]
+const OFF_SCREEN_IN: Duration = Duration::from_millis(250);
+
+/// Closed to the menu bar. The app was hidden only to give the keyboard back, and is not left so:
+/// the widget still stands, and a hidden app may say it has no windows to VoiceOver.
+#[cfg(target_os = "macos")]
+fn leave_dock(app: &AppHandle) {
+    if !main_wanted(app) {
+        crate::appkit::set_in_dock(false);
+        crate::appkit::unhide();
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn main_wanted(app: &AppHandle) -> bool {
     app.try_state::<Desk>()
@@ -1198,7 +1216,7 @@ fn hide_main(window: &Window) {
     #[cfg(target_os = "macos")]
     {
         crate::appkit::step_back();
-        crate::appkit::set_in_dock(false);
+        later(app, OFF_SCREEN_IN, leave_dock);
     }
     record(app, false);
     emit(app, SHOWN_EVENT, Shown { shown: false });
@@ -1951,7 +1969,11 @@ mod tests {
             None,
             "from before the scale"
         );
-        assert_eq!(back(&saved_at(at, true, Some(1.0))), None, "maximized");
+        assert_eq!(
+            back(&saved_at(at, true, Some(1.0))),
+            back(&saved_at(at, false, Some(1.0))),
+            "a Mac has no maximized windows"
+        );
         assert_eq!(back(&saved_at(at, false, Some(0.0))), None);
         assert_eq!(back(&saved_at([0, 0, 0, 0], false, Some(1.0))), None);
         for broken in ["", "{}", r#"{"main":{"scale":1.0}}"#] {
