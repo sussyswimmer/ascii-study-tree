@@ -284,6 +284,22 @@ func element(_ order: [String: Any]) throws -> AXUIElement {
   return elements[i]
 }
 
+/// What stands at a place on screen, then what holds it, up to its window: asked of the whole system, or of one app.
+func stack(_ x: Double, _ y: Double, _ pid: pid_t?) throws -> [[String: Any]] {
+  let whom = pid == nil ? AXUIElementCreateSystemWide() : AXUIElementCreateApplication(pid!)
+  var found: AXUIElement?
+  let error = AXUIElementCopyElementAtPosition(whom, Float(x), Float(y), &found)
+  if error != .success { throw Refused(why: "AXUIElementCopyElementAtPosition answered \(error.rawValue)") }
+  var out: [[String: Any]] = []
+  var next = found
+  while let here = next, out.count < 20 {
+    out.append(describe(here, depth: out.count).node)
+    next = nil
+    if let up = value(here, "AXParent"), CFGetTypeID(up) == AXUIElementGetTypeID() { next = (up as! AXUIElement) }
+  }
+  return out
+}
+
 /// Asks an app for its accessibility tree the way VoiceOver ("voiceover") or another helper ("manual") does. An app that knows neither says no.
 func wake(_ pid: pid_t, _ how: String) -> Bool {
   let app = AXUIElementCreateApplication(pid)
@@ -335,7 +351,7 @@ func about(_ app: NSRunningApplication) -> [String: Any] {
   return ["full": box(full), "free": box(free), "scale": Double(main.backingScaleFactor), "count": NSScreen.screens.count]
 }
 
-/// How much of a picture is lit, in percent, and how much of it differs from another of the same size, by a grid of samples.
+/// How much of a picture is lit, in percent, how light it is on the whole (white is 100), and how much of it differs from another of the same size, by a grid of samples.
 func ink(_ path: String, _ than: String?) throws -> [String: Any] {
   func load(_ path: String) throws -> NSBitmapImageRep {
     guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let rep = NSBitmapImageRep(data: data) else { throw Refused(why: "No picture at \(path)") }
@@ -352,16 +368,18 @@ func ink(_ path: String, _ than: String?) throws -> [String: Any] {
   var seen = 0
   var lit = 0
   var changed = 0
+  var sum = 0.0
   for y in stride(from: 0, to: one.pixelsHigh, by: step) {
     for x in stride(from: 0, to: one.pixelsWide, by: step) {
       let here = light(one, x, y)
       seen += 1
+      sum += here
       if here > 0.12 { lit += 1 }
       if let other = other, abs(here - light(other, x, y)) > 0.06 { changed += 1 }
     }
   }
   let of = Double(max(1, seen))
-  return ["lit": 100 * Double(lit) / of, "changed": 100 * Double(changed) / of]
+  return ["lit": 100 * Double(lit) / of, "mean": 100 * sum / of, "changed": 100 * Double(changed) / of]
 }
 
 /// The app each process works for: a web view's own processes are started by the system and only this says whose they are.
@@ -395,6 +413,10 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
   case "front":
     guard let app = NSWorkspace.shared.frontmostApplication else { return NSNull() }
     return about(app)
+  case "menu-owner":
+    // The app whose menus the menu bar shows.
+    guard let app = NSWorkspace.shared.menuBarOwningApplication else { return NSNull() }
+    return about(app)
   case "apps": return NSRunningApplication.runningApplications(withBundleIdentifier: try words(order, "bundle")).map(about)
   case "windows": return windows((order["pid"] as? NSNumber)?.intValue)
   case "screen": return try screen()
@@ -412,6 +434,7 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     return true
   case "wake": return wake(pid_t(try number(order, "pid")), try words(order, "how"))
   case "tree": return try tree(pid_t(try number(order, "pid")), order["of"] as? String ?? "windows")
+  case "at": return try stack(try number(order, "x"), try number(order, "y"), (order["pid"] as? NSNumber)?.int32Value)
   case "act":
     let action = try words(order, "action")
     let error = AXUIElementPerformAction(try element(order), action as CFString)

@@ -225,6 +225,63 @@ async function clickOn(name: RegExp, role: RegExp = BUTTON, seconds = 10, within
 
 const lit = async (picture: string): Promise<number> => (await ask<{ lit: number }>({ do: "ink", path: picture })).lit;
 
+// While another app is in full screen, macOS lists none of Tilth's windows for VoiceOver, though they are there. What stands at one place can still be
+// asked for, and the places are known from the desktop: from the middle of the window, since the widget's size is fixed and the overlay's words are centred.
+const stood = new Map<string, [number, number]>();
+function remember(what: string, at: Box, w: Box): void {
+  const [[x, y], [mx, my]] = [middle(at), middle(w)];
+  stood.set(what, [x - mx, y - my]);
+}
+/** Where `what` is in `w`, and a line in the log on whether macOS says that it is `name` that stands there. */
+async function placed(what: string, name: RegExp, role: RegExp, w: Box): Promise<[number, number]> {
+  const off = stood.get(what);
+  assert.ok(off, `${what} was seen on the desktop, so its place is known`);
+  const [mx, my] = middle(w);
+  const at: [number, number] = [mx + off[0], my + off[1]];
+  const { pid } = await tilth();
+  let [by, there] = ["", "nothing"];
+  await until(what, 4, async () => {
+    for (const whom of [undefined, pid]) {
+      try {
+        // The thing there, then what holds it, up to its window.
+        const found = await ask<Node[]>({ do: "at", x: at[0], y: at[1], pid: whom });
+        if (found.some((n) => is(n, name, role))) by = whom === undefined ? "the system" : "Tilth";
+        there = found.map((n) => [n.role, ...called(n).slice(0, 1)].join(" ")).join(" < ");
+      } catch (e) {
+        there = words(e);
+      }
+      if (by) return true;
+    }
+    return false;
+  }).catch(() => null);
+  const where = at.map(Math.round).join(",");
+  console.log(by ? `${what} is at ${where}, by name (asked of ${by})` : `::warning::${what} should be at ${where}, and macOS does not name it there: ${there.slice(0, 300)}`);
+  return at;
+}
+
+// ---- the Dock ----
+
+/** Tilth's tiles in the Dock, and whether each has the dot of a running app. */
+async function tiles(): Promise<boolean[]> {
+  const items = (await seen("windows", Number(run("/usr/bin/pgrep", "-n", "-x", "Dock")))).filter((n) => n.role === "AXDockItem");
+  assert.ok(items.length > 3, `the Dock can be read: ${items.length} tiles`);
+  const dots: boolean[] = [];
+  for (const n of items.filter((i) => is(i, /^Tilth$/))) dots.push(Boolean(await ask({ do: "attribute", i: n.i, name: "AXIsApplicationRunning" })));
+  return dots;
+}
+const inDock = (dots: boolean[]): string => `${dots.length} Tilth tile(s) in the Dock, ${dots.filter(Boolean).length} with a dot`;
+/** The same for the log, where it fails nothing. */
+const dockNow = (): Promise<string> => tiles().then(inDock, words);
+async function oneTile(when: string): Promise<void> {
+  let last: boolean[] = [];
+  await until("one tile", 6, async () => (last = await tiles()).length === 1 && last[0]).catch((e) => {
+    throw new Error(`${when}: ${inDock(last)} (${words(e)})`);
+  });
+  ok(`${when}, the Dock has one Tilth tile`);
+}
+
+const since = (at: number): string => `${((Date.now() - at) / 1000).toFixed(1)} s`;
+
 /** Tilth in front with its garden open, started or brought back as a click on it in Finder or Launchpad does. */
 async function openGarden(): Promise<Win> {
   run("/usr/bin/open", appPath);
@@ -410,6 +467,7 @@ async function evidence(name: string): Promise<void> {
   await tell("Tilth", copies);
   await tell("its windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
   await tell("macOS asks", questions);
+  await tell("the Dock", dockNow);
   await tell("session", openSession);
   await tell("idle", () => ask({ do: "idle" }));
   try {
@@ -449,6 +507,8 @@ async function step(name: string, work: () => Promise<void>): Promise<boolean> {
 
 /** Whether Tilth may read window titles, once that has been given. */
 let titles = false;
+/** When the copy that Rules started was first seen running. */
+let restarted = 0;
 
 await step("The hand works", async () => {
   const may = await ask<{ control: boolean; screen: boolean }>({ do: "allowed" });
@@ -464,9 +524,11 @@ await step("The hand works", async () => {
 });
 
 const started = await step("The first start", async () => {
+  const at = Date.now();
   run("/usr/bin/open", appPath);
   await until("Tilth runs", 30, async () => (await copies()).length > 0);
   const w = await until("the window shows", 30, garden);
+  console.log(`the first start shows its window after ${since(at)}`);
   await until("Tilth is in front", 10, async () => (await front())?.bundle === BUNDLE);
   assert.equal((await tilth()).policy, "regular", "it has a Dock icon");
   const room = (await ask<{ free: Box }>({ do: "screen" })).free;
@@ -476,6 +538,18 @@ const started = await step("The first start", async () => {
   shot("first-start");
   ok("onboarding asks for subjects, and VoiceOver reads it");
 });
+
+if (started) {
+  await step("The title bar", async () => {
+    const w = await openGarden();
+    const strip = shot("title-bar", { x: w.x, y: w.y + 2, w: w.w, h: 24 });
+    assert.ok(strip, "the title bar can be pictured");
+    const { mean } = await ask<{ mean: number }>({ do: "ink", path: strip });
+    assert.ok(mean < 30, `the title bar is dark: ${mean.toFixed(0)} % of white`);
+    ok(`the title bar is dark, ${mean.toFixed(0)} % of white`);
+  });
+  await step("The Dock after the first start", () => oneTile("after the first start"));
+}
 
 if (started) {
   await step("Onboarding", async () => {
@@ -537,14 +611,6 @@ await step("The garden", async () => {
   ok(`the island is drawn (${share.toFixed(1)} % of the window is lit), and the app has its menus`);
 });
 
-await step("A second start", async () => {
-  const { pid } = await tilth();
-  run("/usr/bin/open", "-n", appPath);
-  await sleep(4000);
-  assert.deepEqual((await copies()).map((c) => c.pid), [pid], "the first copy runs alone");
-  ok("a second start leaves one copy running");
-});
-
 await step("Without the permission", async () => {
   await essay.use();
   await essay.set({ title: "Essay - Google Docs" });
@@ -577,16 +643,35 @@ await step("Start and the hotkey", async () => {
   ok("Start works, and Cmd+Opt+G stops and starts a session from another app");
 });
 
+const BACK = /^Back to work$/;
+const ALLOW = /^Allow 5 min$/;
 /** Waits for the overlay over `desk`, checks that the keyboard stays there, and answers it with one click. */
-async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string): Promise<void> {
+async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string, full = false): Promise<void> {
   const before = lastBlock()?.id;
   const cover = await awake("the overlay comes up", 25, overlay);
-  await until("the overlay says what is blocked", 8, () => reads(new RegExp(`^${label} is on the blocklist$`)));
+  const says = new RegExp(`^${label} is on the blocklist$`);
+  let at: [number, number];
+  if (full) {
+    await placed("The overlay's reason", says, /./, cover);
+    at = await placed(`The overlay's ${String(answer.button)}`, answer.button, BUTTON, cover);
+  } else {
+    remember("The overlay's reason", await thing(says, /./, 8, cover), cover);
+    for (const button of [BACK, ALLOW]) remember(`The overlay's ${String(button)}`, await thing(button, BUTTON, 6, cover), cover);
+    at = middle(await thing(answer.button, BUTTON, 6, cover));
+  }
   await desk.keeps("under the overlay");
   shot(name);
-  const free = (await ask<{ free: Box }>({ do: "screen" })).free;
-  assert.ok(cover.w >= free.w - 2 && cover.h >= free.h - 2, `the overlay ${JSON.stringify(cover)} covers the free part of the screen ${JSON.stringify(free)}`);
-  await clickOn(answer.button, BUTTON, 6, cover);
+  let room = (await ask<{ free: Box }>({ do: "screen" })).free;
+  if (full) {
+    const theirs = (await windowsOf((await front())!.pid)).filter((w) => w.shown && w.layer === 0).sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    assert.ok(theirs, "the full-screen app has a window");
+    room = theirs;
+  }
+  assert.ok(
+    cover.x <= room.x + 2 && cover.y <= room.y + 2 && cover.x + cover.w >= room.x + room.w - 2 && cover.y + cover.h >= room.y + room.h - 2,
+    `the overlay ${JSON.stringify(cover)} covers ${full ? "the full-screen app" : "the free part of the screen"} ${JSON.stringify(room)}`,
+  );
+  await click(...at);
   await until("one click answers the overlay", 5, async () => !(await overlay()));
   const row = lastBlock();
   assert.ok(row && row.id !== before, "the blocked attempt is in the log");
@@ -597,7 +682,7 @@ async function blocked(desk: Desk, label: string, answer: { button: RegExp; resp
 await step("Lock-in over a window", async () => {
   await studying();
   await discord.use();
-  await blocked(discord, "Discord", { button: /^Back to work$/, response: "back" }, "overlay");
+  await blocked(discord, "Discord", { button: BACK, response: "back" }, "overlay");
   await essay.use();
   ok("a rule on an app's name brings the overlay without the permission, the keyboard stays where it was, and Back to work answers the first click");
 });
@@ -630,6 +715,8 @@ await step("Hidden for a minute", async () => {
   ok(`hidden behind another app, ${done.longest_run_s} of ${wall} s were counted in one unbroken run, so macOS did not slow the tracker down`);
   ok(`hidden, Tilth uses ${spent.percent.toFixed(1)} % of a core and ${spent.mb.toFixed(0)} MB in ${spent.count} processes`);
   assert.ok(spent.percent < 10, "a hidden garden is not drawn");
+  // macOS may keep the tile, without its dot, among its recent apps.
+  console.log(`closed to the menu bar: ${await dockNow()}`);
 });
 
 await step("The menu bar", async () => {
@@ -660,6 +747,11 @@ await step("The menu bar", async () => {
   ok("the menu bar's menu has its entries, starts a session, shows the widget, which never takes the keyboard, and opens the garden");
 });
 
+await step("The Dock after hiding", async () => {
+  await openGarden();
+  await oneTile("after hiding and coming back");
+});
+
 await step("The permission", async () => {
   await noSession();
   await openPanel("Rules");
@@ -682,12 +774,15 @@ await step("The permission", async () => {
   for (const name of [...ASKERS.slice(0, 2), "System Settings"]) attempt("/usr/bin/killall", name);
   await openGarden();
   const { pid } = await tilth();
+  const at = Date.now();
   await clickOn(/^Restart Tilth$/);
   await until("Tilth starts again by itself", 25, async () => {
     const all = await copies();
     return all.length === 1 && all[0]!.pid !== pid;
   });
+  restarted = Date.now();
   await until("with its window", 20, garden);
+  console.log(`the restart from Rules shows its window ${since(at)} after the click`);
   ok("the Rules panel asks macOS for the permission and restarts Tilth");
   if (!given) return skip("this Mac does not let a script give the permission, so window titles are tested only without it");
   await openPanel("Rules");
@@ -698,6 +793,50 @@ await step("The permission", async () => {
   shot("rules");
   titles = true;
   ok("with the permission given, Tilth reads window titles after its restart");
+});
+
+await step("Tracking after the restart", async () => {
+  assert.ok(restarted > 0, "Tilth was started again");
+  await openPanel("Rules");
+  const left = (restarted + 8000 - Date.now()) / 1000;
+  await until("Rules says that the tracker reads the app in front", Math.max(1, left), async () => {
+    const nodes = await seen();
+    return nodes.some((n) => is(n, /^Reads the app in front/)) && !nodes.some((n) => is(n, /^Not available on this computer/));
+  });
+  ok(`${since(restarted)} after the restart, Rules says that the tracker reads the app in front`);
+});
+
+await step("The Dock after the restart", async () => {
+  await openGarden();
+  await oneTile("after the restart from Rules");
+});
+
+await step("A second start", async () => {
+  await openGarden();
+  const { pid } = await tilth();
+  const alone = async (): Promise<boolean> => (await copies()).map((c) => c.pid).join() === String(pid);
+  run("/usr/bin/open", "-n", appPath);
+  await sleep(4000);
+  assert.ok(await alone(), "the first copy runs alone");
+  // macOS may keep the second copy's tile among its recent apps.
+  ok(`a second start leaves one copy running (${await dockNow()})`);
+
+  await openGarden();
+  await press(KEY.W, "cmd");
+  await until("Cmd+W closes the garden", 8, async () => !(await garden()) && (await tilth()).policy === "accessory");
+  await essay.use();
+  const at = Date.now();
+  run("/usr/bin/open", "-n", appPath);
+  await until("a second start brings the closed garden back", 12, garden);
+  console.log(`a second start brings the garden back after ${since(at)}`);
+  await until("the second copy goes", 8, alone);
+  await until("in front", 8, async () => (await front())?.bundle === BUNDLE);
+  await until("with its Dock icon", 5, async () => (await tilth()).policy === "regular");
+  await until("with its menus in the menu bar", 5, async () => (await ask<App | null>({ do: "menu-owner" }))?.bundle === BUNDLE);
+  const menus = (await seen("menubar")).flatMap(called);
+  assert.ok(menus.includes("Window") && menus.some((m) => /^Quit Tilth/.test(m)), `they are Tilth's own: ${menus.join(" | ")}`);
+  shot("second-start");
+  ok(`with the garden closed to the menu bar, a second start brings it back in front, with its Dock icon and its menus (${await dockNow()})`);
 });
 
 await step("The tracker", async () => {
@@ -718,24 +857,29 @@ await step("Over a full-screen app", async () => {
   const desk = titles ? essay : discord;
   await openGarden();
   await press(KEY.W, "cmd");
+  await until("Cmd+W closes the garden", 8, async () => !(await garden()));
   await desk.set({ title: "Notes" });
   await desk.use();
   await studying();
   if (!(await widget())) await choose(/^Show widget$/);
+  if (titles) {
+    const small = await until("the widget shows", 12, widget);
+    remember("The widget's Stop", await thing(/^Stop$/, BUTTON, 10, small), small);
+  }
   await desk.set({ full: true });
   await sleep(1500);
   if (titles) {
     const small = await until("the widget stands over the full-screen app", 6, widget);
     await desk.keeps("full screen, beside the widget");
     shot("widget-over-full-screen");
-    await clickOn(/^Stop$/, BUTTON, 8, small);
+    await click(...(await placed("The widget's Stop", /^Stop$/, BUTTON, small)));
     await until("the widget's Stop answers the first click", 6, () => openSession() === undefined);
     await desk.keeps("after the widget's Stop");
     ok("the widget stands over a full-screen app and answers the first click, and the keyboard stays there");
     await studying();
     await desk.set({ title: "Lo-fi beats - YouTube" });
   }
-  await blocked(desk, titles ? "YouTube" : "Discord", { button: /^Allow 5 min$/, response: "allow5" }, "overlay-over-full-screen");
+  await blocked(desk, titles ? "YouTube" : "Discord", { button: ALLOW, response: "allow5" }, "overlay-over-full-screen", true);
   assert.equal(desk.state().full, true, "the app is still in full screen");
   for (let i = 0; i < 12; i++) {
     await nudge();
@@ -844,8 +988,10 @@ await step("The start that login makes", async () => {
   }
   await essay.use();
   const user = `gui/${run("/usr/bin/id", "-u")}`;
+  const at = Date.now();
   run("/bin/launchctl", "bootstrap", user, AGENT);
   await until("macOS starts Tilth from its login entry", 20, async () => (await copies()).length === 1);
+  console.log(`the login entry has Tilth running after ${since(at)}`);
   await until("the session left open is closed", 15, () => openSession() === undefined);
   await sleep(5000);
   assert.equal(await garden(), undefined, "no window shows");
@@ -853,7 +999,9 @@ await step("The start that login makes", async () => {
   await essay.keeps("after a hidden start");
   assert.equal(rows<{ n: number }>("SELECT count(*) AS n FROM subjects WHERE deleted_at IS NULL")[0]?.n, 2);
   ok("the login entry starts Tilth with no window and no Dock icon, and it closes the session left open");
+  const asked = Date.now();
   await openGarden();
+  console.log(`its window shows in front ${since(asked)} after it is opened`);
   assert.equal((await tilth()).policy, "regular");
   ok("opening it again shows the garden and the Dock icon");
   await choose(/^Quit/);
@@ -868,10 +1016,12 @@ await step("The Intel half", async () => {
     attempt("/usr/bin/pkill", "-TERM", "-x", "tilth");
     await until("Tilth ends", 12, async () => (await copies()).length === 0);
   }
+  const at = Date.now();
   run("/usr/bin/open", "--arch", "x86_64", appPath);
   // Rosetta translates the whole app the first time.
   await until("it starts", 60, async () => (await copies()).length === 1);
   await until("its window shows", 60, garden);
+  console.log(`the Intel half shows its window after ${since(at)}`);
   assert.ok((await tilth()).intel, "it runs as an Intel app");
   await until("the page is up", 30, () => reads(/^What are you studying\?$/));
   shot("intel");
