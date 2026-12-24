@@ -1005,7 +1005,7 @@ const NEEDED = ["Safari", "Google Chrome"];
 const BROWSERS_MS = 4 * 60_000;
 /** The tracker looks every 5 s, and the overlay is a new window with a page to load. */
 const COVERED_S = 8;
-/** A browser that has only just started may be too busy to say its title at the first look, and then it is told at the second. */
+/** A browser that has only just started may be too busy to say its title at one look, and then it is told at the next. */
 const COLD_S = COVERED_S + 5;
 
 /** Takes away the mark of a download, for which macOS asks before it opens an app the first time. GitHub's image has it on some of its browsers. */
@@ -1099,7 +1099,8 @@ await step("A blocked site in every browser", async () => {
       unmark(name, app);
       let before = lastBlock()?.id;
       const at = Date.now();
-      attempt("/usr/bin/open", ...start(app, profile, url));
+      // Not waited for: while macOS asks whether to open a download, `open` does not come back.
+      spawn("/usr/bin/open", start(app, profile, url), { stdio: "ignore" }).on("error", () => {});
       await awake("it is in front with a window", 40, async () => (await openAnyway(), window()));
       const up = since(at);
       await awake("the video's title is in its window", 25, async () => (await window())?.title?.startsWith(VIDEO));
@@ -1111,7 +1112,7 @@ await step("A blocked site in every browser", async () => {
       await awake("the home page's title is in its window", 10, async () => /^YouTube\b/.test((await window())?.title ?? ""));
       before = lastBlock()?.id;
       await studying();
-      const home = await covered("the home page", COVERED_S, before, { button: ALLOW, response: "allow5" });
+      const home = await covered("the home page", COLD_S, before, { button: ALLOW, response: "allow5" });
       blockedIn.push(name);
       console.log(`${name}: its window after ${up} and the title after ${said}; ${video}; ${home}`);
     } catch (e) {
