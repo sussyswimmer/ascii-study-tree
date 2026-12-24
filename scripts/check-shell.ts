@@ -1044,8 +1044,8 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(sorted?.state, "neutral");
   assert.match(sorted?.detail ?? "", /Sorted to Econ/);
   for (const t of [docs, yt, ytEcon, sorted]) assert.ok(t && !/\u2014/.test(t.detail + t.verdict), "no em dashes");
-  // While no title can be read, no rule on titles matches anything: a verdict that names one says so. A neutral one has nothing to take back.
-  for (const t of ["off", "lost"] as const) assert.deepEqual([docs, yt, ytEcon, sorted, undefined].map((x) => titleCaveat(x, t)), [TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, "", ""]);
+  // While no title can be read, no rule on titles matches anything: a verdict that names one says so, a neutral one sorted to a subject too. With no rule there is nothing to take back.
+  for (const t of ["off", "lost"] as const) assert.deepEqual([docs, yt, ytEcon, sorted, tryText("My Notion page", "title", rules, subjects, true), undefined].map((x) => titleCaveat(x, t)), [TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, TITLES_UNREAD, "", ""]);
   assert.deepEqual([docs, yt, sorted].map((x) => titleCaveat(x, "on")), ["", "", ""]);
   assert.match(TITLES_UNREAD, /^macOS does not let Tilth read window titles.*match nothing for now\.$/);
   ok("tryText: the pure classify on typed text, archived keywords left out, manual-only rules");

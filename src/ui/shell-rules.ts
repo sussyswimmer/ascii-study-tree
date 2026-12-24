@@ -1023,6 +1023,8 @@ export interface Tried {
   state: SampleState;
   verdict: string;
   detail: string;
+  /** Whether a rule stands behind it: a keyword rule may sort a Neutral to a subject. */
+  ruled: boolean;
 }
 
 /**
@@ -1045,15 +1047,16 @@ export function tryText(
   const rule = c.ruleId === null ? undefined : rules.find((r) => r.id === c.ruleId);
   const subject = c.subjectId === null ? undefined : subjects.find((s) => s.id === c.subjectId);
   const forSubject = subject ? ` Sorted to ${subject.name}.` : "";
-  if (c.state === "distract") return { state: c.state, verdict: "Distracting", detail: `Blocked by ${rule?.label ?? "a rule"}.${forSubject}` };
+  if (c.state === "distract") return { state: c.state, verdict: "Distracting", detail: `Blocked by ${rule?.label ?? "a rule"}.${forSubject}`, ruled: true };
   if (c.state === "study") {
     const by = rule ? (rule.kind === "map" ? `the keywords for ${subject?.name ?? "a subject"}` : rule.label) : "a rule";
-    return { state: c.state, verdict: "Study", detail: `Counted by ${by}.${forSubject}` };
+    return { state: c.state, verdict: "Study", detail: `Counted by ${by}.${forSubject}`, ruled: true };
   }
   return {
     state: c.state,
     verdict: "Neutral",
     detail: `${subject ? `No allow or block rule matches.${forSubject}` : noRule} ${manual ? "In a session you start it counts as focused." : "It starts nothing on its own."}`,
+    ruled: c.subjectId !== null,
   };
 }
 
@@ -1061,7 +1064,7 @@ export function tryText(
 export const TITLES_UNREAD = "macOS does not let Tilth read window titles, so rules on titles match nothing for now.";
 
 /** The line under the verdict on a title: TITLES_UNREAD where a rule matched that matches nothing just now, else "". */
-export const titleCaveat = (tried: Tried | undefined, titles: Titles): string => (tried && tried.state !== "neutral" && titles !== "on" ? TITLES_UNREAD : "");
+export const titleCaveat = (tried: Tried | undefined, titles: Titles): string => (tried?.ruled && titles !== "on" ? TITLES_UNREAD : "");
 
 // ---- P5: the idle limit ----
 
