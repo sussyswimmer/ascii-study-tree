@@ -227,6 +227,8 @@ async function clickOn(name: RegExp, role: RegExp = BUTTON, seconds = 10, within
   await click(...middle(at));
 }
 
+/** Words stand there when more of a picture than this is lit, in percent. A page still loading is black through and through, whatever colours it will have. */
+const WORDS_LIT = 3;
 const lit = async (picture: string): Promise<number> => (await ask<{ lit: number }>({ do: "ink", path: picture })).lit;
 
 // While another app is in full screen, macOS lists none of Tilth's windows for VoiceOver, though they are there. What stands at one place can still be
@@ -1126,17 +1128,17 @@ await step("A blocked site in every browser", async () => {
       const at = Date.now();
       const cover = await awake(`${page}: the overlay comes up`, seconds, overlay);
       const up = since(at);
-      // At once, before anything slower is asked: the light card in its middle, or the black screen of a page still loading.
-      const middlePart = { x: cover.x + cover.w / 2 - 100, y: cover.y + cover.h / 2 - 40, w: 200, h: 80 };
+      // At once, before anything slower is asked: the words in its middle, or the black screen of a page still loading.
+      const middlePart = { x: cover.x + cover.w / 2 - 200, y: cover.y + cover.h / 2 - 110, w: 400, h: 220 };
       const early = shot(`first-look-${slug}-${page.replaceAll(" ", "-")}`, middlePart);
       const looked = since(at);
-      const first = early && (await ask<{ mean: number }>({ do: "ink", path: early })).mean > 40 ? "drawn" : "black";
+      const first = early && (await lit(early)) > WORDS_LIT ? "drawn" : "black";
       if (first === "black") wrong.push(`${name}: the overlay came up black over ${page}`);
       const reason = await thing(/^YouTube is on the blocklist$/, /./, 8, cover);
       // The window is there before its page: a picture taken now may be black, and so may be what the user sees.
       await until(`${page}: the overlay is drawn`, 6, async () => {
         const path = shot(`overlay-${slug}`, reason);
-        return path && (await ask<{ mean: number }>({ do: "ink", path })).mean > 40;
+        return path && (await lit(path)) > WORDS_LIT;
       });
       const drawn = since(at);
       shot(`blocked-in-${slug}-${page.replaceAll(" ", "-")}`);

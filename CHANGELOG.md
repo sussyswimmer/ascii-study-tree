@@ -11,7 +11,7 @@ The owner found that light green panels on a black garden looked machine-made. T
 Demo: open the garden, hover the rail, then open Stats and Subjects.
 
 Known limits:
-- Run in Chromium only so far, not in the web views of a Windows PC or a Mac.
+- Seen in the web views of Windows and macOS on GitHub's machines only, not on a real PC or Mac.
 - With the sidebar open but not pinned, it covers the left 28 px of the Stats panel, as before.
 
 ## Letters in their own shape (2026-12-24)
