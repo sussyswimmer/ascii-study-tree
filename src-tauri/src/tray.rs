@@ -167,9 +167,11 @@ fn make(app: &AppHandle, view: View, handlers: Handlers) -> tauri::Result<Tray> 
         ],
     )?;
     let act = handlers.act;
-    TrayIconBuilder::with_id(ID)
+    let tray = TrayIconBuilder::with_id(ID)
         .icon(icon(view.running))
-        .tooltip(&view.line)
+        // Windows 11 keeps the first tooltip an icon had and has screen readers say it before the
+        // one it has now, so the first is the name alone.
+        .tooltip("Tilth")
         .menu(&menu)
         // On Windows a left click opens the garden; elsewhere a click opens the menu.
         .show_menu_on_left_click(!cfg!(windows))
@@ -192,11 +194,13 @@ fn make(app: &AppHandle, view: View, handlers: Handlers) -> tauri::Result<Tray> 
             }
         })
         .build(app)?;
+    // Refused while the taskbar is not up yet (a start at login): the next look sets it again.
+    let told = tray.set_tooltip(Some(&view.line)).is_ok();
     Ok(Tray {
         line,
         toggle,
         widget,
-        shown: Some(view),
+        shown: told.then_some(view),
     })
 }
 

@@ -351,14 +351,15 @@ async function drive(): Promise<void> {
   assert.ok(toasts.some((t) => t.includes("Tilth is still running in the tray.")), JSON.stringify(toasts));
   ok("closing hides to the tray and says so");
   const icon = await until("Tilth is in the tray", 25, async () => {
-    const found = await ask<{ name: string; x: number; y: number } | null>({ do: "taskbar", name: "Tilth: " });
+    const found = await ask<{ name: string; x: number; y: number } | null>({ do: "taskbar", name: "Tilth" });
     if (found) return found;
     const more = await ask<{ x: number; y: number } | null>({ do: "taskbar", name: "Show Hidden Icons" });
     if (more) await click(more.x, more.y);
     await sleep(900);
     return null;
   });
-  assert.match(icon.name, /^Tilth: Economics \d+:\d\d/, "the tray says what is being studied");
+  // Windows says an icon's first tooltip and then its current one.
+  assert.match(icon.name, /^(Tilth )?Tilth: Economics \d+:\d\d$/, "the tray says what is being studied");
   await shot("tray");
   await click(icon.x, icon.y);
   await until("a click on the tray icon opens the garden", 10, async () => (await mainWindow()).visible);
