@@ -1381,18 +1381,31 @@ await step("A session locked to a link", async () => {
   try {
     await openGarden();
     await noSession();
+    // It is still on from the steps before, and on this small screen it lies over Start. The lock shows it whatever its setting.
+    if (await widget()) await clickOn(/^Close widget$/);
+    await until("the widget is closed", 6, async () => !(await widget()));
     await clickOn(/^Lock to a link$/);
     await clickOn(/^Show the folder$/);
     await until("Tilth writes the extension's folder and the note for the browser", 8, () => existsSync(join(folder, "worker.js")) && existsSync(note));
     assert.equal((JSON.parse(readFileSync(note, "utf8")) as { path: string }).path.startsWith(`${appPath}/`), true, "the note names this Tilth");
     run("/usr/bin/open", ...chromium(app, profile, `${base}/other`), `--disable-extensions-except=${folder}`, `--load-extension=${folder}`);
-    await until("the browser is in front", 25, async () => (await front())?.bundle === bundle);
+    await until("the browser is in front with its page", 25, async () => {
+      const now = await front();
+      return now?.bundle === bundle && (await windowsOf(now.pid)).some((w) => w.shown && w.layer === 0 && w.title?.startsWith("Other page"));
+    });
     await openGarden();
     await until("Tilth hears the browser", 20, () => reads(/ is ready\.$/));
+    // A browser that has only just started can come to the front once more by itself, and would get the clicks and the keys.
+    await until("the garden stays in front", 20, async () => {
+      await openGarden();
+      await sleep(2000);
+      return (await front())?.bundle === BUNDLE;
+    });
     shot("link-ready");
 
     await clickOn(/^Paste a link$/, FIELD);
     await typeText(`${base}/${secret}?from=test`);
+    await until("the link is typed", 5, () => reads(new RegExp(`/${secret}\\?from=test$`)));
     await clickOn(/^Start$/);
     await until("Start starts a session", 8, openSession);
     await until("the link opens in front", 15, onLink);
@@ -1419,6 +1432,7 @@ await step("A session locked to a link", async () => {
 
     await clickOn(/Stop focus$/, BUTTON, 8, (await widget()) ?? small);
     await until("Stop focus on the widget ends the session", 6, () => openSession() === undefined);
+    await until("the widget goes with the lock", 6, async () => !(await widget()));
     await essay.use();
     await sleep(3000);
     await essay.keeps("after Stop focus");
@@ -1427,6 +1441,8 @@ await step("A session locked to a link", async () => {
   } catch (e) {
     const now = await front().catch(() => null);
     const shown = now ? await windowsOf(now.pid).catch(() => []) : [];
+    // Before the browser is closed below, which the picture of a failed step comes after.
+    shot("link-failed");
     console.log(`in front ${now?.name}, its windows ${JSON.stringify(shown.filter((w) => w.shown).map((w) => [w.title, w.w, w.h]))}`);
     throw e;
   } finally {
