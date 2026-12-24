@@ -2,7 +2,8 @@
 // ?subjects=9 (how many placeholder subjects the tree has), ?leaf=0.1 (leaf density of every bough), ?live=30 (points a second studied in the first subject, to watch the tree grow),
 // ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI),
 // ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
-// ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max).
+// ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max),
+// ?decor=all or ?decor=bench,pond (those decorations instead of the store's; the land grows to at least the 30 hours the first one takes).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
 // P7, the window's life (spec 2.8, 2.11): the store is first asked whether the garden could be opened (if not, nothing is drawn and the shell shows the
 // recovery page); nothing is drawn and nothing is marked seen while the main window is hidden, whatever the web view says of its own visibility; and when
@@ -10,8 +11,9 @@
 
 import demo from "../assets/catalog/demo.json";
 import { ANIMALS, ANIMALS_MAX_DEFAULT, ANIMALS_MAX_LIMIT, type Box, Herd, perchesOf } from "./render/animals";
-import { DRIFT, Rig, pointUnder, viewOf } from "./render/camera";
-import { buildMesh, islandGround, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
+import { type Bounds, COMPOSER_PX, DRIFT, Rig, pointUnder, viewOf } from "./render/camera";
+import { askedDecor, DecorBed } from "./render/decorations";
+import { buildMesh, ISLAND_EDGE, islandGround, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
 import { rainAt, showerEnd } from "./render/rain";
 import { type Backdrop, type Label, pack, Raster } from "./render/raster";
@@ -265,7 +267,10 @@ let subjects = placeholder ? demoSubjects() : storedSubjects(garden);
 /** Points the land has grown from: the store's total, or ?points with the placeholders (plus what ?live has studied). */
 let land = placeholder ? points : (garden?.totalPoints ?? 0);
 /** Every plant is a session of 10 minutes or more, so demo plants come with at least the land those sessions would have grown. Only the land: the tree keeps the store's total. */
-const demoLand = demoPlantCount !== null ? 10 * Math.max(0, Math.floor(demoPlantCount)) : 0;
+/** ?decor: the dev flag's decorations instead of the store's unlocks. They stand on the land past the island, so the land comes with them: the 30 hours the first one takes. */
+const decorFlag = query.get("decor");
+const DECOR_LAND = 1800;
+const demoLand = Math.max(demoPlantCount !== null ? 10 * Math.max(0, Math.floor(demoPlantCount)) : 0, decorFlag !== null ? DECOR_LAND : 0);
 land = Math.max(land, demoLand);
 /**
  * All the garden's points for the trunk, which keeps a deleted subject's study: the store's total, never the land ?plants adds (a trunk with no
@@ -281,7 +286,11 @@ let treeMeshes = new TreeMeshes();
 let tree = treeMeshes.build(shape, subjects.map((s) => s.color), seed);
 const treeSum = (key: "tris" | "verts"): number => tree.reduce((sum, m) => sum + m[key], 0);
 const raster = new Raster();
-const bounds = (): { top: number; floor: number } => ({ top: Math.max(isle.top, ...tree.map((m) => m.top)), floor: isle.floor });
+/** What the camera frames: the island and the tree, with the island's turf to its rim in sight above the composer. */
+const bounds = (): Bounds => {
+  const head = Math.max(...tree.map((m) => m.top));
+  return { top: Math.max(isle.top, head), floor: isle.floor, head, edge: ISLAND_EDGE };
+};
 /** The camera as a garden opens: framed on the island and the tree, at the heading and zoom the address asks for. */
 function openingRig(): Rig {
   const made = new Rig(bounds());
@@ -314,7 +323,15 @@ function showAnimals(from: Garden | undefined): void {
   herd.setAnimals(ids, Math.min(ANIMALS_MAX_LIMIT, Math.max(0, Math.floor(cap))));
 }
 showAnimals(garden);
-/** Tells the animals about the garden as it is now: the island, the trunk's foot, the plants' places and the perches over the limbs' tips. */
+/** The decorations round the garden (spec 2.5): the store's unlocks of kind 'decor', or ?decor's. Each stands where the seed and its id put it. */
+let decor = new DecorBed(seed);
+decor.setLand(land);
+/** The decorations as last given, to tell whether a read changed them. Those of the first read are there on opening. */
+let decorIds: readonly string[] = [];
+const decorOf = (from: Garden | undefined): string[] => (decorFlag !== null ? askedDecor(decorFlag) : (from?.unlocks ?? []).filter((u) => u.kind === "decor").map((u) => u.ref));
+decorIds = decorOf(garden);
+decor.set(decorIds);
+/** Tells the animals about the garden as it is now: the island, the trunk's foot, the plants' places, the decorations and the perches over the limbs' tips. */
 function showLand(): void {
   herd.setLand({
     radius: ROAM,
@@ -325,6 +342,7 @@ function showLand(): void {
       const at = placeFor(p.slot);
       return [at.x, at.z] as const;
     }),
+    obstacles: decor.obstacles(),
     perches: perchesOf(shape),
   });
 }
@@ -359,6 +377,11 @@ let cell: { w: number; h: number } | undefined;
 let origin = { x: 0, y: 0 };
 /** Device pixels the scene is fitted to. The sky sizes its disc against it. */
 let fitted = 1;
+/**
+ * Device pixels at the window's foot the camera frames the garden above: the composer (COMPOSER_PX at the window's scale) and one row of glyphs over
+ * it, since a glyph is drawn whole or cut, and the island's edge is to show whole.
+ */
+let covered = 0;
 let sky: Backdrop | undefined;
 let night = false;
 let growStart = performance.now();
@@ -468,6 +491,7 @@ function draw(now: number, size: { w: number; h: number }): void {
   // Not while the view is being moved, though: then a long frame would make every step of the move lag.
   const quiet = paused && now - inputAt >= QUIET_MS;
   bed.pick(rig.cam, viewOf(rig.cam), scene, now, quiet ? PAUSED_BUILD_MS : undefined);
+  decor.pick(rig.cam, viewOf(rig.cam), scene, now, night, quiet ? PAUSED_BUILD_MS : undefined);
   terrain.pick(rig.cam, viewOf(rig.cam), scene, quiet ? PAUSED_BUILD_MS : undefined);
   const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
@@ -476,8 +500,8 @@ function draw(now: number, size: { w: number; h: number }): void {
   if (rainFrom && now - rainFrom >= showerEnd(raster.rows)) rainFrom = 0;
   const rain = rainFrom ? rainAt(hash32(seed, showers), raster.cols, raster.rows, Math.max(0, now - rainFrom)) : undefined;
   raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: ripple.y, z: ripple.z, age }, drawnLabels, rain);
-  // Plots and plants that had to wait for their mesh, a plant growing in, a glide, a ripple, a glint and rain all need another frame, paused or not.
-  if (terrain.waiting || bed.waiting || bed.busy || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
+  // Plots, plants and decorations that had to wait for their mesh, a plant or decoration growing in, a glide, a ripple, a glint and rain all need another frame, paused or not.
+  if (terrain.waiting || bed.waiting || bed.busy || decor.waiting || decor.busy || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
   glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
@@ -504,7 +528,7 @@ function draw(now: number, size: { w: number; h: number }): void {
       `${(workSum / WINDOW).toFixed(1)} ms work (worst ${workMax.toFixed(1)}, ${(projectSum / WINDOW).toFixed(1)} mesh, ${(pickSum / WINDOW).toFixed(1)} pick, worst ${pickMax.toFixed(1)}), ` +
       `${per.toFixed(1)} ms per frame (${(1000 / per).toFixed(1)} fps, slowest ${gapMax.toFixed(0)} ms), grow ${grow.toFixed(2)}, ` +
       `${raster.drawn} of ${raster.tris} triangles, ${raster.verts} vertices, ${raster.filled} of ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}, ${size.w}x${size.h} px cells, ` +
-      `plots ${full} full ${light} light ${bare} bare, plants ${bed.shown[0]} full ${bed.shown[1]} light of ${bed.count} (${bed.verts} vertices kept), animals ${herd.count}, cache ${terrain.pieces} meshes ${terrain.verts} of ${CAP_VERTS} vertices, ${terrain.tilesHeld} of ${CAP_TILES} tiles, ` +
+      `plots ${full} full ${light} light ${bare} bare, plants ${bed.shown[0]} full ${bed.shown[1]} light of ${bed.count} (${bed.verts} vertices kept), decorations ${decor.shown[0]} full ${decor.shown[1]} light of ${decor.count} (${decor.verts} vertices kept), animals ${herd.count}, cache ${terrain.pieces} meshes ${terrain.verts} of ${CAP_VERTS} vertices, ${terrain.tilesHeld} of ${CAP_TILES} tiles, ` +
       `at ${rig.cam.target[0].toFixed(1)} ${rig.cam.target[2].toFixed(1)}`;
     frames = workSum = workMax = projectSum = pickSum = pickMax = gapSum = gapMax = 0;
   }
@@ -643,6 +667,17 @@ export function setPlants(list: readonly PlantIn[]): void {
 }
 
 /**
+ * Shows the garden's decorations (spec 2.5): the ids unlocked (the store's unlocks of kind 'decor'), in any order. One already shown keeps its mesh,
+ * so a new one builds itself alone; it grows in and glints as a new plant does, and with motion paused it simply appears. The animals keep off it.
+ */
+export function setDecor(ids: readonly string[]): void {
+  decorIds = [...ids];
+  decor.set(decorIds, paused ? undefined : performance.now());
+  showLand();
+  redraw();
+}
+
+/**
  * Shows the animals (spec 2.4): the ids unlocked (the store's unlocks of kind 'animal') and the cap on how many are out at once (the setting
  * animals.max, 0 to 5). Which come out is fixed by the garden's seed; the owl comes out only at night.
  */
@@ -663,6 +698,8 @@ function growLand(total: number): void {
   if (total === land) return;
   land = total;
   terrain.grow(land);
+  // A decoration that had no ground under it yet (a dev flag's young garden) stands once the land reaches it, and the animals then keep off it.
+  if (decor.setLand(land)) showLand();
   redraw();
 }
 
@@ -718,6 +755,10 @@ function replant(next: Garden): void {
   bed = new PlantBed(seed);
   plantList = demoPlantCount !== null ? demoPlants(demoPlantCount) : next.plants;
   bed.set(plantList);
+  decor = new DecorBed(seed);
+  decor.setLand(land);
+  decorIds = decorOf(next);
+  decor.set(decorIds);
   herd = new Herd(seed);
   showAnimals(next);
   showLand();
@@ -726,7 +767,7 @@ function replant(next: Garden): void {
   hotLabel = pinnedLabel = undefined;
   canvas.classList.remove("on-label");
   rig = openingRig();
-  if (cell) fitted = rig.fit(canvas.width, canvas.height);
+  if (cell) fitted = rig.fit(canvas.width, canvas.height, covered);
   // What was new in the garden before is not news of this one.
   freshNews = undefined;
   motionWish = next.settings.motion ?? null;
@@ -750,6 +791,9 @@ function apply(next: Garden, swaps: number): void {
   // The store's plants and animals (P4): a new plant grows in, and when a session has just ended the animals run off and come back (spec 2.4).
   if (demoPlantCount === null && plantKeys(next.plants) !== plantKeys(plantList)) setPlants(next.plants);
   showAnimals(next);
+  // The store's decorations (P7b): one earned since the last read grows in where it has always been going to stand.
+  const earned = decorOf(next);
+  if (earned.join("\n") !== decorIds.join("\n")) setDecor(earned);
   if (before?.openSession && !next.openSession) celebrate();
   const order = subjects.map((s) => s.key).join("\n");
   subjects = storedSubjects(next);
@@ -781,12 +825,14 @@ function refreshSky(): void {
   if (!cell || !drawable()) return;
   const date = new Date();
   const hour = heldHour ?? date.getHours() + date.getMinutes() / 60;
+  const wasNight = night;
   night = isNight(hour);
   const next = buildSky(hour, raster.cols, raster.rows, cell.w, cell.h, fitted);
   // While paused a frame is drawn only when something changes, and most refreshes leave the sky as it was.
   const same = sky !== undefined && sameCells(sky.level, next.level) && sameCells(sky.rgb, next.rgb);
   sky = next;
-  if (!same) redraw();
+  // The lanterns light at nightfall and go out at dawn, whatever the sky's cells did.
+  if (!same || (night !== wasNight && decor.count > 0)) redraw();
 }
 
 const sameCells = (a: ArrayLike<number>, b: ArrayLike<number>): boolean => {
@@ -810,7 +856,8 @@ function resize(width: number, height: number): void {
   cell = { w: Math.max(1, Math.round(cellCss.w * dpr)), h: Math.max(1, Math.round(cellCss.h * dpr)) };
   raster.resize(width, height, cell.w, cell.h, FONT_FAMILY);
   origin = { x: (width - raster.cols * cell.w) >> 1, y: (height - raster.rows * cell.h) >> 1 };
-  fitted = rig.fit(width, height);
+  covered = (COMPOSER_PX + cellCss.h) * dpr;
+  fitted = rig.fit(width, height, covered);
   readout.textContent = `${isle.tris + treeSum("tris")} triangles, ${isle.verts + treeSum("verts")} vertices on the island, ${raster.cols}x${raster.rows} cells, ramp ${raster.glyphs}`;
   refreshSky();
   viewMoved();
@@ -987,6 +1034,7 @@ function setPaused(next: boolean): void {
   glintLimbs = undefined;
   rainFrom = 0;
   bed.settle();
+  decor.settle();
   showMotion();
   viewMoved();
   redraw();
@@ -1256,6 +1304,12 @@ if (query.has("dev")) {
         return bed.count;
       },
       setAnimals,
+      /** Shows these decorations (ids of decorations.json) instead of the ones shown, as the store's unlocks would. */
+      setDecor,
+      /** The decorations shown: where each stands, and whether the land has grown under it. */
+      get decor() {
+        return decor.places;
+      },
       celebrate,
       get animals() {
         return herd.poses.map((p) => ({ ...p }));

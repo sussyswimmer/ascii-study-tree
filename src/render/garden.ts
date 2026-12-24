@@ -209,6 +209,19 @@ const windAt = (p: V3): number => 0.0011 * p[1] * p[1] + 0.008 * Math.hypot(p[0]
 const groundAt = (r: number): number => -RIM_DROP * (r / ISLAND) ** 2;
 /** Height of the island's top at a distance from its middle, for things that stand on it (base plants). */
 export const islandGround = groundAt;
+/** How far the island's rim lies from its middle toward an angle (0 points to +z, pi/2 to +x): it wanders a little, so the island is not a perfect disc. */
+export const islandRim = (a: number): number => ISLAND * (1 + 0.04 * Math.sin(a * 3 + 1) + 0.025 * Math.sin(a * 7));
+/** The island's rim where it lies furthest out, and the turf's height at the rim: the edge of the ground the opening camera keeps in sight (camera.ts, Bounds.edge). */
+export const ISLAND_EDGE: readonly [reach: number, height: number] = [Math.max(...Array.from({ length: 720 }, (_, i) => islandRim((i / 720) * Math.PI * 2))), -RIM_DROP];
+/**
+ * Height of the island's turf at a place, as it is built: the dome is stretched out to the wandering rim, so toward a far stretch of rim it lies a little
+ * higher than islandGround says. For what must lie on the turf to the centimetre (a decoration's water). Nothing past the rim.
+ */
+export function islandTop(x: number, z: number): number | undefined {
+  const r = Math.hypot(x, z);
+  const rim = islandRim(Math.atan2(x, z));
+  return r <= rim ? groundAt((ISLAND * r) / rim) : undefined;
+}
 
 // ---- primitives ----
 
@@ -1018,8 +1031,7 @@ function island(): void {
   const blades = hexRamp(BLADES);
   const soil = hexRamp(SOIL);
   const depth = 1.15;
-  // The rim wanders a little, so the island is not a perfect disc.
-  const rim = (a: number): number => ISLAND * (1 + 0.04 * Math.sin(a * 3 + 1) + 0.025 * Math.sin(a * 7));
+  const rim = islandRim;
   const under: V3 = [0, -0.6, 0];
   sheet((u, v) => {
     const a = v * Math.PI;
@@ -1641,7 +1653,7 @@ const PUFFS: Record<Species, Profile> = {
   allium: (u) => [0.64 * Math.sin(Math.PI * u), 0.64 * (1 - Math.cos(Math.PI * u))],
 };
 /** How far a plot's rim sits below the lie of the land, and how far its earth shows below the rim. Neighbours overlap, so the dip only shows at the world's edge. */
-const PLOT_DROP = 0.18;
+export const PLOT_DROP = 0.18;
 const SKIRT = 0.7;
 /** How far wind can carry two flowers toward each other. */
 const SWAY_ROOM = 0.15;

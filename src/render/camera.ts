@@ -10,6 +10,15 @@ const HEADS = 1.9;
 const WIDTH_SHARE = 0.65;
 /** Height of the plane a click lands on where nothing is drawn: about where the plots' ground lies. */
 export const GROUND = -0.4;
+/**
+ * What covers the foot of the garden's window: the shell's composer, its box and the gap under it, in CSS px (shell.css: `.composer` bottom 16px,
+ * `.composer-box` height 52px). The garden hands it to Rig.fit at the window's scale, with a row of glyphs over it; the widget and every other
+ * rig cover nothing. The quiet "Tracking" line of a detected session stands a little higher and is not counted: it hides no plant, and the view
+ * should not move when it comes and goes.
+ */
+export const COMPOSER_PX = 68;
+/** The tilt a garden opens with. A covered band is framed for it, whatever the view has been turned to since. */
+const TILT = 0.16;
 /** Stiffness of the glide. A critically damped spring at 9 per second is within a hundredth of its goal after 0.74 s. */
 const GLIDE = 9;
 /** Width of the band inside the travel limit where a far goal is eased back, in world units. */
@@ -107,6 +116,13 @@ export function pointUnder(cam: Camera, v: View, right: number, up: number, dept
 export interface Bounds {
   top: number;
   floor: number;
+  /** Height of what must stay in sight at the top when a band is covered (Rig.fit): the tree's head. What is over it may be given up. Left out, it is the top. */
+  head?: number;
+  /**
+   * The edge of the ground that has to show over a covered band (Rig.fit): how far it lies from the scene's middle, toward the eye at any heading,
+   * and its height. Left out, it is the floor under the middle.
+   */
+  edge?: readonly [reach: number, height: number];
 }
 
 /** Holds the camera and every rule about where it may go. */
@@ -118,6 +134,9 @@ export class Rig {
   limit: (x: number, z: number) => number = () => 0;
   private near = 0;
   private middle = 0;
+  private bounds: Bounds;
+  /** Device pixels at the window's foot that something covers. */
+  private covered = 0;
   /** Where the target is gliding to on the ground (x, z), and how fast it moves. */
   private readonly goal = [0, 0];
   /** The place last asked for, before the soft edge eases it. pan starts here, so a key and its opposite cancel out. */
@@ -125,9 +144,10 @@ export class Rig {
   private readonly speed = [0, 0];
 
   constructor(bounds: Bounds) {
+    this.bounds = bounds;
     this.cam = {
       yaw: 0,
-      pitch: 0.16,
+      pitch: TILT,
       dist: 1,
       target: [0, 0, 0],
       focal: 1,
@@ -147,13 +167,45 @@ export class Rig {
    * the view keeps its zoom as a share of the home distance, and the gaze follows.
    */
   frame(bounds: Bounds): void {
+    this.bounds = bounds;
+    this.place();
+  }
+
+  /** Works out the home distance and the gaze from the scene's bounds, the window and what is covered at its foot. */
+  private place(): void {
     const { cam } = this;
+    const { top, floor } = this.bounds;
     const share = cam.dist / cam.home;
     // Stand far enough back that the island, the tree and a margin fit the height.
-    const home = (bounds.top - bounds.floor + 1.8) / (2 * Math.tan(FOV / 2));
-    this.near = home * 0.3;
+    let home = (top - floor + 1.8) / (2 * Math.tan(FOV / 2));
     // The island's near rim shows below its floor, so the gaze sits a little under the true middle.
-    this.middle = (bounds.top + bounds.floor) / 2 - 0.25;
+    let middle = (top + floor) / 2 - 0.25;
+    if (this.covered > 0) {
+      // Something covers the window's foot (the garden's composer). Where the ground's edge would be drawn under it, the camera looks lower, by
+      // just what brings the edge up onto the band's top: a young tree has sky to spare over it and keeps its size. Only when the tree's head
+      // would then be drawn higher than the scene's top was does the camera stand back as well, by just what keeps it there. The two rules are
+      // one line each in the distance and the gaze and meet where the head comes to that height, so the view never jumps as the tree grows.
+      // Nothing else changes, so a window the scene does not fill is framed as before.
+      const [reach, ground] = this.bounds.edge ?? [0, floor];
+      const tall = Math.min(top, this.bounds.head ?? top);
+      const [c, s] = [Math.cos(TILT), Math.sin(TILT)];
+      const f = cam.focal;
+      // How far under the window's middle the edge may be drawn, and how far over it the top is.
+      const line = cam.halfH - this.covered;
+      const head = ((top - middle) * c * f) / (home - (top - middle) * s);
+      const edge = (((middle - ground) * c + reach * s) * f) / (home + (middle - ground) * s - reach * c);
+      if (edge > line) {
+        middle = ground + (line * (home - reach * c) - reach * s * f) / (f * c - line * s);
+        const k = (f * c + head * s) / head;
+        if ((tall - middle) * k > home) {
+          const drop = ((tall - ground) * (f * c - line * s) + reach * (f * s + line * c)) / (line * k - line * s + f * c);
+          middle = tall - drop;
+          home = drop * k;
+        }
+      }
+    }
+    this.near = home * 0.3;
+    this.middle = middle;
     cam.home = home;
     // The fade starts behind the island at the widest zoom, so the home view never thins.
     cam.farFrom = home * 1.4 + 16;
@@ -173,12 +225,20 @@ export class Rig {
     this.cam.pitch = Math.min(1.2, Math.max(-0.05, this.cam.pitch + dy * 0.005));
   }
 
-  /** Fits the scene to a window of device pixels: to its height, or to its width when it is narrow. Returns the fitted size. */
-  fit(width: number, height: number): number {
+  /**
+   * Fits the scene to a window of device pixels: to its height, or to its width when it is narrow. Returns the fitted size. `covered` is how many
+   * pixels at the window's foot something covers (never counted past a quarter of its height): the scene is then framed in what is left above them,
+   * its ground's edge on the band's top or over it, and its head (Bounds.head) no higher in the window than the scene's top was.
+   */
+  fit(width: number, height: number, covered = 0): number {
     const size = Math.min(height, width * WIDTH_SHARE);
     this.cam.focal = size / (2 * Math.tan(FOV / 2));
     this.cam.halfW = width / 2;
     this.cam.halfH = height / 2;
+    const was = this.covered;
+    this.covered = Math.max(0, Math.min(covered, height / 4));
+    // With nothing covered, now or before, the framing does not depend on the window.
+    if (was > 0 || this.covered > 0) this.place();
     return size;
   }
 

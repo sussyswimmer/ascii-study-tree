@@ -610,6 +610,8 @@ export interface Land {
   trunkTop: number;
   /** Centres of the base plants (plants.ts placeFor). Each keeps PLANT_REACH clear. */
   plants: readonly (readonly [number, number])[];
+  /** Decorations (decorations.ts), as circles on the ground: where each is, its radius, and how high it stands. Animals walk and fly round them. */
+  obstacles?: readonly { x: number; z: number; r: number; tall: number }[];
   perches: readonly Perch[];
 }
 
@@ -854,6 +856,10 @@ export class Herd {
   private unlocked: string[] = [];
   private cap = ANIMALS_MAX_DEFAULT;
   private land: Land = { radius: 4.8, groundAt: () => 0, trunk: 0.1, trunkTop: 0.45, plants: [], perches: [] };
+  /** The land's obstacles on the ground the animals walk, those past it within a flight, and how near the trunk the nearest of those comes. */
+  private obstacles: NonNullable<Land["obstacles"]> = [];
+  private outer: NonNullable<Land["obstacles"]> = [];
+  private outerFrom = Infinity;
   private perchAt = new Map<number, Perch>();
   /** Time of the last update, seconds of motion. */
   private now = 0;
@@ -876,10 +882,17 @@ export class Herd {
     this.cap = cap;
   }
 
-  /** The garden as the animals find it. One standing on a place this takes away (a new plant, a thicker trunk) moves off at the next update. */
+  /** The garden as the animals find it. One standing on a place this takes away (a new plant, a decoration, a thicker trunk) moves off at the next update. */
   setLand(land: Land): void {
     this.land = land;
     this.perchAt = new Map(land.perches.map((p) => [p.limb, p]));
+    // The decorations in two lots, since `clear` is asked many times a frame: those that reach onto the ground the animals walk, and those past it
+    // that one in the air could still meet (half a unit is more than the widest animal's foot). The rest are further out than any animal flies.
+    const inner = (o: { x: number; z: number; r: number }): number => Math.hypot(o.x, o.z) - o.r;
+    const all = land.obstacles ?? [];
+    this.obstacles = all.filter((o) => inner(o) < land.radius);
+    this.outer = all.filter((o) => inner(o) >= land.radius && inner(o) < land.radius + AIR_OUT + 0.5);
+    this.outerFrom = this.outer.reduce((least, o) => Math.min(least, inner(o)), Infinity);
   }
 
   get count(): number {
@@ -990,7 +1003,10 @@ export class Herd {
 
   // ---- inside ----
 
-  /** Whether an animal may be at a place: on the ground, on the island, off the trunk and the plants; in the air, off the trunk and not far out. */
+  /**
+   * Whether an animal may be at a place: on the ground, on the island, off the trunk, the plants and the decorations; in the air, off the trunk, not
+   * far out, and not in or just over a decoration.
+   */
   private clear(a: Agent, x: number, z: number, alt: number, margin = 0): boolean {
     const L = this.land;
     const r = Math.hypot(x, z);
@@ -999,9 +1015,12 @@ export class Herd {
       if (r > L.radius - margin || r < L.trunk + foot) return false;
       const keep = PLANT_REACH + a.look.foot * 0.5 + margin;
       for (const [px, pz] of L.plants) if (Math.abs(px - x) < keep && Math.abs(pz - z) < keep && Math.hypot(px - x, pz - z) < keep) return false;
+      for (const o of this.obstacles) if (Math.hypot(o.x - x, o.z - z) < o.r + a.look.foot * 0.5 + margin) return false;
       return true;
     }
     if (r > L.radius + AIR_OUT - margin) return false;
+    for (const o of this.obstacles) if (alt < o.tall + AIR_OVER + margin && Math.hypot(o.x - x, o.z - z) < o.r + foot) return false;
+    if (r + foot > this.outerFrom) for (const o of this.outer) if (alt < o.tall + AIR_OVER + margin && Math.hypot(o.x - x, o.z - z) < o.r + foot) return false;
     const y = L.groundAt(x, z) + alt;
     return !(y < L.trunkTop + AIR_OVER + margin && r < L.trunk + foot);
   }

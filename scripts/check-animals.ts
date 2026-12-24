@@ -4,7 +4,8 @@
 // simulated seconds no animal on the ground leaves the island, stands in the trunk's foot or on a plant, and none in the air flies into the trunk; none
 // rests over a box it is told to avoid; a bird or owl perches only on a limb's outer end; one standing where a new plant comes up moves off. Seen from
 // afar an animal is drawn larger, up to a readable size across and a limit, and cut out by a halo, without that moving it; near the camera it is never
-// magnified. A box along the bottom of the screen (the composer's) is kept clear by animals at rest, seen through a real camera.
+// magnified. A box along the bottom of the screen (the composer's) is kept clear by animals at rest, seen through a real camera. Decorations
+// (decorations.ts) are obstacles: animals walk and fly round them, never rest on one, and move off one that comes up under them.
 // Usage: node scripts/check-animals.ts
 
 import assert from "node:assert/strict";
@@ -35,6 +36,7 @@ import {
   tallOf,
 } from "../src/render/animals.ts";
 import { viewOf } from "../src/render/camera.ts";
+import { DECOR, DecorBed } from "../src/render/decorations.ts";
 import { islandGround, type Mesh } from "../src/render/garden.ts";
 import { demoPlants, placeFor, PLANT_REACH } from "../src/render/plants.ts";
 import { type TreeShape, treeShape } from "../src/render/tree.ts";
@@ -271,9 +273,13 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
     assert.ok(r <= l.radius, `${where} stays on the island`);
     assert.ok(r >= l.trunk + p.foot, `${where} keeps off the trunk's foot`);
     for (const [x, z] of l.plants) assert.ok(Math.hypot(x - p.x, z - p.z) >= PLANT_REACH + p.foot * 0.5, `${where} keeps off the plant at ${x.toFixed(2)} ${z.toFixed(2)}`);
+    // The message is made only when it is needed: a garden's decorations stand on some 160 circles.
+    for (const o of l.obstacles ?? []) if (Math.hypot(o.x - p.x, o.z - p.z) < o.r + p.foot * 0.5) assert.fail(`${where} keeps off the decoration at ${o.x.toFixed(2)} ${o.z.toFixed(2)}`);
   } else {
     assert.ok(r <= l.radius + 1.2, `${where} does not fly out over the void`);
     if (p.y < l.trunkTop + 0.3) assert.ok(r >= l.trunk + p.foot, `${where} does not fly into the trunk`);
+    // In a hop or in flight, below a decoration's top it keeps as clear of it as on the ground.
+    for (const o of l.obstacles ?? []) if (p.alt < o.tall + 0.3 && Math.hypot(o.x - p.x, o.z - p.z) < o.r + p.foot * 0.5) assert.fail(`${where} does not hop or fly into the decoration at ${o.x.toFixed(2)} ${o.z.toFixed(2)}`);
   }
   if (p.resting) {
     const f = footprintOf(project, p.x, p.y, p.z, p.tall, p.size);
@@ -327,6 +333,66 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
     for (const p of h.poses) checkPose(p, l, limbs, []);
   }
   ok("a plant coming up under an animal: it moves off and keeps clear after");
+}
+
+// 6b. Decorations (spec 2.5): the animals walk and fly round them and never rest on one, in the gardens' own layouts; and when one comes up where an
+// animal stands, it moves off, as from a new plant.
+{
+  const limbs = new Map(shape.limbs.map((x) => [x.id, x]));
+  const obstaclesOf = (seed: number): NonNullable<Land["obstacles"]> => {
+    const bed = new DecorBed(seed);
+    bed.setLand(1800);
+    bed.set(DECOR.map((d) => d.id));
+    return bed.obstacles();
+  };
+  const inside = (p: Pose, list: NonNullable<Land["obstacles"]>): boolean => list.some((o) => p.alt < o.tall + 0.3 && Math.hypot(o.x - p.x, o.z - p.z) < o.r + p.foot * 0.5);
+  let steps = 0;
+  let trespass = 0;
+  let rested = 0;
+  for (const seed of [5, 2026]) {
+    const obstacles = obstaclesOf(seed);
+    assert.ok(obstacles.some((o) => Math.hypot(o.x, o.z) < ROAM), "a decoration (the pond) lies where the animals roam");
+    assert.ok(obstacles.some((o) => Math.hypot(o.x, o.z) - o.r > ROAM && Math.hypot(o.x, o.z) - o.r < ROAM + 1.2), "and others stand past the rim within a flight");
+    const l: Land = { ...land(shape), obstacles };
+    const h = herdOf(seed, ALL, 5, l);
+    // The same animals in a garden with no decorations: they do cross that ground, so keeping off it is the obstacles' doing.
+    const free = herdOf(seed, ALL, 5);
+    for (let t = 0; t < 1600; t += 0.1) {
+      const night = Math.floor(t / 400) % 2 === 1;
+      h.update(t, { night, paused: false });
+      free.update(t, { night, paused: false });
+      if (Math.abs(t % 400 - 200) < 0.05) h.celebrate(t);
+      steps++;
+      for (const p of h.poses) {
+        checkPose(p, l, limbs, []);
+        if (p.resting) rested++;
+      }
+      for (const p of free.poses) if (inside(p, obstacles)) trespass++;
+    }
+  }
+  assert.ok(trespass > 100, `without the obstacles the animals do cross that ground (${trespass} animal-steps)`);
+  assert.ok(rested > 1000, "and with them they still rest");
+
+  // A decoration earned while an animal stands there: it moves off, and keeps clear after.
+  const h = herdOf(5, ["rabbit", "cat", "snail"], 3);
+  let t = 0;
+  for (; t < 60; t += 0.1) h.update(t, { night: false, paused: false });
+  const under = h.poses.filter((p) => p.alt < AIR);
+  assert.ok(under.length > 0, "some animal is on the ground");
+  const l: Land = { ...land(shape), obstacles: under.map((p) => ({ x: p.x, z: p.z, r: 0.5, tall: 0.9 })) };
+  h.setLand(l);
+  let off = false;
+  for (const end = t + 30; t < end; t += 0.1) {
+    h.update(t, { night: false, paused: false });
+    off = h.poses.every((p) => !inside(p, l.obstacles ?? []));
+    if (off) break;
+  }
+  assert.ok(off, "an animal standing where a decoration comes up moves off it within 30 s");
+  for (const end = t + 600; t < end; t += 0.1) {
+    h.update(t, { night: false, paused: false });
+    for (const p of h.poses) checkPose(p, l, limbs, []);
+  }
+  ok(`decorations: over ${steps} steps in two gardens' layouts no animal walks or flies into one or rests on one (without them, ${trespass} animal-steps would); one coming up under an animal: it moves off`);
 }
 
 // 7. Cost: a frame's update and poses for five animals.
