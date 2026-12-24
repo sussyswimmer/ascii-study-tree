@@ -1,6 +1,6 @@
 // Uses the installed Tilth on GitHub's Mac the way a person would, and checks what only a Mac can show: the Dock and the menu bar, the hotkeys, launch
 // at login, the permission to read window titles, the tracker, every browser there is, the lock-in overlay and the widget over other apps and over a full-screen one, quitting in the
-// middle of a session, and what the app costs. Called by try-mac.sh:
+// middle of a session, a session locked to a link in a real browser, and what the app costs. Called by try-mac.sh:
 //   node scripts/try-mac-app.ts <Tilth.app> <mac-hand> <folder with Essay.app and Discord.app> <folder for screenshots>
 // WKWebView has no debugging port, so Tilth's pages are read as VoiceOver reads them and used with a real mouse and keyboard, through mac-hand.swift.
 // What came of it is read from the garden's database, which this never writes, and from macOS.
@@ -9,6 +9,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -123,7 +125,7 @@ async function ask<T>(order: Record<string, unknown>): Promise<T> {
   return answer.value;
 }
 
-const KEY = { G: 5, W: 13, Q: 12, comma: 43, enter: 36, escape: 53 };
+const KEY = { G: 5, T: 17, U: 32, W: 13, Q: 12, comma: 43, enter: 36, escape: 53 };
 const press = (key: number, ...held: ("cmd" | "opt" | "ctrl" | "shift")[]): Promise<boolean> => ask({ do: "keys", key, held });
 const typeText = (text: string): Promise<boolean> => ask({ do: "type", text });
 const click = (x: number, y: number): Promise<boolean> => ask({ do: "click", x, y });
@@ -1219,6 +1221,89 @@ await step("What it costs", async () => {
   ok(`in front, Tilth uses ${spent.percent.toFixed(0)} % of a core and ${spent.mb.toFixed(0)} MB in ${spent.count} processes (reduced motion ${still ? "on, so it holds still" : "off"})`);
   assert.ok(spent.mb < 1500, "it does not eat memory");
   if (!still) assert.ok(changed > 0.3, `the garden moves: ${changed.toFixed(1)} % of the window changed in 8 s`);
+});
+
+// The browser must let a script add an extension, which the everyday Chrome and Edge no longer do. Chrome for Testing does. Its profile is Chromium's
+// folder, so that it reads the note Tilth itself writes for Chromium.
+await step("A session locked to a link", async () => {
+  const bundle = "com.google.chrome.for.testing";
+  const app = ["/Applications/Google Chrome for Testing.app", ...(attempt("/usr/bin/mdfind", `kMDItemCFBundleIdentifier == '${bundle}'`) ?? "").split("\n")].find((a) => a !== "" && existsSync(a));
+  if (!app) return skip(`the link lock needs Chrome for Testing, and /Applications has only ${readdirSync("/Applications").join(", ")}`);
+  const profile = join(homedir(), "Library", "Application Support", "Chromium");
+  const folder = join(DATA, "Tilth link lock");
+  const note = join(profile, "NativeMessagingHosts", `${BUNDLE}.json`);
+  mkdirSync(profile, { recursive: true });
+  const secret = "zebra-essay";
+  const site = createServer((asked, answer) => {
+    answer.setHeader("content-type", "text/html; charset=utf-8");
+    answer.end(`<!doctype html><html lang="en"><title>${asked.url?.startsWith(`/${secret}`) ? "Locked page" : "Other page"}</title><h1>A page</h1></html>`);
+  });
+  await new Promise<void>((done) => site.listen(0, "127.0.0.1", done));
+  const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  const running = (): Promise<App[]> => ask({ do: "apps", bundle });
+  const were = new Set((await running()).map((a) => a.pid));
+  const onLink = async (): Promise<boolean> => {
+    const now = await front();
+    return now?.bundle === bundle && (await windowsOf(now.pid)).some((w) => w.shown && w.layer === 0 && w.title?.startsWith("Locked page"));
+  };
+  const unlock = (): Promise<boolean> => press(KEY.U, "cmd", "opt", "shift");
+  try {
+    await openGarden();
+    await noSession();
+    await clickOn(/^Lock to a link$/);
+    await clickOn(/^Show the folder$/);
+    await until("Tilth writes the extension's folder and the note for the browser", 8, () => existsSync(join(folder, "worker.js")) && existsSync(note));
+    assert.equal((JSON.parse(readFileSync(note, "utf8")) as { path: string }).path.startsWith(`${appPath}/`), true, "the note names this Tilth");
+    run("/usr/bin/open", ...chromium(app, profile, `${base}/other`), `--disable-extensions-except=${folder}`, `--load-extension=${folder}`);
+    await until("the browser is in front", 25, async () => (await front())?.bundle === bundle);
+    await openGarden();
+    await until("Tilth hears the browser", 20, () => reads(/ is ready\.$/));
+    shot("link-ready");
+
+    await clickOn(/^Paste a link$/, FIELD);
+    await typeText(`${base}/${secret}?from=test`);
+    await clickOn(/^Start$/);
+    await until("Start starts a session", 8, openSession);
+    await until("the link opens in front", 15, onLink);
+    await until("Tilth says that it is locked, and the keys", 8, () => reads(/^Locked to your link\. .*unlocks\./));
+    const small = await until("the widget shows", 8, widget);
+    shot("link-locked");
+
+    await press(KEY.T, "cmd");
+    await until("a new tab is left again", 8, async () => (await reads(/Brought back once\.$/)) && onLink());
+    run("/usr/bin/open", "-a", join(desks, "Essay.app"));
+    await until("another app comes to the front", 5, async () => (await front())?.bundle === "test.essay");
+    const left = Date.now();
+    await awake("the browser comes back by itself", 15, onLink);
+    console.log(`the browser was back in front ${since(left)} after another app was seen there`);
+    await until("Tilth counts it", 6, () => reads(/Brought back 2 times\.$/));
+
+    await unlock();
+    await until("the keys unlock it", 6, () => reads(/^Unlocked\./));
+    await essay.use();
+    await sleep(5000);
+    await essay.keeps("while the link is unlocked");
+    await unlock();
+    await until("the keys lock it again", 10, onLink);
+
+    await clickOn(/Stop focus$/, BUTTON, 8, (await widget()) ?? small);
+    await until("Stop focus on the widget ends the session", 6, () => openSession() === undefined);
+    await essay.use();
+    await sleep(3000);
+    await essay.keeps("after Stop focus");
+    for (const file of readdirSync(DATA).filter((f) => f.startsWith("tilth.db"))) assert.ok(!readFileSync(join(DATA, file)).includes(secret), `the link is not in ${file}`);
+    ok("a session locked to a link brings the user back from another tab and another app, the keys unlock and lock it, and the widget's Stop focus ends it");
+  } catch (e) {
+    const now = await front().catch(() => null);
+    const shown = now ? await windowsOf(now.pid).catch(() => []) : [];
+    console.log(`in front ${now?.name}, its windows ${JSON.stringify(shown.filter((w) => w.shown).map((w) => [w.title, w.w, w.h]))}`);
+    throw e;
+  } finally {
+    site.close();
+    site.closeAllConnections();
+    for (const a of await running().catch(() => [])) if (!were.has(a.pid)) attempt("/bin/kill", String(a.pid));
+    await noSession().catch(() => null);
+  }
 });
 
 await step("Quitting in a session", async () => {
