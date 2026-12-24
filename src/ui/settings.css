@@ -22,50 +22,50 @@
 /* One word a section, in two short rows, out to the card's edges. */
 #shell .set-index {
   position: sticky;
-  /* The card's own padding (6px) is above the head, which is 50px tall from the card's edge. */
-  top: 44px;
+  /* The card's own padding (6px) is above the head, which is 52px tall from the card's edge. */
+  top: 46px;
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
-  gap: 0 14px;
+  gap: 2px 2px;
   margin: 0 -16px;
-  padding: 0 16px 7px;
-  background: var(--card-solid);
+  padding: 0 12px 8px;
+  background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
 
 #shell .set-jump {
-  height: 24px;
-  padding: 0 1px;
-  color: var(--ink-3);
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 13px;
+  color: var(--ink-2);
   font-size: var(--t-small);
+  font-weight: 650;
   white-space: nowrap;
-  transition: color 120ms;
+  transition: color 120ms, background-color 120ms;
 }
 
 #shell .set-jump:hover {
+  background: var(--hover);
   color: var(--ink);
 }
 
-/* The section in sight: brighter and underlined in the accent, as today's row is among the goals. It is said too (aria-current). */
+/* The section in sight: on a plate and in heavier letters, as a tab in sight is. It is said too (aria-current). */
 #shell .set-jump.on {
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: var(--accent);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 5px;
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 750;
 }
 
 #shell .set-index + .panel-block {
   margin-top: 0;
-  padding-top: 12px;
-  border-top: 0;
+  padding-top: 14px;
 }
 
 /* A heading the index jumped to holds focus, so the next Tab is its first setting. Its ring hugs the words. */
 #shell .settings-panel .panel-block > h3 {
   width: fit-content;
-  border-radius: 2px;
+  border-radius: 4px;
 }
 
 :root[data-still] #shell .set-jump {
@@ -95,8 +95,8 @@
 }
 
 #shell .settings-panel .btn[aria-disabled="true"]:hover {
-  background: none;
-  border-color: var(--line-2);
+  background-image: none;
+  border-color: var(--edge-line);
 }
 
 /* ---------- Hotkeys ---------- */
@@ -110,15 +110,15 @@
   margin-left: auto;
 }
 
-/* The keys in a field: a black well with a field's edge, as wide for one hotkey as for another. The field is a button that records new keys, and at
-   its end a small one clears them, or cancels while recording. */
+/* The keys in a field, as wide for one hotkey as for another, their names in the glyphs' own typeface, as on a key. The field is a button that
+   records new keys, and at its end a small one clears them, or cancels while recording. */
 #shell .keys-field {
   display: inline-flex;
   align-items: center;
-  min-width: 132px;
-  height: 28px;
-  background: #000;
-  border: 1px solid var(--edge-line);
+  min-width: 140px;
+  height: 34px;
+  background: var(--well);
+  border: 1.5px solid var(--edge-line);
   border-radius: var(--r-ctl);
   transition: border-color 120ms;
 }
@@ -130,16 +130,19 @@
 #shell .recorder {
   flex: 1 1 auto;
   align-self: stretch;
-  padding: 0 4px 0 9px;
+  padding: 0 4px 0 11px;
   border-radius: var(--r-ctl);
   color: var(--ink);
-  font-size: var(--t-small);
+  font: 12px/1 var(--mono);
   text-align: left;
   white-space: nowrap;
 }
 
-#shell .recorder.unset {
+/* Not set, or waiting for keys: words, in the interface's own typeface. */
+#shell .recorder.unset,
+#shell .keys-field.on .recorder {
   color: var(--ink-3);
+  font: 600 var(--t-small) / 1 var(--sans);
 }
 
 /* The field shows where focus is; the button inside it has no ring of its own. */
@@ -152,20 +155,24 @@
   outline-offset: 2px;
 }
 
-/* Recording: a bright edge twice over, and the row's note says what to do. Not the accent, which is kept for what grows the tree. */
+/* Recording: a dark edge twice over, and the row's note says what to do. Not the accent, which is kept for what grows the tree. */
 #shell .keys-field.on {
   border-color: var(--ink);
   box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+#shell .keys-field.on .recorder {
+  color: var(--ink);
 }
 
 #shell .keys-x {
   flex: none;
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  margin-right: 2px;
-  border-radius: 4px;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 50%;
   color: var(--ink-3);
   transition: background-color 120ms, color 120ms;
 }
@@ -198,7 +205,6 @@
 #shell .set-row + .set-row.quiet-times {
   min-height: 0;
   padding-top: 0;
-  border-top: 0;
 }
 
 #shell .quiet-times .set-label {
@@ -206,7 +212,7 @@
 }
 
 #shell .time-in {
-  width: 62px;
+  width: 66px;
 }
 
 /* The name is short, so the two times sit beside it. */
@@ -245,23 +251,20 @@
 
 #shell .data-blocked {
   margin: 0 0 8px;
-  padding-left: 8px;
-  border-left: 2px solid var(--line-2);
+  padding-left: 10px;
+  border-left: 3px solid var(--ink-4);
   color: var(--ink-2);
-}
-
-/* The row after a line of words keeps the line over it that rows have between them. */
-#shell .settings-panel :is(.data-said, .data-blocked) + .set-row {
-  border-top: 1px solid var(--line);
 }
 
 /* The question an import asks: the file, what it holds, what Replace does, and the two answers, the quiet way out first. */
 #shell .import-ask {
-  margin-top: 2px;
-  padding: 10px 12px 12px;
-  background: #000;
-  border: 1px solid var(--line-2);
-  border-radius: 8px;
+  --well: #ffffff;
+  --raise: #ffffff;
+  margin-top: 4px;
+  padding: 12px 14px 14px;
+  background: var(--paper-raise);
+  border-radius: var(--r-group);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 #shell .import-ask:focus-visible {
@@ -270,6 +273,7 @@
 
 #shell .import-file {
   color: var(--ink);
+  font-weight: 750;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -295,8 +299,8 @@
 /* Why Replace is held back, beside it: a session is open. */
 #shell .import-ask .import-why {
   margin: 8px 0 0;
-  padding-left: 8px;
-  border-left: 2px solid var(--line-2);
+  padding-left: 10px;
+  border-left: 3px solid var(--ink-4);
 }
 
 #shell .import-ask .import-why:empty {
@@ -327,7 +331,7 @@
 
 #shell .onboard .btn.primary[aria-disabled="true"]:hover {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-edge);
 }
 
 
@@ -341,16 +345,16 @@
 
 /* ---------- The composer's hotkey ---------- */
 
-/* The Start/Stop hotkey, a small word in a box between the question and Start. It shows while the box is empty and there is room for it. */
+/* The Start/Stop hotkey, on a small key between the question and Start, its name in the glyphs' own typeface. It shows while the box is empty and
+   there is room for it. */
 #shell .composer-key {
   flex: none;
-  padding: 2px 7px;
-  border: 1px solid var(--line-2);
-  border-radius: 4px;
+  padding: 4px 8px 3px;
+  background: var(--raise);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--line-2), 0 1.5px 0 var(--line-2);
   color: var(--ink-3);
-  font: inherit;
-  font-size: var(--t-small);
-  line-height: 1.4;
+  font: 11px/1.4 var(--mono);
   white-space: nowrap;
   user-select: none;
   -webkit-user-select: none;

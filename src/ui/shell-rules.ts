@@ -410,7 +410,7 @@ export function contrast(a: string, b: string): number {
  * cannot be read.
  */
 export function paperColor(hex: string): string {
-  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return "rgb(72 99 75)";
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return "rgb(69 96 72)";
   let rgb = hexRgb(hex);
   const paper = luminance(hexRgb(PAPER));
   // Each step keeps the hue and takes a tenth of the light; 40 steps reach black, which stands 18:1 off the paper.

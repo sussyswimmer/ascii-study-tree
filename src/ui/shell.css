@@ -413,24 +413,24 @@ select.field,
 /* A count on a round plate, in the accent: something waits for you. On the rail it sits at the icon's corner; in a row, at its end. */
 .badge,
 .count {
-  min-width: 19px;
-  height: 19px;
+  min-width: 18px;
+  height: 18px;
   padding: 0 5px;
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--accent);
   box-shadow: 0 0 0 1.5px var(--accent-edge);
   color: var(--on-accent);
   font-size: 12.5px;
   font-weight: 800;
-  line-height: 19px;
+  line-height: 18px;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 .badge {
   position: absolute;
-  top: 4px;
-  right: 2px;
+  top: 2px;
+  right: -2px;
 }
 
 .count {
@@ -867,7 +867,7 @@ select.field,
 }
 
 .dot-name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   line-height: 1;
   white-space: nowrap;
@@ -1441,6 +1441,9 @@ select.field,
   background: var(--paper);
   border-radius: 26px;
   box-shadow: var(--lit);
+  /* Over its own list of subjects, whose shadow would else fall on it. */
+  position: relative;
+  z-index: 1;
 }
 
 /* Nothing to start yet: an empty ring where the subject's chip will be. */

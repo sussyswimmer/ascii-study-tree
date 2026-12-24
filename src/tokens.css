@@ -53,18 +53,18 @@
   --paper: #e9f2de;
   /* A step lighter: a field, a quiet button, a group of rows laid on the paper. */
   --paper-raise: #f8fbf2;
-  /* Deep green ink. On the paper 11.7:1, 7.4:1 and 5.6:1; the third still 4.7:1 on a hovered row. */
+  /* Deep green ink. On the paper 11.7:1, 7.4:1 and 6.0:1; the third still 5.3:1 on a hovered row and 4.9:1 on a pressed one. */
   --paper-ink: #1c3421;
   --paper-ink-2: #38533c;
-  --paper-ink-3: #48634b;
+  --paper-ink-3: #456048;
   /* Decoration only (an unlit meter cell, an empty ring): never text. */
   --paper-ink-4: #a5ba9b;
   /* The line that shows where a field or a switch is: 3.4:1 on the paper (WCAG 1.4.11). */
   --paper-edge: #69886a;
-  /* New growth as ink (a figure, a mark, a link): 5.6:1 on the paper. */
-  --paper-leaf: #286b35;
-  /* Time pulled away, as ink: 5.1:1. Always beside a word or a glyph of its own. */
-  --paper-warn: #a44a14;
+  /* New growth as ink (a figure, a mark, a link): 5.9:1 on the paper, 4.9:1 on a pressed row. */
+  --paper-leaf: #25672f;
+  /* Time pulled away, as ink: 5.6:1, and 4.5:1 on a pressed row. Always beside a word or a glyph of its own. */
+  --paper-warn: #9c4511;
 
   /* ---- Dusk: light ink on the garden's dark ---- */
   --dusk-ink: #eef4e6;
@@ -75,7 +75,7 @@
   --dusk-leaf: #b4e2a8;
   --dusk-warn: #e9a06c;
 
-  /* ---- The one accent: a young leaf. Deep ink reads on it at 8.3:1; its darker edge is what sets a button off from the paper (3.8:1). ---- */
+  /* ---- The one accent: a young leaf. Deep ink reads on it at 8.9:1; its darker edge is what sets a button off from the paper (3.8:1). ---- */
   --leaf-fill: #a6da8b;
   --leaf-fill-hover: #b7e59e;
   --leaf-edge: #3c8745;
@@ -110,7 +110,7 @@
   --raise: var(--paper-raise);
   --well: var(--paper-raise);
   --hover: rgba(40, 96, 50, 0.09);
-  --press: rgba(40, 96, 50, 0.17);
+  --press: rgba(40, 96, 50, 0.14);
   --line: rgba(28, 52, 33, 0.1);
   --line-2: rgba(28, 52, 33, 0.2);
   --edge-line: var(--paper-edge);
@@ -130,6 +130,7 @@
 .topline,
 .composer-hint,
 .stats-body,
+.w-picture,
 .dusk {
   --ink: var(--dusk-ink);
   --ink-2: var(--dusk-ink-2);
@@ -142,7 +143,7 @@
   --press: rgba(190, 230, 170, 0.2);
   --line: rgba(205, 232, 190, 0.11);
   --line-2: rgba(205, 232, 190, 0.22);
-  /* 3.9:1 on black. */
+  /* 4.3:1 on black. */
   --edge-line: #66755f;
   --focus-ring: var(--dusk-ink);
   --accent: #b4e2a8;

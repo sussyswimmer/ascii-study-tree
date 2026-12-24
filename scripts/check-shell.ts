@@ -460,7 +460,7 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     assert.ok(contrast(hex, PAPER) >= 2.95, `${pale} is deepened until it shows on paper (${contrast(hex, PAPER).toFixed(2)})`);
     assert.ok(contrast(hex, PAPER) < 4, `${pale} is deepened no further than it must be`);
   }
-  assert.equal(paperColor("blue"), "rgb(72 99 75)", "an unreadable colour is grey");
+  assert.equal(paperColor("blue"), "rgb(69 96 72)", "an unreadable colour is grey");
   assert.ok(Math.abs(contrast("#000000", "#ffffff") - 21) < 1e-9 && contrast("#777777", "#777777") === 1);
   ok("paperColor");
 }
