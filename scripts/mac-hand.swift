@@ -468,6 +468,17 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     let error = AXUIElementSetAttributeValue(try element(order), "AXFullScreen" as CFString, on as CFTypeRef)
     if error != .success { throw Refused(why: "AXFullScreen answered \(error.rawValue)") }
     return true
+  case "place":
+    // Moves a window and gives it a size, as dragging it would.
+    let window = try element(order)
+    var at = CGPoint(x: try number(order, "x"), y: try number(order, "y"))
+    var size = CGSize(width: try number(order, "w"), height: try number(order, "h"))
+    guard let place = AXValueCreate(.cgPoint, &at), let large = AXValueCreate(.cgSize, &size) else { throw Refused(why: "No such place.") }
+    for (name, value) in [("AXPosition", place), ("AXSize", large), ("AXPosition", place)] {
+      let error = AXUIElementSetAttributeValue(window, name as CFString, value)
+      if error != .success { throw Refused(why: "\(name) answered \(error.rawValue)") }
+    }
+    return true
   case "attribute":
     // One attribute that holds an element or a plain value, such as a window's AXCloseButton: the element's place, or the value.
     guard let got = value(try element(order), try words(order, "name")) else { return NSNull() }

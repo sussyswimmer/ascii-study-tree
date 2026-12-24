@@ -501,6 +501,8 @@ async function step(name: string, work: () => Promise<void>): Promise<boolean> {
     // Nothing of this step stays in the next one's way.
     await press(KEY.escape).catch(() => null);
     for (const desk of [essay, discord]) if (desk.running) await desk.set({ title: "Notes", full: false }).catch(() => null);
+    // An overlay goes with its session.
+    if (await overlay().catch(() => undefined)) await noSession().catch(() => null);
     return false;
   }
 }
@@ -646,9 +648,21 @@ await step("Start and the hotkey", async () => {
 const BACK = /^Back to work$/;
 const ALLOW = /^Allow 5 min$/;
 /** Waits for the overlay over `desk`, checks that the keyboard stays there, and answers it with one click. */
+const covers = (w: Box, room: Box): boolean => w.x <= room.x + 2 && w.y <= room.y + 2 && w.x + w.w >= room.x + room.w - 2 && w.y + w.h >= room.y + room.h - 2;
 async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string, full = false): Promise<void> {
   const before = lastBlock()?.id;
-  const cover = await awake("the overlay comes up", 25, overlay);
+  await awake("the overlay comes up", 25, overlay);
+  let room = (await ask<{ free: Box }>({ do: "screen" })).free;
+  if (full) {
+    const theirs = (await windowsOf((await front())!.pid)).filter((w) => w.shown && w.layer === 0).sort((a, b) => b.w * b.h - a.w * a.h)[0];
+    assert.ok(theirs, "the full-screen app has a window");
+    room = theirs;
+  }
+  // An app blocked by its name brings the overlay up while it is still on its way to full screen, and then the overlay follows it.
+  const cover = await until(`the overlay covers ${full ? "the full-screen app" : "the free part of the screen"} ${JSON.stringify(room)}`, full && !titles ? 10 : 1, async () => {
+    const w = await overlay();
+    return w && covers(w, room) && w;
+  });
   const says = new RegExp(`^${label} is on the blocklist$`);
   let at: [number, number];
   if (full) {
@@ -661,16 +675,6 @@ async function blocked(desk: Desk, label: string, answer: { button: RegExp; resp
   }
   await desk.keeps("under the overlay");
   shot(name);
-  let room = (await ask<{ free: Box }>({ do: "screen" })).free;
-  if (full) {
-    const theirs = (await windowsOf((await front())!.pid)).filter((w) => w.shown && w.layer === 0).sort((a, b) => b.w * b.h - a.w * a.h)[0];
-    assert.ok(theirs, "the full-screen app has a window");
-    room = theirs;
-  }
-  assert.ok(
-    cover.x <= room.x + 2 && cover.y <= room.y + 2 && cover.x + cover.w >= room.x + room.w - 2 && cover.y + cover.h >= room.y + room.h - 2,
-    `the overlay ${JSON.stringify(cover)} covers ${full ? "the full-screen app" : "the free part of the screen"} ${JSON.stringify(room)}`,
-  );
   await click(...at);
   await until("one click answers the overlay", 5, async () => !(await overlay()));
   const row = lastBlock();
@@ -861,13 +865,12 @@ await step("The widget with the garden closed", async () => {
   await studying();
   if (!(await widget())) await choose(/^Show widget$/);
   const small = await until("the widget shows", 12, widget);
-  remember("The widget's Stop", await thing(/^Stop$/, BUTTON, 10, small), small);
   await press(KEY.W, "cmd");
   await until("Cmd+W closes the garden", 8, async () => !(await garden()) && (await tilth()).policy === "accessory");
   await essay.use();
   assert.ok(await widget(), "the widget stays");
   try {
-    await thing(/^Stop$/, BUTTON, 10, small);
+    remember("The widget's Stop", await thing(/^Stop$/, BUTTON, 10, small), small);
   } catch (e) {
     console.log(`Tilth answers VoiceOver: ${JSON.stringify(await ask({ do: "answers", pid: (await tilth()).pid }))}`);
     throw e;
@@ -911,6 +914,26 @@ await step("Over a full-screen app", async () => {
   ok("the overlay covers a full-screen app without taking the keyboard, and Allow 5 min keeps it away");
 });
 
+await step("The overlay follows an app to full screen", async () => {
+  if (!titles) return skip("the step before allowed the app for 5 minutes, and saw the overlay follow it");
+  await noSession();
+  await discord.use();
+  await studying();
+  await awake("the overlay comes up", 25, overlay);
+  await discord.set({ full: true });
+  const full = (await ask<{ full: Box }>({ do: "screen" })).full;
+  await awake("the overlay covers the whole screen", 15, async () => {
+    const w = await overlay();
+    return w && covers(w, full);
+  });
+  await discord.keeps("under the overlay");
+  shot("overlay-followed");
+  await noSession();
+  await until("the overlay goes with its session", 6, async () => !(await overlay()));
+  await discord.set({ full: false });
+  ok("an app sent to full screen under the overlay stays covered");
+});
+
 await step("Closing in full screen", async () => {
   await essay.use();
   const other = (await windowsOf((await front())!.pid)).find((w) => w.shown && w.layer === 0);
@@ -934,6 +957,46 @@ await step("Closing in full screen", async () => {
   const back = await openGarden();
   assert.ok(back.w < full.w || back.h < full.h, `it comes back as a window: ${back.w} x ${back.h}`);
   ok("closing a garden in full screen leaves full screen, and it comes back as a window");
+});
+
+await step("The window's place", async () => {
+  const frame = async (): Promise<number[]> => {
+    const w = await garden();
+    return w ? [w.x, w.y, w.w, w.h].map(Math.round) : [];
+  };
+  // Where the window stays, once whatever moves it is done.
+  const still = async (): Promise<number[]> => {
+    let last = "";
+    return until("the window stands still", 8, async () => {
+      const now = await frame();
+      const same = now.length > 0 && String(now) === last;
+      last = String(now);
+      if (!same) await sleep(500);
+      return same && now;
+    });
+  };
+  const again = async (what: string): Promise<number[]> => {
+    const was = await still();
+    const { pid } = await tilth();
+    await press(KEY.Q, "cmd");
+    await until("Cmd+Q ends Tilth", 12, async () => !(await copies()).some((c) => c.pid === pid));
+    await openGarden();
+    assert.deepEqual(await still(), was, `${what}, the window comes back where it was, and as large`);
+    return was;
+  };
+  await noSession();
+  await openGarden();
+  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
+  assert.ok(root, "VoiceOver sees the window");
+  await ask({ do: "place", i: root.i, x: 90, y: 60, w: 800, h: 600 });
+  const small = await again("moved and made smaller");
+  assert.ok(small[2]! <= 810 && small[0]! >= 80, `it was moved: ${small.join()}`);
+  const zoom = (await seen("menubar")).find((n) => is(n, /^(Zoom|Maximize)$/) && n.role === "AXMenuItem");
+  assert.ok(zoom, "the Window menu has Zoom");
+  await ask({ do: "act", i: zoom.i, action: "AXPress" });
+  await until("Zoom makes it larger", 6, async () => ((await garden())?.w ?? 0) > 900);
+  const large = await again("filling the screen");
+  ok(`the window comes back where it was after Cmd+Q, at ${small.join()} and filling the screen at ${large.join()}`);
 });
 
 await step("Settings and the export", async () => {
