@@ -6,6 +6,12 @@ import type { Box } from "./visits-rules";
 
 export type { Box };
 
+/**
+ * Where the shell stands in the garden's opening (render/opening.ts): "wait" while the garden opens and the shell is not to be seen or used yet,
+ * "in" once it has arrived and can be used while it fades in, "done" when the opening is over, or when none plays.
+ */
+export type OpeningState = "wait" | "in" | "done";
+
 export interface GardenHost {
   /** Whether motion is paused: by the button, by a still held with ?grow, or because the OS asks for reduced motion. The shell then opens and closes
    * without sliding. main.ts decides this; the shell only reads it. */
@@ -24,6 +30,14 @@ export interface GardenHost {
   replay(): void;
   /** Glides back to the tree (Back to the tree, the Home key). */
   home(): void;
+  /** Where the shell stands in the garden's opening. The garden hides the shell while it waits and fades it in (opening.css); the shell itself only
+   * holds back what must not come before its time: onboarding until it has arrived, and notes, the what's-new card and the tour until it is over. */
+  readonly opening: OpeningState;
+  /** Calls back whenever `opening` changes. Returns the function that stops listening. */
+  onOpening(handler: () => void): () => void;
+  /** Ends the opening now: the shell can be seen and used at once, and the garden settles within a fifth of a second. For what cannot wait for it
+   * (the composer or Settings asked for from the tray or a menu). Nothing happens when none plays. */
+  skipOpening(): void;
 
   // ---- P7: the first and returning visits (spec 2.11) ----
 

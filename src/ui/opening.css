@@ -1,0 +1,86 @@
+/* The opening (render/opening.ts, played by main.ts): the garden wakes before the interface does, then the shell arrives part by part.
+   main.ts marks the page (data-opening) and sets each part's share, 0 to 1, frame by frame as a custom property through the CSSOM, so the timeline
+   is one pure function and a held frame (?opening=3.7) shows exactly what that second looks like. With motion paused or reduced there is no opening
+   and none of this applies. Colours and sizes are shell.css's tokens. */
+
+/* Waiting: the shell is mounted, laid out and ready, but nobody can see or press it, and test tools wait for it. A part that makes itself visible
+   on its own (a pinned sidebar) waits too. */
+:root[data-opening="wait"] #shell,
+:root[data-opening="wait"] #shell * {
+  visibility: hidden;
+}
+
+/* Arrived: usable from the first moment, while each part fades in and settles the last few pixels into its place: the rail from the left, the top
+   line from above, the composer from below, one after the other. `translate` is its own property, so no part's transform is disturbed. */
+:root[data-opening="in"] :is(.rail, .sidebar) {
+  opacity: var(--opening-rail, 1);
+  translate: calc((1 - var(--opening-rail, 1)) * -10px) 0;
+}
+
+:root[data-opening="in"] .topline {
+  opacity: var(--opening-top, 1);
+  translate: 0 calc((1 - var(--opening-top, 1)) * -8px);
+}
+
+:root[data-opening="in"] :is(.composer, .result) {
+  opacity: var(--opening-composer, 1);
+  translate: 0 calc((1 - var(--opening-composer, 1)) * 12px);
+}
+
+/* A new garden: onboarding's card arrives in the shell's place, its dimming of the garden with it. */
+:root[data-opening="in"] .onboard-wrap {
+  opacity: var(--opening-rail, 1);
+}
+
+:root[data-opening="in"] .onboard {
+  translate: 0 calc((1 - var(--opening-rail, 1)) * 10px);
+}
+
+/* The name and a greeting by the time of day, over the garden for a moment. Not for screen readers: the wait is short, and nothing is said. */
+#opening {
+  position: fixed;
+  z-index: 14;
+  top: 27%;
+  left: 50%;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 28px 72px;
+  pointer-events: none;
+  opacity: var(--opening-title, 0);
+  translate: -50% calc((1 - var(--opening-title, 0)) * 8px);
+  /* A soft dusk behind the words, so they read over leaves and stars alike; it has no edge to see. */
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.78), rgba(0, 0, 0, 0.5) 55%, rgba(0, 0, 0, 0));
+  white-space: nowrap;
+}
+
+#opening p {
+  margin: 0;
+}
+
+.opening-name {
+  color: var(--ink);
+  font-size: 26px;
+  line-height: 1.2;
+  /* Set wide, and indented by the same, so the word is centred with its last letter's spacing. */
+  letter-spacing: 0.44em;
+  text-indent: 0.44em;
+}
+
+.opening-greeting {
+  color: var(--accent);
+  font-size: var(--t-title);
+  line-height: 1.2;
+  letter-spacing: 0.06em;
+}
+
+@media (max-height: 560px) {
+  #opening {
+    top: 22%;
+    padding: 20px 56px;
+  }
+
+  .opening-name {
+    font-size: 22px;
+  }
+}

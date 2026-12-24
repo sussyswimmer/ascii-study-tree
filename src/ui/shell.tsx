@@ -11,7 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { type Garden, type Planted, type Stopped, store, type Unlock, type WhatsNew } from "../state/store";
 import { useEscape } from "./bits";
 import { Composer } from "./composer";
-import type { GardenHost, ShellApi } from "./host";
+import type { GardenHost, OpeningState, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
 import { InboxPanel } from "./inbox";
 import { lostNoteDue, TITLES_LOST_NOTE } from "./mac-rules";
@@ -140,6 +140,16 @@ function useMotion(host: GardenHost): { paused: boolean; calm: boolean; canRepla
 
 type Motion = { paused: boolean; calm: boolean; canReplay: boolean };
 
+/** Where the shell stands in the garden's opening (host.ts OpeningState), kept current. */
+function useOpening(host: GardenHost): OpeningState {
+  const [opening, setOpening] = useState(host.opening);
+  useEffect(() => {
+    setOpening(host.opening);
+    return host.onOpening(() => setOpening(host.opening));
+  }, [host]);
+  return opening;
+}
+
 /** What stands in the window: the recovery page while the garden cannot be opened, else the shell on the garden that is here. */
 function App({ host, api }: { host: GardenHost; api: { open?: (id: string) => boolean } }) {
   const [recovery, setRecovery] = useState(host.recovery);
@@ -253,6 +263,11 @@ type StageProps = {
 };
 
 function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arrive }: StageProps) {
+  /** The garden's opening (render/opening.ts): until the shell has arrived nothing here can be seen or focused, so onboarding is not put up yet;
+   * and until the opening is over nothing is laid over it: a note, the what's-new card and the tour wait their turn. */
+  const opening = useOpening(host);
+  const arrived = opening !== "wait";
+  const settled = opening === "done";
   const [result, setResult] = useState<{ text: string; n: number } | null>(null);
   const [said, setSaid] = useState("");
   /** Short notes under the top line (the goal met, a plant planted, animals come, decorations earned), one at a time: the first shows, the rest wait their turn, a plant's
@@ -342,8 +357,8 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     if (animals.length > 0) setNotes((q) => queueAnimals(q, animals, ++noteCount.current));
     if (decor.length > 0) setNotes((q) => queueDecor(q, decor, ++noteCount.current));
   }, [garden]);
-  // The first note shows for its while, then the next one; a note queued behind it never cuts it short.
-  const head = notes[0];
+  // The first note shows for its while, then the next one; a note queued behind it never cuts it short. None shows, or is read out, while the garden opens.
+  const head = settled ? notes[0] : undefined;
   useEffect(() => {
     if (!head) return;
     const id = setTimeout(() => setNotes((q) => (q[0]?.n === head.n ? q.slice(1) : q)), RESULT_MS);
@@ -360,7 +375,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
   const closePanel = useCallback(() => setPanel(null), []);
 
   useEffect(() => {
-    if (!focusComposer.current || onboarding) return;
+    if (!focusComposer.current || onboarding || !arrived) return;
     const target = document.querySelector<HTMLElement>(".composer input, .composer button");
     if (!target) return;
     focusComposer.current = false;
@@ -369,10 +384,10 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
 
   // The tour: owed by the garden, or asked for in Settings ("Show the tour again"). It points at the garden itself, so any panel closes first.
   useEffect(() => {
-    if (onboarding || tour || toured.current || host.placeholder || !tourWanted(garden.settings[TOUR_DONE], false)) return;
+    if (!settled || onboarding || tour || toured.current || host.placeholder || !tourWanted(garden.settings[TOUR_DONE], false)) return;
     setPanel(null);
     setTour(true);
-  }, [garden, onboarding, tour, host]);
+  }, [garden, onboarding, tour, host, settled]);
   useEffect(
     () =>
       onTourAsked(() => {
@@ -434,6 +449,8 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     let gone = false;
     store
       .onCompose(() => {
+        // What was asked for cannot wait for the garden's opening: it ends, and the shell is there to take the keyboard.
+        host.skipOpening();
         if (!covered.current) document.querySelector<HTMLElement>(".composer input, .composer button")?.focus();
       })
       .then(
@@ -453,6 +470,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     let gone = false;
     store
       .onSettings(() => {
+        host.skipOpening();
         if (covered.current) return;
         setPanel({ kind: "settings" });
         document.querySelector<HTMLElement>(".settings-panel")?.focus();
@@ -468,6 +486,8 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
   }, []);
 
   if (onboarding) {
+    // Put up once the shell may be seen: its first field takes the keyboard as it is mounted.
+    if (!arrived) return null;
     return (
       <Onboarding
         titles={garden.tracker.titles}
@@ -508,7 +528,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
       {panel?.kind === "inbox" && <InboxPanel garden={garden} onClose={closePanel} onPlanted={announcePlant} />}
       {panel?.kind === "stats" && <StatsPanel garden={garden} onClose={closePanel} />}
       {panel?.kind === "rules" && <RulesPanel garden={garden} onClose={closePanel} />}
-      {news && !tour && <NewsCard key={news.since} news={news} garden={garden} host={host} panel={panel?.kind} onClose={closeNews} onInbox={newsToInbox} say={setSaid} note={noteNews} />}
+      {news && !tour && settled && <NewsCard key={news.since} news={news} garden={garden} host={host} panel={panel?.kind} onClose={closeNews} onInbox={newsToInbox} say={setSaid} note={noteNews} />}
       {tour && <Tour host={host} running={garden.openSession?.source === "manual"} onEnd={endTour} />}
       <p class="unseen" aria-live="polite">
         {said}

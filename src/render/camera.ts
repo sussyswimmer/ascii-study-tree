@@ -214,9 +214,27 @@ export class Rig {
 
   /** Sets the distance. Coming closer lowers the gaze from mid-tree to the flowers at the foot. */
   zoomTo(dist: number): void {
-    const { cam, near, middle } = this;
+    const { cam, near } = this;
     cam.dist = Math.min(cam.home * 1.4, Math.max(near, dist));
-    cam.target[1] = HEADS + (middle - HEADS) * Math.min(1, (cam.dist - near) / (cam.home - near)) ** 2;
+    cam.target[1] = this.gaze(cam.dist);
+  }
+
+  /** The height the gaze rests on at a distance: mid-scene from the opening distance out, the flower heads close up. */
+  private gaze(dist: number): number {
+    const { cam, near, middle } = this;
+    return HEADS + (middle - HEADS) * Math.min(1, (dist - near) / (cam.home - near)) ** 2;
+  }
+
+  /**
+   * The camera as it would be at `zoom` times its distance, turned by `yaw` and tilted by `pitch` radians from where it is: the opening's camera
+   * (opening.ts), which begins low and close and draws back. The rig itself is not moved, so with 1, 0 and 0 this is the rig's own camera, and
+   * whatever the user does meanwhile is kept. It comes no closer than the rig lets a zoom come.
+   */
+  seen(zoom: number, yaw: number, pitch: number): Camera {
+    const { cam } = this;
+    if (zoom === 1 && yaw === 0 && pitch === 0) return cam;
+    const dist = Math.min(cam.home * 1.4, Math.max(this.near, cam.dist * zoom));
+    return { ...cam, dist, yaw: cam.yaw + yaw, pitch: Math.min(1.2, Math.max(-0.05, cam.pitch + pitch)), target: [cam.target[0], this.gaze(dist), cam.target[2]] };
   }
 
   /** Turns by a drag of dx, dy pixels. */

@@ -3,7 +3,8 @@
 // ?rain (the goal rain, as when the day's goal is hit), ?dev (window.__tilth: the store and the garden, for driving sessions without a UI),
 // ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
 // ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max),
-// ?decor=all or ?decor=bench,pond (those decorations instead of the store's; the land grows to at least the 30 hours the first one takes).
+// ?decor=all or ?decor=bench,pond (those decorations instead of the store's; the land grows to at least the 30 hours the first one takes),
+// ?opening=1.5 (the opening held still at that second, for pictures; ?opening=0 leaves it out).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
 // P7, the window's life (spec 2.8, 2.11): the store is first asked whether the garden could be opened (if not, nothing is drawn and the shell shows the
 // recovery page); nothing is drawn and nothing is marked seen while the main window is hidden, whatever the web view says of its own visibility; and when
@@ -11,20 +12,21 @@
 
 import demo from "../assets/catalog/demo.json";
 import { ANIMALS, ANIMALS_MAX_DEFAULT, ANIMALS_MAX_LIMIT, type Box, Herd, perchesOf } from "./render/animals";
-import { type Bounds, COMPOSER_PX, DRIFT, Rig, pointUnder, viewOf } from "./render/camera";
+import { type Bounds, type Camera, COMPOSER_PX, DRIFT, Rig, pointUnder, viewOf } from "./render/camera";
 import { askedDecor, DecorBed } from "./render/decorations";
 import { buildMesh, ISLAND_EDGE, islandGround, type Mesh, subjectGlow, type Thing, TreeMeshes } from "./render/garden";
 import { type Held, hoursText, labelAt, layout, type Placed, type Want } from "./render/labels";
+import { CAM_FROM, CAM_TO, END, greetingAt, type OpeningFrame, type OpeningIn, openingAt, REPLAY_END, REST, seedCells } from "./render/opening";
 import { rainAt, showerEnd } from "./render/rain";
-import { type Backdrop, type Label, pack, Raster } from "./render/raster";
+import { type Backdrop, type Label, type Mark, pack, Raster, type Veil, type Wake } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
-import { demoPlants, type PlantIn, PlantBed, placeFor } from "./render/plants";
+import { demoPlants, type PlantIn, PlantBed, placeFor, groundFor } from "./render/plants";
 import { leafDensity, newestGrowth, type SubjectIn, type TreeShape, treeShape } from "./render/tree";
 import { inTreeOrder } from "./state/garden-rules";
 import { devStore, type Garden, type Recovery, store, type WhatsNew } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
-import type { Box as Spot, GardenHost } from "./ui/host";
+import type { Box as Spot, GardenHost, OpeningState } from "./ui/host";
 import { pinchDist } from "./ui/mac-rules";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
@@ -35,7 +37,12 @@ import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
 const GARDEN: Thing[] = [{ kind: "island" }, { kind: "flowers" }, { kind: "specks" }];
-const GROW_SECONDS = 7;
+/** The seed of light's colour: a warm white, as the specks over a garden are. */
+const SEED_RGB = [1, 0.94, 0.72];
+/** While the opening is still dark, a frame may spend this long in all on building the land it is about to light, since it draws next to nothing. */
+const DARK_BUILD_MS = 16;
+/** Should no frame come to end the opening (the window was hidden under it), it is ended this long after its time. */
+const OPENING_SLACK_MS = 600;
 const FRAME_MS = 1000 / 30;
 const SKY_REFRESH_MS = 15_000;
 /** How often the garden checks whether the store's calendar day has turned over (leaves thin by the day). */
@@ -115,6 +122,9 @@ function flag<T>(name: string, fallback: T): number | T {
   return raw !== null && raw !== "" && Number.isFinite(Number(raw)) ? Number(raw) : fallback;
 }
 const heldGrow = flag("grow", null);
+/** ?opening: the second the opening is held still at, or 0 for a page that plays none. */
+const askedOpening = flag("opening", null);
+const heldOpening = askedOpening !== null && askedOpening > 0 ? askedOpening : null;
 const heldHour = flag("hour", null);
 const givenPoints = flag("points", null);
 const points = Math.max(0, givenPoints ?? 0);
@@ -260,8 +270,6 @@ const shownAsked = query.has("hidden") ? false : await windowShown();
  * says about its own visibility.
  */
 let shown = shownAtLoad(shownAsked, shownSaid.last);
-/** After a hidden start the garden's growing in waits for the window's first showing. */
-let introOwed = !shown;
 // The first read passes the seed this browser kept before P2, so an existing garden keeps its world.
 let garden = shut ? undefined : await loadGarden(legacySeed());
 const givenSeed = flag("seed", null);
@@ -353,8 +361,12 @@ function showLand(): void {
 showLand();
 /** Boxes of cells the animals keep from resting over: the labels' plates as last placed, and the newest growth while it glints. Reused every frame. */
 const avoid: Box[] = [];
+/** With ?dev, every frame drawn: when, how long after the one before, and what it cost (ms), and the opening's second (-1 when none plays). */
+const frameLog: { at: number; gap: number; work: number; pick: number; opening: number }[] | undefined = query.has("dev") ? [] : undefined;
 /** The meshes of one frame: the island first, then the plots in view. Reused so a frame allocates nothing for it. */
 const scene: Mesh[] = [];
+/** The cells of the opening's seed of light in one frame. */
+const marks: Mark[] = [];
 
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 /** The Pause motion wish, "on" or "paused": the store's 'motion' setting, or this browser's own while the store cannot be reached. */
@@ -375,8 +387,8 @@ function saveMotion(next: "on" | "paused"): void {
   });
 }
 const storedPause = (): boolean => motionWish === "paused";
-// A held growth value is a still to look at, so it starts paused too.
-let paused = calm.matches || heldGrow !== null || storedPause();
+// A held growth value is a still to look at, so it starts paused too; so does the opening held at one second.
+let paused = calm.matches || heldGrow !== null || heldOpening !== null || storedPause();
 let cell: { w: number; h: number } | undefined;
 let origin = { x: 0, y: 0 };
 /** Device pixels the scene is fitted to. The sky sizes its disc against it. */
@@ -388,7 +400,6 @@ let fitted = 1;
 let covered = 0;
 let sky: Backdrop | undefined;
 let night = false;
-let growStart = performance.now();
 /** Motion shown so far, in ms. It stands still while paused, so nothing jumps on resume. */
 let clock = 0;
 let dirty = true;
@@ -434,6 +445,194 @@ let gapMax = 0;
 /** Whether a frame may be drawn: the main window is up, the web view agrees, and there is a garden to draw. */
 const drawable = (): boolean => shown && !document.hidden && !shut;
 
+// ---- The opening (render/opening.ts): what a garden shows in its first seconds in sight. ----
+
+const root = document.documentElement;
+const titleCard = need<HTMLElement>("#opening");
+const greeting = need<HTMLElement>("#opening-greeting");
+/** The shares of the shell's parts and of the name that the opening sets on the page, as custom properties (opening.css reads them). */
+const SHARES = ["--opening-rail", "--opening-top", "--opening-composer", "--opening-title"] as const;
+const shareSet = new Map<string, string>();
+function setShare(name: (typeof SHARES)[number], value: number): void {
+  const text = value >= 1 ? "1" : value <= 0 ? "0" : value.toFixed(3);
+  if (shareSet.get(name) === text) return;
+  shareSet.set(name, text);
+  (name === "--opening-title" ? titleCard : root).style.setProperty(name, text);
+}
+
+/**
+ * The opening that is owed or under way. Its clock starts with the first frame that is drawn, so a garden started hidden at login plays it when its
+ * window first shows, and one whose page loads slowly loses none of it. `replay`: its growth and camera alone, with the shell left as it is (Replay
+ * growth, and another garden put in this one's place).
+ */
+interface Playing {
+  replay: boolean;
+  /** The frame time it began at, once it has. */
+  from: number | undefined;
+  /** The second at which a key, a click or the wheel ended it. */
+  skipAt?: number;
+  size: OpeningIn;
+  /** Where the seed lands and its light spreads from. */
+  heart?: [x: number, y: number, z: number];
+  /** Ends it should no frame come to. */
+  timer?: ReturnType<typeof setTimeout>;
+}
+let opening: Playing | undefined;
+/** Where the shell stands in it: waiting unseen, arrived and fading in, or all there. The shell's own parts follow it (host.onOpening). */
+let openingState: OpeningState = "done";
+const openingListeners = new Set<() => void>();
+function setOpeningState(next: OpeningState): void {
+  if (next === openingState) return;
+  openingState = next;
+  // The page's styles hide the shell while it waits and fade its parts in by their shares once it has arrived.
+  if (next === "done") root.removeAttribute("data-opening");
+  else root.setAttribute("data-opening", next);
+  for (const listener of [...openingListeners]) listener();
+}
+
+/** The tree's size as the opening needs it: its height, and the grow value by which all of it has been born and has grown in. */
+function treeSize(): OpeningIn {
+  let full = 0;
+  for (const m of tree) {
+    for (let i = 0; i < m.verts; i++) {
+      const end = m.birth[i] + m.span[i];
+      if (end > full) full = end;
+    }
+  }
+  return { height: shape.height, full: Math.min(1, full) };
+}
+
+const hourNow = (): number => {
+  const date = new Date();
+  return heldHour ?? date.getHours() + date.getMinutes() / 60;
+};
+
+/** How far from the trunk the view may rest and still have the seed land at the tree's foot. */
+const HEART_REACH = 9;
+/**
+ * Where the seed lands and its light spreads from: the foot of the tree. A replay asked for far out on the land, with the tree out of the middle of
+ * the view, has it land where the view rests instead, so the light still runs out from the middle of the picture. Fixed once the opening has begun.
+ */
+function heartOf(o: Playing): [number, number, number] {
+  if (o.heart) return o.heart;
+  const [x, , z] = rig.cam.target;
+  const far = o.replay && Math.hypot(x, z) > HEART_REACH;
+  const heart: [number, number, number] = far ? [x, groundFor(x, z, seed), z] : [0, islandGround(0), 0];
+  if (o.from !== undefined) o.heart = heart;
+  return heart;
+}
+
+/** Owes the garden an opening: all of it, or (`replay`) its growth and camera alone. None with motion paused, or over a still held with ?grow. */
+function play(replay: boolean): void {
+  endOpening();
+  if ((paused && heldOpening === null) || heldGrow !== null || askedOpening === 0) return;
+  opening = { replay, from: undefined, size: treeSize() };
+  if (!replay) {
+    // The words are set in the shell's own face, whatever it is.
+    titleCard.style.fontFamily = getComputedStyle(shellRoot).fontFamily;
+    greeting.textContent = greetingAt(hourNow());
+    setOpeningState("wait");
+  }
+  redraw();
+}
+
+/** The opening's frame for a frame time: at rest when none plays. The first frame starts its clock. */
+function openingFrame(now: number): OpeningFrame {
+  const o = opening;
+  if (!o) return REST;
+  if (o.from === undefined) {
+    o.from = now;
+    if (heldOpening === null) o.timer = setTimeout(endOpening, (o.replay ? REPLAY_END : END) * 1000 + OPENING_SLACK_MS);
+  }
+  const f = openingAt(heldOpening ?? (now - o.from) / 1000, o.size, o);
+  if (!f.done) return f;
+  endOpening();
+  return REST;
+}
+
+/** Shows the frame's part of the page: the name and greeting, and the shell's arrival. */
+function showOpening(f: OpeningFrame): void {
+  if (!opening || opening.replay) return;
+  if (f.shell && openingState === "wait") setOpeningState("in");
+  setShare("--opening-rail", f.rail);
+  setShare("--opening-top", f.top);
+  setShare("--opening-composer", f.composer);
+  setShare("--opening-title", f.title);
+  titleCard.hidden = !(f.title > 0);
+}
+
+/** Ends the opening at once, wherever it was: the finished garden and the whole shell are there. */
+function endOpening(): void {
+  const o = opening;
+  if (!o) return;
+  opening = undefined;
+  clearTimeout(o.timer);
+  for (const m of tree) delete m.grow;
+  titleCard.hidden = true;
+  for (const name of SHARES) (name === "--opening-title" ? titleCard : root).style.removeProperty(name);
+  shareSet.clear();
+  setOpeningState("done");
+  // What is placed by the view (a card clear of the tree) measures it again now that it rests.
+  viewMoved();
+  redraw();
+}
+
+/**
+ * A key, a click, a tap or the wheel ends the opening (so does the tray or a menu asking for the composer or Settings): the shell is there to use at
+ * once, and everything else settles within a fifth of a second (opening.ts SKIP). One that has not begun yet is simply not played.
+ */
+function skipOpening(): void {
+  const o = opening;
+  if (!o || o.skipAt !== undefined) return;
+  if (o.from === undefined || heldOpening !== null) return endOpening();
+  o.skipAt = Math.max(0, (performance.now() - o.from) / 1000);
+  if (!o.replay && openingState === "wait") setOpeningState("in");
+  redraw();
+}
+// In the capture phase, so the shell is back before the key or click does its own work. A key is never swallowed: an arrow still pans, Tab still
+// moves on. A press or the wheel while the shell is still unseen is, since it was aimed at nothing that could be seen.
+window.addEventListener("keydown", () => skipOpening(), true);
+for (const type of ["pointerdown", "wheel"] as const) {
+  window.addEventListener(
+    type,
+    (e) => {
+      if (!opening) return;
+      const unseen = openingState === "wait";
+      skipOpening();
+      if (!unseen) return;
+      e.stopPropagation();
+      e.preventDefault();
+    },
+    { capture: true, passive: false },
+  );
+}
+/**
+ * In the dark, before the seed has landed, the land the opening is about to light is built: for the view it ends on and for one halfway back, after
+ * the frame's own. A dark frame draws next to nothing, so it has the time; the seed still falls at the frame rate. Returns the ms it spent.
+ */
+const scratch: Mesh[] = [];
+function buildAhead(now: number, o: Playing, budget: number): number {
+  const began = performance.now();
+  const mid = openingAt((CAM_FROM + CAM_TO) / 2, o.size, o);
+  for (const cam of [rig.cam, rig.seen(mid.zoom, mid.yaw, mid.pitch)]) {
+    const view = viewOf(cam);
+    scratch.length = 0;
+    for (const pick of [
+      (ms: number) => terrain.pick(cam, view, scratch, ms),
+      (ms: number) => bed.pick(cam, view, scratch, now, ms),
+      (ms: number) => decor.pick(cam, view, scratch, now, night, ms),
+    ]) {
+      const left = budget - (performance.now() - began);
+      if (left <= 0.5) break;
+      pick(left / 2);
+    }
+  }
+  scratch.length = 0;
+  return performance.now() - began;
+}
+/** The camera the last frame was drawn through: the rig's own, but for the opening's. A click lands by it. */
+let eye: Camera = rig.cam;
+
 /** Asks for one frame. While paused this is the only thing that makes one happen. */
 function schedule(): void {
   if (raf === 0 && drawable()) raf = requestAnimationFrame(tick);
@@ -475,10 +674,21 @@ function draw(now: number, size: { w: number; h: number }): void {
   dirty = false;
   // A long gap is a pause or a hidden window, not motion to catch up on.
   if (!paused) clock += Math.min(gap, 100);
-  // The frame time can trail performance.now() taken at a click by a few ms, so neither may start below 0.
-  const grow = heldGrow ?? (paused ? 1 : Math.min(1, Math.max(0, (now - growStart) / (GROW_SECONDS * 1000))));
+  // The opening, while it plays: how far the garden has grown, where its light has reached, and where the camera stands against the rig's own view.
+  const f = openingFrame(now);
+  const grow = heldGrow ?? f.grow;
+  showOpening(f);
   rig.aim(clock);
   if (rig.gliding) rig.step(Math.min(gap, 100));
+  const cam = rig.seen(f.zoom, f.yaw, f.pitch);
+  const view = viewOf(cam);
+  eye = cam;
+  // The tree rises on its own time. Its meshes are rebuilt as it grows, so each frame marks the ones there are.
+  if (opening) for (const m of tree) m.grow = f.tree;
+  const heart = opening ? heartOf(opening) : undefined;
+  const wake: Wake | undefined = heart && f.wake < Infinity ? { x: heart[0], y: heart[1], z: heart[2], r: f.wake, crest: f.crest } : undefined;
+  // Nothing is lit yet: the frame draws next to nothing, so it has time to build the land the light is about to reach.
+  const dark = opening !== undefined && f.wake <= 0 && heldOpening === null;
   const age = ripple ? Math.max(0, (now - ripple.at) / RIPPLE_MS) : 1;
   if (age >= 1) ripple = undefined;
   const glintAge = glintAt ? Math.max(0, (now - glintAt) / GLINT_MS) : 1;
@@ -488,24 +698,35 @@ function draw(now: number, size: { w: number; h: number }): void {
   scene.length = 0;
   scene.push(isle, ...tree);
   // Animals move on the motion clock, which stands still while paused, so a paused frame finds them exactly where they were.
-  const sight = { cam: rig.cam, view: viewOf(rig.cam), rowPx: raster.rowPx };
+  const sight = { cam, view, rowPx: raster.rowPx };
   herd.update(clock / 1000, { night, paused, avoid: avoidBoxes(), project: (x, y, z) => raster.cellFrom(sight.cam, sight.view, x, y, z), depthAt: (col, row) => raster.depthAt(col, row), sight });
   herd.meshes(sight.cam, sight.view, scene, sight.rowPx);
   // Paused, the finished garden should show at once (spec 3.4), so a frame may build for longer and the land comes in a few frames, not over seconds.
   // Not while the view is being moved, though: then a long frame would make every step of the move lag.
   const quiet = paused && now - inputAt >= QUIET_MS;
-  bed.pick(rig.cam, viewOf(rig.cam), scene, now, quiet ? PAUSED_BUILD_MS : undefined);
-  decor.pick(rig.cam, viewOf(rig.cam), scene, now, night, quiet ? PAUSED_BUILD_MS : undefined);
-  terrain.pick(rig.cam, viewOf(rig.cam), scene, quiet ? PAUSED_BUILD_MS : undefined);
+  const budget = quiet ? PAUSED_BUILD_MS : undefined;
+  bed.pick(cam, view, scene, now, budget);
+  decor.pick(cam, view, scene, now, night, budget);
+  terrain.pick(cam, view, scene, budget);
+  if (dark && opening) buildAhead(now, opening, DARK_BUILD_MS - (performance.now() - began));
   const picked = performance.now();
-  raster.render(rig.cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0);
+  raster.render(cam, grow, clock / 1000, scene, glintAt ? GLINT_LIGHT * (1 - glintAge) ** 2 : 0, wake);
   const projected = performance.now();
-  placeLabels(grow);
+  placeLabels(opening ? f.tree : grow, f.labels);
+  // The seed of light falls to the cell the tree's foot is drawn in.
+  let veil: Veil | undefined;
+  if (opening) {
+    const foot = f.seed && heart ? raster.cellFrom(cam, view, heart[0], heart[1], heart[2]) : undefined;
+    marks.length = 0;
+    if (foot) for (const c of seedCells(f.seed, foot[0], foot[1], raster.cols, raster.rows)) marks.push({ col: c.col, row: c.row, glyph: c.glyph, rgb: dim(pack(SEED_RGB, 1), c.light) });
+    veil = { sky: f.sky, marks };
+  }
   if (rainFrom && now - rainFrom >= showerEnd(raster.rows)) rainFrom = 0;
   const rain = rainFrom ? rainAt(hash32(seed, showers), raster.cols, raster.rows, Math.max(0, now - rainFrom)) : undefined;
-  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: ripple.y, z: ripple.z, age }, drawnLabels, rain);
+  raster.paint(ctx, origin.x, origin.y, sky, ripple && { x: ripple.x, y: ripple.y, z: ripple.z, age }, drawnLabels, rain, veil);
   // Plots, plants and decorations that had to wait for their mesh, a plant or decoration growing in, a glide, a ripple, a glint and rain all need another frame, paused or not.
-  if (terrain.waiting || bed.waiting || bed.busy || decor.waiting || decor.busy || rig.gliding || ripple || glintAt || rainFrom) dirty = true;
+  // So does an opening that plays (one held still for a picture does not).
+  if (terrain.waiting || bed.waiting || bed.busy || decor.waiting || decor.busy || rig.gliding || ripple || glintAt || rainFrom || (opening && heldOpening === null)) dirty = true;
   glowCtx.clearRect(0, 0, glow.width, glow.height);
   glowCtx.globalAlpha = glowShare;
   glowCtx.drawImage(canvas, 0, 0, glow.width, glow.height);
@@ -516,8 +737,10 @@ function draw(now: number, size: { w: number; h: number }): void {
   glowCtx.fillRect(0, 0, glow.width, glow.height);
   glowCtx.globalCompositeOperation = "source-over";
 
-  if (readout.hidden) return;
   const work = performance.now() - began;
+  // Dev only: each frame's time and cost, for checks that the opening does not stutter.
+  if (frameLog) frameLog.push({ at: now, gap, work, pick: picked - began, opening: opening ? (now - (opening.from ?? now)) / 1000 : -1 });
+  if (readout.hidden) return;
   workSum += work;
   workMax = Math.max(workMax, work);
   projectSum += projected - began;
@@ -611,11 +834,11 @@ function labelLight(depth: number): number {
 const dim = (rgb: number, k: number): number =>
   k >= 1 ? rgb : (Math.round((rgb >>> 16 & 255) * k) << 16) | (Math.round((rgb >>> 8 & 255) * k) << 8) | Math.round((rgb & 255) * k);
 
-/** Finds each label's cell for the frame just rendered. A label shows once its bough has grown in. */
-function placeLabels(grow: number): void {
+/** Finds each label's cell for the frame just rendered. A label shows once its bough has grown in. `share`: how much of the labels the opening shows yet. */
+function placeLabels(grow: number, share = 1): void {
   const wants: Want[] = [];
   for (const anchor of shape.anchors) {
-    if (grow < anchor.birth + 0.06) continue;
+    if (grow < anchor.birth + 0.06 || share <= 0) continue;
     const at = raster.cellOf(anchor.at[0], anchor.at[1], anchor.at[2]);
     // Far off, the tree thins out to black (spec 3.4). Its labels dim with it and go when its crown has no light left, so none hangs over empty land.
     if (at && labelLight(at[2]) > 0) wants.push({ id: anchor.subject, col: at[0], row: at[1], cells: raster.cellsOf(labelText(anchor.subject)), weight: subjects[anchor.subject].points });
@@ -625,7 +848,7 @@ function placeLabels(grow: number): void {
   for (const p of labels) {
     const anchor = shape.anchors.find((a) => a.subject === p.id);
     const depth = anchor ? (raster.cellOf(anchor.at[0], anchor.at[1], anchor.at[2])?.[2] ?? 0) : 0;
-    const light = labelLight(depth);
+    const light = labelLight(depth) * share;
     drawnLabels.push({ col: p.col, row: p.row, text: labelText(p.id), rgb: dim(pack(subjectGlow(subjects[p.id].color), 1), light), light });
   }
   // The view can move under a pointer at rest (zoom, keys, a glide, the drift, a taller tree), so what the pointer is on is asked again after every layout.
@@ -771,12 +994,14 @@ function replant(next: Garden): void {
   hotLabel = pinnedLabel = undefined;
   canvas.classList.remove("on-label");
   rig = openingRig();
+  eye = rig.cam;
   if (cell) fitted = rig.fit(canvas.width, canvas.height, covered);
   // What was new in the garden before is not news of this one.
   freshNews = undefined;
   motionWish = next.settings.motion ?? null;
   setPaused(calm.matches || heldGrow !== null || storedPause());
-  if (!paused) growStart = performance.now();
+  // It grows in as a garden opens, under the shell that is already there.
+  play(true);
   listBranches();
   refreshSky();
   viewMoved();
@@ -1006,11 +1231,7 @@ function setShown(up: boolean): void {
   shown = up;
   sightChanged();
   if (!up) return;
-  // A garden first shown after a hidden start grows in then, not unseen at login.
-  if (introOwed) {
-    introOwed = false;
-    if (!paused && heldGrow === null) growStart = performance.now();
-  }
+  // A garden first shown after a hidden start plays its opening then, not unseen at login: its clock starts with the first frame drawn.
   refreshSky();
   checkDay();
   schedule();
@@ -1029,8 +1250,8 @@ function shower(): void {
 
 function setPaused(next: boolean): void {
   paused = next;
-  // Either way the finished garden shows: a pause never restarts the intro.
-  growStart = -Infinity;
+  // Either way the finished garden shows: a pause never restarts the opening, and ends one that plays.
+  endOpening();
   // A pause is a wish for no motion, so a glide ends where it was going and the ring goes.
   rig.settle();
   ripple = undefined;
@@ -1052,10 +1273,10 @@ function toggleMotion(): void {
 }
 calm.addEventListener("change", () => setPaused(calm.matches || heldGrow !== null || storedPause()));
 function replayGrowth(): void {
-  // Replaying is motion, so it is offered only when motion is allowed.
+  // Replaying is motion, so it is offered only when motion is allowed. It is the opening again, without the wait for the shell: the seed, the
+  // light, the growth and the camera drawing back to the view as it is now.
   if (paused || heldGrow !== null) return;
-  growStart = performance.now();
-  schedule();
+  play(true);
 }
 
 /** Sends the view to the ground under a place in the window, given in CSS pixels. Paused motion jumps there with no ring. */
@@ -1067,7 +1288,7 @@ function travelTo(clientX: number, clientY: number): void {
   const y = ((clientY - box.top) * canvas.height) / box.height - origin.y;
   // What is drawn under the pointer is the place meant: a flower's own spot, not the ground far behind it.
   const depth = raster.depthAt(Math.floor(x / cell.w), Math.floor(y / cell.h));
-  const spot = pointUnder(rig.cam, viewOf(rig.cam), x - (raster.cols * cell.w) / 2, (raster.rows * cell.h) / 2 - y, depth);
+  const spot = pointUnder(eye, viewOf(eye), x - (raster.cols * cell.w) / 2, (raster.rows * cell.h) / 2 - y, depth);
   if (!spot) return;
   rig.travel(spot[0], spot[2], !paused);
   if (!paused) ripple = { x: spot[0], y: spot[1], z: spot[2], at: performance.now() };
@@ -1226,7 +1447,6 @@ function start(): void {
     observer.observe(canvas); // WebKit has no device-pixel box; contentRect * DPR is close enough
     watchRatio();
   }
-  growStart = performance.now();
   // The sky follows the real clock. Nothing is drawn while the window is hidden; coming back catches up.
   if (heldHour === null) setInterval(refreshSky, SKY_REFRESH_MS);
   document.addEventListener("visibilitychange", () => {
@@ -1368,6 +1588,14 @@ if (query.has("dev")) {
       get frames() {
         return drawnFrames;
       },
+      /** Every frame drawn so far: when, the gap before it and its cost in ms, and the opening's second (-1 when none plays). */
+      frameLog,
+      /** The opening: where the shell stands in it ("wait", "in", "done"), and the second it has reached (-1 when none plays or it has not begun). */
+      get opening() {
+        return { state: openingState, second: opening?.from !== undefined ? (performance.now() - opening.from) / 1000 : -1, replay: opening?.replay ?? false };
+      },
+      /** Plays the opening again from the start, as a launch does. */
+      replayOpening: () => play(false),
     },
   };
 }
@@ -1393,6 +1621,16 @@ const host: GardenHost = {
   },
   toggleMotion,
   replay: replayGrowth,
+  get opening() {
+    return openingState;
+  },
+  onOpening(handler) {
+    openingListeners.add(handler);
+    return () => {
+      openingListeners.delete(handler);
+    };
+  },
+  skipOpening,
   home: goHome,
   frameTree,
   get inSight() {
@@ -1423,6 +1661,9 @@ const host: GardenHost = {
 };
 // A garden that cannot be opened is not drawn: the recovery page stands on black until it opens.
 canvas.hidden = glow.hidden = shut;
+// A garden that opens plays its opening once, when it first comes into sight; the shell waits unseen from before it is mounted, so it never flashes.
+// None with motion paused or reduced, over a still, or on the recovery page.
+if (!shut) play(false);
 // Mounted after the garden's first read, which hands the store the seed this browser kept before P2: the shell reads the store too.
 const shell = mountShell(shellRoot, host);
 showMotion();

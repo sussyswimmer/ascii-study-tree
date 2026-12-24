@@ -7,6 +7,7 @@
     <title>Tilth</title>
     <link rel="stylesheet" href="/src/styles.css" />
     <link rel="stylesheet" href="/src/ui/shell.css" />
+    <link rel="stylesheet" href="/src/ui/opening.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
 
@@ -14,6 +15,10 @@
     <canvas id="glow" aria-hidden="true"></canvas>
     <canvas id="view" role="img" aria-label="Tilth garden drawn in 3D characters. Drag to turn it, scroll to zoom, click the ground to travel there. Arrow keys move the view and the Home key returns to the tree."></canvas>
     <div id="shell"></div>
+    <div id="opening" aria-hidden="true" hidden>
+      <p class="opening-name">Tilth</p>
+      <p id="opening-greeting" class="opening-greeting"></p>
+    </div>
     <output id="fps" hidden></output>
     <ul id="branches" class="unseen" aria-label="Branches of the tree and time studied"></ul>
   </body>
