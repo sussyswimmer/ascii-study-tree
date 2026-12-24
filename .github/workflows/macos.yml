@@ -1,0 +1,97 @@
+# Builds and tests Tilth on a Mac, and makes the disk image (CLAUDE.md 4, P8).
+#
+# Three jobs run side by side: the two halves of `npm run check`, and `app`, which builds one app for
+# Apple silicon and Intel, installs it from its disk image, uses it, and keeps the .dmg for download.
+# Actions are pinned to a commit, because a tag can be moved.
+name: macOS
+
+on:
+  pull_request:
+    paths-ignore: ["**/*.md", "docs/**", "design/**"]
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md", "docs/**", "design/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Check the pages
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check:web
+
+  rust:
+    name: Check the Rust half
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      # tauri::generate_context! reads dist/, so the pages are built first.
+      - run: npm run build
+      - run: npm run check:rust
+
+  app:
+    name: App
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update --target aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: true
+      - run: npm ci
+      - run: npm run tauri build -- --target universal-apple-darwin
+      # Kept before it is tried, so a disk image that fails can still be looked at.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tilth-disk-image
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install and use
+        run: ./scripts/try-mac.sh shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tilth-mac-screenshots
+          path: shots/*.png
+          if-no-files-found: ignore
+          retention-days: 14
