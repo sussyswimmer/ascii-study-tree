@@ -31,8 +31,10 @@
 //   (choosePlant) with the epic cap; planted_at is its ended_at, its slot the plants the garden has ever had. The first plant of a species writes an
 //   unlocks row (species) at planted_at, and Stop reports the plant with isNew. Stop sends "tilth://planted"; the restart rule plants silently.
 // - Opening the store first plants every planted session that has none (rows from before P4), in the order they ended (ties by id), by the roll and
-//   the epic cap but owing no legendaries; then the restart rule; then any animal whose mark the total hours already reach gets its unlock, at now.
-// - Each tick that brings the total counted seconds (the sum of the daily rows) to an animal's mark writes its unlocks row (animal), at the tick's time.
+//   the epic cap but owing no legendaries; then the restart rule; then any animal or decoration (P7b, spec 2.5) whose mark the total hours
+//   already reach gets its unlock, at now.
+// - Each tick that brings the total counted seconds (the sum of the daily rows) to an animal's or a decoration's mark writes its unlocks row
+//   (animal or decor), at the tick's time. Nothing takes one back.
 // - animals.max is 0 to 5 (checkAnimalsMax), default 3.
 //
 // Storage is never trusted to work (P1 drew the garden with localStorage blocked, and so must P2):
@@ -115,7 +117,7 @@ import {
   weekOf,
   weigh,
 } from "./garden-rules.ts";
-import { animalsMaxFrom, animalsReached, backfillOrder, choosePlant, type Rarity, unlockOrder } from "./plant-rules.ts";
+import { animalsMaxFrom, animalsReached, backfillOrder, choosePlant, decorReached, type Rarity, unlockOrder } from "./plant-rules.ts";
 import { type Classed, classify, cmpText, inRuleOrder, type RuleFlag, type RuleKind, type MatchOn, rulesInForce, type Sample, type SampleState } from "./classify.ts";
 import {
   applySample,
@@ -566,10 +568,11 @@ export class DevStore implements Store {
     const now = this.now();
     if (!this.db.settings.device_id) this.db.settings.device_id = this.newId();
     this.seedOnce(now);
-    // P4 opens the garden: the planted sessions from before it get their plants first, then the restart rule, then the animals already earned.
+    // P4 opens the garden: the planted sessions from before it get their plants first, then the restart rule, then the animals and
+    // decorations already earned.
     this.backfill();
     this.restartRule(now);
-    this.unlockAnimals(now);
+    this.unlockByHours(now);
     this.save();
   }
 
@@ -639,10 +642,11 @@ export class DevStore implements Store {
     this.ready();
     this.ensureTree(legacySeed);
     const now = this.now();
-    // As the Rust half does on every read: any planted session still without a plant, and any animal earned with no row (none, once opened).
+    // As the Rust half does on every read: any planted session still without a plant, and any animal or decoration earned with no row (none,
+    // once opened).
     const had = this.db.plants.length + this.db.unlocks.length;
     this.backfill();
-    this.unlockAnimals(now);
+    this.unlockByHours(now);
     if (this.db.plants.length + this.db.unlocks.length !== had) this.save();
     const today = this.localDate(now);
     const streak = this.applyFreezes(today, now);
@@ -1052,8 +1056,8 @@ export class DevStore implements Store {
       tree.totalPoints += delta;
       tree.updatedAt = now;
     }
-    // An animal whose mark this tick's counted time reached unlocks with it.
-    this.unlockAnimals(now);
+    // An animal or a decoration whose mark this tick's counted time reached unlocks with it.
+    this.unlockByHours(now);
     this.save();
     const tick: Tick = { subjectId: open.subjectId ?? "", pointsDelta: delta, totalPoints: tree.totalPoints, focusedS: open.focusedS };
     this.emit(this.listeners, tick, "tick");
@@ -2159,7 +2163,7 @@ export class DevStore implements Store {
   /**
    * Plants an inbox session (spec 2.7 "The Review inbox"): its focused minutes credited now on the days they happened (inboxCredit, weighInbox), its
    * subject's points and the tree's total, its days in `days` and the daily rows (a past day lifted to its goal becomes a streak day; the goal event is
-   * for today only, once), animals unlocked, then its plant, planted now (P4's roll by its longest run, legendaries owed).
+   * for today only, once), animals and decorations unlocked, then its plant, planted now (P4's roll by its longest run, legendaries owed).
    */
   private plantInbox(row: SessionRow, subject: SubjectRow, now: number): { planted: Planted | null; goal: Goal | undefined } {
     // As db_p5.rs plant_inbox_tx: past days take their rows and freezes before anything is added to them.
@@ -2198,7 +2202,7 @@ export class DevStore implements Store {
       tree.totalPoints += points;
       tree.updatedAt = now;
     }
-    this.unlockAnimals(now);
+    this.unlockByHours(now);
     return { planted: this.plant(row, true, now), goal };
   }
 
@@ -2435,10 +2439,15 @@ export class DevStore implements Store {
     return Object.values(this.db.daily).reduce((sum, r) => sum + r.focusedS, 0);
   }
 
-  /** Writes an unlocks row (animal, at `at`) for every animal whose mark the total counted time reaches and that has none yet, in catalogue order. */
-  private unlockAnimals(at: number): void {
-    const have = new Set(this.db.unlocks.filter((u) => u.kind === "animal").map((u) => u.ref));
-    for (const id of animalsReached(this.totalCountedS(), have)) this.db.unlocks.push({ id: this.newId(), kind: "animal", ref: id, at, deviceId: this.db.settings.device_id });
+  /** Writes an unlocks row, at `at`, for every animal and decoration whose mark the total counted time reaches and that has none yet, in catalogue order. */
+  private unlockByHours(at: number): void {
+    const have = (kind: Unlock["kind"]): Set<string> => new Set(this.db.unlocks.filter((u) => u.kind === kind).map((u) => u.ref));
+    const write = (kind: Unlock["kind"], ids: readonly string[]): void => {
+      for (const id of ids) this.db.unlocks.push({ id: this.newId(), kind, ref: id, at, deviceId: this.db.settings.device_id });
+    };
+    const total = this.totalCountedS();
+    write("animal", animalsReached(total, have("animal")));
+    write("decor", decorReached(total, have("decor")));
   }
 
   /** The restart rule: any session still open was cut short by a quit or a crash, and is closed with what its last tick saved. */

@@ -616,6 +616,45 @@ fn an_older_schemas_export_is_brought_up() {
     }
 }
 
+/// Decorations come as animals do: a row is taken whatever it names, and the hours in the file
+/// bring what it has no row for, once, at the import.
+#[test]
+fn an_imported_garden_keeps_its_decorations_and_gets_those_it_has_the_hours_for() {
+    let all = fixture();
+    let old = 1_766_376_000_000;
+    let unlock = |n: usize| [json!("tables"), json!("unlocks"), json!(n)];
+    let later =
+        json!({ "id": "u9", "kind": "decor", "ref": "statue", "at": old, "device_id": "x" });
+    let file = edited(&all["export"], &unlock(4), Some(&later));
+    let hours = [
+        json!("tables"),
+        json!("daily"),
+        json!(0),
+        json!("focused_s"),
+    ];
+    let file = edited(&file, &hours, Some(&json!(60 * 3600)));
+    let mut db = read(&file.to_string())
+        .unwrap()
+        .build(Connection::open_in_memory().unwrap(), "here", T0)
+        .unwrap();
+    let decor = |db: &Db| -> Vec<(String, i64)> {
+        let all = db.unlocks().unwrap().into_iter();
+        all.filter(|u| u.kind == "decor")
+            .map(|u| (u.r#ref, u.at))
+            .collect()
+    };
+    let want = [
+        ("bench", old),
+        ("statue", old),
+        ("fence", T0),
+        ("lantern", T0),
+    ]
+    .map(|(id, at)| (id.to_string(), at));
+    assert_eq!(decor(&db), want);
+    db.get_garden(None, T0 + HOUR).unwrap();
+    assert_eq!(decor(&db), want);
+}
+
 #[test]
 fn an_open_session_in_the_file_is_closed_as_a_launch_does() {
     let all = fixture();

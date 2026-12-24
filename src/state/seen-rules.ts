@@ -2,7 +2,7 @@
 // notes say them in full). Pure.
 
 import { type Day, type DayRow, dayFromNumber, dayNumber, goalSecondsOn, streakOf, unrowedDays } from "./garden-rules.ts";
-import { type Rarity, RARITIES } from "./plant-rules.ts";
+import { decorRank, type Rarity, RARITIES } from "./plant-rules.ts";
 import type { WhatsNew } from "./types.ts";
 
 /** The `events` type of the one row that says when the garden was last seen. */
@@ -71,9 +71,14 @@ export function whatsNew(rows: SeenRows): WhatsNew | null {
     .filter((u) => u.kind === "animal" && u.at > since)
     .sort((a, b) => a.at - b.at || byText(a.ref, b.ref))
     .map((u) => u.ref);
+  // Several earned at one time in the order of their hours.
+  const decor = rows.unlocks
+    .filter((u) => u.kind === "decor" && u.at > since)
+    .sort((a, b) => a.at - b.at || decorRank(a.ref) - decorRank(b.ref) || byText(a.ref, b.ref))
+    .map((u) => u.ref);
   const { freezesUsed, streakEnded } = streakSince(rows);
-  if (plants.length + branches.length + animals.length + freezesUsed === 0 && streakEnded === null && inbox <= had.inbox) return null;
-  return { since, plants, branches, animals, freezesUsed, streakEnded, inbox };
+  if (plants.length + branches.length + animals.length + decor.length + freezesUsed === 0 && streakEnded === null && inbox <= had.inbox) return null;
+  return { since, plants, branches, animals, decor, freezesUsed, streakEnded, inbox };
 }
 
 /** The freezes used, and the longest streak that ended, on the local days from `since`'s up to yesterday. */

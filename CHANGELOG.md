@@ -2,7 +2,7 @@
 
 ## P7 closed (2026-12-24)
 
-The owner closed P7. No phase is open until the owner picks the next: a short one for the decorations of spec 2.5, which no phase lists, or P8 (the macOS port). A try on a real Windows PC is still owed.
+The owner closed P7. The owner then opened P7b, a short phase for the decorations of spec 2.5, which no phase had listed. P8 (the macOS port) comes after it. A try on a real Windows PC is still owed.
 
 ## P7: desktop presence and release (2026-12-23)
 

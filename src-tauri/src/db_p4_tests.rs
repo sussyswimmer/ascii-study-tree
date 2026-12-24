@@ -1,5 +1,6 @@
 //! P4's planting and unlock rules against the database (spec 2.3 "How P4 plants", 2.4 "How P4
-//! unlocks animals"). The pure rules are tested in `plants.rs`.
+//! unlocks animals"), and P7b's decorations, which unlock as animals do (2.5). The pure rules are
+//! tested in `plants.rs`.
 
 use super::*;
 use crate::plants::{HOUR_S, species_catalog};
@@ -698,6 +699,124 @@ fn an_animal_unlocks_from_the_stop_that_reaches_it() {
 }
 
 #[test]
+fn a_decoration_is_earned_at_its_mark_from_a_tick_once() {
+    let mut db = db();
+    let s = econ(&mut db);
+    // One second short of 30 hours once the session's first ten minutes count.
+    day_row_of(&db, date(T0 - 48 * HOUR_MS), 30 * HOUR_S - 10 * MIN - 1, 0);
+    open_as(&mut db, &s, "bench", T0);
+    for m in 1..=10 {
+        db.tick(MIN, T0 + m * MIN_MS).unwrap();
+    }
+    assert_eq!(total_s(db.conn()).unwrap(), 30 * HOUR_S - 1);
+    assert!(unlocks_of(&db, "decor").is_empty(), "a second short");
+    db.tick(MIN, T0 + 11 * MIN_MS).unwrap();
+    let bench = [("bench".to_string(), T0 + 11 * MIN_MS)];
+    assert_eq!(unlocks_of(&db, "decor"), bench);
+    // Later ticks, the stop, reading the garden and the next launch add nothing.
+    for m in 12..=20 {
+        db.tick(MIN, T0 + m * MIN_MS).unwrap();
+    }
+    db.stop_session(0, T0 + 20 * MIN_MS).unwrap();
+    db.close_open_sessions(T0 + HOUR_MS).unwrap();
+    let garden = db.get_garden(None, T0 + HOUR_MS).unwrap();
+    assert_eq!(unlocks_of(&db, "decor"), bench);
+    // The window is told of it among the unlocks.
+    let json = serde_json::to_value(&garden.unlocks).unwrap();
+    let told = serde_json::json!({ "kind": "decor", "ref": "bench", "at": T0 + 11 * MIN_MS });
+    assert!(json.as_array().unwrap().contains(&told), "{json}");
+    // It is never taken back.
+    db.conn().execute("DELETE FROM daily", []).unwrap();
+    db.get_garden(None, T0 + 2 * HOUR_MS).unwrap();
+    assert_eq!(unlocks_of(&db, "decor"), bench);
+}
+
+#[test]
+fn a_decoration_is_earned_from_the_stop_that_reaches_it() {
+    let mut db = db();
+    let s = econ(&mut db);
+    day_row_of(&db, date(T0 - 48 * HOUR_MS), 30 * HOUR_S - 10 * MIN, 0);
+    open_as(&mut db, &s, "bench", T0);
+    db.tick(9 * MIN, T0 + 9 * MIN_MS).unwrap();
+    assert!(unlocks_of(&db, "decor").is_empty());
+    db.stop_session(MIN, T0 + 10 * MIN_MS).unwrap();
+    assert_eq!(
+        unlocks_of(&db, "decor"),
+        [("bench".into(), T0 + 10 * MIN_MS)]
+    );
+}
+
+#[test]
+fn one_credit_can_pass_several_marks() {
+    let mut db = db();
+    let s = econ(&mut db);
+    day_row_of(&db, date(T0 - 48 * HOUR_MS), 29 * HOUR_S, 0);
+    db.catch_up(T0 - HOUR_MS).unwrap();
+    assert!(unlocks_of(&db, "decor").is_empty());
+    open_as(&mut db, &s, "long", T0);
+    // 31 hours at once: past the bench, the cat and the lantern, to the fence's 60 exactly.
+    let now = T0 + 31 * HOUR_MS;
+    db.tick(31 * HOUR_S, now).unwrap();
+    assert_eq!(
+        unlocks_of(&db, "decor"),
+        ["bench", "fence", "lantern"].map(|id| (id.to_string(), now))
+    );
+    assert!(unlocks_of(&db, "animal").contains(&("cat".into(), now)));
+}
+
+#[test]
+fn a_decoration_is_written_with_the_credit_that_reaches_it_or_not_at_all() {
+    let mut db = db();
+    let s = econ(&mut db);
+    day_row_of(&db, date(T0 - 48 * HOUR_MS), 30 * HOUR_S - 10 * MIN, 0);
+    open_as(&mut db, &s, "bench", T0);
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON unlocks WHEN NEW.kind = 'decor'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    assert!(db.tick(10 * MIN, T0 + 10 * MIN_MS).is_err());
+    assert_eq!(total_s(db.conn()).unwrap(), 30 * HOUR_S - 10 * MIN);
+}
+
+/// A garden from before P7b: its animals found long ago, 120 hours, and no decorations.
+#[test]
+fn a_garden_with_the_hours_gets_its_decorations_when_it_is_opened() {
+    let mut db = db();
+    day_row_of(&db, date(T0 - 48 * HOUR_MS), 120 * HOUR_S, 0);
+    db.catch_up(T0 - 24 * HOUR_MS).unwrap();
+    db.conn()
+        .execute("DELETE FROM unlocks WHERE kind = 'decor'", [])
+        .unwrap();
+    let animals = unlocks_of(&db, "animal");
+    assert_eq!(animals.len(), 7);
+    db.close_open_sessions(T0).unwrap();
+    let mut want = [
+        "bench",
+        "lantern",
+        "fence",
+        "pond",
+        "birdbath",
+        "beehive",
+        "lantern-2",
+        "lantern-3",
+    ]
+    .map(|id| (id.to_string(), T0));
+    want.sort();
+    assert_eq!(unlocks_of(&db, "decor"), want);
+    assert_eq!(
+        unlocks_of(&db, "animal"),
+        animals,
+        "the animals as they were"
+    );
+    let before = db.unlocks().unwrap();
+    db.close_open_sessions(T0 + HOUR_MS).unwrap();
+    db.get_garden(None, T0 + HOUR_MS).unwrap();
+    assert_eq!(db.unlocks().unwrap(), before);
+}
+
+#[test]
 fn the_animal_limit_is_checked() {
     let mut db = db();
     assert_eq!(db.get_garden(None, T0).unwrap().animals_max, 3);
@@ -855,6 +974,14 @@ fn check_history(db: &Db, date_of: impl Fn(i64) -> NaiveDate) -> usize {
     want.sort();
     let got = unlocks_of(db, "animal");
     let mut got: Vec<&str> = got.iter().map(|(r, _)| r.as_str()).collect();
+    got.sort();
+    assert_eq!(got, want);
+    // Decorations too.
+    let mut want: Vec<String> = plants::decor_reached(plants::decor_catalog(), total)
+        .map(|d| d.id.clone())
+        .collect();
+    want.sort();
+    let mut got: Vec<String> = unlocks_of(db, "decor").into_iter().map(|u| u.0).collect();
     got.sort();
     assert_eq!(got, want);
     // Never more than two live epics in a local week; each legendary at most once.

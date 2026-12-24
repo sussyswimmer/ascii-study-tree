@@ -1129,7 +1129,8 @@ fn planting_from_the_inbox_credits_its_minutes_now() {
 fn an_inbox_plant_that_reaches_a_milestone_is_its_legendary() {
     let mut db = db();
     let econ = subject(&mut db, "Econ");
-    // 100 hours less 5 minutes, counted on a past day.
+    // 100 hours less 5 minutes, counted on a past day. The garden opened with the decorations
+    // to 90 hours.
     db.conn()
         .execute(
             "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
@@ -1137,6 +1138,7 @@ fn an_inbox_plant_that_reaches_a_milestone_is_its_legendary() {
             params![100 * 3600 - 300, T0],
         )
         .unwrap();
+    db.catch_up(T0).unwrap();
     let id = auto_session(&mut db, Some(&econ), T0, 145);
     let done = db
         .resolve_inbox(&id, "plant", None, None, T0 + HOUR_MS)
@@ -1155,6 +1157,34 @@ fn an_inbox_plant_that_reaches_a_milestone_is_its_legendary() {
         .map(|u| u.r#ref)
         .collect();
     assert!(animals.iter().any(|a| a == "owl"), "{animals:?}");
+}
+
+#[test]
+fn an_inbox_plant_that_reaches_a_mark_earns_its_decoration() {
+    let mut db = db();
+    let econ = subject(&mut db, "Econ");
+    let decor = |db: &Db| -> Vec<(String, i64)> {
+        let all = db.unlocks().unwrap().into_iter();
+        all.filter(|u| u.kind == "decor")
+            .map(|u| (u.r#ref, u.at))
+            .collect()
+    };
+    let id = auto_session(&mut db, Some(&econ), T0, 145);
+    let focused = row(&db, &id).focused_s;
+    // The session's focused time is just what 30 hours want.
+    db.conn()
+        .execute(
+            "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at)
+             VALUES ('2027-01-11', ?1, 7200, 1, 0, ?2)",
+            params![30 * 3600 - focused, T0],
+        )
+        .unwrap();
+    db.get_garden(None, T0 + HOUR_MS).unwrap();
+    assert_eq!(decor(&db), [], "waiting in the inbox it earns nothing");
+    // Planted by the call alone: nothing reads the garden after it.
+    db.resolve_inbox(&id, "plant", None, None, T0 + 2 * HOUR_MS)
+        .unwrap();
+    assert_eq!(decor(&db), [("bench".to_string(), T0 + 2 * HOUR_MS)]);
 }
 
 #[test]

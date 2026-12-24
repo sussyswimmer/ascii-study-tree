@@ -1,8 +1,9 @@
-//! Base plants and animal unlocks (CLAUDE.md 2.3 "How P4 plants", 2.4 "How P4 unlocks animals").
+//! Base plants, animal unlocks and decorations (CLAUDE.md 2.3 "How P4 plants", 2.4 "How P4 unlocks
+//! animals", 2.5 "How P7b builds decorations").
 //! Pure: no I/O, no clock. `db.rs` reads the garden, calls these, and writes the rows.
 //!
-//! The tables are the committed catalogues, `assets/catalog/species.json` and `animals.json`,
-//! read at compile time; the frontend imports the same files (`src/state/plant-rules.ts`), so
+//! The tables are the committed catalogues, `assets/catalog/species.json`, `animals.json` and
+//! `decorations.json`, read at compile time; the frontend imports the same files (`src/state/plant-rules.ts`), so
 //! neither half hard-codes them. `catalogues_are_valid` checks them.
 //!
 //! The roll `[DEFAULT, 2026-12-21]`, in exact integer arithmetic so both halves agree to the bit:
@@ -19,7 +20,7 @@
 //!   that is reached (streak: the best streak >= at; hours: total counted seconds >= at * 3600)
 //!   and whose species has never been planted (any plant of it, deleted or not).
 //!
-//! Animals unlock once the total counted seconds reach `hours * 3600`.
+//! Animals and decorations unlock once the total counted seconds reach `hours * 3600`.
 
 use std::sync::LazyLock;
 
@@ -29,13 +30,15 @@ use serde::{Deserialize, Serialize};
 pub const SPECIES_JSON: &str = include_str!("../../assets/catalog/species.json");
 /// The animal catalogue as committed.
 pub const ANIMALS_JSON: &str = include_str!("../../assets/catalog/animals.json");
+/// The decoration catalogue as committed.
+pub const DECORATIONS_JSON: &str = include_str!("../../assets/catalog/decorations.json");
 
 /// The settings key of the on-screen animal cap.
 pub const ANIMALS_MAX_KEY: &str = "animals.max";
 /// The error for an `animals.max` value that is not a whole number from 0 to 5.
 pub const BAD_ANIMALS_MAX: &str = "The animal limit is 0 to 5.";
 
-/// Seconds in an hour, for the hours milestones and the animals' marks.
+/// Seconds in an hour, for the hours milestones and the animals' and decorations' marks.
 pub const HOUR_S: i64 = 3600;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -143,6 +146,24 @@ pub struct AnimalCatalog {
     pub animals: Vec<Animal>,
 }
 
+/// A decoration (spec 2.5). Several may share a name (the lanterns).
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Decor {
+    pub id: String,
+    pub name: String,
+    /// Total counted hours that earn it.
+    pub hours: i64,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecorCatalog {
+    pub version: u32,
+    /// In the order they are earned.
+    pub decorations: Vec<Decor>,
+}
+
 /// The committed species catalogue. `catalogues_are_valid` checks it parses and holds together.
 pub fn species_catalog() -> &'static SpeciesCatalog {
     static CATALOG: LazyLock<SpeciesCatalog> = LazyLock::new(|| {
@@ -155,6 +176,15 @@ pub fn species_catalog() -> &'static SpeciesCatalog {
 pub fn animal_catalog() -> &'static AnimalCatalog {
     static CATALOG: LazyLock<AnimalCatalog> = LazyLock::new(|| {
         serde_json::from_str(ANIMALS_JSON).expect("assets/catalog/animals.json is checked by tests")
+    });
+    &CATALOG
+}
+
+/// The committed decoration catalogue.
+pub fn decor_catalog() -> &'static DecorCatalog {
+    static CATALOG: LazyLock<DecorCatalog> = LazyLock::new(|| {
+        serde_json::from_str(DECORATIONS_JSON)
+            .expect("assets/catalog/decorations.json is checked by tests")
     });
     &CATALOG
 }
@@ -233,6 +263,30 @@ pub fn check_animals(c: &AnimalCatalog) -> Result<(), String> {
         }
         if a.hours <= 0 {
             return Err(format!("{} unlocks at {} hours", a.id, a.hours));
+        }
+    }
+    Ok(())
+}
+
+/// What is wrong with a decoration catalogue, if anything: its own rows, and spec 2.5's promise
+/// that every 10 total hours from 10 to 250 bring one thing, an animal or a decoration.
+pub fn check_decorations(c: &DecorCatalog, animals: &AnimalCatalog) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    let mut last = 0;
+    for d in &c.decorations {
+        if d.id.is_empty() || !ids.insert(d.id.as_str()) {
+            return Err(format!("decoration id {:?} empty or repeated", d.id));
+        }
+        if d.hours <= last {
+            return Err(format!("{} at {} hours, after {last}", d.id, d.hours));
+        }
+        last = d.hours;
+    }
+    for mark in (10..=250).step_by(10) {
+        let here = animals.animals.iter().filter(|a| a.hours == mark).count()
+            + c.decorations.iter().filter(|d| d.hours == mark).count();
+        if here != 1 {
+            return Err(format!("{here} things at {mark} hours"));
         }
     }
     Ok(())
@@ -406,6 +460,21 @@ pub fn animals_reached(c: &AnimalCatalog, total_s: i64) -> impl Iterator<Item = 
         .filter(move |a| total_s >= a.hours * HOUR_S)
 }
 
+// ---- decorations ----
+
+/// The decorations whose mark `total_s` counted seconds reach, in the order they are earned.
+pub fn decor_reached(c: &DecorCatalog, total_s: i64) -> impl Iterator<Item = &Decor> {
+    c.decorations
+        .iter()
+        .filter(move |d| total_s >= d.hours * HOUR_S)
+}
+
+/// Where a decoration stands in the order they are earned; one not in the catalogue is last.
+pub fn decor_rank(c: &DecorCatalog, id: &str) -> usize {
+    let at = c.decorations.iter().position(|d| d.id == id);
+    at.unwrap_or(c.decorations.len())
+}
+
 /// An `animals.max` value: ASCII digits only (no sign, no space; leading zeros allowed, as a
 /// goal's), whose value is 0 to the catalogue's limit (5). Kept as plain digits ("05" is 5).
 pub fn parse_animals_max(c: &AnimalCatalog, value: &str) -> Option<i64> {
@@ -453,6 +522,7 @@ mod tests {
     fn catalogues_are_valid() {
         check_species(cat()).unwrap();
         check_animals(animal_catalog()).unwrap();
+        check_decorations(decor_catalog(), animal_catalog()).unwrap();
         let c = cat();
         assert_eq!(c.species.len(), 24);
         assert_eq!(c.epic_per_week, 2);
@@ -482,6 +552,32 @@ mod tests {
                 ("owl", 100)
             ]
         );
+        let d = decor_catalog();
+        assert_eq!(d.decorations.len(), 21);
+        let marks: Vec<(&str, i64)> = d.decorations[..7]
+            .iter()
+            .map(|x| (x.id.as_str(), x.hours))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                ("bench", 30),
+                ("lantern", 50),
+                ("fence", 60),
+                ("pond", 70),
+                ("birdbath", 80),
+                ("beehive", 90),
+                ("lantern-2", 110)
+            ]
+        );
+        let lanterns = d.decorations.iter().filter(|x| x.name == "Lantern");
+        assert_eq!(lanterns.count(), 16);
+        assert_eq!(d.decorations.last().map(|x| x.hours), Some(250));
+        // No id means two things: `unlocks` rows are told apart by kind, lists by id alone.
+        for x in &d.decorations {
+            assert!(!c.species.iter().any(|s| s.id == x.id), "{}", x.id);
+            assert!(!a.animals.iter().any(|b| b.id == x.id), "{}", x.id);
+        }
     }
 
     #[test]
@@ -501,6 +597,23 @@ mod tests {
         let mut a = animal_catalog().clone();
         a.animals[1].id = "snail".into();
         assert!(check_animals(&a).is_err());
+        // Decorations: an id twice or empty, a mark of 0 or out of order, two things at a mark
+        // (the owl has 100 hours) and none at one.
+        let broken = |change: fn(&mut Vec<Decor>)| {
+            let mut d = decor_catalog().clone();
+            change(&mut d.decorations);
+            check_decorations(&d, animal_catalog()).unwrap_err()
+        };
+        assert!(broken(|d| d[1].id = "bench".into()).contains("repeated"));
+        assert!(broken(|d| d[1].id = String::new()).contains("empty"));
+        assert!(broken(|d| d[0].hours = 0).contains("bench at 0"));
+        assert!(broken(|d| d.swap(1, 2)).contains("lantern at 50 hours, after 60"));
+        assert_eq!(broken(|d| d[6].hours = 100), "2 things at 100 hours");
+        assert_eq!(broken(|d| d[0].hours = 35), "0 things at 30 hours");
+        assert_eq!(broken(|d| d.truncate(20)), "0 things at 250 hours");
+        let mut a = animal_catalog().clone();
+        a.animals.retain(|x| x.id != "cat");
+        assert!(check_decorations(decor_catalog(), &a).is_err());
     }
 
     #[test]
@@ -706,6 +819,32 @@ mod tests {
         assert_eq!(ids(5 * HOUR_S - 1), ["snail"]);
         assert_eq!(ids(20 * HOUR_S).len(), 4);
         assert_eq!(ids(100 * HOUR_S).len(), 7);
+    }
+
+    #[test]
+    fn what_the_hours_bring_matches_the_shared_vectors() {
+        let v: Value = serde_json::from_str(SHARED).unwrap();
+        let hours = v["hours"].as_array().unwrap();
+        assert!(hours.len() > 10);
+        for row in hours {
+            let s = row["totalS"].as_i64().unwrap();
+            let animals: Vec<&str> = animals_reached(animal_catalog(), s)
+                .map(|x| x.id.as_str())
+                .collect();
+            let decor: Vec<&str> = decor_reached(decor_catalog(), s)
+                .map(|x| x.id.as_str())
+                .collect();
+            assert_eq!(serde_json::json!(animals), row["animals"], "at {s} s");
+            assert_eq!(serde_json::json!(decor), row["decor"], "at {s} s");
+        }
+    }
+
+    #[test]
+    fn decorations_rank_as_they_are_earned() {
+        let c = decor_catalog();
+        assert_eq!(decor_rank(c, "bench"), 0);
+        assert!(decor_rank(c, "lantern-2") < decor_rank(c, "lantern-10"));
+        assert!(decor_rank(c, "lantern-16") < decor_rank(c, "statue"));
     }
 
     #[test]

@@ -13,6 +13,8 @@
 //!   those come first, then slot order.
 //! - Branches: subjects still there (archived ones too) with more points than then, most grown
 //!   first. A subject made since counts from 0.
+//! - Animals and decorations are those unlocked since, in the order they came; decorations earned
+//!   at one time in the order of their hours.
 //! - Freezes used and a streak that ended are worked out for the days from the one it was last
 //!   seen on up to yesterday, by the streak's own rules, whether or not the garden has been read
 //!   today. When more than one streak ended, the longest is told.
@@ -26,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::{self, Db, DbError, Result};
-use crate::plants::Rarity;
+use crate::plants::{self, Rarity};
 use crate::streak::{self, DateOf};
 
 /// The `events` type of the row that says when the garden was last seen.
@@ -52,6 +54,8 @@ pub struct WhatsNew {
     pub branches: Vec<Grown>,
     /// Animal ids, in the order they came.
     pub animals: Vec<String>,
+    /// Decoration ids, in the order they were earned (P7b).
+    pub decor: Vec<String>,
     pub freezes_used: i64,
     /// How long the streak that ended was, in streak days.
     pub streak_ended: Option<i64>,
@@ -171,11 +175,18 @@ pub fn whats_new(db: &Db, now: i64) -> Result<Option<WhatsNew>> {
         .prepare("SELECT ref FROM unlocks WHERE kind = 'animal' AND at > ?1 ORDER BY at, ref")?
         .query_map([since], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    let mut decor: Vec<(i64, String)> = conn
+        .prepare("SELECT at, ref FROM unlocks WHERE kind = 'decor' AND at > ?1 ORDER BY ref")?
+        .query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    decor.sort_by_key(|(at, id)| (*at, plants::decor_rank(plants::decor_catalog(), id)));
+    let decor: Vec<String> = decor.into_iter().map(|(_, id)| id).collect();
     let (freezes_used, streak_ended) = streak_since(db, since, now)?;
     let inbox = db.inbox_count()?;
     let changed = !plants.is_empty()
         || !branches.is_empty()
         || !animals.is_empty()
+        || !decor.is_empty()
         || freezes_used > 0
         || streak_ended.is_some()
         || inbox > had.inbox;
@@ -184,6 +195,7 @@ pub fn whats_new(db: &Db, now: i64) -> Result<Option<WhatsNew>> {
         plants,
         branches,
         animals,
+        decor,
         freezes_used,
         streak_ended,
         inbox,

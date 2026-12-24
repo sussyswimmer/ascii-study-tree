@@ -124,7 +124,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Collection** (rail and sidebar, after Garden): "Collection  <found> of 24", then one list per rarity, common to legendary, each with its own found count. A found species shows its name, how many are planted and the local date it was found. One not yet found shows only `???` (read out as "Not found yet"), and an unfound legendary says how to earn it: "A 30-day streak", "100 hours", "250 hours".
   - **Notes** under the top line, one at a time for 4.5 s each and read out as each shows: "Planted a clover.", or for the first of a species "New species: Moonflower. Rare." (from Stop or `tilth://planted`, once per plant); "A snail has come to the garden." for an animal unlocked since the last read of the garden (never on the first read; several at once make one note); and the goal's note. At most 3 wait; a plant's note goes straight after the one showing. A session the next launch closes plants without a note (the what's-new card, P7, will tell of it).
   - **Settings** has a Garden section: "Animals on screen", 0 to 5, with - and + steppers, a "Pause motion" switch and "Replay growth".
-- How P4 unlocks animals `[DEFAULT, 2026-12-21]`: an animal unlocks the first time the total hours (2.3) reach its mark, in the same transaction as the credit that reached it. The unlock writes an `unlocks` row (`animal`, its id). The setting `animals.max` holds the on-screen cap, 0 to 5 (default 3). Decorations (2.5 milestones) wait until after P4.
+- How P4 unlocks animals `[DEFAULT, 2026-12-21]`: an animal unlocks the first time the total hours (2.3) reach its mark, in the same transaction as the credit that reached it. The unlock writes an `unlocks` row (`animal`, its id). The setting `animals.max` holds the on-screen cap, 0 to 5 (default 3). Decorations (2.5) came in P7b.
 - How the animals behave, as built (`animals.ts`) `[DEFAULT, 2026-12-21]`:
   - **Choice**: the animals out are the unlocked ones, ranked by a hash of the garden's seed, up to the cap and in catalogue order. The owl only at night (18:00 to 06:00).
   - **Roaming**: each animal walks a chain of legs (move, then rest), each planned from the seed, its id and the leg's number, so the same garden and time give the same places at any frame rate. On the ground they keep inside the island, off the trunk and off every plant. They rest away from the branch labels, the newest growth and the floating composer.
@@ -159,7 +159,15 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Leaves** use each subject's real minutes for each of the last 7 days (the `leafDensity` rule of 2.2), each minute on the day it was credited, as in `daily` (kept per session and day in `session_days`, migration 003).
 - Focus pauses when the user has been idle (no keyboard or mouse) for over 2 minutes, or when a blocklisted app or site is in front. Pausing never removes points. `[DEFAULT]`
 - **Daily goal can be set separately for each weekday** in Settings (default 2h Monday to Friday, 1h on weekends). Hitting the goal makes it a streak day, and you get one streak freeze per week. `[LOCKED]`
-- Milestones at every 10 total hours unlock a decoration (bench, pond, lantern, fence) or an animal.
+- Milestones at every 10 total hours, from 10 to 250, unlock a decoration (bench, pond, lantern, fence) or an animal.
+- How P7b builds decorations `[DEFAULT, 2026-12-24]`:
+  - **The catalogue** is `assets/catalog/decorations.json`, in the order they are earned. The rabbit (10 h), bird (20 h), cat (40 h) and owl (100 h) take four of the marks. The others are: bench 30 h, lantern 50 h, fence 60 h, pond 70 h, birdbath 80 h, beehive 90 h, and from 110 h to 250 h one more lantern every 10 hours, until 16 stand around the garden. 250 h is also the last legendary's mark (2.3); nothing is earned by hours after it.
+  - **Earning one** works as an animal does (2.4): the credit that brings the total hours to its mark writes its `unlocks` row (`decor`, its id) in the same transaction, once, and it is never taken back. A garden that already has the hours gets its decorations when it is next opened, at that time.
+  - **Where it stands** depends on the garden's seed and its own id alone, so nothing ever moves when another is earned, a plant is planted or the land grows. No decoration touches the trunk, a plant's slot (island or bed), another decoration, or the land's scenery trees and larger things. None hides a young tree from the opening camera: whatever stands in the lane before the trunk lies flat.
+  - **How it looks**: 3D meshes through the glyph renderer (decision 41), built from the `look` in the catalogue. They are quieter than earned plants of rare rarity and up, and never taller than a small part of the tree. A lantern glows from 18:00 to 06:00. A new one grows in and glints as a new plant does; with motion paused it simply appears.
+  - **Animals** walk round decorations and never rest on them.
+  - **Notes**: "New in the garden: a bench." Several at once make one note. The what's-new card lists them the same way. The Stats screen's Garden view lists the decorations beside the animals: here, or the hours they come at, the 16 lanterns as one line.
+  - Tilth has no switch for them and no way to move them.
 
 ### 2.6 Subjects and sections `[LOCKED: user-defined, sortable]`
 - On first launch there are **no preset subjects**. Onboarding asks "What are you studying for?" and the user types their own subjects (free text, with a colour picked automatically and editable).
@@ -606,6 +614,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that searches the DB for window-title text and finds none |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
 | P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
+| P7b | Decorations | A decoration or an animal for every 10 total hours from 10 to 250 (2.5): earned in both stores, drawn in the garden in places fixed by the seed, announced, listed in Stats; `check:decor` passes |
 | P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization (needs an Apple Developer account) |
 | P9 | Sync (later) | Owner chooses the backend. Schema is already ready: UUIDs, `updated_at`, soft deletes, `device_id`. Merge rule: last write wins per row; points are re-added up from the sessions |
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
@@ -615,7 +624,7 @@ GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull requ
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24. P7b (decorations, which no phase listed) opened the same day at the owner's word.
 
 ---
 
@@ -694,6 +703,7 @@ py -3 scripts/gen-icon.py   # the app icon, after a change to the mark
 | 44 | The lock-in overlay shows during manual sessions only; in an auto session a blocked app pauses focus and nothing is covered (2026-12-21, closes 7.B) |
 | 45 | The outer land's wild flowers nearest the island are made shorter and dimmer, so earned base plants stand out; base plants and their slots stay as they are (2026-12-21, closes 7.F; amends decision 42) |
 | 46 | The island keeps 48 base plants at their readable size; later plants stand in beds on the land (2026-12-21, closes 7.G) |
+| 47 | Decorations get a short phase of their own, P7b, before the macOS port (2026-12-24; see 2.5) |
 
 ## 7. Still open
 - A. Closed 2026-12-21 (decision 43): Google Search counts only during a manual session; Classroom, Docs, Slides and Sheets always count.

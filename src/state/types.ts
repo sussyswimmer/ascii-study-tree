@@ -76,7 +76,7 @@ export interface Garden {
   goals: number[];
   /** P4: the live plants around the tree, in slot order. */
   plants: Plant[];
-  /** P4: species found and animals unlocked (decorations later), by `at` then `ref`. */
+  /** P4: species found, animals unlocked and decorations earned (P7b), by `at` then `ref`. */
   unlocks: Unlock[];
   /** P4: how many animals may be on screen at once, 0 to 5: the setting animals.max, 3 when unset. */
   animalsMax: number;
@@ -185,10 +185,10 @@ export interface Planted extends Plant {
   isNew: boolean;
 }
 
-/** Something found or unlocked: a species (its first plant, at its planted_at), an animal (when the total hours reached its mark), a decoration (later). */
+/** Something found or unlocked: a species (its first plant, at its planted_at), an animal or a decoration (when the total hours reached its mark). */
 export interface Unlock {
   kind: "species" | "animal" | "decor";
-  /** A species or animal id from the catalogues. */
+  /** A species, animal or decoration id from the catalogues. */
   ref: string;
   at: number;
 }
@@ -337,6 +337,8 @@ export interface WhatsNew {
   branches: { subjectId: string; name: string; color: string; from: number; to: number }[];
   /** Ids of the animals that came, in order. */
   animals: string[];
+  /** Ids of the decorations earned (P7b), in order. */
+  decor: string[];
   freezesUsed: number;
   /** How long the streak that ended was, in streak days (the longest, if more than one did); null when none did. */
   streakEnded: number | null;

@@ -371,6 +371,13 @@
      "ref": "snail",
      "at": 1766376000000,
      "device_id": "0197-other-device"
+    },
+    {
+     "id": "019b4a00-0000-7000-8000-000000000074",
+     "kind": "decor",
+     "ref": "bench",
+     "at": 1766376000000,
+     "device_id": "0197-other-device"
     }
    ]
   }
@@ -989,6 +996,22 @@
     "ref"
    ],
    "to": "clover",
+   "error": "Tilth can't use a row of unlocks in that file."
+  },
+  {
+   "what": "a decoration earned twice",
+   "set": [
+    "tables",
+    "unlocks",
+    4
+   ],
+   "to": {
+    "id": "019b4a00-0000-7000-8000-000000000075",
+    "kind": "decor",
+    "ref": "bench",
+    "at": 1766376000000,
+    "device_id": "0197-other-device"
+   },
    "error": "Tilth can't use a row of unlocks in that file."
   },
   {

@@ -678,8 +678,9 @@ type InboxPlanted = (Option<Planted>, Option<GoalReached>, Vec<(NaiveDate, i64)>
 /// seconds as they stand plus the session's earlier minutes on it (P3's weights and cap,
 /// thousandths, floor). Its focused seconds go to `session_days` and `daily` on the days they
 /// fall on (`engine::seconds_by_day`); a day lifted to its goal becomes a streak day, and only
-/// today's reports the goal. Then its points go to its subject and the tree, animals unlock,
-/// and it plants its base plant (planted now, odds by its longest run, owed legendaries first).
+/// today's reports the goal. Then its points go to its subject and the tree, animals
+/// and decorations unlock, and it plants its base plant (planted now, odds by its longest run, owed
+/// legendaries first).
 fn plant_inbox_tx(
     tx: &Transaction<'_>,
     device: &str,
@@ -736,7 +737,7 @@ fn plant_inbox_tx(
             params![points, now, device],
         )?;
     }
-    unlock_animals(tx, device, now)?;
+    unlock_by_hours(tx, device, now)?;
     tx.execute(
         "UPDATE sessions SET subject_id = ?2, points = ?3, status = 'planted', updated_at = ?4, device_id = ?5
          WHERE id = ?1",

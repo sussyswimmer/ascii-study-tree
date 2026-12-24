@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "decorations": [
+    { "id": "bench", "name": "Bench", "hours": 30 },
+    { "id": "lantern", "name": "Lantern", "hours": 50 },
+    { "id": "fence", "name": "Fence", "hours": 60 },
+    { "id": "pond", "name": "Pond", "hours": 70 },
+    { "id": "birdbath", "name": "Birdbath", "hours": 80 },
+    { "id": "beehive", "name": "Beehive", "hours": 90 },
+    { "id": "lantern-2", "name": "Lantern", "hours": 110 },
+    { "id": "lantern-3", "name": "Lantern", "hours": 120 },
+    { "id": "lantern-4", "name": "Lantern", "hours": 130 },
+    { "id": "lantern-5", "name": "Lantern", "hours": 140 },
+    { "id": "lantern-6", "name": "Lantern", "hours": 150 },
+    { "id": "lantern-7", "name": "Lantern", "hours": 160 },
+    { "id": "lantern-8", "name": "Lantern", "hours": 170 },
+    { "id": "lantern-9", "name": "Lantern", "hours": 180 },
+    { "id": "lantern-10", "name": "Lantern", "hours": 190 },
+    { "id": "lantern-11", "name": "Lantern", "hours": 200 },
+    { "id": "lantern-12", "name": "Lantern", "hours": 210 },
+    { "id": "lantern-13", "name": "Lantern", "hours": 220 },
+    { "id": "lantern-14", "name": "Lantern", "hours": 230 },
+    { "id": "lantern-15", "name": "Lantern", "hours": 240 },
+    { "id": "lantern-16", "name": "Lantern", "hours": 250 }
+  ]
+}

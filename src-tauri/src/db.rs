@@ -61,10 +61,11 @@
 //!   day's minutes are the floor of its milliseconds / 60000. `minutes7d` is the sum of `week`.
 //!
 //! P4 rules `[DEFAULT, 2026-12-21]` kept here (the pure rules and the catalogues are in
-//! `plants.rs`; spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals"):
+//! `plants.rs`; spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals", 2.5 "How P7b builds
+//! decorations"):
 //! - A session that closes as 'planted' (Stop, or the launch's close) plants one plant in the
 //!   same transaction (`plant_tx`); a discarded one plants nothing. Migration 004 holds every
-//!   session to one plant, ever, and every species or animal to one `unlocks` row.
+//!   session to one plant, ever, and every species, animal or decoration to one `unlocks` row.
 //! - `planted_at` is the session's `ended_at`. The slot is the count of every plants row, deleted
 //!   ones included, so slots run 0, 1, 2, ... and are never reused.
 //! - The roll uses `sessions.longest_run_s` (a manual session's focused seconds, P3) and counts,
@@ -76,11 +77,12 @@
 //! - The first plant of a species writes `unlocks` ('species', its id, at = `planted_at`) and is
 //!   reported `isNew`.
 //! - The credit that takes the total counted seconds (the sum of `daily.focused_s`) to an
-//!   animal's mark writes `unlocks` ('animal', its id, at = the tick's `now`) in its transaction.
+//!   animal's or a decoration's mark writes `unlocks` ('animal' or 'decor', its id, at = the
+//!   tick's `now`) in its transaction (`unlock_by_hours`). Nothing takes one back.
 //! - Catching up (`catch_up_tx`, first thing in `get_garden` and in the launch's
 //!   `close_open_sessions`, and idempotent): every planted session with no plants row gets one,
 //!   by `ended_at` then id, with the roll and the epic cap but no legendaries; then any animal
-//!   whose mark the total passes with no row is unlocked at `now`.
+//!   or decoration whose mark the total passes with no row is unlocked at `now`.
 //! - `animals.max` is a whole number 0 to 5 (`plants::parse_animals_max`), kept as plain digits;
 //!   `get_garden` reports it as `animalsMax`, 3 when unset.
 //! - Merging, archiving or deleting subjects never touches plants or unlocks.
@@ -268,7 +270,7 @@ pub struct Garden {
     pub goals: [i64; 7],
     /// Live plants, in slot order (P4).
     pub plants: Vec<Plant>,
-    /// Species found and animals unlocked, by `at`, then `ref`.
+    /// Species found, animals unlocked and decorations earned, by `at`, then `ref`.
     pub unlocks: Vec<Unlock>,
     /// The on-screen animal cap: the `animals.max` setting, else 3.
     pub animals_max: i64,
@@ -306,7 +308,7 @@ pub struct Planted {
     pub is_new: bool,
 }
 
-/// An `unlocks` row: a species found or an animal unlocked.
+/// An `unlocks` row: a species found, an animal unlocked or a decoration earned.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Unlock {
@@ -928,7 +930,7 @@ fn add_to_day(
 }
 
 /// Total counted seconds: the sum of `daily.focused_s` (spec 2.3, "Total hours"), for the hours
-/// milestones and the animals' marks.
+/// milestones and the animals' and decorations' marks.
 fn total_s(c: &Connection) -> Result<i64> {
     Ok(
         c.query_row("SELECT COALESCE(SUM(focused_s), 0) FROM daily", [], |r| {
@@ -945,15 +947,20 @@ fn best_streak(c: &Connection, today: NaiveDate) -> Result<i64> {
         .best)
 }
 
-/// Unlocks, at `at`, every animal whose mark the total counted seconds reach and that has no
-/// row yet (spec 2.4).
-fn unlock_animals(tx: &Connection, device: &str, at: i64) -> Result<()> {
+/// Unlocks, at `at`, every animal and decoration whose mark the total counted seconds reach and
+/// that has no row yet (spec 2.4, 2.5).
+fn unlock_by_hours(tx: &Connection, device: &str, at: i64) -> Result<()> {
     let total = total_s(tx)?;
-    for animal in plants::animals_reached(plants::animal_catalog(), total) {
+    let animals = plants::animals_reached(plants::animal_catalog(), total);
+    let decor = plants::decor_reached(plants::decor_catalog(), total);
+    let reached = animals
+        .map(|a| ("animal", &a.id))
+        .chain(decor.map(|d| ("decor", &d.id)));
+    for (kind, id) in reached {
         tx.execute(
-            "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES (?1, 'animal', ?2, ?3, ?4)
+            "INSERT INTO unlocks (id, kind, ref, at, device_id) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(kind, ref) DO NOTHING",
-            params![new_id(), animal.id, at, device],
+            params![new_id(), kind, id, at, device],
         )?;
     }
     Ok(())
@@ -1048,7 +1055,8 @@ fn plant_tx(
 /// What P4 does to a garden it opens, before anything else, and safe to do again: plants every
 /// planted session that has no plant (gardens from before P4, and sessions migration 002
 /// closed), in the order they ended (ties by id), with the roll and the epic cap but no
-/// legendaries; then unlocks, at `now`, every animal whose mark the total already passes.
+/// legendaries; then unlocks, at `now`, every animal and decoration whose mark the total already
+/// passes (a garden from before P7b has the hours and no decorations).
 /// Returns how many it planted.
 fn catch_up_tx(
     tx: &Connection,
@@ -1073,7 +1081,7 @@ fn catch_up_tx(
         };
         plant_tx(tx, device, date_of, &sown, None, now)?;
     }
-    unlock_animals(tx, device, now)?;
+    unlock_by_hours(tx, device, now)?;
     Ok(waiting.len())
 }
 
@@ -1406,9 +1414,9 @@ impl Db {
         })
     }
 
-    /// Plants the planted sessions that have none and unlocks the animals the total already
-    /// passes (`catch_up_tx`). `get_garden` and the launch's `close_open_sessions` do this first;
-    /// returns how many sessions it planted.
+    /// Plants the planted sessions that have none and unlocks the animals and decorations the total
+    /// already passes (`catch_up_tx`). `get_garden` and the launch's `close_open_sessions` do this
+    /// first; returns how many sessions it planted.
     pub fn catch_up(&mut self, now: i64) -> Result<usize> {
         let tx = self.conn.transaction()?;
         let planted = catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
@@ -2064,8 +2072,9 @@ impl Db {
                 ],
             )?;
             let goal = add_to_day(tx, day, row, goal_s, weighed.day_add_s, now, true)?;
-            // The credit that takes the total to an animal's mark unlocks it (spec 2.4).
-            unlock_animals(tx, device, now)?;
+            // The credit that takes the total to an animal's or a decoration's mark unlocks it
+            // (spec 2.4, 2.5).
+            unlock_by_hours(tx, device, now)?;
             goal
         } else {
             None

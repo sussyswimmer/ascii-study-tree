@@ -1,7 +1,7 @@
 // The P4 rules that the frontend shares with the Rust half (src-tauri): which plant a planted session plants, the epic cap, the legendaries milestones
-// owe, slots, and which animals the total hours unlock (spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals"). Pure: no I/O, no clock, no randomness of
-// its own. The tables are the committed catalogues (assets/catalog/species.json and animals.json), read here and by the Rust half; neither hard-codes
-// them. Checked by `npm run check:store` (scripts/check-store.ts), against vectors shared with the Rust half (scripts/fixtures/p4-vectors.json).
+// owe, slots, and which animals and decorations the total hours unlock (spec 2.3 "How P4 plants", 2.4 "How P4 unlocks animals", 2.5 "How P7b builds
+// decorations"). Pure: no I/O, no clock, no randomness of its own. The tables are the committed catalogues (assets/catalog/species.json, animals.json and
+// decorations.json), read here and by the Rust half; neither hard-codes them. Checked by `npm run check:store` (scripts/check-store.ts), against vectors shared with the Rust half (scripts/fixtures/p4-vectors.json).
 //
 // The roll, in exact integer arithmetic so both halves agree to the bit:
 // - h = FNV-1a 32 over the session id's UTF-8 bytes; u1 = hash32(h, 1), u2 = hash32(h, 2), with world.ts's hash32.
@@ -13,6 +13,7 @@
 
 import speciesFile from "../../assets/catalog/species.json" with { type: "json" };
 import animalsFile from "../../assets/catalog/animals.json" with { type: "json" };
+import decorationsFile from "../../assets/catalog/decorations.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
 import { type Day, mondayOf } from "./garden-rules.ts";
 
@@ -61,10 +62,22 @@ export interface AnimalCatalog {
   maxLimit: number;
   animals: AnimalEntry[];
 }
+/** A decoration (spec 2.5): what stands in the garden once the total hours reach its mark. Several may share a name (the lanterns). */
+export interface DecorEntry {
+  id: string;
+  name: string;
+  hours: number;
+}
+export interface DecorCatalog {
+  version: number;
+  /** In the order they are earned. */
+  decorations: DecorEntry[];
+}
 
 /** The committed catalogues, as the app and the Rust half read them. */
 export const SPECIES_CATALOG = speciesFile as SpeciesCatalog;
 export const ANIMAL_CATALOG = animalsFile as AnimalCatalog;
+export const DECOR_CATALOG = decorationsFile as DecorCatalog;
 
 // ---- the hash ----
 
@@ -203,11 +216,22 @@ export function backfillOrder<T extends BackfillSession>(sessions: readonly T[])
   return [...sessions].sort((a, b) => a.endedAt - b.endedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
-// ---- animals ----
+// ---- animals and decorations ----
 
 /** The animals whose mark the total counted seconds reach (totalS >= hours * 3600) and that have no unlock yet, in catalogue order. */
 export function animalsReached(totalS: number, unlocked: ReadonlySet<string>, catalog: AnimalCatalog = ANIMAL_CATALOG): string[] {
   return catalog.animals.filter((a) => totalS >= a.hours * 3600 && !unlocked.has(a.id)).map((a) => a.id);
+}
+
+/** The decorations whose mark the total counted seconds reach and that have no unlock yet, in the order they are earned. */
+export function decorReached(totalS: number, unlocked: ReadonlySet<string>, catalog: DecorCatalog = DECOR_CATALOG): string[] {
+  return catalog.decorations.filter((d) => totalS >= d.hours * 3600 && !unlocked.has(d.id)).map((d) => d.id);
+}
+
+/** Where a decoration stands in the order they are earned; one not in the catalogue is last. */
+export function decorRank(id: string, catalog: Pick<DecorCatalog, "decorations"> = DECOR_CATALOG): number {
+  const at = catalog.decorations.findIndex((d) => d.id === id);
+  return at < 0 ? catalog.decorations.length : at;
 }
 
 /** The setting that holds how many animals may be on screen at once. */

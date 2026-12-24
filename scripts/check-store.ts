@@ -6,7 +6,7 @@
 // goal changes, local midnight, runs rows), and a seeded random history in three zones that must hold together. Then P4: the roll's hashes against the
 // vectors shared with the Rust half (scripts/fixtures/p4-vectors.json), the catalogues, the odds rows and cuts, species weights, the epic cap by local
 // week, legendaries owed by milestones, planting at Stop and at launch, slots, isNew, the pre-P4 backfill, animal unlocks, animals.max, and a seeded
-// random history of plants and unlocks in three zones. Then P5: classify against the vectors shared with classify.rs (scripts/fixtures/p5-classify.json),
+// random history of plants and unlocks in three zones; and P7b's decorations, unlocked by hours as animals are. Then P5: classify against the vectors shared with classify.rs (scripts/fixtures/p5-classify.json),
 // seeds, rules and their checks, the settings, the engine (cover, runs, the run bonus by run, the auto subject and close, minutes and days along runs), a
 // tracked manual session, the clock fallback, auto sessions, the inbox (plant across midnight, reassign, split, discard), lock-in, and a privacy test that
 // feeds a marker in every app name and title and finds it in no row, key, event or log. Then P6: the rows get_stats gives, when a lock-in answer was
@@ -69,6 +69,9 @@ import {
   capEpic,
   checkAnimalsMax,
   choosePlant,
+  DECOR_CATALOG,
+  decorRank,
+  decorReached,
   drawsFor,
   epicsInWeek,
   fnv1a32,
@@ -2063,6 +2066,85 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
   ok("p4 animals: unlocked at exactly their mark (total counted seconds >= hours * 3600), once, by the tick or the stop that reached it");
 }
 
+// ---- P4.9b Decorations (P7b, spec 2.5): earned by hours as animals are ----
+{
+  // The catalogue: ids of its own, marks above 0 and rising, and with the animals exactly one thing every 10 hours from 10 to 250 (plants.rs check_decorations).
+  const all = DECOR_CATALOG.decorations;
+  assert.equal(all.length, 21);
+  assert.equal(new Set(all.map((d) => d.id)).size, all.length, "ids are unique");
+  for (const [i, d] of all.entries()) {
+    assert.ok(d.id !== "" && d.name !== "" && Number.isInteger(d.hours) && d.hours > (all[i - 1]?.hours ?? 0), `${d.id}: a mark above the one before`);
+    assert.ok(!ANIMAL_CATALOG.animals.some((a) => a.id === d.id) && !SPECIES_CATALOG.species.some((s) => s.id === d.id), `${d.id} names one thing`);
+  }
+  for (let mark = 10; mark <= 250; mark += 10) assert.equal([...ANIMAL_CATALOG.animals, ...all].filter((x) => x.hours === mark).length, 1, `one thing at ${mark} hours`);
+  assert.equal(all.filter((d) => d.name === "Lantern").length, 16);
+  assert.ok(decorRank("bench") === 0 && decorRank("lantern-2") < decorRank("lantern-10") && decorRank("lantern-16") < decorRank("statue"));
+  // What each total has brought, either side of every mark, shared with plants.rs.
+  const { hours } = JSON.parse(readFileSync(new URL("./fixtures/p4-vectors.json", import.meta.url), "utf8")) as { hours: { totalS: number; animals: string[]; decor: string[] }[] };
+  assert.ok(hours.length > 10);
+  for (const v of hours) assert.deepEqual([animalsReached(v.totalS, new Set()), decorReached(v.totalS, new Set())], [v.animals, v.decor], `at ${v.totalS} s`);
+  assert.deepEqual(decorReached(60 * 3600, new Set(["bench", "fence"])), ["lantern"], "never one already there");
+
+  const decorOf = (storage: Fake): [string, number][] => p4(storage).unlocks.filter((u) => u.kind === "decor").map((u) => [u.ref, u.at]);
+  const longAgo = "2027-05-01";
+  t = at(2027, 7, 5, 8);
+  // A tick: one second short, then the minute that passes 30 hours.
+  const disk = new Fake();
+  craft(disk, { sessions: [], daily: [metDay(longAgo, 30 * 3600 - 601)] });
+  let store = open(disk);
+  await store.startSession("subject-1");
+  study(store, 10);
+  assert.equal(totalSOf(disk), 30 * 3600 - 1);
+  assert.deepEqual(decorOf(disk), [], "a second short");
+  after(store, TICK_MS);
+  const bench: [string, number][] = [["bench", t]];
+  assert.deepEqual(decorOf(disk), bench, "the bench at the tick that reached 30 hours");
+  study(store, 5);
+  await store.stopSession();
+  store = open(disk);
+  assert.deepEqual((await store.getGarden()).unlocks.filter((u) => u.kind === "decor"), [{ kind: "decor", ref: "bench", at: bench[0][1] }]);
+  assert.deepEqual(decorOf(disk), bench, "once: later ticks, the stop and opening again add nothing");
+  // A stop.
+  const stopped = new Fake();
+  craft(stopped, { sessions: [], daily: [metDay(longAgo, 30 * 3600 - 600)] });
+  store = open(stopped);
+  await store.startSession("subject-1");
+  study(store, 9);
+  t += MIN;
+  await store.stopSession();
+  assert.deepEqual(decorOf(stopped), [["bench", t]], "from the stop that reached it");
+  // An inbox session of 31 hours, planted: one credit past the bench, the cat and the lantern, to the fence's 60 exactly. It earns nothing while it waits.
+  const waiting = new Fake();
+  const focusedS = 31 * 3600;
+  craft(waiting, { sessions: [{ id: "long", subjectId: "subject-1", status: "inbox", focusedS, startedAt: t - 40 * HOUR, endedAt: t - 40 * HOUR + focusedS * 1000 }], daily: [metDay(longAgo, 29 * 3600)] });
+  store = open(waiting);
+  await store.getGarden();
+  assert.deepEqual(decorOf(waiting), []);
+  t += HOUR;
+  await store.resolveInbox("long", "plant");
+  assert.equal(totalSOf(waiting), 60 * 3600);
+  assert.deepEqual(decorOf(waiting), [["bench", t], ["lantern", t], ["fence", t]], "several marks in one credit");
+  assert.ok(p4(waiting).unlocks.some((u) => u.kind === "animal" && u.ref === "cat" && u.at === t));
+  // A garden from before P7b: the animals it found long ago stay as they were, and the decorations come at the opening, once.
+  const before = new Fake();
+  craft(before, { sessions: [], daily: [metDay(longAgo, 120 * 3600)] });
+  open(before);
+  const rows = JSON.parse(before.getItem(DB_KEY) ?? "") as { unlocks: RawUnlock[] };
+  rows.unlocks = rows.unlocks.filter((u) => u.kind !== "decor");
+  const animals = structuredClone(rows.unlocks);
+  assert.equal(animals.length, 7);
+  before.setItem(DB_KEY, JSON.stringify(rows));
+  t += DAY;
+  open(before);
+  const eight = ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3"].map((id): [string, number] => [id, t]);
+  assert.deepEqual(decorOf(before), eight, "those the hours reach, when it is opened");
+  t += DAY;
+  await open(before).getGarden();
+  assert.deepEqual(decorOf(before), eight, "once");
+  assert.deepEqual(p4(before).unlocks.filter((u) => u.kind === "animal"), animals);
+  ok("p7b decorations: with the animals one thing every 10 hours to 250; earned at the mark by a tick, a stop or an inbox plant, several at once, never twice; an older garden's at its opening");
+}
+
 // ---- P4.10 animals.max ----
 {
   const disk = new Fake();
@@ -2096,7 +2178,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     seed ^= seed << 5;
     return (seed >>> 0) / 2 ** 32;
   };
-  const seen = { planted: 0, legendary: 0, epic: 0, capped: 0, launch: 0, animals: 0 };
+  const seen = { planted: 0, legendary: 0, epic: 0, capped: 0, launch: 0, animals: 0, decor: 0 };
   for (const [offset, gapHours] of [[0, 14], [-7 * HOUR, 30], [9.5 * HOUR, 20]]) {
     t = at(2027, 1, 4, 7);
     const localDate = zone(offset);
@@ -2111,6 +2193,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     let total = 0;
     let shown = 0;
     const crossed = new Map<string, number>();
+    const earned = new Map<string, number>();
     const stops: Planted[] = [];
     const heard: Planted[] = [];
     const hear = async (s: DevStore): Promise<void> => {
@@ -2119,6 +2202,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
         total += counted(tick.focusedS) - counted(shown);
         shown = tick.focusedS;
         for (const a of ANIMAL_CATALOG.animals) if (!crossed.has(a.id) && total >= a.hours * 3600) crossed.set(a.id, s.now());
+        for (const d of DECOR_CATALOG.decorations) if (!earned.has(d.id) && total >= d.hours * 3600) earned.set(d.id, s.now());
       });
       await s.onPlanted((p) => heard.push(p));
     };
@@ -2187,6 +2271,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     for (const p of db.plants) if (!first.has(p.species)) first.set(p.species, p.plantedAt);
     assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "species").map((u) => [u.ref, u.at])), first, "a species unlock at its first plant");
     assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "animal").map((u) => [u.ref, u.at])), crossed, "an animal unlock at the tick that crossed its mark");
+    assert.deepEqual(new Map(db.unlocks.filter((u) => u.kind === "decor").map((u) => [u.ref, u.at])), earned, "and a decoration's");
     assert.equal(db.unlocks.length, new Set(db.unlocks.map((u) => `${u.kind}/${u.ref}`)).size, "one unlock a kind and ref");
     // isNew and the events agree with the rows.
     for (const p of stops) assert.equal(p.isNew, first.get(p.species) === p.plantedAt && db.plants.find((x) => x.species === p.species)?.id === p.id, "isNew for a species' first plant only");
@@ -2196,8 +2281,9 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     seen.planted += db.plants.length;
     seen.legendary += legendaries.length;
     seen.animals += crossed.size;
+    seen.decor += earned.size;
   }
-  assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14, `the history reaches what it checks: ${JSON.stringify(seen)}`);
+  assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14 && seen.decor >= 14, `the history reaches what it checks: ${JSON.stringify(seen)}`);
   ok("p4 random history (three zones): one plant per planted session; slots 0..n-1; each plant its roll and cap or a legendary owed; unlocks match first plants and marks");
 }
 
@@ -3679,6 +3765,32 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual(await news(start + H + AWAY_MS), told, "asking changes nothing");
   await store.markSeen();
   assert.equal(await news(start + 20 * H), null);
+  // Decorations: one is news enough; those there before are not told again; several at one time come in the order of their hours, not the alphabet's.
+  t = start;
+  const yard = new Fake();
+  const hoursOf = (total: number): void => {
+    const db = JSON.parse(yard.getItem(DB_KEY) ?? "");
+    db.daily["2027-01-01"] = { ...metDay("2027-01-01", total * 3600), goalS: 0, streakDay: false };
+    db.rev += 1;
+    yard.setItem(DB_KEY, JSON.stringify(db));
+  };
+  craft(yard, { sessions: [] });
+  hoursOf(50);
+  const earning = open(yard);
+  t += H;
+  await earning.markSeen();
+  t += 5 * H;
+  assert.equal(await earning.getWhatsNew(), null);
+  hoursOf(60);
+  await earning.getGarden();
+  const fence = await earning.getWhatsNew();
+  assert.deepEqual([fence?.decor, fence?.animals], [["fence"], []]);
+  t += H;
+  hoursOf(200);
+  await earning.getGarden();
+  const many = await earning.getWhatsNew();
+  assert.deepEqual(many?.decor, ["fence", "pond", "birdbath", "beehive", ...Array.from({ length: 10 }, (_, i) => `lantern-${i + 2}`)]);
+  assert.deepEqual(many?.animals, ["fox", "owl"]);
   assert.equal(JSON.parse(disk.getItem(DB_KEY) ?? "").events.filter((e: { type: string }) => e.type === "seen").length, 1, "one row");
   // A session the next launch closes is told; its points were on the branch already.
   t = start + 2 * DAY;
@@ -3738,7 +3850,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.equal(await week.store.getWhatsNew(), null, "told once");
   const two = await days([true, true, true, false, false, true, false], 0);
   assert.equal((await on(20, two.store))?.[1], 3, "of two, the longest");
-  ok("p7 what's new: quiet at first, within 4 hours and when nothing changed; plants by slot, branches by points, animals, the inbox, freezes and streaks");
+  ok("p7 what's new: quiet at first, within 4 hours and when nothing changed; plants by slot, branches by points, animals, decorations as earned, the inbox, freezes and streaks");
 }
 
 // ---- P7.3 Import ----
@@ -3851,6 +3963,19 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   await hurt.recover("restore");
   assert.equal((await hurt.getGarden()).seed, 424242, "not the garden the import replaced");
 
+  // Decorations come as animals do (import_tests.rs): a row is taken whatever it names, and the hours in the file bring what it has no row for, once.
+  const rich = structuredClone(vectors.export);
+  const old = rich.tables.unlocks[3].at;
+  rich.tables.unlocks.push({ ...rich.tables.unlocks[3], id: "u9", ref: "statue" });
+  rich.tables.daily[0].focused_s = 60 * 3600;
+  const yard = open(new Fake());
+  await yard.importJson(JSON.stringify(rich));
+  const decor = async (): Promise<[string, number][]> => (await yard.getGarden()).unlocks.filter((u) => u.kind === "decor").map((u) => [u.ref, u.at]);
+  const want = [["bench", old], ["statue", old], ["fence", t], ["lantern", t]];
+  assert.deepEqual(await decor(), want);
+  t += HOUR;
+  assert.deepEqual(await decor(), want, "once");
+
   // Storage with room for the backup and not for the new rows: the import fails, and the old garden is there, with its backup.
   const tight = new Fake();
   t += 1;
@@ -3910,6 +4035,9 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   for (const table of Object.keys(out).filter((name) => !["settings", "events"].includes(name))) assert.deepEqual(again[table], out[table], table);
   assert.deepEqual(again.events.filter((e) => e.type !== "seen"), out.events);
   const told = await back.checkImport(saved[1]);
+  const yearS = out.daily.reduce((sum, d) => sum + Number(d.focused_s), 0);
+  assert.deepEqual(out.unlocks.filter((u) => u.kind === "decor").map((u) => u.ref), decorReached(yearS, new Set()), "the made-up year earns its decorations");
+  assert.ok(new Set(out.unlocks.filter((u) => u.kind === "decor").map((u) => u.at)).size > 5, "each in its own time");
   assert.deepEqual([told.exportedOn, told.sessions, told.focusedS], ["2027-01-04", out.sessions.filter((s) => s.status === "planted").length, out.daily.reduce((sum, d) => sum + Number(d.focused_s), 0)]);
 
   // Each older schema's export: its columns and tables taken away. A planted session gets the plant it never had.

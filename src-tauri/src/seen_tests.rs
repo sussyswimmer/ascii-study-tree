@@ -185,6 +185,51 @@ fn animals_and_the_inbox_are_told() {
     assert_eq!(new.inbox, 2);
 }
 
+#[test]
+fn decorations_are_told_in_the_order_they_were_earned() {
+    let mut db = garden();
+    let hours = |db: &Db, hours: i64| {
+        db.conn()
+            .execute(
+                "INSERT INTO daily (date, focused_s, goal_s, streak_day, updated_at)
+                 VALUES ('2027-01-01', ?1, 0, 0, 0) ON CONFLICT(date) DO UPDATE SET focused_s = ?1",
+                [hours * 3600],
+            )
+            .unwrap();
+    };
+    hours(&db, 50);
+    db.catch_up(T0).unwrap();
+    mark(&db, T0 + HOUR).unwrap();
+    assert_eq!(whats_new(&db, T0 + 6 * HOUR).unwrap(), None);
+    // One decoration is news enough, and the bench and the lantern are not told again.
+    hours(&db, 60);
+    db.catch_up(T0 + 2 * HOUR).unwrap();
+    let new = news(&db, T0 + 6 * HOUR);
+    assert_eq!(
+        (new.decor.as_slice(), new.animals.len()),
+        (&["fence".to_string()][..], 0)
+    );
+    // Many at one time come in the order of their hours, not of the alphabet.
+    hours(&db, 200);
+    db.catch_up(T0 + 3 * HOUR).unwrap();
+    let new = news(&db, T0 + 6 * HOUR);
+    assert_eq!(
+        new.decor[..6],
+        [
+            "fence",
+            "pond",
+            "birdbath",
+            "beehive",
+            "lantern-2",
+            "lantern-3"
+        ]
+    );
+    assert_eq!(new.decor[12..], ["lantern-10", "lantern-11"]);
+    assert_eq!(new.animals, ["fox", "owl"]);
+    let json = serde_json::to_value(&new).unwrap();
+    assert_eq!(json["decor"][0], "fence");
+}
+
 /// A `daily` row, `days` after Friday 2027-01-15, with a goal of ten minutes.
 fn day(db: &Db, days: i64, streak_day: bool) {
     let date = streak::date_key(fixed_zone(T0 + days * DAY, 0));
