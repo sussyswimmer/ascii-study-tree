@@ -415,6 +415,7 @@ tilth/
     fixtures/p5-classify.json # rule sets, samples and their classes, and app-name keys, read by check:store and classify.rs's tests
     check-stats.ts          # P6: ranges, filters, every view's numbers and CSV, clock changes, speed on 5 years of data (CI gate)
     check-charts.ts         # P6: chart layout, readouts, painting, names in any script, the time axis, fit to a short window, contrast on black (CI gate)
+    try-installer.ps1       # installs, starts and uninstalls Tilth on GitHub's Windows machine, and refuses to run anywhere else
     gen-icon.py             # the app icon in every size (Pillow, then the installed tauri CLI)
     fixtures/p7-import.json # exports good and bad, read by check:store and import_tests.rs
     check-shell.ts          # P7's Settings, visits and widget rules (settings-rules, visits-rules, widget-rules), and the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts, Collection and notes, P5 rule words and order, Try a title, idle field, focus bar, inbox times and split preview, onboarding apps, the Stats panel's tabs, keys and dates, short names, the goal meter and the bar's fit (CI gate)
@@ -601,6 +602,8 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
 | P11 | Public release (later) | Code signing (Windows certificate, Apple notarization), auto-updater, every UI string kept in one file so it can be translated, a crash-report opt-in |
 
+GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull request and to `main` (one that changes nothing but docs is skipped): both halves of `npm run check` on Windows, and the NSIS installer built, installed, started and uninstalled. The installer and screenshots are kept 14 days on the run's page. It does not see the tray, hotkeys, notifications, the tracker or several monitors; those still need a real PC.
+
 Do not start a phase until the one before it meets its "done when".
 
 One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22.
@@ -622,6 +625,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 ```bash
 npm run tauri dev       # run
 npm run check           # typecheck + sprites + world + camera + tree + rain + plants + animals + store + stats + charts + shell + clippy + cargo test
+npm run check:web       # the same without Rust; check:rust is clippy and cargo test alone
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
 npm run check:rain      # goal rain contract only (Node, no browser)
