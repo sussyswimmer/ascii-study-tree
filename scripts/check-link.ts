@@ -42,6 +42,7 @@ const text = (file: string): string => readFileSync(new URL(file, root), "utf8")
   const doc = "https://docs.google.com/document/d/1AbC/edit?tab=t.0";
   const video = "https://www.youtube.com/watch?v=aaa&t=30s";
   const page = "https://www.example.com/ib/math/";
+  const note = "1a2b3c4d".repeat(4);
   const same: [string, string][] = [
     [page, "https://www.example.com/ib/math"],
     [page, "http://example.com/ib/math?sort=new#top"],
@@ -52,6 +53,10 @@ const text = (file: string): string => readFileSync(new URL(file, root), "utf8")
     [video, "https://youtube.com/watch?v=aaa&list=PL1"],
     ["https://example.com/", "https://example.com/anything/at/all"],
     ["https://example.com/a?view=1", "https://example.com/a?view=2"],
+    ["https://example.com/a?v=1", "https://example.com/a?v=2"],
+    ["https://docs.google.com/forms/d/e/1FaI/viewform?usp=header", "https://docs.google.com/forms/d/e/1FaI/formResponse"],
+    [`https://www.notion.so/team/Essay-plan-${note}`, `https://www.notion.so/team/Essay-plan-two-${note}?pvs=4`],
+    [`https://www.notion.so/${note}`, `https://www.notion.so/Essay-${note}`],
   ];
   for (const [link, at] of same) assert.ok(onLink(at, link, false), `${at} is on ${link}`);
   const off: [string, string][] = [
@@ -67,6 +72,8 @@ const text = (file: string): string => readFileSync(new URL(file, root), "utf8")
     [video, "https://www.youtube.com/watch?v=bbb"],
     [video, "https://www.youtube.com/watch"],
     [video, "https://www.youtube.com/"],
+    ["https://docs.google.com/forms/d/e/1FaI/viewform", "https://docs.google.com/forms/d/e/2XyZ/viewform"],
+    [`https://www.notion.so/Essay-${note}`, `https://www.notion.so/Essay-${"0".repeat(32)}`],
     [page, "chrome://newtab/"],
     [page, "about:blank"],
     [page, ""],
@@ -86,7 +93,7 @@ const text = (file: string): string => readFileSync(new URL(file, root), "utf8")
 
 // 4. A link is always on itself, whatever it holds.
 {
-  for (const typed of ["https://docs.google.com/spreadsheets/d/e/2PACX/pubhtml", "https://a.com/?id=", "https://a.com/x?id=1&id=2", "https://a.com//b//", "https://docs.google.com/", "https://drive.google.com/drive/u/0/folders/F1"]) {
+  for (const typed of ["https://docs.google.com/spreadsheets/d/e/2PACX/pubhtml", "https://a.com/?id=", "https://a.com/x?id=1&id=2", "https://a.com//b//", "https://docs.google.com/", "https://drive.google.com/drive/u/0/folders/F1", "https://docs.google.com/forms/d/e/1FaI", "https://www.notion.so/team"]) {
     const link = readLink(typed);
     assert.ok(link !== null && onLink(link, link, false) && onLink(link, link, true), typed);
   }
@@ -102,7 +109,7 @@ const text = (file: string): string => readFileSync(new URL(file, root), "utf8")
   const name = /HOST_NAME: &str = "([^"]+)"/.exec(rust)?.[1];
   const worker = text("extension/worker.js");
   assert.ok(name && worker.includes(`"${name}"`), "the worker calls the host by the name the app gives it");
-  assert.deepEqual([...manifest.permissions].sort(), ["alarms", "nativeMessaging", "tabs"], "no permission more than it needs: none to read or change a page");
+  assert.deepEqual([...manifest.permissions].sort(), ["alarms", "nativeMessaging", "tabs", "webNavigation"], "no permission more than it needs: none to read or change a page");
   for (const file of [manifest.background.service_worker, ...Object.values(manifest.icons), "link.js"]) {
     assert.ok(readdirSync(new URL("extension/", root)).includes(file), `${file} is there`);
     assert.ok(rust.includes(`extension/${file}`), `linksetup.rs writes ${file}`);
