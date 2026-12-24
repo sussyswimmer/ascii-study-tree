@@ -12,7 +12,7 @@ import { PIGMENT_NAMES, PIGMENTS } from "../theme";
 import { attempt, Card, Dot, InlineInput } from "./bits";
 import { KeywordRules } from "./rules";
 import { localDateOf } from "../state/garden-rules";
-import { agoText, collection, type CollectionRow, dayText, plantedText, uiColor, UNFOUND_LABEL, UNFOUND_TEXT } from "./shell-rules";
+import { agoText, collection, type CollectionRow, dayText, plantedText, paperColor, uiColor, UNFOUND_LABEL, UNFOUND_TEXT } from "./shell-rules";
 
 export { SettingsPanel } from "./settings";
 
@@ -149,6 +149,7 @@ function PanelSwatch({ color, name, checked, onPick }: { color: string; name: st
   const ref = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     ref.current?.style.setProperty("--c", uiColor(color));
+    ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return (
     <button ref={ref} type="button" class="swatch" aria-pressed={checked} aria-label={name} title={name} onClick={onPick}>

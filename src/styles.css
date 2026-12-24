@@ -1,21 +1,7 @@
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
+/* The garden's own page: the black sheet and its canvases. Typefaces and tokens are in tokens.css, the shell around the garden in ui/shell.css. */
 
 :root {
   --sheet: #000000;
-  --text: #c4c8d2;
-  --muted: #8a8f9c;
-  /* 3.3:1 on black, so a button's border can be seen. */
-  --edge: #5a5f6c;
-  /* A pressed button keeps its text at 4.9:1. */
-  --press: #4a4f5c;
-  --focus: #ffd66b;
-  color-scheme: dark;
 }
 
 html,
@@ -24,8 +10,8 @@ body {
   margin: 0;
   overflow: hidden;
   background: var(--sheet);
-  color: var(--text);
-  font: 12px/1.4 "JetBrains Mono", monospace;
+  color: var(--dusk-ink-2);
+  font: 500 14px/1.45 var(--sans);
 }
 
 /* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and light
@@ -68,6 +54,8 @@ canvas {
   right: 12px;
   z-index: 5;
   pointer-events: none;
+  color: var(--dusk-ink-2);
+  font: 12px/1.4 var(--mono);
 }
 
 /* A branch label under the pointer can be clicked. */

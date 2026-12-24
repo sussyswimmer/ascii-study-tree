@@ -65,6 +65,9 @@ import {
   THROUGH_MS,
   THROUGH_PX,
   uiColor,
+  paperColor,
+  contrast,
+  PAPER,
   stepPress,
   fitCells,
   meterCells,
@@ -447,6 +450,19 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(uiColor("blue"), "rgb(142 149 140)", "an unreadable colour is grey");
   assert.equal(uiColor("#12345"), "rgb(142 149 140)");
   ok("uiColor");
+
+  // On paper a subject's colour is its pigment, deepened only when it would not stand 3:1 off the paper.
+  assert.equal(paperColor("#A63A2B"), "rgb(166 58 43)", "a pigment deep enough is kept as it is");
+  assert.equal(paperColor("#a63a2b"), paperColor("#A63A2B"));
+  for (const pale of ["#ffffff", "#ffe98a", "#b4e2a8", "#e9f2de", "#9fd0ff"]) {
+    const [r, g, b] = (paperColor(pale).match(/\d+/g) ?? []).map(Number);
+    const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+    assert.ok(contrast(hex, PAPER) >= 2.95, `${pale} is deepened until it shows on paper (${contrast(hex, PAPER).toFixed(2)})`);
+    assert.ok(contrast(hex, PAPER) < 4, `${pale} is deepened no further than it must be`);
+  }
+  assert.equal(paperColor("blue"), "rgb(72 99 75)", "an unreadable colour is grey");
+  assert.ok(Math.abs(contrast("#000000", "#ffffff") - 21) < 1e-9 && contrast("#777777", "#777777") === 1);
+  ok("paperColor");
 }
 
 // ---- 6. Onboarding's draft ----
