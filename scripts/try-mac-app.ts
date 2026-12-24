@@ -203,6 +203,8 @@ async function seen(of: "windows" | "menubar" | "extras" = "windows", pid?: numb
   }
   return nodes;
 }
+/** The garden's window as VoiceOver finds it, a moment after the screen shows it. */
+const bigWindow = async (): Promise<Node | undefined> => (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
 const called = (n: Node): string[] => [n.title, n.about, n.value].filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim());
 const is = (n: Node, name: RegExp, role?: RegExp): boolean => (!role || role.test(n.role ?? "")) && called(n).some((s) => name.test(s));
 const reads = async (name: RegExp): Promise<boolean> => (await seen()).some((n) => is(n, name));
@@ -684,8 +686,7 @@ const BACK = /^Back to work$/;
 const ALLOW = /^Allow 5 min$/;
 /** Waits for the overlay over `desk`, checks that the keyboard stays there, and answers it with one click. */
 const covers = (w: Box, room: Box): boolean => w.x <= room.x + 2 && w.y <= room.y + 2 && w.x + w.w >= room.x + room.w - 2 && w.y + w.h >= room.y + room.h - 2;
-async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string, full = false): Promise<void> {
-  const before = lastBlock()?.id;
+async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string, before: string | undefined, full = false): Promise<void> {
   await awake("the overlay comes up", 25, overlay);
   let room = (await ask<{ free: Box }>({ do: "screen" })).free;
   if (full) {
@@ -720,16 +721,16 @@ async function blocked(desk: Desk, label: string, answer: { button: RegExp; resp
 
 await step("Lock-in over a window", async () => {
   await studying();
+  const before = lastBlock()?.id;
   await discord.use();
-  await blocked(discord, "Discord", { button: BACK, response: "back" }, "overlay");
+  await blocked(discord, "Discord", { button: BACK, response: "back" }, "overlay", before);
   await essay.use();
   ok("a rule on an app's name brings the overlay without the permission, the keyboard stays where it was, and Back to work answers the first click");
 });
 
 await step("Hidden for a minute", async () => {
   const w = await openGarden();
-  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
-  assert.ok(root, "VoiceOver sees the window");
+  const root = await until("VoiceOver sees the window", 8, bigWindow);
   const red = await ask<Partial<Box> | null>({ do: "attribute", i: root.i, name: "AXCloseButton" });
   assert.ok(red?.x !== undefined && red.y !== undefined && red.w !== undefined && red.h !== undefined, "the window has a red button");
   await click(red.x + red.w / 2, red.y + red.h / 2);
@@ -1155,6 +1156,8 @@ await step("Over a full-screen app", async () => {
   await until("Cmd+W closes the garden", 8, async () => !(await garden()));
   await desk.set({ title: "Notes" });
   await desk.use();
+  // Taken before anything blocked is in front, because the tracker may look at once.
+  let before = lastBlock()?.id;
   await studying();
   if (!(await widget())) await choose(/^Show widget$/);
   await desk.set({ full: true });
@@ -1168,10 +1171,11 @@ await step("Over a full-screen app", async () => {
     await desk.keeps("after the widget's Stop");
     ok("the widget stands over a full-screen app and answers the first click, and the keyboard stays there");
     await studying();
+    before = lastBlock()?.id;
     // The site's own home page: its title in Safari is the name alone.
     await desk.set({ title: "YouTube" });
   }
-  await blocked(desk, titles ? "YouTube" : "Discord", { button: ALLOW, response: "allow5" }, "overlay-over-full-screen", true);
+  await blocked(desk, titles ? "YouTube" : "Discord", { button: ALLOW, response: "allow5" }, "overlay-over-full-screen", before, true);
   assert.equal(desk.state().full, true, "the app is still in full screen");
   for (let i = 0; i < 12; i++) {
     await nudge();
@@ -1211,8 +1215,7 @@ await step("Closing in full screen", async () => {
   await until("the other app's window is on the desktop", 8, () => essay.window());
   await openGarden();
   const full = (await ask<{ full: Box }>({ do: "screen" })).full;
-  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
-  assert.ok(root, "VoiceOver sees the window");
+  const root = await until("VoiceOver sees the window", 8, bigWindow);
   await ask({ do: "full", i: root.i, on: true });
   await until("the garden fills the screen", 10, async () => (await garden())?.w === full.w);
   await sleep(2000);
@@ -1269,8 +1272,7 @@ await step("The window's place", async () => {
     return was;
   };
   const place = async (x: number, y: number, w: number, h: number): Promise<void> => {
-    const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
-    assert.ok(root, "VoiceOver sees the window");
+    const root = await until("VoiceOver sees the window", 8, bigWindow);
     const says = await ask<Node>({ do: "place", i: root.i, pid: (await tilth()).pid, x, y, w, h });
     assert.deepEqual([says.x, says.y, says.w, says.h], [x, y, w, h], "the window goes where it is put");
     assert.deepEqual(await still(), [x, y, w, h], "and stays there");
