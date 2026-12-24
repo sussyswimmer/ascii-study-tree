@@ -989,29 +989,25 @@ fn unlock_by_hours(tx: &Connection, device: &str, at: i64) -> Result<()> {
 
 /// The runs a stretch is made of (spec 2.15), in time order: those of the counted sessions the
 /// user started, but for ones that ended too long before `at` to matter to a visit then. The
-/// open session's are left out unless `open`; only its last run can still be going.
+/// open session's are left out unless `open`. A subquery and not a join, so years of runs are
+/// passed over quickly: `runs` has no index to join by.
 fn stretch_runs(conn: &Connection, at: i64, open: bool) -> Result<Vec<StretchRun>> {
     let sql = format!(
-        "SELECT r.started_at, r.ended_at, r.ended_by, x.status = 'open'
-         FROM sessions x JOIN runs r ON r.session_id = x.id
-         WHERE {COUNTED_SESSION} AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2
-           AND (?3 OR x.status = 'planted')
-         ORDER BY r.started_at, r.id"
+        "SELECT started_at, ended_at, ended_by FROM runs
+         WHERE session_id IN (SELECT x.id FROM sessions x
+           WHERE {COUNTED_SESSION} AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2
+             AND (?3 OR x.status = 'planted'))
+         ORDER BY started_at, id"
     );
     let from = at - visitors::look_back_ms(visitors::visitor_catalog());
     let mut st = conn.prepare(&sql)?;
     let runs = st
         .query_map(params![at, from, open], |r| {
             let by: Option<String> = r.get(2)?;
-            let end = match by {
-                Some(by) => End::of(&by),
-                None if r.get(3)? => End::Going,
-                None => End::Break,
-            };
             Ok(StretchRun {
                 started_at: r.get(0)?,
                 ended_at: r.get(1)?,
-                end,
+                end: by.as_deref().map_or(End::Break, End::of),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

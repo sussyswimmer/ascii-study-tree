@@ -83,6 +83,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - Rarity is rolled from a weighted table that depends on the session. The roll is seeded by the session id, so it can be reproduced.
 - The first time you get a species, it's announced and added to a **Collection** screen (an ASCII herbarium) where species you haven't found yet show as `???`.
 - Plants are placed in slots around the base and arranged so they never cover the trunk.
+- A lucky visitor makes rare, epic and undiscovered species likelier while it is here (2.15).
 - How P4 plants `[DEFAULT, 2026-12-21]`:
   - **The catalogue** is `assets/catalog/species.json`, 24 species in catalogue order:
     - Common: daisy, clover, tulip, grass tuft, mushroom, buttercup.
@@ -120,6 +121,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - They unlock with total hours: snail at 1h, butterfly at 5h, rabbit at 10h, bird at 20h (it perches on branches), cat at 40h, fox at 75h, owl at 100h (night only).
 - Behaviour: move slowly, stop often, sometimes sit under the tree. They never cover branch labels or the newest growth, and they run off when a session ends (a small celebration).
 - They follow pause motion and the OS reduced-motion setting: when motion is paused, animals sit still.
+- Lucky visitors (2.15) are not unlocked by hours. One counts toward the on-screen cap and takes the first place in it; with the cap at 0 it is not drawn, and its luck still works.
 - How P4 shows plants `[DEFAULT, 2026-12-21]`:
   - **Collection** (rail and sidebar, after Garden): "Collection  <found> of 24", then one list per rarity, common to legendary, each with its own found count. A found species shows its name, how many are planted and the local date it was found. One not yet found shows only `???` (read out as "Not found yet"), and an unfound legendary says how to earn it: "A 30-day streak", "100 hours", "250 hours".
   - **Notes** under the top line, one at a time for 4.5 s each and read out as each shows: "Planted a clover.", or for the first of a species "New species: Moonflower. Rare." (from Stop or `tilth://planted`, once per plant); "A snail has come to the garden." for an animal unlocked since the last read of the garden (never on the first read; several at once make one note); and the goal's note. At most 3 wait; a plant's note goes straight after the one showing. A session the next launch closes plants without a note (the what's-new card, P7, will tell of it).
@@ -137,6 +139,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 ### 2.5 Growth rules
 - 1 growth point = 1 focused minute.
 - Multipliers: x1.25 during an unbroken run of 25+ min, x1.1 on a streak day. The combined multiplier never goes above x1.5. `[DEFAULT]`
+- Luck (2.15) changes which plants come. It never changes growth points.
 - A session counts only if it has at least 10 focused minutes. `[DEFAULT]`
 - How P2 credits a manual session, until the tracker (P5) can tell focused time from idle `[DEFAULT, 2026-12-21]`:
   - Wall-clock time counts as focused. A gap between ticks of more than 2 minutes (the machine slept, the clock jumped) counts as 2 minutes at most, and a clock set back counts nothing.
@@ -274,6 +277,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Window places**: the main window's size, place and maximized state are kept; whether it was hidden is not.
   - **Notifications** (settings `notify.plant`, `notify.goal`, `notify.streak`, default on; `notify.quiet`, `HH:MM-HH:MM` or empty for none, default `22:00-08:00`):
     - Plant and goal are sent only while the main window is hidden or not in front, because otherwise the garden says it itself. "Planted a clover.", "New species: Moonflower. Rare.", "Today's goal is met."
+    - A lucky visitor's coming (2.15) is sent in the same way, by the plant switch: "A gold hare has come. Luck x2 for 3 plants."
     - Streak at risk: once a day, from 20:00 local, when the streak is at least 1, today has a goal and it is not met: "1:12 left today to keep your 6-day streak." With a freeze left it adds "Your weekly freeze will cover a miss." A launch after 20:00 sends it then.
     - In quiet hours nothing is sent, and nothing is saved up for later.
     - No notification names an app, a site or a window title.
@@ -457,6 +461,28 @@ Not built yet. A way to show a friend a garden before there are accounts (P10): 
 - **Opening one**: a friend chooses the file in Tilth and sees that garden, read only, in place of their own, with its name, its day and "Back to my garden". Their own session, timer and tracker go on meanwhile, and nothing of the card is kept unless they ask. The same garden is drawn as on the sender's screen.
 - A card is a still of one day and does not follow the garden. It comes from another person, so a bad, huge or newer one is refused in plain words and changes nothing.
 
+### 2.15 Lucky visitors `[LOCKED: a lucky animal after 2 hours in a row that boosts collection luck]`
+The owner asked for this on 2026-12-24: study for more than 2 hours in a row and a lucky animal comes to the garden and boosts Collection luck. The numbers below are `[DEFAULT]` and live in `assets/catalog/visitors.json`.
+
+| Study in a row | Visitor | Luck | Rare or better from a run of 90+ min (30% without) |
+|---|---|---|---|
+| 2 h | Gold hare | x2 | 46% |
+| 3 h | Silver fox | x3 | 56% |
+| 4 h | White stag | x4 | 63% |
+
+- **A stretch** is the focused time of the sessions the user starts, run after run. It goes on across a Stop and a new Start, so changing subject keeps it.
+  - A pause of up to 10 minutes keeps it (getting up for water costs nothing) and adds nothing to it. A longer one ends it, and the next starts from 0.
+  - When a blocked app ended the run before the pause, only up to 1 minute keeps it.
+  - Sessions the tracker noticed bring nobody, because nobody has confirmed them yet.
+- **A visitor comes** at the moment the stretch reaches its mark. A session counts from its 10th focused minute, as it does for points, so a visitor that has come is never taken back. A second stretch can bring the same one again.
+- **It stays** until 3 plants have been planted since it came, or for 24 hours. The session that brought it plants the first of them, so stopping right then loses nothing. A legendary comes from a milestone and not from the roll, so it uses up none.
+- **One at a time**: the strongest one here lends its luck; between two alike, the one that came last.
+- **Luck L** multiplies the rare and epic percents of the odds (2.3), then the weight of each species never planted before among its rarity's. The cuts are shares of the new totals. The draws are the session's own, so luck only ever keeps or betters a rarity, and with no visitor a roll is the same to the bit. It never lifts the limit of 2 epics a week, never brings a legendary, and never changes points. A run under 25 minutes still brings no rare; luck then only favours new species.
+- **It stops at 4 hours.** Nothing past the stag rewards going on, and breaks are built in, so the best way to play it is also a sane way to study.
+- **Nothing is stored**: a visit is worked out from the runs and plants already kept, so there is no table, no migration, and backups, exports and imports carry it as they are. A plant from before P4 is planted without luck.
+- **What the page gets**: `Garden.visit` (`{ visitor, arrivedAt, leavesAt, plantsLeft, luck }` or null), `Garden.stretchS` (the stretch going on in focused seconds, with the same seconds of the open session as `openSession.focusedS`, whether or not the session counts yet), and `luck` on the plant that Stop and `tilth://planted` report (1 without a visitor).
+- **Where it is worked out**: `visitors.rs` and its twin `state/visitor-rules.ts`, with the lucky roll in `plants.rs` and `plant-rules.ts`. Both halves are held to `scripts/fixtures/visitor-vectors.json`, which a separate program worked out from this section.
+
 ---
 
 ## 3. Architecture
@@ -476,8 +502,10 @@ tilth/
     check-plants.ts         # base plants: placement fixed by slot, spacing, trunk clearance, the lane, beds; 24 species build the same in any order, heights per rarity; the bed rebuilds only a new plant (CI gate)
     check-animals.ts        # animals: meshes, choice and cap, owl at night, determinism, paused stillness, roaming clear of trunk, plants, edge and avoided boxes, perches, size on screen, cost (CI gate)
     check-decor.ts          # decorations: catalogue, places fixed by seed and id and pinned, what each keeps clear of, all of them above the composer, day and night light, the bed (CI gate)
+    check-visitors.ts       # lucky visitors: the catalogue, stretches, visits and lucky rolls against the shared vectors, what luck may do, and the dev store (CI gate)
     check-store.ts          # P2 crediting, P3 goals and streaks, P4 plants and unlocks, P5 rules, classes, samples, auto sessions, the inbox, lock-in and privacy, names, ids, tree order and the dev store against the contract (CI gate)
     fixtures/p4-vectors.json # FNV-1a and hash32 vectors and session draws, read by check:store and plants.rs's tests
+    fixtures/visitor-vectors.json # stretches, visits and lucky rolls, read by check:visitors, visitors.rs's and plants.rs's tests
     fixtures/p5-classify.json # rule sets, samples and their classes, and app-name keys, read by check:store and classify.rs's tests
     check-stats.ts          # P6: ranges, filters, every view's numbers and CSV, clock changes, speed on 5 years of data (CI gate)
     check-charts.ts         # P6: chart layout, readouts, painting, names in any script, the time axis, fit to a short window, contrast on the charts' paper sheet, the pigments told apart; and the garden's glyph ramp (CI gate)
@@ -495,6 +523,7 @@ tilth/
     catalog/species.json    # the 24 species (id, name, rarity, weight), the odds by unbroken run, epicPerWeek, milestones (P4; read by plants.rs and plant-rules.ts)
     catalog/animals.json    # animals (id, name, hours, night, perches), maxDefault and maxLimit (P4)
     catalog/decorations.json # decorations (id, name, hours, look) in the order they are earned (P7b)
+    catalog/visitors.json   # lucky visitors (id, name, marks, luck, how long they stay, look), in the order they come (2.15)
     catalog/palettes.json   # colour palettes per sprite id, read by check:sprites
     templates.json          # optional starter templates for onboarding (spec 2.6), generic names only
     catalog/demo.json       # placeholder subjects, drawn only under the ?points, ?subjects and ?live dev flags
@@ -539,6 +568,7 @@ tilth/
     state/dev-apps.ts       # the dev store's made-up apps
     state/garden-rules.ts   # crediting, names, ids, tree order (pure; npm run check:store)
     state/plant-rules.ts    # P4 roll, epic cap, legendaries owed, slots, animal unlocks (pure; npm run check:store)
+    state/visitor-rules.ts  # 2.15 stretches, who comes when and who is here, the twin of visitors.rs (pure; npm run check:visitors)
     state/classify.ts       # P5 rule matching and a sample's class, the twin of classify.rs (pure; npm run check:store)
     state/engine-rules.ts   # P5 settings and rule checks, the open session's engine (samples, runs, the run bonus, auto subject and close), the inbox's minutes, days and split, lock-in, the twin of engine.rs (pure; npm run check:store)
     state/stats-rules.ts    # P6 stats: ranges, filters and every view's numbers from get_stats's rows, and their CSV (pure; npm run check:stats)
@@ -553,6 +583,7 @@ tilth/
       growth.rs             # points, multipliers (pure, unit-tested)
       streak.rs             # goals, streak days, the streak and freezes (pure, unit-tested)
       plants.rs             # P4 roll, epic cap, legendaries owed, animal unlocks, from the catalogues (pure, unit-tested)
+      visitors.rs           # 2.15 lucky visitors: stretches, who comes when and who is here (pure, unit-tested); db_visitor_tests.rs tests them against the database
       lockin.rs             # the always-on-top overlay window on blocked apps, shown without focus
       stats.rs              # reads the rows the Stats screen counts (get_stats), and writes exports to the Downloads folder
       db.rs                 # migrations, queries; plants and unlocks in the close and credit transactions
@@ -577,6 +608,8 @@ When a session ends: if it is planted, `db.rs` rolls its base plant with `plants
 Built in P2 (arguments camelCase from JS, results camelCase; errors are short plain strings): `get_garden(legacySeed?)`, `create_section(name)`, `rename_section(id, name)`, `delete_section(id)`, `create_subject(name, sectionId, color?)`, `update_subject(id, patch)`, `archive_subject(id, archived)`, `delete_subject(id)`, `merge_subjects(fromId, intoId)`, `reorder(kind, ids, sectionId?)`, `start_session(subjectId)`, `stop_session()`, `get_settings()`, `set_setting(key, value)`, `list_trash()`, `restore(kind, id)`. Event: `tilth://tick { subjectId, pointsDelta, totalPoints, focusedS }` every 60 s while a session runs, and once more on stop. P3 adds to `get_garden` `today { date, focusedS, goalS, streakDay }`, `streak { current, best, freezeLeft }`, `goals` (7 minutes, Monday first) and each subject's `week` (minutes per local day, today first), and the event `tilth://goal { date, focusedS, goalS }`, sent once a day when the goal is reached. P4 adds to `get_garden` `plants` (live plants in slot order: `{ id, sessionId, species, rarity, slot, plantedAt }`), `unlocks` (`{ kind, ref, at }` by `at` then `ref`) and `animalsMax`, to `stop_session`'s result `planted` (that plant with `isNew`, or null), and the event `tilth://planted` with the same object, sent by Stop only (the launch close plants silently). P5 adds `list_rules()`, `create_rule(input)`, `update_rule(id, patch)`, `delete_rule(id)` (soft; trash kind `rules`), `reorder_rules(ids)`, `list_inbox()`, `resolve_inbox(id, action, subjectId?, splitAt?)` (returns `{ planted, sessions }`, the inbox as it then stands) and `lockin_respond(action)`; to `get_garden` `inboxCount` and `tracker { on, available }`, and to its `openSession` `source`, `idleS`, `distractedS` and `state`; and the events `tilth://sample { state, subjectId, ruleId, source }` (each sample while a session is open), `tilth://lockin { show, blockId, label, goalLeftS }` and `tilth://inbox { count }` (when the inbox count changes); the dev store gives `window.__tilth.sample({ app, title, idleS })` and `__tilth.track(minutes, sample)` under `?dev`. P6 adds `get_stats()` (the rows the Stats screen counts: sections, subjects, rules, counted sessions with their days, runs and blocked attempts, and `daily`), `export_json()` and `save_csv(name, text)` (both write a new file in Downloads, never over another, and return where it went), the setting `stats.term`, and `runs` (`[startedAt, endedAt]` pairs) on each session of `list_inbox`; the dev store gives `__tilth.demoStats(days, seed)` under `?dev`.
 
 P7 adds, for the desktop, `get_desktop()` (`{ tray, autostart { on, available, move? }, hotkeys [{ action, keys, problem }], widgetOn, closeToTray, notify }`), `set_hotkey(action, keys)`, `record_hotkey(on)`, `set_autostart(on)`, `set_widget(on)`, `toggle_focus()`, `open_garden(compose)` and `quit_app()`; for the data, `mark_seen()`, `get_whats_new()`, `check_import(text)`, `import_json(text)`, `get_recovery()` (`{ kind, reason, backup }` or null) and `recover("restore" | "new" | "again")`; to `get_garden`, `startSubjectId`; and the events `tilth://desktop` (the whole desktop, on any change), `tilth://compose` (focus the composer), `tilth://shown { shown }` (the main window), `tilth://changed` (a session started or stopped anywhere, or another garden is open) and `tilth://edited` (a section, a subject or a setting was changed). `set_setting` refuses `hotkey.*`, `widget.on`, `close.told` and `notify.streak.day`. While the garden is shut, every command about it fails with "The garden is not open."
+
+2.15 adds `visit` and `stretchS` to `get_garden`, and `luck` to the plant that `stop_session`, `resolve_inbox` and `tilth://planted` give. There is no event of its own: a tick makes the page read the garden again.
 
 `list_apps()` (`[{ name, key }]`: apps with a window first, then installed ones, each by name; 3 s at most; it works while the garden is shut) feeds the Rules panel's pickers.
 
@@ -681,7 +714,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 
 ## 4. Build phases
 
-Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:opening`, `check:plants`, `check:animals`, `check:decor`, `check:store`, `check:stats`, `check:charts`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
+Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check:world`, `check:camera`, `check:tree`, `check:rain`, `check:opening`, `check:plants`, `check:animals`, `check:decor`, `check:visitors`, `check:store`, `check:stats`, `check:charts`, `check:shell`, clippy, `cargo test`) and a short demo note in `CHANGELOG.md`.
 
 | # | Phase | Done when |
 |---|---|---|
@@ -713,7 +746,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 ## 5. Conventions for Claude Code
 
 - TypeScript `strict`; no `any` without a comment explaining it. Rust: `clippy -D warnings`.
-- Pure logic (`classify.rs`, `growth.rs`, `streak.rs`, `plants.rs`, `tree.ts` maths, `world/world.ts`, `garden-rules.ts`, `plant-rules.ts`, `stats-rules.ts`, `settings-rules.ts`, `visits-rules.ts`, `widget-rules.ts`, `blocking-rules.ts`, `app-rules.ts`) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, `opening.ts` by `npm run check:opening`, the P2 to P4 rules in `garden-rules.ts` and `plant-rules.ts` and the dev store by `npm run check:store`, `stats-rules.ts` by `npm run check:stats`, the layout half of `charts.ts` by `npm run check:charts`; `db.rs`, `growth.rs`, `streak.rs` and `plants.rs` by `cargo test`). The roll's hash vectors are shared by both halves (`scripts/fixtures/p4-vectors.json`, `src-tauri/tests/fixtures/p4-rolls.json`).
+- Pure logic (`classify.rs`, `growth.rs`, `streak.rs`, `plants.rs`, `visitors.rs`, `tree.ts` maths, `world/world.ts`, `garden-rules.ts`, `plant-rules.ts`, `visitor-rules.ts`, `stats-rules.ts`, `settings-rules.ts`, `visits-rules.ts`, `widget-rules.ts`, `blocking-rules.ts`, `app-rules.ts`) does no I/O and is fully unit-tested (`world.ts` by `npm run check:world`, `tree.ts` and `labels.ts` by `npm run check:tree`, `rain.ts` by `npm run check:rain`, `opening.ts` by `npm run check:opening`, the P2 to P4 rules in `garden-rules.ts` and `plant-rules.ts` and the dev store by `npm run check:store`, `stats-rules.ts` by `npm run check:stats`, the layout half of `charts.ts` by `npm run check:charts`; `db.rs`, `growth.rs`, `streak.rs` and `plants.rs` by `cargo test`). The roll's hash vectors are shared by both halves (`scripts/fixtures/p4-vectors.json`, `src-tauri/tests/fixtures/p4-rolls.json`).
 - Art lives in `assets/` as text, never inline in code. Run `npm run check:sprites` after touching any art.
 - Nothing personal is hard-coded: no subjects, names or schools in the code. Seed values live in `assets/seeds.json`.
 - UI copy: plain and short, with no em dashes and no emoji.
@@ -724,7 +757,7 @@ One exception, made at the owner's request on 2026-12-19: the renderer half of P
 
 ```bash
 npm run tauri dev       # run
-npm run check           # typecheck + sprites + world + camera + tree + rain + opening + plants + animals + decor + store + stats + charts + shell + clippy + cargo test
+npm run check           # typecheck + sprites + world + camera + tree + rain + opening + plants + animals + decor + visitors + store + stats + charts + shell + clippy + cargo test
 npm run check:web       # the same without Rust; check:rust is clippy and cargo test alone
 npm run check:world     # seeded world contract only (Node, no browser)
 npm run check:tree      # study tree contract only (Node, no browser)
@@ -733,6 +766,7 @@ npm run check:opening   # the opening's contract only (Node, no browser)
 npm run check:plants    # base plants contract only (Node, no browser)
 npm run check:animals   # animals contract only (Node, no browser)
 npm run check:decor     # decorations contract only (Node, no browser)
+npm run check:visitors  # lucky visitors contract only (Node, no browser)
 npm run check:store     # P2 to P4 rules and the dev store (Node, no browser)
 npm run check:stats     # P6 ranges, filters, every view's numbers and CSV (Node, no browser)
 npm run check:charts    # P6 chart layout, readouts and painting (Node, no browser)
@@ -791,6 +825,7 @@ py -3 scripts/gen-icon.py   # the app icon, after a change to the mark
 | 48 | Garden cards, a garden saved as a file that a friend can open and walk through, get a phase of their own, P8b, right after the macOS port and before sync (2026-12-24; see 2.14). Live friends stay P10 |
 | 49 | The shell's look is Daylight: light green paper, deep green ink, Nunito, round subject badges; the garden itself stays on black (2026-12-24, picked by the owner over a dark green one, Moss; see 2.9) |
 | 50 | On a Mac, Accessibility is the one permission Tilth asks for, because it gives the front window's title in every app and browser. The browser extension stays v2 (2026-12-24, at the owner's word that blocking must work in every browser) |
+| 51 | Lucky visitors: a long stretch of study brings an animal that boosts Collection luck (2026-12-24, asked for by the owner; see 2.15). The first mark, 2 hours, is the owner's; the two stronger visitors, the luck, the stay and the breaks are `[DEFAULT]` |
 
 ## 7. Still open
 - A. Closed 2026-12-21 (decision 43): Google Search counts only during a manual session; Classroom, Docs, Slides and Sheets always count.
