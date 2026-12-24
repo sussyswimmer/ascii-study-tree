@@ -199,6 +199,11 @@ async function drive(): Promise<void> {
   // ---- the first visit ----
   await start();
   await until("onboarding shows", 20, () => shows("#ob-title"));
+  const opened = await mainWindow();
+  const room = await ask<{ x: number; y: number; w: number; h: number }>({ do: "room" });
+  const inside = opened.x >= room.x && opened.y >= room.y && opened.x + opened.w <= room.x + room.w && opened.y + opened.h <= room.y + room.h;
+  assert.ok(inside, `the window ${JSON.stringify(opened)} is inside the screen's free part ${JSON.stringify(room)}`);
+  ok(`the window opens above the taskbar, ${opened.w} x ${opened.h} in ${room.w} x ${room.h}`);
   for (const name of ["Economics", "Chinese B"]) {
     await main.run(`document.querySelector('[aria-label="Add a subject"]').focus()`);
     await main.type(name);

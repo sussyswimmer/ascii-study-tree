@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 use chrono::{Local, NaiveDate, Timelike};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window, WindowEvent,
+};
 #[cfg(not(windows))]
 use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
@@ -490,6 +492,9 @@ pub fn setup(app: &AppHandle) {
     let hidden = desk.has_tray()
         && app.state::<AppState>().recovery().is_none()
         && std::env::args().any(|arg| arg == HIDDEN_ARG);
+    if cfg!(windows) {
+        fit_main(app);
+    }
     if hidden {
         remember_place(app);
     } else {
@@ -618,6 +623,77 @@ pub fn quitting(app: &AppHandle) {
         && let Err(e) = std::fs::write(file, place)
     {
         eprintln!("tilth: the window's place was not kept: {e}");
+    }
+}
+
+/// A stretch of one axis, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    at: i32,
+    len: i32,
+}
+
+/// The window's stretch inside `room`: moved only as far as it must be, and cut only when it is
+/// longer than the room.
+fn fitted(window: Span, room: Span) -> Span {
+    let len = window.len.min(room.len);
+    let last = room.at + room.len - len;
+    Span {
+        at: window.at.clamp(room.at, last),
+        len,
+    }
+}
+
+/// Windows opens a window at the size it is given, taskbar or not, and a laptop at 150 % has less
+/// room than Tilth asks for: the composer at the window's foot would be behind the taskbar. So the
+/// main window is fitted into its screen's free part before it is first shown. Sideways it is left
+/// where the user had it, unless it is too wide.
+fn fit_main(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    let fit = || -> tauri::Result<()> {
+        let Some(screen) = window.current_monitor()? else {
+            return Ok(());
+        };
+        if window.is_maximized()? {
+            return Ok(());
+        }
+        let (at, outer, inner) = (
+            window.outer_position()?,
+            window.outer_size()?,
+            window.inner_size()?,
+        );
+        let room = screen.work_area();
+        let span = |at: i32, len: u32| Span {
+            at,
+            len: i32::try_from(len).unwrap_or(i32::MAX),
+        };
+        let (wide, tall) = (span(at.x, outer.width), span(at.y, outer.height));
+        let room_x = span(room.position.x, room.size.width);
+        let x = if wide.len > room_x.len {
+            fitted(wide, room_x)
+        } else {
+            wide
+        };
+        let y = fitted(tall, span(room.position.y, room.size.height));
+        // `set_size` sets the size inside the frame.
+        let cut = |inner: u32, from: Span, to: Span| {
+            inner.saturating_sub(u32::try_from(from.len - to.len).unwrap_or(0))
+        };
+        if (x.len, y.len) != (wide.len, tall.len) {
+            window.set_size(PhysicalSize::new(
+                cut(inner.width, wide, x),
+                cut(inner.height, tall, y),
+            ))?;
+        }
+        if (x.at, y.at) != (at.x, at.y) {
+            window.set_position(PhysicalPosition::new(x.at, y.at))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = fit() {
+        eprintln!("tilth: the window was not fitted to the screen: {e}");
     }
 }
 
@@ -973,6 +1049,19 @@ mod tests {
         for broken in ["", "{}", r#"{"main":{}}"#] {
             assert_eq!(marked_maximized(broken.as_bytes()), None, "{broken}");
         }
+    }
+
+    #[test]
+    fn a_window_is_fitted_into_the_room() {
+        let s = |at, len| Span { at, len };
+        // Taller than the room above the taskbar: cut and put at its top.
+        assert_eq!(fitted(s(9, 759), s(0, 720)), s(0, 720));
+        // It fits but reaches behind the taskbar, or over the top: moved, not cut.
+        assert_eq!(fitted(s(40, 700), s(0, 720)), s(20, 700));
+        assert_eq!(fitted(s(-30, 700), s(0, 720)), s(0, 700));
+        // Inside already, on a screen left of the first one too.
+        assert_eq!(fitted(s(10, 600), s(0, 720)), s(10, 600));
+        assert_eq!(fitted(s(-1900, 600), s(-1920, 1920)), s(-1900, 600));
     }
 
     #[test]

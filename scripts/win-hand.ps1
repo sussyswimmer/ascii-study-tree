@@ -69,6 +69,7 @@ function TaskbarFind([string]$start) {
 function Do-Order($o) {
   switch ($o.do) {
     "front" { return Window ([W]::GetForegroundWindow()) }
+    "room" { $a = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; return @{ x = $a.X; y = $a.Y; w = $a.Width; h = $a.Height } }
     "windows" { return ,@([W]::All() | ForEach-Object { Window $_ } | Where-Object { $_.pid -eq $o.pid }) }
     "open" {
       $p = Start-Process $o.exe -PassThru
