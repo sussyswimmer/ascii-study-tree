@@ -1,6 +1,6 @@
 # Releasing Tilth for a Mac
 
-The GitHub job in `.github/workflows/macos.yml` builds one disk image for Apple silicon and Intel, for macOS 13 or later. It is on the run's page as `tilth-disk-image` for 14 days.
+The GitHub job in `.github/workflows/macos.yml` builds one disk image for Apple silicon and Intel, for macOS 13 or later. It is on the run's page as `tilth-disk-image` for 14 days (`tilth-disk-image-intel` is the same app, built on an Intel Mac and always signed ad hoc).
 
 - Without the secrets below the app is signed ad hoc. macOS blocks its first start until the user allows it.
 - With them, a push to `main` and a run started by hand are signed and notarized, and Tilth opens like any other app. A pull request never gets the keys, so its build is always ad hoc.
