@@ -17,7 +17,8 @@
 //! - **Where**: borderless, always on top, out of the taskbar, covering the work area of the
 //!   monitor the foreground window was last seen on (from the tracker), else the one under the
 //!   cursor, else the primary monitor. On a Mac, over a full-screen window it covers all of
-//!   that: the menu bar and the Dock are out of sight there, and the app would show in their place.
+//!   that: the menu bar and the Dock are out of sight there, and the app would show in their place. It
+//!   follows an app that goes to full screen under it, once the tracker has seen that.
 //! - **On a Mac** it is built hidden and shown by `appkit::show_floating`: over a full-screen app
 //!   too, without bringing Tilth to the front. It cannot be focused at all there; a click still
 //!   reaches its buttons, the first one too.
@@ -28,10 +29,16 @@
 //!   (building a window on the main thread from a synchronous command deadlocks on Windows).
 
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(target_os = "macos")]
+use std::time::Duration;
 
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, LogicalSize};
 #[cfg(not(target_os = "macos"))]
 use tauri::{PhysicalPosition, PhysicalSize};
 
@@ -101,11 +108,51 @@ impl EventSink for OverlaySink {
     }
 }
 
+/// How often the overlay is fitted again on a Mac.
+#[cfg(target_os = "macos")]
+const FIT_EVERY: Duration = Duration::from_secs(1);
+
+/// The next order. On a Mac, while the overlay shows, it is kept over the app in front meanwhile:
+/// an app sent to full screen under it leaves the menu bar's and the Dock's places bare.
+#[cfg(target_os = "macos")]
+fn next(app: &AppHandle, orders: &Receiver<Order>, shown: Option<&str>) -> Option<Order> {
+    let Some(window) = shown.and_then(|label| app.get_webview_window(label)) else {
+        return orders.recv().ok();
+    };
+    // Where it was put last. The first look fits it whatever it finds, because the tracker may have
+    // seen the app halfway to full screen.
+    let mut over = None;
+    loop {
+        match orders.recv_timeout(FIT_EVERY) {
+            Ok(order) => return Some(order),
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let now = area(app);
+        if now == over {
+            continue;
+        }
+        over = now;
+        if let Some(a) = now
+            && let Err(e) = window
+                .set_size(LogicalSize::new(a.width, a.height))
+                .and_then(|()| window.set_position(LogicalPosition::new(a.x, a.y)))
+        {
+            eprintln!("tilth: the lock-in overlay could not follow the app: {e}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn next(_app: &AppHandle, orders: &Receiver<Order>, _shown: Option<&str>) -> Option<Order> {
+    orders.recv().ok()
+}
+
 /// The overlay thread: builds and destroys windows in the order the engine asked.
 fn run(app: AppHandle, orders: Receiver<Order>) {
     let mut shown: Option<String> = None;
     let mut made: u64 = 0;
-    while let Ok(order) = orders.recv() {
+    while let Some(order) = next(&app, &orders, shown.as_deref()) {
         match order {
             Order::Show => {
                 // Another blocked app while one shows: the page follows the event.
