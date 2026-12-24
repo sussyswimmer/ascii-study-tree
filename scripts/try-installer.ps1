@@ -97,15 +97,17 @@ Until "Tilth ended" 15 { (Tilths).Count -eq 0 }
 foreach ($key in $runKey, $approvedKey) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null } }
 Set-ItemProperty $runKey "Tilth" "`"$exe`" --hidden"
 Set-ItemProperty $approvedKey "Tilth" ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
-# First as a newer installer does it, in place: launch at login must outlive an upgrade.
+# First as a newer installer does it, in place: launch at login must outlive an upgrade, and must
+# not be left behind when no install follows.
 Start-Process (Join-Path $folder "uninstall.exe") "/S _?=$folder" -Wait
 Until "an upgrade takes the old program out" 60 { -not (Test-Path $exe) }
+if ($null -ne (Get-ItemProperty $runKey).Tilth) { Fail "The old uninstaller left launch at login on for a program that is gone." }
+$p = Start-Process $setup[0].FullName "/S" -PassThru -Wait
+if ($p.ExitCode -ne 0 -or -not (Test-Path $exe)) { Fail "Installing again failed with $($p.ExitCode)." }
 if ((Get-ItemProperty $runKey).Tilth -ne "`"$exe`" --hidden" -or $null -eq (Get-ItemProperty $approvedKey).Tilth) {
   Fail "An upgrade turned launch at login off."
 }
 Ok "an upgrade keeps launch at login"
-$p = Start-Process $setup[0].FullName "/S" -PassThru -Wait
-if ($p.ExitCode -ne 0 -or -not (Test-Path $exe)) { Fail "Installing again failed with $($p.ExitCode)." }
 # Then for good.
 Start-Process (Join-Path $folder "uninstall.exe") "/S" -Wait
 Until "the program is gone" 60 { -not (Test-Path $exe) -and -not (Test-Path $uninstallKey) }
