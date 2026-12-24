@@ -27,6 +27,16 @@ const OUTLINE = 255;
 /** Light a vertex sinks to at the far edge of the view, and the light below which a cell counts as fading. Shading alone never goes that low. */
 const FADE = 4;
 const FADE_FROM = -0.5;
+/** The wake's edge: the band inside its radius where cells come out one by one, as a width at the start and a share of the radius, in world units. */
+const WAKE_SOFT = 0.5;
+const WAKE_SOFT_SHARE = 0.12;
+/** Its bright front: how wide it is behind the edge (and how much wider per unit of radius), the light it adds and how many ramp levels heavier its glyphs get. */
+const WAKE_FRONT = 0.9;
+const WAKE_FRONT_SHARE = 0.1;
+const WAKE_LIGHT = 1.0;
+const WAKE_LEVELS = 4;
+/** The sky comes out cell by cell: each cell takes this share of the whole to reach its full colour. */
+const SKY_STEP = 0.3;
 /** The ripple's ring: how far it spreads and how wide its crest is, in world units. */
 const RIPPLE_REACH = 6;
 const RIPPLE_WIDTH = 1;
@@ -106,6 +116,35 @@ export interface Ripple {
   age: number;
 }
 
+/**
+ * The opening's wake (opening.ts): a sphere of light spreading from a place in the world. Nothing outside it is drawn; its edge comes out cell by
+ * cell, and just inside it runs a bright front.
+ */
+export interface Wake {
+  x: number;
+  y: number;
+  z: number;
+  /** The sphere's radius, in world units. */
+  r: number;
+  /** How bright the front is, 0 to 1. */
+  crest: number;
+}
+
+/** One glyph laid over the picture in a cell, in its own colour: a cell of the opening's seed of light. It takes the place of whatever the cell held. */
+export interface Mark {
+  col: number;
+  row: number;
+  glyph: string;
+  /** Colour, packed like the colour table. */
+  rgb: number;
+}
+
+/** What only the opening asks of a frame: how much of the sky is out yet (0 to 1; left out, all of it), and the seed's cells. */
+export interface Veil {
+  sky?: number;
+  marks?: readonly Mark[];
+}
+
 /** A line of text laid over the picture, starting at a cell. It is drawn on a black plate one cell wider on each side, so it reads over anything. */
 export interface Label {
   col: number;
@@ -119,6 +158,9 @@ export interface Label {
 
 /** Scatters a cell's place into 0 to 1, the same on every frame, so far ground thins out cell by cell without flicker. */
 const grain = (col: number, row: number): number => ((((col * 73856093) ^ (row * 19349663)) >>> 0) % 101) / 101;
+
+/** Another scatter of the cells, so the sky does not come out in the order the far land thins. */
+const grain2 = (col: number, row: number): number => ((((col * 83492791) ^ (row * 2971215073)) >>> 0) % 89) / 89;
 
 /** Ramp level for a cell's light and its coverage, both 0 to 1. The 2 by 2 threshold turns each step between glyphs into an even hatch. */
 export function levelFor(lit: number, cover: number, col: number, row: number): number {
@@ -163,12 +205,16 @@ export class Raster {
   private sy = new Float32Array(0);
   private sz = new Float32Array(0);
   private sl = new Float32Array(0);
+  /** Per vertex, while a wake crosses its mesh: 1 when it lies outside the wake. */
+  private so = new Uint8Array(0);
   private readonly wave = new Float32Array(WIND_STEPS);
   /** Packed 0x00BBGGRR per colour and shade, for the part of the shared palette made so far. */
   private colours: Uint32Array = new Uint32Array(0);
   /** The camera of the last render, kept so paint can place a cell back in the world. */
   private cam: Camera | undefined;
   private view: View | undefined;
+  /** The wake of the last render, if one was still spreading. */
+  private wake: Wake | undefined;
   // Glyph alpha masks and the frame's pixels.
   private masks = new Uint8Array(0);
   private image: ImageData | undefined;
@@ -370,7 +416,7 @@ export class Raster {
    * Fills the depth samples for one frame from the meshes that can be seen. time is in seconds and moves the wind.
    * glint is extra light on the newest growth of a mesh that has some: it rises to its full strength when growth arrives and fades to 0.
    */
-  render(cam: Camera, grow: number, time: number, meshes: Mesh[], glint = 0): void {
+  render(cam: Camera, grow: number, time: number, meshes: Mesh[], glint = 0, wake?: Wake): void {
     const { zs, wave } = this;
     zs.fill(FAR);
     this.haloed = false;
@@ -381,15 +427,28 @@ export class Raster {
     this.view = view;
     this.reach = Math.max(1, Math.min(3, Math.round(cam.home / cam.dist)));
     this.drawn = this.shown = this.tris = this.verts = 0;
+    // A wake that has passed everything the camera can show is no wake: the frame costs what any other does.
+    const lit = wake !== undefined && wake.r < Math.hypot(cam.target[0] - wake.x, cam.target[1] - wake.y, cam.target[2] - wake.z) + cam.dist + cam.farFrom + cam.farDepth;
+    this.wake = lit ? wake : undefined;
     for (const mesh of meshes) {
+      // Before the wake has begun to spread nothing is lit at all.
+      if (lit && wake.r <= 0) break;
       if (!sees(cam, view, mesh.ball[0], mesh.ball[1], mesh.ball[2], mesh.ball[3])) continue;
+      // What the wake has not reached is not drawn at all; what it is crossing is cut triangle by triangle, and then cell by cell in paint.
+      let dark = 0;
+      if (lit) {
+        const d = Math.hypot(mesh.ball[0] - wake.x, mesh.ball[1] - wake.y, mesh.ball[2] - wake.z);
+        if (d - mesh.ball[3] >= wake.r) continue;
+        if (d + mesh.ball[3] > wake.r) dark = wake.r * wake.r;
+      }
       if (mesh.verts > this.sx.length) {
         this.sx = new Float32Array(mesh.verts);
         this.sy = new Float32Array(mesh.verts);
         this.sz = new Float32Array(mesh.verts);
         this.sl = new Float32Array(mesh.verts);
+        this.so = new Uint8Array(mesh.verts);
       }
-      this.drawn += this.project(mesh, cam, view, mesh.grow ?? grow, glint);
+      this.drawn += this.project(mesh, cam, view, mesh.grow ?? grow, glint, dark);
       this.shown++;
       this.tris += mesh.tris;
       this.verts += mesh.verts;
@@ -397,7 +456,7 @@ export class Raster {
   }
 
   /** Projects one mesh into the depth samples. Returns how many of its triangles landed in the window. */
-  private project(mesh: Mesh, cam: Camera, view: View, grow: number, glint: number): number {
+  private project(mesh: Mesh, cam: Camera, view: View, grow: number, glint: number, dark = 0): number {
     const { zs, ls, ms, hs, sx, sy, sz, sl, wave, cols, rows, cw, ch } = this;
     const { pos, from, via, nrm, birth, span, ao, sway, gust, kind, tone, verts, index, ramp, tris } = mesh;
     const { bx, by, bz, rx, rz, ux, uy, uz } = view;
@@ -421,6 +480,9 @@ export class Raster {
     // A halo mesh marks the samples it wins; any other mesh nearer clears them.
     const halo = mesh.halo !== undefined && mesh.halo > 0 && mesh.halo < OUTLINE ? mesh.halo | 0 : 0;
     if (halo) this.haloed = true;
+    // A mesh the wake is crossing: its vertices outside the sphere are marked, and a triangle wholly outside is left out.
+    const out = this.so;
+    const wake0 = this.wake?.x ?? 0, wake1 = this.wake?.y ?? 0, wake2 = this.wake?.z ?? 0;
 
     for (let i = 0; i < verts; i++) {
       const b = birth[i];
@@ -464,6 +526,10 @@ export class Raster {
       sx[i] = (halfW + (dx * rx + dz * rz) * inv) * subX;
       sy[i] = (halfH - (dx * ux + dy * uy + dz * uz) * inv) * subY;
       sz[i] = zc;
+      if (dark > 0) {
+        const wx = x - wake0, wy = y - wake1, wz = z - wake2;
+        out[i] = wx * wx + wy * wy + wz * wz > dark ? 1 : 0;
+      }
 
       let nx = nrm[j], ny = nrm[j + 1], nz = nrm[j + 2];
       if (xf) {
@@ -521,6 +587,7 @@ export class Raster {
       const ia = index[tri * 3], ib = index[tri * 3 + 1], ic = index[tri * 3 + 2];
       const za = sz[ia], zb = sz[ib], zc = sz[ic];
       if (za === 0 || zb === 0 || zc === 0) continue;
+      if (dark > 0 && out[ia] + out[ib] + out[ic] === 3) continue;
       const xa = sx[ia], xb = sx[ib], xc = sx[ic];
       const ya = sy[ia], yb = sy[ib], yc = sy[ic];
       const minY = ya < yb ? (ya < yc ? ya : yc) : yb < yc ? yb : yc;
@@ -606,14 +673,18 @@ export class Raster {
   }
 
   /** Resolves the samples filled by render() into cells and blits them into the canvas. ox and oy centre the grid. */
-  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[], rain?: readonly Drop[]): void {
-    const { zs, ls, ms, hs, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view } = this;
+  paint(ctx: CanvasRenderingContext2D, ox: number, oy: number, sky?: Backdrop, ripple?: Ripple, labels?: readonly Label[], rain?: readonly Drop[], veil?: Veil): void {
+    const { zs, ls, ms, hs, cz, cl, cm, cc, colours, masks, pixels, image, cols, rows, cw, ch, reach, cam, view, wake } = this;
     const halo = this.ch_;
     const haloed = this.haloed;
     if (!image || !cam || !view) return;
     // The ring eases out as it spreads and fades as it goes.
     const ringAt = ripple ? RIPPLE_REACH * (1 - (1 - ripple.age) ** 3) : 0;
     const ringGain = ripple ? 1 - ripple.age ** 2 : 0;
+    // The wake's edge and front widen as it spreads, so far land, drawn small, still comes out over a few cells.
+    const wakeSoft = wake ? WAKE_SOFT + WAKE_SOFT_SHARE * wake.r : 0;
+    const wakeFront = wake ? WAKE_FRONT + WAKE_FRONT_SHARE * wake.r : 0;
+    const skyOut = veil?.sky === undefined ? 1 : Math.min(1, Math.max(0, veil.sky));
     const width = image.width;
     const SW = cols * SSX;
     const samples = SSX * SSY;
@@ -668,11 +739,30 @@ export class Raster {
         const thin = cover !== 0 && cl[idx] < FADE_FROM ? (cl[idx] + FADE) / (FADE + FADE_FROM) : 1;
         // The outline around a halo mesh stays black.
         if (haloed && halo[idx] === OUTLINE) continue;
-        if (cover === 0 || (thin < 1 && thin <= grain(col, row))) {
+        // In the opening, how far inside the wake the cell's surface lies: under 0 it is still in the dark.
+        let inside = Infinity;
+        if (wake && cover !== 0) {
+          const z = cz[idx];
+          const k = z / cam.focal;
+          const right = ((col + 0.5) * cw - (cols * cw) / 2) * k;
+          const up = ((rows * ch) / 2 - (row + 0.5) * ch) * k;
+          const back = cam.dist - z;
+          const wx = cam.target[0] + view.bx * back + view.rx * right + view.ux * up - wake.x;
+          const wy = cam.target[1] + view.by * back + view.uy * up - wake.y;
+          const wz = cam.target[2] + view.bz * back + view.rz * right + view.uz * up - wake.z;
+          inside = wake.r - Math.sqrt(wx * wx + wy * wy + wz * wz);
+        }
+        if (cover === 0 || (thin < 1 && thin <= grain(col, row)) || inside <= 0 || (inside < wakeSoft && inside <= wakeSoft * grain(col, row))) {
           // Nothing of the garden is here, so the sky shows through.
-          if (!sky || sky.level[idx] === 0) continue;
+          if (!sky || sky.level[idx] === 0 || skyOut <= 0) continue;
           level = sky.level[idx] - 1;
           rgb = sky.rgb[idx];
+          if (skyOut < 1) {
+            // Each cell of the sky has its own moment to come out, and rises from black to its colour.
+            const k = (skyOut * (1 + SKY_STEP) - grain2(col, row)) / SKY_STEP;
+            if (k <= 0) continue;
+            if (k < 1) rgb = (Math.round(((rgb >>> 16) & 255) * k) << 16) | (Math.round(((rgb >>> 8) & 255) * k) << 8) | Math.round((rgb & 255) * k);
+          }
         } else {
           const z = cz[idx];
           let l = thin < 1 ? 0 : cl[idx];
@@ -710,6 +800,12 @@ export class Raster {
               lift = (crest * RIPPLE_LEVELS + 0.5) | 0;
             }
           }
+          if (inside < wakeFront && wake) {
+            // The front: brightest at the edge, falling off behind it.
+            const crest = (1 - inside / wakeFront) ** 2 * wake.crest;
+            l += crest * WAKE_LIGHT;
+            lift += (crest * WAKE_LEVELS + 0.5) | 0;
+          }
           const lit = l > OVER ? 1 : l < 0 ? 0 : l / OVER;
           level = Math.min(LEVELS - 1, levelFor(lit, (cover / samples) * thin, col, row) + lift);
           rgb = colours[cm[idx] * SHADES + ((lit * (SHADES - 1) + 0.5) | 0)];
@@ -727,6 +823,7 @@ export class Raster {
     }
     // Rain falls in front of the garden and behind the labels, so a name is never hidden.
     if (rain) for (const drop of rain) this.drop(drop, ox, oy, width);
+    if (veil?.marks) for (const mark of veil.marks) this.mark(mark, ox, oy, width);
     if (labels) for (const label of labels) this.write(label, ox, oy, width);
     ctx.putImageData(image, 0, 0);
     this.filled = filled;
@@ -768,6 +865,17 @@ export class Raster {
     let o = (oy + drop.row * ch) * width + ox + drop.col * cw;
     for (let y = 0, m = 0; y < ch; y++, o += width) {
       for (let x = 0; x < cw; x++, m++) pixels[o + x] = alpha[m] === 0 ? 0 : (alpha[m] << 24) | RAIN_RGB;
+    }
+  }
+
+  /** Draws one mark over its cell, as a raindrop is drawn: its glyph alone, in its colour. */
+  private mark(mark: Mark, ox: number, oy: number, width: number): void {
+    const { pixels, cols, rows, cw, ch } = this;
+    if (mark.col < 0 || mark.col >= cols || mark.row < 0 || mark.row >= rows) return;
+    const { alpha } = this.textMask(mark.glyph);
+    let o = (oy + mark.row * ch) * width + ox + mark.col * cw;
+    for (let y = 0, m = 0; y < ch; y++, o += width) {
+      for (let x = 0; x < cw; x++, m++) pixels[o + x] = alpha[m] === 0 ? 0 : (alpha[m] << 24) | mark.rgb;
     }
   }
 

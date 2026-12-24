@@ -1,5 +1,16 @@
 # Changelog
 
+## The opening (2026-12-24)
+
+At the owner's word the garden no longer pops straight into the tree: it opens, in about 4 seconds.
+- **The story**: black; a small seed of light falls (0.1 to 0.8 s) and lands at the foot of the tree; its light runs out in a ring, across the island by 1.35 s and over all the land in sight within about 2 s more; the tree rises from its foot, trunk, boughs, then leaves (a sprout in 1.3 s, a full tree in 2.45 s) while the camera, which began low and close (0.52 of its distance, turned 17 degrees), draws back to the ordinary view by 3.45 s; the sky comes out; "Tilth" and a greeting by the hour stand from 2.05 to 3.65 s; then the rail (3.5 s), the top line and the composer arrive, 0.13 s apart, each over 0.42 s. Over at 4.18 s.
+- **Once a launch**, when the window first comes into sight (a start hidden at login plays it at the first showing; reopening from the tray never does). None with motion paused or reduced, on the recovery page or under `?grow=`.
+- **Any key, click, tap or wheel ends it**: the shell is there to use at once and everything settles within 0.2 s. A key still does its own work. The tray's or the menu's request for the composer or Settings ends it too.
+- Notes, the what's-new card, the tour and onboarding wait for it. Screen readers hear nothing extra.
+- **Replay growth** in Settings now replays the opening's growth and camera under the shell (3.8 s). Another garden put in this one's place (an import, a recovery) grows in the same way.
+- The timeline is one pure module, `src/render/opening.ts`, held by the new `npm run check:opening`. The land is built in the dark before the seed lands, so the frames after it cost what the garden's frames cost at rest.
+- Dev flags: `?opening=1.5` holds it still at that second; `?opening=0` leaves it out.
+
 ## P7b closed (2026-12-24)
 
 The owner closed P7b after it passed on GitHub's Windows machine. P8 (the macOS port) comes next and waits for the owner to start it. A try on a real Windows PC is still owed.

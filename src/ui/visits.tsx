@@ -95,6 +95,8 @@ function tabRound(card: HTMLElement | null, e: KeyboardEvent): void {
 }
 
 const typing = (el: Element | null): boolean => el instanceof HTMLElement && el.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+/** Whether focus is in a panel: one asked for while the garden was still opening (Settings from the app's menu) keeps the keyboard, as typing does. */
+const inPanel = (el: Element | null): boolean => el !== null && el.closest(".panel") !== null;
 
 // ---- the what's-new card ----
 
@@ -204,7 +206,7 @@ export function NewsCard(p: { news: WhatsNew; garden: Garden; host: GardenHost; 
   const entrance = useRef<"none" | "waited" | "made">("none");
   useEffect(() => {
     if (arrival === "searching" || entrance.current === "made") return;
-    const how = newsEntrance(arrival === "clear", entrance.current === "waited", typing(document.activeElement));
+    const how = newsEntrance(arrival === "clear", entrance.current === "waited", typing(document.activeElement) || inPanel(document.activeElement));
     if (how === "wait") {
       entrance.current = "waited";
       return p.note(newsWaiting(view));
