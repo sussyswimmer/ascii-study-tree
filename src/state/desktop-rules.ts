@@ -24,8 +24,15 @@ export const NO_AUTOSTART = "Launch at login is only for an installed Tilth.";
 export const MOVE_FIRST = "Move Tilth to Applications first.";
 export const badKeys = (mac: boolean): string => `Use a letter, digit, function key or named key with ${mac ? "Cmd, Ctrl or Opt" : "Ctrl, Alt or Win"}.`;
 
-export const HOTKEY_ACTIONS: readonly HotkeyAction[] = ["toggle", "open", "widget"];
-const NAMES: Record<HotkeyAction, string> = { toggle: "Start/Stop focus", open: "Open garden", widget: "Toggle widget" };
+export const HOTKEY_ACTIONS: readonly HotkeyAction[] = ["toggle", "open", "widget", "link"];
+const NAMES: Record<HotkeyAction, string> = { toggle: "Start/Stop focus", open: "Open garden", widget: "Toggle widget", link: "Unlock the link" };
+/** The keys each has until the user sets them. The link's has three modifiers, so that nobody unlocks by accident. */
+const DEFAULTS: Record<HotkeyAction, { mac: string; other: string }> = {
+  toggle: { mac: "Cmd+Opt+G", other: "Ctrl+Alt+G" },
+  open: { mac: "", other: "" },
+  widget: { mac: "", other: "" },
+  link: { mac: "Cmd+Opt+Shift+U", other: "Ctrl+Alt+Shift+U" },
+};
 export const hotkeyKey = (action: HotkeyAction): string => `hotkey.${action}`;
 const alreadyUses = (action: HotkeyAction): string => `${NAMES[action]} already uses it.`;
 
@@ -94,17 +101,27 @@ function unusable(text: string, mac: boolean): string | null {
   return typed !== null ? typesOnly(typed) : OTHER_APPS.includes(text) ? TAKEN : null;
 }
 
-/** The three rows as a launch leaves them: the saved keys, or the defaults, each with what keeps it from working. The first of two alike has the keys. */
+/** The rows as a launch leaves them: the saved keys, or the defaults, each with what keeps it from working. The first of two alike has the keys. The
+ * link's is held only while a session is locked to one, so whether the system would refuse it is not known here (linkKeys finds out). */
 export function hotkeyRows(settings: Settings, mac: boolean): Hotkey[] {
   const rows: Hotkey[] = [];
   for (const action of HOTKEY_ACTIONS) {
-    const keys = get(settings, hotkeyKey(action)) ?? (action === "toggle" ? (mac ? "Cmd+Opt+G" : "Ctrl+Alt+G") : "");
+    const keys = get(settings, hotkeyKey(action)) ?? DEFAULTS[action][mac ? "mac" : "other"];
     const text = keys === "" ? "" : hotkeyText(keys, mac);
     const other = rows.find((r) => text && hotkeyText(r.keys, mac) === text);
-    const problem = text === "" ? null : text === null ? badKeys(mac) : other ? alreadyUses(other.action) : unusable(text, mac);
+    const problem = text === "" ? null : text === null ? badKeys(mac) : other ? alreadyUses(other.action) : action === "link" ? null : unusable(text, mac);
     rows.push({ action, keys, problem });
   }
   return rows;
+}
+
+/** The keys that unlock a link, as a session is about to be locked to one. Throws why there are none that work. */
+export function linkKeys(settings: Settings, mac: boolean): string {
+  const row = hotkeyRows(settings, mac).find((r) => r.action === "link");
+  const text = row ? (hotkeyText(row.keys, mac) ?? "") : "";
+  const problem = !row || row.keys === "" ? "It has no keys." : (row.problem ?? unusable(text, mac));
+  if (problem !== null) throw new Error(`The hotkey that unlocks the link does not work. ${problem} Set another in Settings.`);
+  return text;
 }
 
 /** What `keys` would be saved as for `action`. Throws what its row then says when they cannot be had. */
