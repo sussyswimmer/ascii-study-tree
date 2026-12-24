@@ -246,18 +246,27 @@ export interface SeedCell {
 
 /** The seed's glyphs, the core first, then its tail from the nearest cell up. */
 const SEED_CORE = "@";
-const SEED_TAIL = "|:'.";
-/** Rows of tail at the seed's fastest, and the cells to each side of the core that glow with it. */
-const TAIL_ROWS = 7;
+const SEED_TAIL = "|!:'.";
+/** Rows of tail at the seed's fastest. */
+const TAIL_ROWS = 14;
+/** While it falls the core has a glowing cell to each side, so the seed is a drop three cells wide and is seen at a glance on a black window. */
+const SEED_HEAD: readonly (readonly [dc: number, glyph: string, light: number])[] = [
+  [-1, "(", 0.7],
+  [1, ")", 0.7],
+];
+/** Landed, the light opens into the mark: three strokes of a sprout over the seed, as the tree starts to rise there. */
 const SEED_SIDES: readonly (readonly [dc: number, dr: number, glyph: string, light: number])[] = [
-  [-1, 0, "-", 0.5],
-  [1, 0, "-", 0.5],
-  [0, 1, "'", 0.35],
+  [-1, 0, "-", 0.6],
+  [1, 0, "-", 0.6],
+  [0, 1, "|", 0.8],
+  [-1, 1, "\\", 0.55],
+  [1, 1, "/", 0.55],
 ];
 
 /**
- * The seed of light on the glyph grid: a bright core with a short tail above it while it falls, from the top row to the cell of the tree's foot
- * (`footCol`, `footRow`, where the frame's camera draws it). Landed, the core stays at the foot and dims. Cells outside the grid are left out.
+ * The seed of light on the glyph grid: a bright drop three cells wide with a tail above it while it falls, from the top row to the cell of the
+ * tree's foot (`footCol`, `footRow`, where the frame's camera draws it). Landed, the core stays at the foot and dims under a small sprout of
+ * light. Cells outside the grid are left out.
  */
 export function seedCells(seed: { fall: number; light: number } | undefined, footCol: number, footRow: number, cols: number, rows: number): SeedCell[] {
   const out: SeedCell[] = [];
@@ -274,12 +283,14 @@ export function seedCells(seed: { fall: number; light: number } | undefined, foo
     for (const [dc, dr, glyph, light] of SEED_SIDES) put(col + dc, row - dr, glyph, light * seed.light);
     return out;
   }
+  // The head is in sight only with its core: never a side alone above the top row.
+  if (row >= 0) for (const [dc, glyph, light] of SEED_HEAD) put(col + dc, row, glyph, light * seed.light);
   // The tail is as long as the seed is fast: its speed is the slope of its fall.
   const speed = FALL_POWER * clamp01(seed.fall) ** (1 - 1 / FALL_POWER);
-  const tail = Math.max(1, Math.round((TAIL_ROWS * speed) / FALL_POWER));
+  const tail = Math.max(2, Math.round((TAIL_ROWS * speed) / FALL_POWER));
   for (let k = 1; k <= tail; k++) {
     const glyph = SEED_TAIL[Math.min(SEED_TAIL.length - 1, Math.floor(((k - 1) / tail) * SEED_TAIL.length))];
-    put(col, row - k, glyph, seed.light * (1 - k / (tail + 1)) ** 0.7);
+    put(col, row - k, glyph, seed.light * (1 - k / (tail + 1)) ** 0.6);
   }
   return out;
 }
