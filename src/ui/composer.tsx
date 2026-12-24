@@ -47,7 +47,8 @@ import {
 /** At most this many subjects are listed while typing. */
 const SHOWN = 7;
 
-export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
+/** `settled`: the garden's opening is over, so what is said here can be heard. */
+export function Composer({ garden, settled, onStopped }: { garden: Garden; settled: boolean; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
   const manual = open?.source === "manual";
@@ -86,7 +87,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} link={link} missed={readLink(address) !== null} onStopped={onStopped} />;
+    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} settled={settled} hotkey={hotkey} link={link} missed={readLink(address) !== null} onStopped={onStopped} />;
   }
   return (
     <Picker
@@ -95,6 +96,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
       last={startSubject(garden)}
       tracking={open ? trackingText(subject?.name, open.focusedS) : undefined}
       blocking={blocking}
+      settled={settled}
       hotkey={hotkey}
       link={link}
       unlocks={hotkeys?.find((h) => h.action === "link")?.keys ?? ""}
@@ -117,6 +119,7 @@ function Picker({
   last,
   tracking,
   blocking,
+  settled,
   hotkey,
   link,
   unlocks,
@@ -132,6 +135,7 @@ function Picker({
   last?: Subject;
   tracking?: string;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
   link: LinkState | undefined;
   /** The hotkey that lets go of a link. */
@@ -426,7 +430,7 @@ function Picker({
         />
       )}
       {/* Quiet: only while nothing else speaks over the composer. */}
-      <BlockCue blocking={blocking} busy={showList || linkOpen || fresh || error !== "" || tracking !== undefined} />
+      <BlockCue blocking={blocking} settled={settled} busy={showList || linkOpen || fresh || error !== "" || tracking !== undefined} />
       {error && !linkOpen && (
         <p class="composer-error" id="composer-error" role="alert">
           {error}
@@ -466,6 +470,7 @@ function Running({
   subject,
   tracking,
   blocking,
+  settled,
   hotkey,
   link,
   missed,
@@ -475,6 +480,7 @@ function Running({
   subject: Subject | undefined;
   tracking: boolean;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
   link: LinkState | undefined;
   /** Whether a link still waits at the composer: this session was started from elsewhere, without it. */
@@ -593,7 +599,7 @@ function Running({
         </button>
       </div>
       <LinkCue link={error === "" ? link : undefined} missed={missed} />
-      <BlockCue blocking={blocking} busy={error !== "" || isLocked(link)} />
+      <BlockCue blocking={blocking} settled={settled} busy={error !== "" || isLocked(link)} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}
       {error && (
         <p class="composer-error" role="alert">

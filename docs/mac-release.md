@@ -34,14 +34,15 @@ If a secret is missing, the job stops and says which. The certificate runs out a
 
 ## Opening the unsigned app until then
 
-Since macOS 15, right-clicking the app and choosing Open no longer gets past the block. On macOS 15 and 26:
+Since macOS 15, right-clicking the app and choosing Open no longer gets past the block. On macOS 15 and later:
 
-1. Open the disk image and drag Tilth to Applications.
-2. Open Tilth. macOS says it could not check it. Press Done, not Move to Trash.
-3. Open System Settings, Privacy & Security, and scroll down to Security. Beside the line about Tilth press **Open Anyway**.
-4. Confirm with Open Anyway or Open, and your password.
+1. If Tilth is already running, click its icon in the menu bar and choose Quit. Closing its window is not enough: while the old Tilth runs, opening the new one only brings the old one back.
+2. Open the disk image and drag Tilth to Applications. If one is there already, choose Replace, not Keep Both.
+3. Open Tilth. macOS says it could not check it. Press Done, not Move to Trash.
+4. Open System Settings, Privacy & Security, and scroll down to Security. Beside the line about Tilth press **Open Anyway**.
+5. Confirm with Open Anyway or Open, and your password.
 
 This is needed once for each download. Two more things to know while the app is unsigned:
 
-- After an update macOS may forget the permission that lets Tilth read window titles, though Tilth still shows as on in System Settings. It is under Privacy & Security, Accessibility (since macOS 27.3, System & App Protection Override). Take Tilth out with the minus button, then add it again.
+- After an update macOS may forget the permission that lets Tilth read window titles, though Tilth still shows as on in System Settings. It is under Privacy & Security: Accessibility up to macOS 26, Device Control and Data Access on macOS 27.0 to 27.2, System & App Protection Override from 27.3. Take Tilth out with the minus button, then add it again.
 - Open Tilth from Applications, not from the disk image. Launch at login works only from there.

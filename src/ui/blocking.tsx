@@ -98,9 +98,10 @@ const toComposer = (): void =>
 
 /**
  * The composer's one line, as a slip over it (never in its box, so nothing in the timer bar moves). `busy` while something else speaks there.
- * It comes after the box in the page, so Tab reaches Start or Stop first.
+ * It comes after the box in the page, so Tab reaches Start or Stop first. It is read out once the garden's opening is over (`settled`): words that come
+ * while the shell is still hidden are said by nobody.
  */
-export function BlockCue({ blocking, busy }: { blocking: Omit<BlockingInput, "rules">; busy: boolean }) {
+export function BlockCue({ blocking, busy, settled }: { blocking: Omit<BlockingInput, "rules">; busy: boolean; settled: boolean }) {
   const may = cueMayApply(blocking);
   const rules = useBlockRules(may);
   const [hidden, setHidden] = useState(hiddenThisLaunch);
@@ -108,10 +109,10 @@ export function BlockCue({ blocking, busy }: { blocking: Omit<BlockingInput, "ru
   const shown = cueShown(rules ? blockingStatus({ ...blocking, rules }) : undefined, hidden, busy);
   // Read once a launch: the words come into a line that was there before them. After that the button carries them (aria-describedby).
   useEffect(() => {
-    if (!shown || saidThisLaunch) return;
+    if (!shown || !settled || saidThisLaunch) return;
     saidThisLaunch = true;
     setSay(cueSaid(blocking.titles));
-  }, [shown, blocking.titles]);
+  }, [shown, settled, blocking.titles]);
   // It goes by itself when the permission comes, and may have focus then.
   const slip = useRef<HTMLDivElement>(null);
   useFocusKept(slip, !shown, toComposer);

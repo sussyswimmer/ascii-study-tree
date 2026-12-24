@@ -23,7 +23,8 @@
 // an em dash before a space are then the same in it and in the title, so "Personal — YouTube" (a Safari profile's window) holds "- YouTube". It also
 // matches the site's own home page, whose title begins with the name: the title's first part, which is what is left of it up to the first spaced dash or
 // spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages" are taken off, is exactly the name ("(3) YouTube - Google
-// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the counter stands behind
+// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's, and neither is "youtube - Google Search": a Google page, a
+// search or Wikipedia right after the name is another site. After a Safari profile's name the counter stands behind
 // an em dash: when what follows the title's first spaced em dash begins with one, its first part may be the name too ("Personal — (3) YouTube").
 //
 // The end of a page's title (title rules of every kind, titleMatches): an alternative that begins with a slash and a space ("/ X") matches only where the
@@ -122,11 +123,18 @@ const COUNTER = /^\([0-9]+\+?\)/;
 /** Edge's trailing " and 3 more pages". */
 const MORE_PAGES = / and [0-9]+ more pages?$/;
 
-/** The first part of a lowercased title with plain dashes: where a home page has its site's name (see the notes on sites at the top). */
+/** Whether what follows a name in a lowercased title with plain dashes begins with another site: "youtube - google search" is Google's page. */
+const OTHER_SITE = /^ - (?:google (?!chrome(?: |$))|(?:(?:brave )?search|wikipedia)(?: |$))/;
+
+/**
+ * The first part of a lowercased title with plain dashes: where a home page has its site's name (see the notes on sites at the top). Empty when another
+ * site's name comes next.
+ */
 function firstPart(title: string): string {
   const rest = title.replace(EDGE_SPACE, "").replace(COUNTER, "").replace(EDGE_SPACE, "");
   const cuts = [rest.indexOf(" - "), rest.indexOf(" | ")].filter((i) => i >= 0);
   const part = cuts.length > 0 ? rest.slice(0, Math.min(...cuts)) : rest;
+  if (OTHER_SITE.test(rest.slice(part.length))) return "";
   return part.replace(EDGE_SPACE, "").replace(MORE_PAGES, "").replace(EDGE_SPACE, "");
 }
 

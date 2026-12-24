@@ -53,6 +53,9 @@ const SHADOW_STEPS = [
 /** A letter wider than this many cells, squeezed as the ramp's glyphs are, takes two cells: CJK letters do, Latin ones never. */
 const WIDE = 1.3;
 
+/** The ink a label's text is fitted to the cell by: the brackets reach highest and lowest, with every tail between them. */
+const NAME_INK = "[]gjpqy";
+
 /** Where text sits in a cell: capitals centred top to bottom. */
 const baselineFor = (ch: number, ascent: number): number => (ch + ascent) / 2;
 
@@ -324,12 +327,13 @@ export class Raster {
 
   /**
    * A text as one alpha mask, drawn the way the ramp's glyphs are: capitals fill the cell and the advance is squeezed to the cell's width.
+   * A name (more than one letter) is drawn shorter, so its tails and brackets are whole.
    * The text is cut into pieces, each on whole cells, so a label in any script keeps to the grid:
    * - a run of plain ASCII is drawn in one go, a letter a cell, so the bundled font's ligatures and overhangs come out as they always have;
    * - a run in a joining, right-to-left or headline script is drawn whole, so the browser orders, joins and shapes it, fitted to the cell's height and
    *   given the cells it then needs;
    * - any other letter (a grapheme, so an accented letter or an emoji sequence stays whole) gets a cell, or two when it is wide, as CJK letters are. A wide
-   *   letter is centred in its cells and shrunk to fit when taller; a narrow one keeps the ramp's baseline and, if its ink rises more than a pixel above the
+   *   letter is centred in its cells and shrunk to fit when taller; a narrow one keeps the name's baseline and, if its ink rises more than a pixel above the
    *   cell (an accented capital), is pressed down onto the baseline until it fits. Letters the bundled font lacks come from the system's fonts.
    */
   private textMask(text: string): { cells: number; alpha: Uint8Array } {
@@ -343,13 +347,19 @@ export class Raster {
     probe.font = font;
     const m = probe.measureText("H");
     const squeeze = cw / m.width;
-    const baseline = baselineFor(ch, m.actualBoundingBoxAscent);
+    // A name is drawn a little shorter than the ramp's glyphs, so the tails of g, j, p, q and y and the feet of its brackets stand in the cell. One measure
+    // for every name, so its pieces keep one size and one baseline. A lone glyph (a raindrop, the opening's marks) is drawn as the ramp's are.
+    const tall = probe.measureText(NAME_INK);
+    const rise = tall.actualBoundingBoxAscent, tail = tall.actualBoundingBoxDescent;
+    const name = text.length > 1;
+    const short = name ? Math.min(1, ch / (rise + tail + 1)) : 1;
+    const baseline = name ? Math.round((ch + (rise - tail) * short) / 2) : baselineFor(ch, m.actualBoundingBoxAscent);
     // Scripts drawn whole come from system fonts whose letters need more room than the bundled font's advance gives.
     const wholeSqueeze = Math.max(squeeze, WHOLE_SQUEEZE);
     const pieces = textPieces(text).map(({ kind, segment }) => {
       const size = probe.measureText(segment);
       const up = size.actualBoundingBoxAscent, down = size.actualBoundingBoxDescent;
-      if (kind === "ascii") return { kind, segment, cells: segment.length, sx: squeeze, sy: 1, y: baseline, width: segment.length * cw };
+      if (kind === "ascii") return { kind, segment, cells: segment.length, sx: squeeze, sy: short, y: baseline, width: segment.length * cw };
       // A pixel of margin top to bottom, since measured heights are rounded.
       const fit = Math.min(1, ch / (up + down + 1));
       const centre = (k: number): number => (ch - (up + down) * k) / 2 + up * k;
@@ -365,7 +375,7 @@ export class Raster {
         return { kind, segment, cells, sx: squeeze * k, sy: k, y: centre(k), width: width * k };
       }
       const k = width > room ? room / width : 1;
-      const press = up > baseline + 1 ? baseline / up : 1;
+      const press = up * short > baseline + 1 ? baseline / up : short;
       return { kind, segment, cells, sx: squeeze * k, sy: press, y: baseline, width: width * k };
     });
     const cells = Math.max(1, pieces.reduce((n, piece) => n + piece.cells, 0));

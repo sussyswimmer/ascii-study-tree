@@ -38,7 +38,9 @@
 //!   app that never answers still gives samples after that, and rules on its name work at once.
 //! - **Tilth in front while the overlay shows**: the look is skipped. Clicking the overlay brings
 //!   it to the front, and that must not close the appearance as `ignored` before the click's
-//!   answer lands. A skipped look costs nothing, since the next sample covers up to 10 s.
+//!   answer lands. A skipped look costs nothing, since the next sample covers up to 10 s. Not on a
+//!   Mac: a click on the overlay leaves the app in front there (`appkit::show_floating`), so Tilth
+//!   in front is the garden, which the user went to, and the overlay must not stay over it.
 //! - With `tracker.on` off, nothing is read at all.
 //!
 //! Per platform:
@@ -248,7 +250,7 @@ impl Sampler {
                 return Stepped::Skipped;
             }
             Some(window) => {
-                if window.own && matches!(state.lockin_showing(now), Ok(Some(_))) {
+                if !ON_MAC && window.own && matches!(state.lockin_showing(now), Ok(Some(_))) {
                     return Stepped::Skipped;
                 }
                 if let Some(rect) = window.rect {
@@ -883,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn tilth_in_front_while_the_overlay_shows_is_skipped() {
+    fn tilth_in_front_while_the_overlay_shows_is_skipped_but_on_a_mac() {
         let (state, heard, subject) = setup();
         state
             .with_db(|db| {
@@ -913,10 +915,13 @@ mod tests {
             own: true,
             rect: None,
         });
-        assert_eq!(
-            sampler.step(look(own, 0), T0 + 10_000, &state),
-            Stepped::Skipped
-        );
+        let stepped = sampler.step(look(own, 0), T0 + 10_000, &state);
+        if ON_MAC {
+            assert_eq!(stepped, Stepped::Sampled, "the user went to the garden");
+            assert!(state.lockin_showing(T0 + 10_000).unwrap().is_none());
+            return;
+        }
+        assert_eq!(stepped, Stepped::Skipped);
         assert!(
             state.lockin_showing(T0 + 10_000).unwrap().is_some(),
             "still up for the click"

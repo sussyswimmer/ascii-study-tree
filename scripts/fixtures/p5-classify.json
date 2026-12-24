@@ -1462,6 +1462,102 @@
       }
     },
     {
+      "name": "a search for YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "youtube - Google Search - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a document named YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Wikipedia's page on YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube - Wikipedia - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Bing search for YouTube in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "youtube - Search and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a search for YouTube in Firefox",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "youtube - Google Search — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "YouTube's home page in Chrome with a profile named",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube - Google Chrome - Google Sam",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
       "name": "a document that ends with YouTube",
       "rules": "seeds",
       "sample": {
