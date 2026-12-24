@@ -21,6 +21,7 @@ import { type Camera, sees, type View } from "./camera.ts";
 import { BUSH, buildWith, type Kit, type Mesh, SHEET, SOLID } from "./garden.ts";
 import { PLANT_REACH } from "./plants.ts";
 import { keyOf, type TreeShape } from "./tree.ts";
+import { CELL } from "../theme.ts";
 import { add, type V3 } from "./vec.ts";
 
 // ---- the catalogue ----
@@ -941,7 +942,7 @@ export function boostFor(cam: Camera, view: View, at: { x: number; y: number; z:
 
 /**
  * The screen box an animal standing at a place covers, `tall` high and `size` across (both as drawn), a cell bigger all round; nothing when it is
- * behind the eye. Its rows go by the larger of the two, its columns are 2.5 times that, so wings and tails are inside it.
+ * behind the eye. Its rows go by the larger of the two, its columns are as wide as that is tall and a quarter more, so wings and tails are inside it.
  */
 export function footprintOf(project: Project, x: number, y: number, z: number, tall: number, size = tall): Box | undefined {
   const mid = project(x, y + tall / 2, z);
@@ -949,9 +950,12 @@ export function footprintOf(project: Project, x: number, y: number, z: number, t
   if (!mid || !top) return undefined;
   const perUnit = tall > 0 ? Math.abs(mid[1] - top[1]) / (tall / 2) : 0;
   const hh = Math.max(0.5, Math.abs(mid[1] - top[1]), (perUnit * Math.max(size, tall)) / 2);
-  const hw = Math.max(1, 2.5 * hh);
+  const hw = Math.max(1, 1.25 * TALL * hh);
   return { c0: mid[0] - hw - 1, r0: mid[1] - hh - 1, c1: mid[0] + hw + 1, r1: mid[1] + hh + 1 };
 }
+
+/** How many times as tall as it is wide a cell is. */
+const TALL = CELL.h / CELL.w;
 
 /** Limbs shorter than this carry no perch. */
 const PERCH_MIN_LEN = 0.6;
@@ -1167,6 +1171,8 @@ export class Herd {
   /** Time of the last update, seconds of motion. */
   private now = 0;
   private avoid: readonly Box[] = [];
+  /** Whether a visitor keeps out from behind the trunk: always, but for the way in when there is no other. */
+  private inOpen = true;
   private project: Project | undefined;
   private depthAt: ((col: number, row: number) => number) | undefined;
   private sight: Sight | undefined;
@@ -1402,11 +1408,28 @@ export class Herd {
     return footprintOf(this.project, x, y, z, a.tall * b, a.size * b);
   }
 
+  /** Whether an animal must not rest at a place for what is on screen there: under an avoided box, or, a lucky visitor, behind the trunk. */
   private covered(a: Agent, x: number, y: number, z: number): boolean {
+    if (this.inOpen && this.behindTrunk(a, x, y, z)) return true;
     if (this.avoid.length === 0) return false;
     const f = this.footprint(a, x, y, z);
     if (!f) return false;
     return this.avoid.some((b) => f.c0 <= b.c1 && b.c0 <= f.c1 && f.r0 <= b.r1 && b.r0 <= f.r1);
+  }
+
+  /**
+   * Whether the trunk stands before a lucky visitor at a place, over any part of it: someone studied two hours to see it, and with motion paused it
+   * never moves off. The animals that live here go where they like.
+   */
+  private behindTrunk(a: Agent, x: number, y: number, z: number): boolean {
+    if (a.glow <= 0 || !this.project) return false;
+    const g = this.land.groundAt(0, 0);
+    const at = this.project(x, y, z);
+    const foot = this.project(0, g, 0);
+    const top = this.project(0, g + 1, 0);
+    if (at?.[2] === undefined || foot?.[2] === undefined || !top || at[2] <= foot[2]) return false;
+    const half = (a.size * this.drawnBoost(a, x, y, z)) / 2 + this.land.trunk;
+    return Math.abs(at[0] - foot[0]) < half * Math.abs(foot[1] - top[1]) * TALL;
   }
 
   /**
@@ -1448,9 +1471,9 @@ export class Herd {
       if (d === 0 || d >= at[2] - front) seen++;
     }
     if (there || !mid || mid[2] === undefined) return seen >= 2;
-    // To each side, a third of its height out, in cells (a cell is twice as tall as it is wide).
+    // To each side, a third of its height out, in cells.
     const foot = this.project(p.x, p.y, p.z);
-    const out = foot ? Math.max(1, Math.round(Math.abs(foot[1] - mid[1]) * 2 * 0.66)) : 1;
+    const out = foot ? Math.max(1, Math.round(Math.abs(foot[1] - mid[1]) * TALL * 0.66)) : 1;
     for (const side of [-out, out]) {
       const d = this.depthAt(Math.floor(mid[0]) + side, Math.floor(mid[1]));
       if (d === 0 || d >= mid[2] - front) seen++;
@@ -1516,7 +1539,12 @@ export class Herd {
   private arrive(a: Agent, t: number): boolean {
     const boxes = this.avoid;
     this.avoid = [];
-    const came = this.wayIn(a, t);
+    let came = this.wayIn(a, t);
+    if (!came) {
+      this.inOpen = false;
+      came = this.wayIn(a, t);
+      this.inOpen = true;
+    }
     this.avoid = boxes;
     return came;
   }

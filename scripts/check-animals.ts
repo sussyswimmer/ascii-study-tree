@@ -539,6 +539,32 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
     }
   }
   assert.equal(inBand, 0, "no animal rests under the composer");
+  // A lucky visitor is seen: it never stands behind the trunk, neither roaming nor with motion paused, where it would stay.
+  let far = 0;
+  const island = land(shape);
+  for (let seed = 1; seed <= 60; seed++) {
+    for (const guest of ["gold-hare", "silver-fox", "white-stag"]) {
+      const hidden = (h: Herd): boolean => {
+        const p = h.poses.find((q) => q.id === guest);
+        assert.ok(p, `${guest} is out`);
+        const at = seen(p.x, p.y, p.z), trunk = seen(0, island.groundAt(0, 0), 0), edge = seen(view.rx * island.trunk, island.groundAt(0, 0), view.rz * island.trunk);
+        assert.ok(at && trunk && edge);
+        if (at[2] > trunk[2]) far++;
+        return p.resting && at[2] > trunk[2] && Math.abs(at[0] - trunk[0]) < Math.abs(edge[0] - trunk[0]) + ((p.size * cam.focal) / at[2] / CELL.w) * 0.4;
+      };
+      const h = new Herd(seed);
+      h.setLand(island);
+      h.setAnimals(ALL, 3);
+      h.setVisitor(guest);
+      h.update(0, { night: false, paused: true, avoid: [band], project: seen, sight });
+      assert.equal(hidden(h), false, `${guest} is not behind the trunk of garden ${seed}, paused`);
+      if (seed <= 6) for (let t = 0; t < 200; t += 0.25) {
+        h.update(t, { night: false, paused: false, avoid: [band], project: seen, sight });
+        assert.equal(hidden(h), false, `${guest} does not rest behind the trunk of garden ${seed} at ${t} s`);
+      }
+    }
+  }
+  assert.ok(far > 0, "visitors still stand further off than the trunk, to its sides");
   assert.ok(rested > 0 && above > 0, "animals rest, some just above the composer");
   ok(`composer: ${(rested / 10).toFixed(0)} animal-seconds at rest through a real camera, none under the composer's band, ${(above / 10).toFixed(0)} just above it`);
 }
