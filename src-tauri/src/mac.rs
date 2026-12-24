@@ -32,11 +32,55 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::classify::normalize_app;
 use crate::tracker::Rect;
 
-pub const NO_PANE: &str = "System Settings did not open. Open it yourself: Privacy & Security, Accessibility (from macOS 27.3, System & App Protection Override).";
 pub const NO_RESTART: &str = "Tilth could not start itself again. Quit it and open it.";
+
+/// The list of System Settings, Privacy & Security, that holds the permission: Apple has renamed it
+/// twice, and the pages say the name that this Mac shows.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TitlesList {
+    /// Up to macOS 26.
+    Accessibility,
+    /// "Device Control and Data Access", macOS 27.0 to 27.2.
+    Control,
+    /// "System & App Protection Override", from macOS 27.3. The user may pick single apps there.
+    Override,
+}
+
+impl TitlesList {
+    /// The list of the macOS of this version.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn of(major: isize, minor: isize) -> Self {
+        match (major, minor) {
+            (..27, _) => Self::Accessibility,
+            (27, ..3) => Self::Control,
+            _ => Self::Override,
+        }
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Accessibility => "Accessibility",
+            Self::Control => "Device Control and Data Access",
+            Self::Override => "System & App Protection Override",
+        }
+    }
+}
+
+/// What the user is told when System Settings would not open.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn no_pane(list: TitlesList) -> String {
+    format!(
+        "System Settings did not open. Open it yourself: Privacy & Security, {}.",
+        list.name()
+    )
+}
 
 /// The page of System Settings that holds the permission.
 #[cfg(target_os = "macos")]
@@ -274,12 +318,18 @@ pub fn start_again(_identifier: &str) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 pub use sys::{
     ask_titles, away, display_asleep, front_app, front_title, hold_off_nap, idle_s, login_refused,
-    titles_readable, windows,
+    titles_list, titles_readable, windows,
 };
 
 /// Whether macOS lets Tilth read window titles; None where nobody has to be asked.
 #[cfg(not(target_os = "macos"))]
 pub fn titles_readable() -> Option<bool> {
+    None
+}
+
+/// The list that holds that permission; None where nobody has to be asked.
+#[cfg(not(target_os = "macos"))]
+pub fn titles_list() -> Option<TitlesList> {
     None
 }
 
@@ -325,8 +375,8 @@ mod sys {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{
-        NO_PANE, PANE, Rect, Refused, Seen, allowed, idle_from, prompt_showed, session_away,
-        title_among,
+        PANE, Rect, Refused, Seen, TitlesList, allowed, idle_from, no_pane, prompt_showed,
+        session_away, title_among,
     };
 
     // ---- the permission ----
@@ -361,13 +411,21 @@ mod sys {
 
     /// Whether this macOS lets the user give the permission for some apps alone.
     fn apps_are_picked() -> bool {
-        autoreleasepool(|_| {
-            NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
-                majorVersion: 27,
-                minorVersion: 3,
-                patchVersion: 0,
-            })
-        })
+        list() == TitlesList::Override
+    }
+
+    fn list() -> TitlesList {
+        let NSOperatingSystemVersion {
+            majorVersion,
+            minorVersion,
+            ..
+        } = autoreleasepool(|_| NSProcessInfo::processInfo().operatingSystemVersion());
+        TitlesList::of(majorVersion, minorVersion)
+    }
+
+    /// The list that holds the permission on this Mac.
+    pub fn titles_list() -> Option<TitlesList> {
+        Some(list())
     }
 
     /// Whether window titles can be read, with either permission.
@@ -396,7 +454,7 @@ mod sys {
         }
         match Command::new("/usr/bin/open").arg(PANE).status() {
             Ok(status) if status.success() => Ok(()),
-            _ => Err(NO_PANE.to_string()),
+            _ => Err(no_pane(list())),
         }
     }
 
@@ -666,6 +724,23 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_goes_by_the_name_this_macos_gives_it() {
+        use TitlesList::{Accessibility, Control, Override};
+        for (major, minor, list) in [
+            (13, 0, Accessibility),
+            (26, 7, Accessibility),
+            (27, 0, Control),
+            (27, 2, Control),
+            (27, 3, Override),
+            (28, 0, Override),
+        ] {
+            assert_eq!(TitlesList::of(major, minor), list, "macOS {major}.{minor}");
+        }
+        assert_eq!(serde_json::json!(Control), "control");
+        assert!(no_pane(Control).ends_with("Privacy & Security, Device Control and Data Access."));
+    }
 
     fn win(id: i64, pid: i64, owner: &str, name: &str, level: i64, at: [f64; 4]) -> Seen {
         let [x, y, width, height] = at;

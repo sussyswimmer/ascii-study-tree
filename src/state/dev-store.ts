@@ -211,6 +211,7 @@ import type {
   SubjectPatch,
   Tick,
   Titles,
+  TitlesList,
   Trash,
   Unlock,
   WhatsNew,
@@ -262,7 +263,7 @@ export interface DevStoreOptions {
   trouble?: Recovery["kind"];
   /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac (default false). P8: whether
    * that Mac lets Tilth read window titles (default "on"), and whether its copy is in a folder that stays (default true). */
-  desktop?: { tray?: boolean; installed?: boolean; mac?: boolean; titles?: Titles; stays?: boolean };
+  desktop?: { tray?: boolean; installed?: boolean; mac?: boolean; titles?: Titles; titlesList?: TitlesList; stays?: boolean };
   /** Whether a browser with Tilth's extension answers as the store opens, so that a session can be locked to a link (spec 2.15). Default false. */
   link?: boolean;
   /** P8: starts the app again: the browser reloads the page. Left out, nothing happens. */
@@ -506,7 +507,7 @@ export class DevStore implements Store {
   private titlesReadable: boolean | null;
   private readonly restart: () => void;
   /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
-  private readonly system: { tray: boolean; installed: boolean; mac: boolean; stays: boolean };
+  private readonly system: { tray: boolean; installed: boolean; mac: boolean; stays: boolean; titlesList?: TitlesList };
   private atLogin = false;
   private trouble: Recovery["kind"] | null = null;
   /** "busy" is let go on the second try. */
@@ -551,7 +552,7 @@ export class DevStore implements Store {
     this.localDate = options.localDate ?? localDateOf;
     this.saveFile = options.saveFile;
     const mac = options.desktop?.mac ?? false;
-    this.system = { tray: options.desktop?.tray ?? true, installed: options.desktop?.installed ?? true, mac, stays: !mac || (options.desktop?.stays ?? true) };
+    this.system = { tray: options.desktop?.tray ?? true, installed: options.desktop?.installed ?? true, mac, stays: !mac || (options.desktop?.stays ?? true), titlesList: options.desktop?.titlesList };
     const titles = options.desktop?.titles ?? "on";
     this.titlesReadable = mac ? titles === "on" : null;
     this.restart = options.restart ?? (() => {});

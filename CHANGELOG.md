@@ -46,6 +46,24 @@ At the owner's word the garden no longer pops straight into the tree: it opens, 
 - The timeline is one pure module, `src/render/opening.ts`, held by the new `npm run check:opening`. The land is built in the dark before the seed lands, so the frames after it cost what the garden's frames cost at rest.
 - Dev flags: `?opening=1.5` holds it still at that second; `?opening=0` leaves it out.
 
+## P8: Tilth on a Mac (2026-12-24, open)
+
+The owner opened P8 the same day P7b closed. The rules are in `CLAUDE.md` 2.8 ("How P8 puts Tilth on a Mac" and "How P8 works, as built"). Demo: the `tilth-disk-image` of the newest macOS run on GitHub, or `npm run dev` with `?dev&mac&webkit` for the pages.
+- **One app** for Apple silicon and Intel in a disk image, for macOS 13 or later. It lives in the menu bar, and its Dock icon goes when the garden is closed. It has a Mac's own menus, `Cmd` hotkeys, launch at login and notifications.
+- **The widget and the lock-in overlay** never take the keyboard, answer the first click and stand over full-screen apps. The overlay follows an app that goes to full screen under it.
+- **One permission**, for the title of the window in front (see "On a Mac, sites are blocked in any browser" above). Without it only rules on apps work, and Tilth says so.
+- **The glyph ramp** is now the same choice in every engine. Left to choose freely, WebKit put question marks in the sky. An older note below says that the ramp is the same at scales 1, 1.25 and 1.5. That was wrong: each scale has its own, and `src/render/ramp.ts` lists them.
+- **A GitHub job** builds the disk image on a real Mac, installs it and uses it with a real mouse and keyboard and through what VoiceOver reads. It signs and notarizes the app once an Apple Developer account's keys are there (`docs/mac-release.md`).
+- **No new dependency downloaded**: the Mac code calls crates that Tauri already builds with.
+
+Known limits:
+- The app is signed ad hoc, so macOS blocks its first start until the user allows it, and an update can lose the permission.
+- `Cmd+,` pressed while the garden is still loading is lost.
+- On a 1024 x 768 screen the widget's first place covers Start. It can be dragged.
+- Hotkeys follow the keyboard layout there was when they were set, until Tilth is restarted.
+- The call that keeps the keyboard from the widget and the overlay is private to macOS, so this build cannot go in the Mac App Store.
+- Not tried: a Retina screen, several monitors, a pinch, the lock screen, sleep, notifications as they pop up, a real login, macOS 27.3. They need a real Mac.
+
 ## P7b closed (2026-12-24)
 
 The owner closed P7b after it passed on GitHub's Windows machine. P8 (the macOS port) comes next and waits for the owner to start it. A try on a real Windows PC is still owed.
@@ -417,7 +435,7 @@ Fixed:
 - A garden opened paused filled in its land over 2 to 8 s. A paused frame may now build for 50 ms once the view and the window have been still for a quarter of a second, so the finished garden shows within a few frames (0.6 s at 15,000 points, 0.8 s at 100,000) and moving the view stays responsive.
 - One slow plot build could start just before the 4 ms budget ran out and push a frame to 10 to 20 ms of building. The first build of a frame now starts without a cost check only in the frame's first millisecond, and a cost learned from one slow build eases each frame it shuts a detail out with half the budget or more still left, so a detail is never locked out and a fair estimate is not pulled down.
 - A label in a script the bundled font lacks (CJK) drew its letters at their own width, off the cell grid. Each letter now takes a cell, or two when it is wide; a wide letter is centred in its cells and shrunk to fit when taller, so Hangul and CJK letters keep their lowest strokes, and an accented capital (Ñ, É) is pressed down until its accent fits. A run in a joining, right-to-left or headline script (Arabic, Hebrew, Devanagari, Bengali and the like) is drawn whole, fitted to the cell's height and given the cells it then needs, so it reads in order with its letters joined and its dots and tails whole. Plain ASCII is still drawn in one go, so every ASCII label, ligatures included, is byte for byte what it was. A far label's black plate now fades with it, so it no longer hides brighter land as a dark bar.
-- In WebKit (Linux, and macOS in P8) the glyph ramp had a one-row sliver of `_` as its faintest glyph, cut off by the cell's bottom edge, which would rule the dimmest surfaces with lines. Chromium had the same sliver at device scale 2 and 2.5 (12x24 and 15x30 device pixels a cell), where its ramp began `_.:`. A glyph whose ink lies in a single row is no longer picked. Chromium's ramp is unchanged at scales 1, 1.25 and 1.5 (`` `'~/\vCSQ%MW ``); at scale 2 it now begins with `` `'~ `` instead of `_.:`, so on a Retina or 200% display the dimmest surfaces lose their ruled look. The engines still draw glyphs a little differently, so WebKit's ramp is not glyph for glyph Chromium's.
+- In WebKit (Linux, and macOS in P8) the glyph ramp had a one-row sliver of `_` as its faintest glyph, cut off by the cell's bottom edge, which would rule the dimmest surfaces with lines. Chromium had the same sliver at device scale 2 and 2.5 (12x24 and 15x30 device pixels a cell), where its ramp began `_.:`. A glyph whose ink lies in a single row is no longer picked. Chromium's ramps at scales 1, 1.25 and 1.5 did not change (at scale 1 it is `` `'~/\vCSQ%MW ``; corrected 2026-12-24: each scale has a ramp of its own); at scale 2 it now begins with `` `'~ `` instead of `_.:`, so on a Retina or 200% display the dimmest surfaces lose their ruled look. The engines still draw glyphs a little differently, so WebKit's ramp is not glyph for glyph Chromium's.
 - In WebKit the window's size was watched in CSS pixels only, so moving it to a display with another scale left blurry or wrongly sized glyphs until the next resize. The scale is now watched too (not yet seen on a real second display).
 - The Tauri window showed off-white for about 0.3 s at launch. It now opens black (`backgroundColor` in `tauri.conf.json`).
 - `devCsp` was never applied: Tauri sends it only for its own asset protocol, and a dev run loads the page from the dev server. The dev server now sends it on every response, a 304 included, and allows the HMR socket on the dev host when `TAURI_DEV_HOST` is set (`vite.config.ts`). A dev run breaks on an inline script as the built app does; inline styles still pass in dev, since Vite injects its own.

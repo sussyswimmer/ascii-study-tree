@@ -3,7 +3,7 @@
 // takes `mac` or plain data, so it is checked on any system. No I/O; npm run check:shell. (What a Mac's web view needs from each page is webkit.ts,
 // and which web view is one, webkit-rules.ts.)
 
-import type { Session, Titles } from "../state/types.ts";
+import type { Session, Titles, TitlesList } from "../state/types.ts";
 import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_NOTE } from "./settings-rules.ts";
 
 // ---- words ----
@@ -51,8 +51,17 @@ export const titlesStepWanted = (mac: boolean, titles: Titles): boolean => mac &
 export const titlesRowShown = (mac: boolean | undefined, titles: Titles): boolean => mac === true || titles !== "on";
 
 export const TITLES_TITLE = "Let Tilth read window titles";
-export const TITLES_LEDE =
-  "Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it Accessibility, or System & App Protection Override from macOS 27.3, and says that it lets an app control this computer.";
+/** The list that holds the permission, by the name this macOS gives it. */
+const LISTS: Record<TitlesList, string> = {
+  accessibility: "Accessibility",
+  control: "Device Control and Data Access",
+  override: "System & App Protection Override",
+};
+/** What it is for, and what macOS calls it and says of it: by its one name here, or by its names in turn while this macOS is not known. */
+export const titlesLede = (list: TitlesList | undefined): string =>
+  `Tilth tells study from the rest, and blocks sites in any browser, by the title of the window in front. On a Mac that takes a permission. macOS calls it ${
+    list ? LISTS[list] : `${LISTS.accessibility}, or ${LISTS.override} from macOS 27.3,`
+  } and says that it lets an app control this computer.`;
 /** What the permission does and does not let Tilth do, one line each. */
 export const TITLES_POINTS: readonly string[] = [
   "Tilth reads only the title of the window in front.",
@@ -60,10 +69,17 @@ export const TITLES_POINTS: readonly string[] = [
   "It never types, clicks or reads pages.",
 ];
 export const TITLES_WITHOUT = "Without it, rules on app names still work and sessions you start still count. Rules on titles match nothing, so no site is blocked.";
-/** Said once System Settings has been asked for: what to do there, by each name the list has had. macOS 27.3 has a second list called Accessibility, which
+/** Said once System Settings has been asked for: what to do there. macOS 27.3 has a second list called Accessibility, which
  * takes no app by hand, and an app left at Ask First there never lets its title be read. The page notices the permission by itself. */
-export const TITLES_ASKED =
-  "Turn Tilth on under Accessibility, or add it there with the plus button. macOS 27 calls that list Device Control and Data Access, and from 27.3 it is System & App Protection Override. There you can pick just your browsers: set each one to At Any Time. It shows here within seconds. If not, restart Tilth.";
+export function titlesAsked(list: TitlesList | undefined): string {
+  const pick = "There you can pick just your browsers: set each one to At Any Time.";
+  const what =
+    list === "override"
+      ? `Add Tilth under ${LISTS.override} with the plus button. ${pick}`
+      : `Turn Tilth on under ${LISTS[list ?? "accessibility"]}, or add it there with the plus button.`;
+  const names = list ? "" : ` macOS 27 calls that list ${LISTS.control}, and from 27.3 it is ${LISTS.override}. ${pick}`;
+  return `${what}${names} It shows here within seconds. If not, restart Tilth.`;
+}
 /** Said in its place once titles can be read. */
 export const TITLES_GIVEN = "Tilth can read window titles now.";
 export const TITLES_OPEN = "Open System Settings";
@@ -71,8 +87,11 @@ export const TITLES_RESTART = "Restart Tilth";
 export const TITLES_LATER = "You can do this any time in Rules.";
 
 /** The row's note in Rules. */
-export function titlesNote(titles: Titles): string {
-  if (titles === "on") return "Rules on titles work. Tilth reads the title of the window in front and keeps none. If you picked apps for it in System Settings, it reads only theirs.";
+export function titlesNote(titles: Titles, list: TitlesList | undefined): string {
+  if (titles === "on") {
+    const works = "Rules on titles work. Tilth reads the title of the window in front and keeps none.";
+    return list === undefined || list === "override" ? `${works} If you picked apps for it in System Settings, it reads only theirs.` : works;
+  }
   if (titles === "lost") return "Off. macOS took this permission back, as it can after an update. Until it is on again, rules on titles match nothing.";
   return "Off. Rules on titles match nothing, so sites in a browser are not told apart. Rules on app names still work.";
 }
@@ -81,8 +100,8 @@ export function titlesNote(titles: Titles): string {
  * That line in the row, for the permission as it stands. After an update of a Tilth that macOS knows only by its exact build, System Settings still shows the old
  * one as on and refuses the new one, so a lost permission also says how to clear the old entry.
  */
-export const titlesRowAsked = (titles: Titles): string =>
-  titles === "lost" ? `${TITLES_ASKED} If Tilth is on there already, take it out with the minus button and add it again.` : TITLES_ASKED;
+export const titlesRowAsked = (titles: Titles, list: TitlesList | undefined): string =>
+  titles === "lost" ? `${titlesAsked(list)} If Tilth is on there already, take it out with the minus button and add it again.` : titlesAsked(list);
 
 /** What a restart costs while a session is open: it ends there, as it does when Tilth quits. "" with none open. */
 export function restartNote(open: Pick<Session, "source"> | null | undefined): string {
