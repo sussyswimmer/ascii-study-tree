@@ -31,6 +31,8 @@ import {
   tryText,
 } from "./shell-rules";
 import { TitlesRow } from "./titles";
+import { AppField, type AppTry, AppVerdict, checkWords, TryApp, TryAsApp, type UnknownWord, UnknownNote, useApps } from "./apps";
+import { appMeant, lastWord, putWord } from "./app-rules";
 
 /** The live rules, read again whenever the garden changes (a rule restored from the trash shows at once) and after each change made here. */
 function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; reload(): Promise<void> } {
@@ -242,24 +244,37 @@ function IdleRow({ seconds, onSave }: { seconds: number; onSave(seconds: number)
 function TryTitle({ rules, subjects }: { rules: Rule[]; subjects: Subject[] }) {
   const [text, setText] = useState("");
   const [as, setAs] = useState<MatchOn>("title");
+  const [app, setApp] = useState<AppTry>({ text: "" });
   const [manual, setManual] = useState(true);
-  const tried = tryText(text, as, rules, subjects, manual);
+  const apps = useApps(as === "app" || text.trim() !== "");
+  const tried = tryText(text, "title", rules, subjects, manual);
+  /** An app's name typed as a title matches no title: it is offered as the app. */
+  const meant = as === "title" && tried?.state === "neutral" ? appMeant(apps ?? [], text) : undefined;
+  // The verdict comes into the panel's sight with what it is about: under its edge, typing would seem to do nothing.
+  const block = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if ((as === "app" ? app.text : text) !== "") block.current?.querySelector(".try-out")?.scrollIntoView({ block: "nearest" });
+  }, [as, app, apps, text]);
   return (
-    <section class="panel-block" aria-labelledby="rules-try">
+    <section class="panel-block" aria-labelledby="rules-try" ref={block}>
       <h3 id="rules-try">Try a title</h3>
       <div class="try-row">
-        <input
-          type="text"
-          class="field"
-          value={text}
-          placeholder={as === "title" ? "A window title" : "An app name"}
-          aria-label={as === "title" ? "A window title to try" : "An app name to try"}
-          aria-describedby="rules-try-note"
-          maxLength={300}
-          autoComplete="off"
-          spellcheck={false}
-          onInput={(e) => setText(e.currentTarget.value)}
-        />
+        {as === "app" ? (
+          <TryApp value={app} apps={apps} onValue={setApp} />
+        ) : (
+          <input
+            type="text"
+            class="field"
+            value={text}
+            placeholder="A window title"
+            aria-label="A window title to try"
+            aria-describedby="rules-try-note"
+            maxLength={300}
+            autoComplete="off"
+            spellcheck={false}
+            onInput={(e) => setText(e.currentTarget.value)}
+          />
+        )}
         <select class="field" aria-label="Try it as" value={as} onChange={(e) => setAs(e.currentTarget.value === "app" ? "app" : "title")}>
           <option value="title">Title</option>
           <option value="app">App</option>
@@ -269,15 +284,30 @@ function TryTitle({ rules, subjects }: { rules: Rule[]; subjects: Subject[] }) {
         <input type="checkbox" checked={manual} onChange={(e) => setManual(e.currentTarget.checked)} />
         <span>In a session you start</span>
       </label>
-      <p class={tried ? `try-out try-${tried.state}` : "try-out"} role="status">
-        {tried ? (
-          <>
-            <b class="try-verdict">{tried.verdict}.</b> {tried.detail}
-          </>
-        ) : (
-          "Type a title to see how it would count."
-        )}
-      </p>
+      {as === "app" ? (
+        <AppVerdict value={app} apps={apps} rules={rules} subjects={subjects} manual={manual} onValue={setApp} />
+      ) : (
+        <div class={tried ? `try-out try-${tried.state}` : "try-out"}>
+          <p role="status">
+            {tried ? (
+              <>
+                <b class="try-verdict">{tried.verdict}.</b> {tried.detail}
+              </>
+            ) : (
+              "Type a title to see how it would count."
+            )}
+          </p>
+          {meant && (
+            <TryAsApp
+              app={meant}
+              onPick={() => {
+                setApp({ text: meant.name, picked: meant });
+                setAs("app");
+              }}
+            />
+          )}
+        </div>
+      )}
       <p class="panel-note" id="rules-try-note">
         What you type here stays on this screen. It is never saved.
       </p>
@@ -527,6 +557,19 @@ function RuleForm(p: { kind: "allow" | "block"; rule?: Rule; onCancel(): void; o
   const [flagged, setFlagged] = useState(p.rule ? p.rule.flag !== null : false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const apps = useApps(matchOn === "app");
+  /** The app last picked, so its name follows a change of mind while the user has not named the rule. */
+  const [picked, setPicked] = useState<{ name: string; key: string } | undefined>(undefined);
+  /** A word no app here matches, which held the save back; the words as they stood then. */
+  const [unknown, setUnknown] = useState<(UnknownWord & { pattern: string }) | undefined>(undefined);
+  /** Whether the words stand as chosen, not half typed: the picker then lists every app. */
+  const [chosen, setChosen] = useState(pattern !== "");
+  const words = (next: string, whole = false): void => {
+    setPattern(next);
+    setChosen(whole);
+    setUnknown(undefined);
+    setError("");
+  };
   const first = useRef<HTMLInputElement>(null);
   const id = p.rule ? `rf-${p.rule.id}` : `rf-new-${p.kind}`;
   useLayoutEffect(() => first.current?.focus(), []);
@@ -537,14 +580,24 @@ function RuleForm(p: { kind: "allow" | "block"; rule?: Rule; onCancel(): void; o
       setError("Type at least one word.");
       return;
     }
+    let settled = pattern;
+    if (matchOn === "app") {
+      const had = p.rule?.matchOn === "app" ? patternWords(p.rule.pattern) : [];
+      const checked = checkWords(pattern, apps, had, unknown?.pattern);
+      settled = checked.pattern;
+      setPattern(settled);
+      setError("");
+      setUnknown(checked.unknown && { ...checked.unknown, pattern: settled });
+      if (checked.unknown) return;
+    }
     setBusy(true);
     setError("");
     let made: Rule | undefined;
     const ok = await attempt(async () => {
       const f = flagged ? flag : null;
       made = p.rule
-        ? await store.updateRule(p.rule.id, { label, matchOn, pattern, flag: f })
-        : await store.createRule({ kind: p.kind as RuleKind, matchOn, pattern, label, flag: f });
+        ? await store.updateRule(p.rule.id, { label, matchOn, pattern: settled, flag: f })
+        : await store.createRule({ kind: p.kind as RuleKind, matchOn, pattern: settled, label, flag: f });
     }, setError);
     setBusy(false);
     if (ok) await p.onSaved(made);
@@ -581,28 +634,67 @@ function RuleForm(p: { kind: "allow" | "block"; rule?: Rule; onCancel(): void; o
       </label>
       <label class="form-row" for={`${id}-match`}>
         <span>Matches</span>
-        <select id={`${id}-match`} class="field" value={matchOn} onChange={(e) => setMatchOn(e.currentTarget.value === "app" ? "app" : "title")}>
+        <select id={`${id}-match`} class="field" value={matchOn}
+          onChange={(e) => {
+            setMatchOn(e.currentTarget.value === "app" ? "app" : "title");
+            setUnknown(undefined);
+          }}
+        >
           <option value="title">Window title</option>
           <option value="app">App name</option>
         </select>
       </label>
-      <label class="form-row" for={`${id}-pattern`}>
-        <span>Words</span>
-        <input
-          id={`${id}-pattern`}
-          class="field"
-          type="text"
-          value={pattern}
-          placeholder={matchOn === "app" ? "discord" : "- YouTube"}
-          maxLength={80}
-          autoComplete="off"
-          spellcheck={false}
-          aria-describedby={`${id}-hint`}
-          onInput={(e) => setPattern(e.currentTarget.value)}
-        />
-      </label>
+      {matchOn === "app" ? (
+        <div class="form-row">
+          <label for={`${id}-pattern`}>Words</label>
+          <AppField
+            id={`${id}-pattern`}
+            value={pattern}
+            query={chosen ? "" : lastWord(pattern)}
+            apps={apps}
+            placeholder="Choose or type an app"
+            describedBy={`${id}-hint`}
+            maxLength={80}
+            none="No app here by that name."
+            onText={(next) => words(next)}
+            onPick={(app) => {
+              // In place of what is half typed, or of the last pick, which was a change of mind. Words the rule had stay, and it goes after them.
+              const over = !chosen || lastWord(pattern) === picked?.key;
+              const next = putWord(over ? pattern : `${pattern}|`, app.key);
+              if (next === undefined) {
+                setError("There is no room for another app. Add a rule of its own for it.");
+                return;
+              }
+              words(next, true);
+              if (label.trim() === "" || label === picked?.name) {
+                setLabel(app.name);
+              }
+              setPicked(app);
+            }}
+          />
+        </div>
+      ) : (
+        <label class="form-row" for={`${id}-pattern`}>
+          <span>Words</span>
+          <input
+            id={`${id}-pattern`}
+            class="field"
+            type="text"
+            value={pattern}
+            placeholder="- YouTube"
+            maxLength={80}
+            autoComplete="off"
+            spellcheck={false}
+            aria-describedby={`${id}-hint`}
+            onInput={(e) => words(e.currentTarget.value)}
+          />
+        </label>
+      )}
+      {unknown && <UnknownNote unknown={unknown} pattern={pattern} onPattern={(next) => words(next, true)} />}
       <p class="panel-note form-hint" id={`${id}-hint`}>
-        Matches any part of the {matchOn === "app" ? "app's name" : "title"}, in any case. Put | between words to match any of them.
+        {matchOn === "app"
+          ? "Matches any part of the app's own name, in any case. Put | between two to match either."
+          : "Matches any part of the title, in any case. Put | between words to match any of them."}
       </p>
       {flag && (
         <label class="check">
