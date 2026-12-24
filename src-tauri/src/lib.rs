@@ -10,8 +10,12 @@ pub mod engine;
 pub mod growth;
 pub mod hotkeys;
 pub mod import;
+pub mod linklock;
+pub mod linkpipe;
+pub mod linksetup;
 pub mod lockin;
 pub mod mac;
+pub mod nativehost;
 pub mod notify;
 pub mod plants;
 pub mod seen;
@@ -74,6 +78,9 @@ pub fn run() {
             app.manage(tracker::spawn(app.handle().clone()));
             // The tray, hotkeys and widget, then the main window unless started `--hidden`.
             desktop::setup(app.handle());
+            // Hears the browser's extension. After the hotkeys and the widget, which it uses.
+            linksetup::refresh(&dir);
+            app.manage(linklock::spawn(app.handle()));
             #[cfg(unix)]
             if let Err(e) = quit_on_signals(app.handle().clone()) {
                 eprintln!("tilth: a kill or a logout will skip the last tick: {e}");
@@ -141,6 +148,9 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::resolve_inbox,
         commands::lockin_respond,
         commands::lockin_state,
+        linklock::ipc::get_link,
+        linklock::ipc::link_do,
+        linklock::ipc::set_up_link,
         commands::get_stats,
         commands::export_json,
         commands::save_csv,

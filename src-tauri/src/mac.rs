@@ -247,6 +247,24 @@ pub fn start_again(identifier: &str) -> Result<(), String> {
         })
 }
 
+/// Brings the app that runs as `pid` to the front, however far back it is: opening what is open
+/// already does, and unlike asking the app itself macOS lets a program behind another do it.
+#[cfg(target_os = "macos")]
+pub fn bring_forward(pid: i64) {
+    let Some(bundle) = sys::bundle_of_pid(pid) else {
+        return;
+    };
+    // Waited for on a thread of its own: it takes a moment, and leaves nothing behind.
+    std::thread::spawn(move || {
+        let done = std::process::Command::new("/usr/bin/open")
+            .arg(bundle)
+            .status();
+        if let Err(e) = done {
+            eprintln!("tilth: the browser was not brought forward: {e}");
+        }
+    });
+}
+
 /// Only a Mac offers a restart.
 #[cfg(not(unix))]
 pub fn start_again(_identifier: &str) -> Result<(), String> {
@@ -290,7 +308,7 @@ mod sys {
 
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-    use objc2_app_kit::NSWorkspace;
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace};
     use objc2_core_foundation::{
         CFArray, CFBoolean, CFDictionary, CFGetTypeID, CFNumber, CFRetained, CFString, CFType,
         CFTypeID, CGRect,
@@ -491,6 +509,15 @@ mod sys {
 
     fn number(value: &CFType) -> Option<i64> {
         value.downcast_ref::<CFNumber>()?.as_i64()
+    }
+
+    /// Where the app that runs as `pid` is.
+    pub fn bundle_of_pid(pid: i64) -> Option<std::path::PathBuf> {
+        let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+        autoreleasepool(|_| {
+            let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+            Some(app.bundleURL()?.path()?.to_string().into())
+        })
     }
 
     /// The app in front: its process, and its bundle's path, or its name when it has no bundle.

@@ -27,6 +27,12 @@ Var TilthLogin
 !macro NSIS_HOOK_POSTUNINSTALL
   ${If} $UpdateMode <> 1
     DeleteRegValue HKCU "${TILTH_RUN}" "${PRODUCTNAME}"
+    ; What told the browsers about the link lock (linksetup.rs KEYS). After an upgrade Tilth writes
+    ; them again at its next launch.
+    DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.tilth.app"
+    DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.tilth.app"
+    DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.tilth.app"
+    DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\com.tilth.app"
     ; In place, the mark stays for the install that may follow. Without the command it does nothing.
     ${If} $EXEDIR != $INSTDIR
       DeleteRegValue HKCU "${TILTH_APPROVED}" "${PRODUCTNAME}"

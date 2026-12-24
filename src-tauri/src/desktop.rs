@@ -52,6 +52,7 @@ use tauri::Wry;
 use crate::commands::{self, AppState, now_ms};
 use crate::db::{self, Db, Event, Planted};
 use crate::hotkeys::{self, Action, Row, Table};
+use crate::linklock;
 use crate::notify::{self, Kind, Prefs};
 use crate::streak;
 use crate::tray::{self, Glance, Toggle, Tray};
@@ -123,7 +124,7 @@ pub struct Desktop {
     /// Whether there is a tray icon. Without one, closing the window always quits.
     pub tray: bool,
     pub autostart: Autostart,
-    pub hotkeys: [Row; 3],
+    pub hotkeys: [Row; 4],
     pub widget_on: bool,
     pub close_to_tray: bool,
     pub notify: Notify,
@@ -442,7 +443,7 @@ fn in_front(app: &AppHandle) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_foreground(window: &WebviewWindow) -> bool {
+pub fn is_foreground(window: &WebviewWindow) -> bool {
     window.is_focused().unwrap_or(false)
 }
 
@@ -450,7 +451,7 @@ fn is_foreground(window: &WebviewWindow) -> bool {
 /// loses to WebView2's child window as soon as the page has it, so it says no while the user is
 /// in the garden. The system's foreground window is always the top-level one.
 #[cfg(windows)]
-fn is_foreground(window: &WebviewWindow) -> bool {
+pub fn is_foreground(window: &WebviewWindow) -> bool {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> *mut std::ffi::c_void;
@@ -759,8 +760,8 @@ pub fn garden_opened(app: &AppHandle) {
         };
         let system = plugin(&to);
         locked(&desk.keys).load(&system, |key| all.get(key).cloned());
-        desk.widget
-            .show(Settings::from(|key| all.get(key).cloned()).widget_on);
+        let on = Settings::from(|key| all.get(key).cloned()).widget_on;
+        desk.widget.show(on || linklock::active(&to));
         changed(&to);
     });
 }
@@ -1283,6 +1284,10 @@ fn act(app: &AppHandle, action: Action) {
         }
         Action::Widget => garden(app, |db| Settings::read(db))
             .and_then(|settings| turn_widget(app, !settings.widget_on)),
+        Action::Link => {
+            linklock::turn(app);
+            Ok(())
+        }
     };
     if let Err(e) = done {
         eprintln!("tilth: {e}");
@@ -1337,9 +1342,50 @@ fn keep_widget(app: &AppHandle, on: bool) -> Result<(), String> {
 fn turn_widget(app: &AppHandle, on: bool) -> Result<(), String> {
     keep_widget(app, on)?;
     if let Some(desk) = app.try_state::<Desk>() {
-        desk.widget.show(on);
+        // It has the way out of a locked session, so it stays until that ends.
+        desk.widget.show(on || linklock::active(app));
     }
     Ok(())
+}
+
+// ---- a session locked to a link (linklock.rs) ----
+
+/// Takes the hotkey that unlocks the link, before a session is locked to one: its keys, or why it
+/// cannot be. Main thread.
+pub fn take_link_key(app: &AppHandle) -> Result<String, String> {
+    let desk = app.try_state::<Desk>().ok_or(hotkeys::BAD_ACTION)?;
+    let took = locked(&desk.keys).want_link(&plugin(app), true);
+    took.map_err(|problem| {
+        changed(app);
+        format!(
+            "The hotkey that unlocks the link does not work. {problem} Set another in Settings."
+        )
+    })
+}
+
+/// A session was locked to a link, or that is over: its hotkey is held or let go, and the widget
+/// shows meanwhile whatever its setting says. From any thread.
+pub fn link_locked(app: &AppHandle, on: bool) {
+    let to = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(desk) = to.try_state::<Desk>() else {
+            return;
+        };
+        if let Err(e) = locked(&desk.keys).want_link(&plugin(&to), on) {
+            eprintln!("tilth: the link's hotkey is not held: {e}");
+        }
+        let wanted = garden(&to, |db| Settings::read(db)).is_ok_and(|s| s.widget_on);
+        desk.widget.show(on || wanted);
+    });
+}
+
+/// Fails while Tilth is somewhere it will not stay, where nothing may be told to find it.
+pub fn must_stay_put() -> Result<(), String> {
+    if stays_put() {
+        Ok(())
+    } else {
+        Err(MOVE_FIRST.to_string())
+    }
 }
 
 // ---- the record ----
@@ -1508,7 +1554,7 @@ pub mod ipc {
         desktop(&app)
     }
 
-    /// `action`: "toggle", "open" or "widget". `keys` "" unsets it. An error says why it was not
+    /// `action`: "toggle", "open", "widget" or "link". `keys` "" unsets it. An error says why it was not
     /// changed; the old keys keep working. Either way it ends a recording.
     #[tauri::command]
     pub fn set_hotkey(app: AppHandle, action: String, keys: String) -> Result<Desktop, String> {
@@ -1521,11 +1567,13 @@ pub mod ipc {
         record(&app, false);
         done?;
         changed(&app);
-        Ok(desktop(&app))
+        let now = desktop(&app);
+        linklock::keys_changed(&app, &now.hotkeys[Action::Link as usize].keys);
+        Ok(now)
     }
 
     /// Settings starts (`on`) or cancels recording a hotkey. The system keeps a registered
-    /// combination from the page, so all three are let go until `set_hotkey`, a cancel, or the
+    /// combination from the page, so all of them are let go until `set_hotkey`, a cancel, or the
     /// main window losing focus.
     #[tauri::command]
     pub fn record_hotkey(app: AppHandle, on: bool) {
@@ -1537,9 +1585,7 @@ pub mod ipc {
         if cfg!(debug_assertions) {
             return Err(NO_AUTOSTART.to_string());
         }
-        if !stays_put() {
-            return Err(MOVE_FIRST.to_string());
-        }
+        must_stay_put()?;
         let failed = |e: String| format!("Launch at login was not changed: {e}");
         let entry = login_entry(&app).map_err(failed)?;
         let done = if on { entry.enable() } else { entry.disable() };
@@ -1856,7 +1902,7 @@ mod tests {
             serde_json::json!({
                 "tray": true,
                 "autostart": { "on": false, "available": true },
-                "hotkeys": [row("toggle"), row("open"), row("widget")],
+                "hotkeys": [row("toggle"), row("open"), row("widget"), row("link")],
                 "widgetOn": false,
                 "closeToTray": true,
                 "notify": { "plant": true, "goal": true, "streak": true, "quiet": "22:00-08:00" },
