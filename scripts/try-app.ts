@@ -194,6 +194,8 @@ async function clickIn(page: Page, win: Win, selector: string): Promise<void> {
 }
 
 async function drive(): Promise<void> {
+  // This Windows is a server, with animation effects off, and Tilth holds still for that (reduced motion).
+  console.log(`animation effects were ${(await ask<boolean>({ do: "motion" })) ? "on" : "off"}, and are on now`);
   // ---- the first visit ----
   await start();
   await until("onboarding shows", 20, () => shows("#ob-title"));
@@ -326,6 +328,7 @@ async function drive(): Promise<void> {
     await sleep(3000);
     return (await main.run<number>("window.__asked")) - from;
   };
+  assert.equal(await main.run(`matchMedia("(prefers-reduced-motion: reduce)").matches`), false, "Windows asks for no reduced motion");
   await show("maximize");
   await sleep(1500);
   const moving = await asked();
