@@ -6,6 +6,9 @@
 // <folder>/order.json says ({ "title": "...", "full": true }) and writes what became of it to <folder>/state.json, where "full" is
 // true once macOS is done with the way into full screen, and false once it is done with the way back ("moving" is true on the way). try-mac.sh puts
 // it in bundles of their own, so that Tilth sees two apps with names of their own.
+//
+// Started as `mac-hand --icon <app>` it asks macOS for that app's icon, says how large the drawn picture is, and ends. macOS's icon service can stand
+// still for good, and whoever asks it then waits with it: here that is a program of its own.
 import AppKit
 import ApplicationServices
 import IOKit
@@ -543,6 +546,10 @@ if let at = arguments.firstIndex(of: "--desk"), arguments.count > at + 1 {
   app.delegate = desk
   // The app does not keep its delegate.
   withExtendedLifetime(desk) { app.run() }
+} else if let at = arguments.firstIndex(of: "--icon"), arguments.count > at + 1 {
+  let icon = NSWorkspace.shared.icon(forFile: arguments[at + 1])
+  icon.size = NSSize(width: 128, height: 128)
+  print(icon.tiffRepresentation?.count ?? 0)
 } else {
   // Orders are read on a thread of their own and obeyed on the main one, whose run loop keeps NSWorkspace's and NSScreen's answers up to date.
   Thread.detachNewThread {

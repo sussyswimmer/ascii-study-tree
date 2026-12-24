@@ -50,6 +50,7 @@ import { BUSH, islandGround, type Mesh, SOLID } from "../src/render/garden.ts";
 import { demoPlants, placeFor, PLANT_REACH } from "../src/render/plants.ts";
 import { type TreeShape, treeShape } from "../src/render/tree.ts";
 import { CELL } from "../src/theme.ts";
+import { median, slowness, yardstick } from "./yardstick.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const IDS = ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"];
@@ -412,17 +413,19 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
   const cam = { yaw: 0, pitch: 0.3, dist: 26, target: [0, 0, 0] as [number, number, number], focal: 1500, halfW: 1280, halfH: 800, home: 26, hazeFrom: 0, hazeDepth: 10, farFrom: 60, farDepth: 10 };
   const view = { bx: 0, by: Math.sin(0.3), bz: Math.cos(0.3), rx: 1, rz: 0, ux: 0, uy: Math.cos(0.3), uz: -Math.sin(0.3) };
   const times: number[] = [];
+  const yards: number[] = [];
   for (let i = 0; i < 3000; i++) {
+    if (i % 300 === 0) yards.push(yardstick());
     const t0 = performance.now();
     h.update(i / 30, { night: true, paused: false, avoid: [{ c0: 0, r0: 0, c1: 10, r1: 2 }], project });
     out.length = 0;
     h.meshes(cam, view, out);
     times.push(performance.now() - t0);
   }
-  times.sort((a, b) => a - b);
-  const median = times[times.length >> 1];
-  assert.ok(median < 0.5, `a frame's animals cost under 0.5 ms (median ${median.toFixed(3)} ms)`);
-  ok(`cost: ${median.toFixed(3)} ms median a frame for 5 animals (update, poses, ${out.length} posed parts)`);
+  const took = median(times);
+  const limit = 0.5 * slowness(yards);
+  assert.ok(took < limit, `a frame's animals cost under ${limit.toFixed(2)} ms (median ${took.toFixed(3)} ms)`);
+  ok(`cost: ${took.toFixed(3)} ms median a frame for 5 animals (update, poses, ${out.length} posed parts)`);
 }
 
 // 8. Seen from afar, an animal is drawn larger, so it spans MIN_ROWS rows across its longest extent (up to MAX_BOOST times its size); one that spans
@@ -925,9 +928,11 @@ const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.s
   for (const p of h.poses.slice(1)) assert.ok(guest.size > 1.2 * p.size, `from the first camera the hare (${guest.size.toFixed(2)}) is drawn larger than the ${p.id} (${p.size.toFixed(2)})`);
   const out: Mesh[] = [];
   const times: number[] = [];
+  const yards: number[] = [];
   const c = herdOf(11, ALL, 5);
   c.setVisitor("white-stag");
   for (let i = 0; i < 3000; i++) {
+    if (i % 300 === 0) yards.push(yardstick());
     const t0 = performance.now();
     if (i === 1500) c.setVisitor("silver-fox", true);
     c.update(i / 30, { night: true, paused: false, avoid: [{ c0: 0, r0: 0, c1: 10, r1: 2 }], project });
@@ -935,10 +940,10 @@ const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.s
     c.meshes(wideCam, wideView, out);
     times.push(performance.now() - t0);
   }
-  times.sort((a, b) => a - b);
-  const median = times[times.length >> 1];
-  assert.ok(median < 0.5, `a frame's animals with a visitor cost under 0.5 ms (median ${median.toFixed(3)} ms)`);
-  ok(`a visitor afar: drawn up to ${GUESTS.map((id) => rowsOf(id)).join(", ")} rows across by the animals' own rule; ${median.toFixed(3)} ms median a frame with 4 animals (${out.length} posed parts)`);
+  const took = median(times);
+  const limit = 0.5 * slowness(yards);
+  assert.ok(took < limit, `a frame's animals with a visitor cost under ${limit.toFixed(2)} ms (median ${took.toFixed(3)} ms)`);
+  ok(`a visitor afar: drawn up to ${GUESTS.map((id) => rowsOf(id)).join(", ")} rows across by the animals' own rule; ${took.toFixed(3)} ms median a frame with 4 animals (${out.length} posed parts)`);
 }
 
 console.log("check:animals passed");

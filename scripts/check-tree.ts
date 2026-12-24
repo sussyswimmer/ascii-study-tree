@@ -38,6 +38,7 @@ import {
   trunkHeight,
   TWIG_MAX,
 } from "../src/render/tree.ts";
+import { median, slowness, yardstick } from "./yardstick.ts";
 
 const SEEDS = [0, 1, 12, 12345, 0xdeadbeef, 0xffffffff];
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -1041,19 +1042,6 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
 // and the one an old garden feels, so a build half as slow again is caught. Medians of 3 there were 309 to 314 ms over five runs. So that a slower machine still passes, the limits stretch by how much longer
 // that machine takes over a yardstick: a fixed piece of arithmetic that owes nothing to the code under test. They never shrink.
 {
-  /** Milliseconds the yardstick took where the limits were set. */
-  const YARD = 9;
-  const yardstick = (): number => {
-    const t = performance.now();
-    const cells = new Float32Array(4096);
-    let x = 0;
-    for (let i = 0; i < 1_000_000; i++) {
-      x += Math.sqrt(i) * Math.sin(i * 0.001);
-      cells[i & 4095] = x;
-    }
-    assert.ok(Number.isFinite(x + cells[7]));
-    return performance.now() - t;
-  };
   const subjects = subjectsOf(Array.from({ length: 24 }, () => 6000));
   const yards: number[] = [];
   const times: number[] = [];
@@ -1075,8 +1063,7 @@ ok(`the tree of a seed is pinned (${PINNED.length} seeds)`);
     bigVerts = buildTree(shape, COLORS, run).verts;
     bigTimes.push(performance.now() - t2);
   }
-  const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[xs.length >> 1];
-  const slow = Math.max(1, median(yards) / YARD);
+  const slow = slowness(yards);
   assert.ok(median(times) < 4.5 * slow, `shape of 24 subjects at 100 hours each: median ${median(times).toFixed(2)} ms, over ${(4.5 * slow).toFixed(1)}`);
   assert.ok(median(meshTimes) < 100 * slow, `mesh of the placeholder tree: median ${median(meshTimes).toFixed(1)} ms, over ${(100 * slow).toFixed(0)}`);
   assert.ok(median(bigTimes) < 600 * slow, `mesh of 24 subjects at 100 hours each: median ${median(bigTimes).toFixed(0)} ms, over ${(600 * slow).toFixed(0)}`);

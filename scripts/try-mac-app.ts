@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
@@ -284,6 +284,36 @@ async function oneTile(when: string): Promise<void> {
   ok(`${when}, the Dock has one Tilth tile`);
 }
 
+/** macOS's icon service: the part of this user and the part of the system. */
+const ICON_SERVICE = ["iconservicesagent", "iconservicesd"];
+/** The apps whose icon macOS does not give within 15 s. */
+function iconless(apps: string[]): string[] {
+  return apps.filter((app) => {
+    const at = Date.now();
+    let got = "";
+    try {
+      got = execFileSync(handPath, ["--icon", app], { encoding: "utf8", timeout: 15_000, killSignal: "SIGKILL" }).trim();
+    } catch (e) {
+      got = words(e).slice(0, 120);
+    }
+    const drawn = Number(got) > 0;
+    console.log(`the icon of ${basename(app)}: ${drawn ? `${got} bytes` : `none (${got})`} after ${((Date.now() - at) / 1000).toFixed(1)} s`);
+    return !drawn;
+  });
+}
+/**
+ * On GitHub's Intel Macs with macOS 26 the icon service never answers, not even for Apple's own apps, and starting it again does not help. The Dock and
+ * every app that then needs an icon, for the Apple menu's recent items say, wait for it for good, and Tilth with them. Asked before Tilth is ever started,
+ * so that such a Mac is not taken for a fault of Tilth's, and Tilth's own icon is known to be drawn. Gives whether anything can be used on this Mac.
+ */
+function iconsAnswer(): boolean {
+  // Apple's own first, then one that has no icon, then Tilth's: the first that gets no answer says whose fault it is.
+  const apple = "/System/Applications/TextEdit.app";
+  const none = iconless([apple, join(desks, "Essay.app"), appPath]);
+  assert.ok(none.includes(apple) || !none.includes(appPath), "macOS draws TextEdit's icon and not Tilth's");
+  return !none.includes(apple);
+}
+
 const since = (at: number): string => `${((Date.now() - at) / 1000).toFixed(1)} s`;
 
 /** Tilth in front with its garden open, started or brought back as a click on it in Finder or Launchpad does. */
@@ -486,6 +516,20 @@ const closeQuestions = (): void => {
 const failed: string[] = [];
 let picture = 0;
 
+/** How busy this Mac is, and where macOS's icon service and Dock and Tilth stand: once at the first failure, and once more when Tilth answers nothing at all. */
+let sampled = 0;
+const say = (what: string, text: string | null): void => console.log(`::group::${what}\n${text ?? "no answer"}\n::endgroup::`);
+/** Where a program stands. As root: macOS lets nobody else look into the Dock, or into an app signed as Tilth is. */
+function sample(name: string): void {
+  const text = attempt("sudo", "-n", "/usr/bin/sample", name, "1", "-mayDie", "-file", "/dev/stdout");
+  say(`Where ${name} stands`, text && text.split("\n").slice(0, 110).map((l) => l.slice(0, 260)).join("\n"));
+}
+function stuck(): void {
+  sampled++;
+  if (sampled === 1) say("The busiest programs", attempt("/usr/bin/top", "-l", "2", "-n", "12", "-o", "cpu", "-stats", "pid,command,cpu,mem,state"));
+  for (const name of [...ICON_SERVICE, "Dock", "tilth"]) sample(name);
+}
+
 async function evidence(name: string): Promise<void> {
   shot(`failed-${++picture}-${name.toLowerCase().replace(/[^a-z]+/g, "-").slice(0, 40)}`);
   const tell = async (what: string, get: () => unknown): Promise<void> => {
@@ -506,8 +550,10 @@ async function evidence(name: string): Promise<void> {
   await tell("the Dock", dockNow);
   await tell("session", openSession);
   await tell("idle", () => ask({ do: "idle" }));
+  if (sampled === 0) stuck();
   try {
     const nodes = await seen();
+    if (nodes.length === 0 && sampled < 2 && (await copies()).length > 0) stuck();
     console.log(`::group::What VoiceOver sees (${nodes.length})`);
     for (const n of nodes.slice(0, 250)) {
       const at = n.x === undefined ? "" : ` @${Math.round(n.x)},${Math.round(n.y ?? 0)} ${Math.round(n.w ?? 0)}x${Math.round(n.h ?? 0)}`;
@@ -549,10 +595,14 @@ let titles = false;
 /** When the copy that Rules started was first seen running. */
 let restarted = 0;
 
+let icons = true;
 await step("The hand works", async () => {
   const may = await ask<{ control: boolean; screen: boolean }>({ do: "allowed" });
   console.log(`mac-hand may use the mouse and keyboard: ${may.control}, see window titles: ${may.screen}; screen ${JSON.stringify(await ask({ do: "screen" }))}`);
   assert.ok(may.control, "macOS lets this script use the mouse, the keyboard and the accessibility tree");
+  // Before Tilth is ever started, so that a Dock that does not answer is known to be this Mac's own trouble.
+  console.log(`the Dock before Tilth: ${await dockNow()}`);
+  icons = iconsAnswer();
   // Which of the system's idle clocks this script's input counts for: the tracker is idle, and nothing works, if its clock is not one of them.
   for (const how of ["mouse", "active", "driver"]) {
     const before = await ask({ do: "idle" });
@@ -561,6 +611,13 @@ await step("The hand works", async () => {
     await sleep(1200);
   }
 });
+
+if (!icons) {
+  for (const name of ICON_SERVICE) sample(name);
+  await ask({ do: "end" }).catch(() => null);
+  console.log("::error::This Mac's icon service does not answer, for TextEdit either, so no app can be used on it. Nothing was tried.");
+  process.exit(1);
+}
 
 const started = await step("The first start", async () => {
   const at = Date.now();
