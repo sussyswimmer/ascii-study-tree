@@ -467,6 +467,11 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     return true
   case "wake": return wake(pid_t(try number(order, "pid")), try words(order, "how"))
   case "tree": return try tree(pid_t(try number(order, "pid")), order["of"] as? String ?? "windows")
+  case "announce":
+    // What System Settings tells every app when its switch for Accessibility is turned: an app keeps macOS's answer until it hears this.
+    DistributedNotificationCenter.default().postNotificationName(
+      Notification.Name("com.apple.accessibility.api"), object: nil, userInfo: nil, deliverImmediately: true)
+    return true
   case "answers": return answers(pid_t(try number(order, "pid")))
   case "at": return try stack(try number(order, "x"), try number(order, "y"), (order["pid"] as? NSNumber)?.int32Value)
   case "act":

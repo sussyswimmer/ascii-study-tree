@@ -24,7 +24,7 @@ const [appPath, handPath, desks, shots] = [resolve(appArg), resolve(handArg), re
 const BUNDLE = "com.tilth.app";
 const DATA = join(homedir(), "Library", "Application Support", BUNDLE);
 const AGENT = join(homedir(), "Library", "LaunchAgents", "Tilth.plist");
-/** Steps not begun by then are not begun at all. */
+/** Steps not begun by then are not begun at all. The longest, the browsers, ends within 6 more minutes, and the job gives all of this 20. */
 const ENOUGH_MS = 12 * 60_000;
 const began = Date.now();
 
@@ -446,7 +446,10 @@ async function cost(work: () => Promise<void>): Promise<{ percent: number; mb: n
 const TCC = "/Library/Application Support/com.apple.TCC/TCC.db";
 /** The permission Tilth asks for, and the one it asked for before. */
 type Service = "Accessibility" | "ScreenCapture";
-/** Gives Tilth a permission or takes it away, as its switch in System Settings does. GitHub's Macs run without the lock Apple puts on this file. */
+/**
+ * Gives Tilth a permission or takes it away, by writing what its switch in System Settings makes macOS write. GitHub's Macs run without the lock Apple
+ * puts on this file. The program that keeps the permissions (tccd) is started again to read it, and what it tells after a change is told for it.
+ */
 function permit(what: Service, on: boolean): boolean {
   const [now, value] = [Math.floor(Date.now() / 1000), on ? 2 : 0];
   const row = `service = 'kTCCService${what}' AND client = '${BUNDLE}'`;
@@ -457,6 +460,7 @@ function permit(what: Service, on: boolean): boolean {
     run("sudo", "-n", "/usr/bin/sqlite3", TCC, sql);
     const kept = run("sudo", "-n", "/usr/bin/sqlite3", TCC, `SELECT auth_value FROM access WHERE ${row}`);
     attempt("sudo", "-n", "/usr/bin/killall", "tccd");
+    attempt("/usr/bin/notifyutil", "-p", "com.apple.tcc.access.changed");
     return kept === String(value);
   } catch (e) {
     console.log(`The permission could not be changed: ${words(e)}`);
@@ -804,16 +808,10 @@ async function askMacOS(name: string): Promise<void> {
   shot(name);
   console.log(`macOS shows a window of ${shown.map((w) => w.owner).join(", ")}`);
 }
-await step("Asking for the permission, and Restart", async () => {
-  await noSession();
-  await openPanel("Rules");
-  await until("Rules says window titles are off", 10, () => titlesRow(false));
-  await askMacOS("permission");
-  closeQuestions();
-  const was = await openGarden();
+/** Presses Restart Tilth in the Rules panel, and waits for the new copy and its window. */
+async function restartFromRules(): Promise<void> {
   const { pid } = await tilth();
   const at = Date.now();
-  // The way out for a Mac on which a running Tilth does not see the permission.
   await clickOn(/^Restart Tilth$/);
   await until("Tilth starts again by itself", 25, async () => {
     const all = await copies();
@@ -822,6 +820,17 @@ await step("Asking for the permission, and Restart", async () => {
   restarted = Date.now();
   await until("with its window", 20, garden);
   console.log(`the restart from Rules shows its window ${since(at)} after the click`);
+}
+
+await step("Asking for the permission, and Restart", async () => {
+  await noSession();
+  await openPanel("Rules");
+  await until("Rules says window titles are off", 10, () => titlesRow(false));
+  await askMacOS("permission");
+  closeQuestions();
+  const was = await openGarden();
+  // The way out for a Mac on which a running Tilth does not see the permission.
+  await restartFromRules();
   await sleep(1000);
   const now = await garden();
   assert.ok(now, "the window stays");
@@ -876,25 +885,34 @@ await step("The permission while Tilth runs", async () => {
   // Said only where they were on before, as with the step above.
   console.log(`Rules says that macOS took the permission back: ${await reads(/^Off\. macOS took this permission back/)}`);
   await askMacOS("permission-again");
-  const { pid } = await tilth();
-  const given = permit("Accessibility", true);
   closeQuestions();
-  assert.ok(given, NOT_GIVEN);
   await openGarden();
+  const { pid } = await tilth();
+  const on = (seconds: number): Promise<boolean> => until("Rules says window titles are on", seconds, () => titlesRow(true)).catch(() => false);
+  // Turned on for the first time, the switch tells the apps before macOS has written the permission down, about a second before. A look of the tracker's
+  // in between makes the running Tilth keep the old answer, and nothing tells it again. A second is hit by some looks only, so here it is longer than
+  // the 5 s from one look to the next, which makes it the worst that can happen.
+  await ask({ do: "announce" });
+  await sleep(6500);
+  assert.ok(await titlesRow(false), "nothing is given yet");
+  assert.ok(permit("Accessibility", true), NOT_GIVEN);
   const at = Date.now();
-  const live = await until("Rules says window titles are on", 20, () => titlesRow(true)).catch(() => false);
-  if (!live) {
-    // The steps after this need it all the same.
-    await quitTilth();
-    await openPanel("Rules");
-    await until("Rules says window titles are on after a restart", 12, () => titlesRow(true));
+  if (await on(20)) {
+    assert.equal((await tilth()).pid, pid, "it is the same Tilth");
     titles = true;
-    throw new Error("a running Tilth did not see the permission, only one started after it was given");
+    shot("rules");
+    return ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart, though Tilth was told of it before it was so`);
   }
-  assert.equal((await tilth()).pid, pid, "it is the same Tilth");
+  // Not seen. What does bring it is worth knowing, and the steps after this need it.
+  await ask({ do: "announce" });
+  const told = await on(12);
+  if (!told) {
+    await restartFromRules();
+    await openPanel("Rules");
+    await until("Rules says window titles are on after Restart Tilth", 12, () => titlesRow(true));
+  }
   titles = true;
-  shot("rules");
-  ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart`);
+  throw new Error(`a running Tilth did not see the permission in 20 s. ${told ? "It did once it was told again, after the permission was written" : "Told again it did not either, and Restart Tilth in Rules brought it"}`);
 });
 
 await step("A second start", async () => {
