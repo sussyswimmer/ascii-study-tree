@@ -467,7 +467,11 @@ fn save_with(
     let mut file = loop {
         match std::fs::File::create_new(&path) {
             Ok(file) => break file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            // Windows says "access is denied", not "already exists", when the name is a folder's.
+            Err(e)
+                if e.kind() == ErrorKind::AlreadyExists
+                    || (e.kind() == ErrorKind::PermissionDenied && path.is_dir()) =>
+            {
                 n += 1;
                 path = dir.join(format!("{stem} ({n}).{ext}"));
             }
