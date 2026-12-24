@@ -538,7 +538,9 @@ mod sys {
     /// One attribute of `element`, which must be an `AXUIElement`, or macOS's error. The app it
     /// belongs to answers on its main thread, so one that is stuck is given up on soon.
     fn ask(element: &CFType, attribute: &'static str) -> Result<CFRetained<CFType>, i32> {
-        const PATIENCE_S: f32 = 0.3;
+        // Long enough for a browser busy with a page: a look without its title would take the
+        // overlay off a blocked site. Under the second that a quit waits for this thread.
+        const PATIENCE_S: f32 = 0.8;
         const NO_VALUE: i32 = -25212;
         let mut value = None;
         // SAFETY: `element` is what these want, `value` is ours, and what is put there is a copy.
