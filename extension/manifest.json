@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Tilth link lock",
+  "version": "1",
+  "description": "Keeps you on the link you chose in Tilth until you unlock it. It talks to the Tilth app on this computer and to nothing else.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy2Clzd/WHi6pG+XvJUUAAC098QYHjWCsZGYpgFA8FNkgHRCiwH1T6jjhh6RCALr9YpBXysoKOZM+Xg33An9wt2xr2o05tBaVVv4ez1LmxZ56sR31nSq34N18OWpvPsW09joTTNu1BuK1vkyzripiUCtGcU2Q6sniMRHI4NapPq0mH81XNcSQcVOPM2PX0BDIjC8Bh2joMXo0X0arHQgevgM/DTC7MS3QLbBElHNAWpVNeXhJXmRRxaCZ9dWW9rcf/we97mz4Onedy+OcRTHKCCC3ulceBd3Ity8PudNotLKGdDOMsRE6uASfQCMXPwIM7k1zvvm+iinIhB8Jr4OEiwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["alarms", "nativeMessaging", "tabs"],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "icons": { "32": "icon-32.png", "128": "icon-128.png" }
+}
