@@ -19,7 +19,7 @@ npm create tauri-app@latest tilth -- --template vanilla-ts --manager npm
 ```
 
 Windows prerequisites: Rust via rustup (MSVC toolchain), Node 22.18+ (the `.ts` scripts run on Node's built-in type stripping), Visual Studio Build Tools with "Desktop development with C++", WebView2 (already on Windows 11).
-macOS prerequisites (Phase 8): Xcode Command Line Tools, Rust, Node 22.18+.
+macOS prerequisites: Xcode Command Line Tools, Rust, Node 22.18+.
 
 ### How to use the ascii-art skill here
 The skill is a toolkit for terminal and CLI banners. It is not a sprite engine. Use it for exactly three things:
@@ -286,6 +286,19 @@ Every completed session plants one plant around the base, chosen from a catalogu
     - A click on a notification opens the garden only while the notification is on screen, not later from Notification Center: the plugin hears no more of it.
   - **A start with `--hidden`** sends no event until the window is first shown, so the page asks the window itself, and draws nothing and marks nothing seen until it is up. When the garden cannot be opened, the window shows in spite of `--hidden`, because nothing is tracked until its recovery page is answered.
 
+- How P8 puts Tilth on a Mac `[DEFAULT, 2026-12-24]` (rules for the build; "as built" notes follow when it closes). Everything above holds, with these differences:
+  - **Menu bar and Dock**: the tray icon stands in the menu bar, drawn in one colour so macOS can tint it for a light or dark bar, with a dot while a manual session runs. A click opens the menu. The Dock icon shows while the garden's window is open, and goes when it is closed to the menu bar or started with `--hidden`; clicking a running Tilth in the Dock, Finder or Launchpad brings the window back. On a Mac every text says "menu bar" where Windows says "tray".
+  - **The app's own menu** has the usual entries (About, Settings, Hide, Quit, Edit, Window). `Cmd+,` opens Settings, `Cmd+W` closes the window as its red button does, and `Cmd+Q` quits as the menu's Quit does. Closing a window in full screen leaves full screen first, so no black screen stays behind.
+  - **Hotkeys**: Start/Stop focus is `Cmd+Opt+G`. A letter or digit with Option alone, or Option and Shift, is refused ("On this keyboard it types ©."), because that is how a Mac types those characters.
+  - **Window titles** need macOS's Screen Recording permission. `Garden.tracker.titles` is `on` (always, on Windows and Linux), `off` (never given) or `lost` (given before, not now: macOS asks again now and then, and forgets it when an unsigned Tilth is updated).
+    - Without it, rules on app names still work, manual sessions still count, and nothing else changes. Title rules match nothing.
+    - It is asked for once, in onboarding, after the apps step, on a Mac where it is not on: what it is for, that macOS calls it Screen Recording, that Tilth reads only the title of the window in front, keeps none and never records the screen. **Open System Settings** (`ask_titles`) and **Not now**. After that the Rules panel's Detection section has a "Window titles" row that says On, or Off with the same button. macOS lets a program see a new permission only after it starts again, so once asked, both offer **Restart Tilth** (`restart_app`), and say so when a session is open that it ends there.
+    - `lost` is told in one note a launch.
+  - **Lock-in and the widget** never take the keyboard, stand over a full-screen app too, and answer the first click.
+  - **The lock screen, the login window and the screen saver** count as no window. Tilth asks macOS not to slow it down in the background while the tracker is on or a session is open, so samples keep coming every 5 s; it does not keep the Mac awake.
+  - **Launch at login** needs Tilth in a folder that stays: run from its disk image or from the place macOS moves a fresh download to, the switch is off with "Move Tilth to Applications first."
+  - **The app** is one universal build (Apple silicon and Intel) in a disk image, for macOS 13 or later. Until P11's certificate it is signed ad hoc, so macOS blocks the first start and the user allows it in System Settings, Privacy & Security. With an Apple Developer account's keys in the GitHub job's secrets the same job signs and notarizes it.
+
 ### 2.9 Look `[LOCKED: dense 3D ASCII on black, changed 2026-12-12]`
 - `[DEFAULT, 2026-12-23]` The shell around the garden uses greys and one accent, the green of new growth (`#b4e2a8`), for what grows the tree or shows it growing (Start, Plant, Focused, today's goal, a waiting count), and a warm shade (`#e9a06c`) for time pulled away, always beside a word or a glyph of its own. A subject's own colour is the only other colour. Every setting is one row: name and note on the left, control on the right. In a window under 600 px tall the nav's rows are 38 px instead of 44.
 - A single theme on a **black background**; the window itself opens black, so no white shows before the first frame. The garden is dense, shaded, 3D ASCII like `docs/reference/bouquet-glow.jpg` and `docs/reference/lily-bouquet.jpg`: geometry is sampled into points, projected through a camera, lit, and drawn through a glyph ramp, with every glyph coloured on its own. Not sparse hand-placed line art.
@@ -523,6 +536,8 @@ Built in P2 (arguments camelCase from JS, results camelCase; errors are short pl
 
 P7 adds, for the desktop, `get_desktop()` (`{ tray, autostart { on, available }, hotkeys [{ action, keys, problem }], widgetOn, closeToTray, notify }`), `set_hotkey(action, keys)`, `record_hotkey(on)`, `set_autostart(on)`, `set_widget(on)`, `toggle_focus()`, `open_garden(compose)` and `quit_app()`; for the data, `mark_seen()`, `get_whats_new()`, `check_import(text)`, `import_json(text)`, `get_recovery()` (`{ kind, reason, backup }` or null) and `recover("restore" | "new" | "again")`; to `get_garden`, `startSubjectId`; and the events `tilth://desktop` (the whole desktop, on any change), `tilth://compose` (focus the composer), `tilth://shown { shown }` (the main window), `tilth://changed` (a session started or stopped anywhere, or another garden is open) and `tilth://edited` (a section, a subject or a setting was changed). `set_setting` refuses `hotkey.*`, `widget.on`, `close.told` and `notify.streak.day`. While the garden is shut, every command about it fails with "The garden is not open."
 
+P8 adds `titles` (`"on" | "off" | "lost"`) to `get_garden`'s `tracker`, `mac` (whether this is a Mac) to `get_desktop`, the commands `ask_titles()` and `restart_app()`, the event `tilth://settings` (open Settings, from the app's menu), and the setting `titles.had`, which this device keeps through an import and `set_setting` refuses. The dev store shows a Mac under `?mac` and its permission under `?titles=off` or `lost`.
+
 ### 3.3 Schema (SQLite, migration 001). Sync-ready.
 Rules that make later sync possible: every row has a **UUIDv7 `id`**, `updated_at`, `deleted_at` (soft delete) and `device_id`. Never hard-delete; the trash shows rows with `deleted_at` set. Times are Unix milliseconds in UTC; dates are local `YYYY-MM-DD`.
 
@@ -635,7 +650,7 @@ GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull requ
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24. P7b (decorations, which no phase listed) opened the same day at the owner's word; it closed the same day. P8 has not started: it waits for the owner.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24. P7b (decorations, which no phase listed) opened the same day at the owner's word; it closed the same day. P8 opened the same day too.
 
 ---
 
