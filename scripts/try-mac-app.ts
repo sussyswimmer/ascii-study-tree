@@ -856,7 +856,8 @@ await step("Screen Recording from before", async () => {
 await step("The permission while Tilth runs", async () => {
   await essay.set({ title: "Notes" });
   await noSession();
-  if (!permit("ScreenCapture", false)) return skip(NOT_GIVEN);
+  // GitHub's Macs have always let a script do this. One that does not would leave every step below untested, so it is a failure.
+  assert.ok(permit("ScreenCapture", false), NOT_GIVEN);
   await quitTilth();
   await openPanel("Rules");
   await until("Rules says window titles are off", 12, () => titlesRow(false));
@@ -866,7 +867,7 @@ await step("The permission while Tilth runs", async () => {
   const { pid } = await tilth();
   const given = permit("Accessibility", true);
   closeQuestions();
-  if (!given) return skip(NOT_GIVEN);
+  assert.ok(given, NOT_GIVEN);
   await openGarden();
   const at = Date.now();
   const live = await until("Rules says window titles are on", 20, () => titlesRow(true)).catch(() => false);
