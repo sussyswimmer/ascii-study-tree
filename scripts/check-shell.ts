@@ -2670,7 +2670,6 @@ import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_
 
 // ---- Blocking that says when it cannot work (src/ui/blocking-rules.ts) ----
 import * as B from "../src/ui/blocking-rules.ts";
-import { classify } from "../src/state/classify.ts";
 
 {
   const seeded = JSON.parse(readFileSync(new URL("../assets/seeds.json", import.meta.url), "utf8")) as {
