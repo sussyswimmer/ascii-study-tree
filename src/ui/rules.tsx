@@ -5,12 +5,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { inRuleOrder, type MatchOn, type RuleKind } from "../state/classify";
 import { IDLE_KEY, idleLimitFrom, LOCKIN_KEY, switchOn, TRACKER_KEY } from "../state/engine-rules";
-import type { Garden, Rule, Subject } from "../state/store";
+import type { Desktop, Garden, Rule, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Card, Icon, InlineInput, SetRow, Switch, useEscape } from "./bits";
 import { BlockStatus, onTitlesRowAsked, rulesChanged, takeTitlesWish } from "./blocking";
 import { type Blocking, blockingOf, blockingStatus } from "./blocking-rules";
-import { altWord, titlesRowShown } from "./mac-rules";
+import { altWord, appsPicked, titlesRowShown } from "./mac-rules";
 import { onMac, useDesktop } from "./settings-desktop";
 import {
   dropIndex,
@@ -68,6 +68,11 @@ function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; 
 
 export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): void }) {
   const { rules, failed, reload } = useRules(garden);
+  const { desktop, failed: noDesktop } = useDesktop();
+  // On a Mac the Blocklist's status waits for the desktop, which says whether single apps may have been picked, so that it never first promises too much.
+  const mac = desktop?.mac ?? onMac();
+  const known = !mac || desktop !== undefined || noDesktop !== "";
+  const status = rules && known ? blockingStatus({ ...blockingOf(garden), picked: mac && appsPicked(desktop?.titlesList), rules }) : undefined;
   // The "Window titles" row, pointed at from the composer's line or the Blocklist's status (blocking.tsx): brought into sight, and its first button
   // (Open System Settings) given focus, the row lit until focus leaves it. Asked for as the panel opens, or while it is open.
   const [pointed, setPointed] = useState(false);
@@ -90,10 +95,10 @@ export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): voi
   }, [point]);
   return (
     <Card label="Rules" class="rules-panel" rail="rules" ownKeys onClose={onClose} title={<h2 class="panel-title">Rules</h2>}>
-      <Tracking garden={garden} pointed={pointed} onUnpoint={() => setPointed(false)} />
+      <Tracking garden={garden} desktop={desktop} pointed={pointed} onUnpoint={() => setPointed(false)} />
       <TryTitle rules={rules ?? []} subjects={garden.subjects} />
       {rules && <RuleList kind="allow" rules={rules} reload={reload} />}
-      {rules && <RuleList kind="block" rules={rules} reload={reload} status={blockingStatus({ ...blockingOf(garden), rules })} onTitles={point} />}
+      {rules && <RuleList kind="block" rules={rules} reload={reload} status={status} onTitles={point} />}
       <p class="panel-note rules-foot">Keyword rules that sort study to a subject are in each subject's panel.</p>
       {failed && (
         <p class="panel-error" role="alert">
@@ -106,7 +111,19 @@ export function RulesPanel({ garden, onClose }: { garden: Garden; onClose(): voi
 
 // ---- the tracker's settings ----
 
-function Tracking({ garden, pointed, onUnpoint }: { garden: Garden; /** The "Window titles" row has just been pointed at. */ pointed: boolean; onUnpoint(): void }) {
+function Tracking({
+  garden,
+  desktop,
+  pointed,
+  onUnpoint,
+}: {
+  garden: Garden;
+  /** Says whether this is a Mac (P8), which has a row for its window titles' permission. */
+  desktop: Desktop | undefined;
+  /** The "Window titles" row has just been pointed at. */
+  pointed: boolean;
+  onUnpoint(): void;
+}) {
   const [error, setError] = useState("");
   const tracking = garden.tracker.on;
   const lockin = switchOn(garden.settings, LOCKIN_KEY);
@@ -118,8 +135,6 @@ function Tracking({ garden, pointed, onUnpoint }: { garden: Garden; /** The "Win
   };
   // The tracker may still be finding its first window (seconds after launch): read the garden now and then until it has one.
   const waiting = tracking && !garden.tracker.available;
-  // P8: a Mac has a row for its window titles' permission. Whether this is one comes with the desktop.
-  const { desktop } = useDesktop();
   useEffect(() => {
     if (!waiting) return;
     const id = setInterval(() => store.notify(), 5000);

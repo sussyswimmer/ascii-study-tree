@@ -2699,6 +2699,18 @@ import * as B from "../src/ui/blocking-rules.ts";
   // All in place: it works, there is nothing to fix, and the composer says nothing.
   assert.deepEqual(B.blockingStatus(all), { works: true, why: null, text: B.BLOCKING_WORKS, toTitles: false, cue: false });
 
+  // Where the user picks the apps Tilth reads (macOS 27.3), titles are "on" with a browser left out: sites are not promised in every browser.
+  const some = { ...all, picked: true };
+  assert.deepEqual(B.blockingStatus(some), { works: true, why: null, text: B.BLOCKING_PICKED, toTitles: false, cue: false });
+  assert.match(B.BLOCKING_PICKED, /only in browsers macOS lets Tilth read\.$/);
+  assert.equal(B.blockingStatus({ ...some, rules: appsOf }).text, B.BLOCKING_WORKS, "apps are told by their names, whatever was picked");
+  assert.equal(B.blockingStatus({ ...some, lockin: false }).text, B.BLOCKING_LOCKIN_OFF_PICKED);
+  assert.equal(B.blockingStatus({ ...some, lockin: false, rules: appsOf }).text, B.BLOCKING_LOCKIN_OFF);
+  assert.equal(B.blockingStatus({ ...some, titles: "off" }).text, B.blockingAppsOnly("off"), "with no title at all, that comes first");
+  assert.deepEqual((["accessibility", "control", "override", undefined] as const).map(M.appsPicked), [false, false, true, true]);
+  // The panel asks for it on a Mac alone, and does not promise more while the desktop is not read yet.
+  assert.match(readFileSync(new URL("../src/ui/rules.tsx", import.meta.url), "utf8"), /picked: mac && appsPicked\(/);
+
   // One reason at a time, the nearest first: Tracking, this computer, Lock-in, the list, and only then the titles.
   const worst = { tracking: false, available: false, lockin: false, titles: "off" as const, rules: [] as Rule[] };
   assert.equal(B.blockingStatus(worst).why, "tracker-off");
@@ -2783,6 +2795,8 @@ import * as B from "../src/ui/blocking-rules.ts";
   // UI copy: plain, short, no em dashes, no emoji; "cannot", as everywhere else in the shell.
   const blockCopy = [
     B.BLOCKING_WORKS,
+    B.BLOCKING_PICKED,
+    B.BLOCKING_LOCKIN_OFF_PICKED,
     B.BLOCKING_TRACKER_OFF,
     B.BLOCKING_UNAVAILABLE,
     B.BLOCKING_LOCKIN_OFF,
