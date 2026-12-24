@@ -2732,6 +2732,13 @@ import * as B from "../src/ui/blocking-rules.ts";
     assert.deepEqual(apps, { works: true, why: "titles", text: B.blockingAppsFine(titles), toTitles: true, cue: false }, "only rules on apps: all of them block");
     // A rule on titles that is turned off waits for nothing.
     assert.equal(B.blockingStatus({ ...all, titles, rules: seeds.map((r) => (r.kind === "block" && r.matchOn === "title" ? off(r) : r)) }).cue, false);
+    // With Lock-in off as well, rules on titles do not pause focus either: the line does not say that they do, and has the way out. The composer keeps quiet.
+    const unlocked = { ...all, titles, lockin: false };
+    assert.deepEqual(B.blockingStatus(unlocked), { works: false, why: "lockin-off", text: B.lockinOffAppsOnly(titles), toTitles: true, cue: false });
+    assert.deepEqual(B.blockingStatus({ ...unlocked, rules: titlesOf }), { works: false, why: "lockin-off", text: B.lockinOffNoTitles(titles), toTitles: true, cue: false });
+    assert.match(B.lockinOffAppsOnly(titles), /Only apps pause focus/);
+    assert.match(B.lockinOffNoTitles(titles), /do not pause focus/);
+    assert.equal(B.blockingStatus({ ...unlocked, rules: appsOf }).text, B.BLOCKING_LOCKIN_OFF, "rules on apps do pause focus");
     for (const text of [both.text, sites.text, apps.text]) assert.match(text, titles === "lost" ? /macOS no longer allows\.$/ : /macOS has not allowed yet\.$/);
   }
   // What the status says is what the classifier does: with no title to read, a seed that names a site is not a distraction and one that names an app is.
@@ -2784,7 +2791,7 @@ import * as B from "../src/ui/blocking-rules.ts";
     B.CUE_FIX,
     B.CUE_HIDE,
     B.STATUS_FIX,
-    ...(["off", "lost"] as const).flatMap((t) => [B.blockingAppsFine(t), B.blockingAppsOnly(t), B.blockingNoTitles(t), B.cueText(t), B.cueSaid("off")]),
+    ...(["off", "lost"] as const).flatMap((t) => [B.blockingAppsFine(t), B.blockingAppsOnly(t), B.blockingNoTitles(t), B.lockinOffAppsOnly(t), B.lockinOffNoTitles(t), B.cueText(t), B.cueSaid("off")]),
   ];
   for (const text of blockCopy) {
     assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);

@@ -73,23 +73,31 @@ export const blockingAppsFine = (titles: Titles): string => `Apps are blocked in
 export const blockingAppsOnly = (titles: Titles): string => `Only apps are blocked. Sites need window titles, ${titlesWhy(titles)}.`;
 /** Every rule that is on is a rule on titles: none of them blocks. */
 export const blockingNoTitles = (titles: Titles): string => `Nothing here is blocked. Sites need window titles, ${titlesWhy(titles)}.`;
+/** Lock-in is off as well. What names an app still pauses focus; a rule on titles does not even that. */
+export const lockinOffAppsOnly = (titles: Titles): string => `Lock-in is off. Only apps pause focus: sites need window titles, ${titlesWhy(titles)}.`;
+/** The same with rules on titles alone. */
+export const lockinOffNoTitles = (titles: Titles): string => `Lock-in is off. These do not pause focus: sites need window titles, ${titlesWhy(titles)}.`;
 
 /**
  * Whether blocking works and what to say of it. One reason at a time, the nearest first: a switch the user turned off themselves (Tracking, then
- * Lock-in) comes before what the list holds, and that before the window titles, which only matter once the rest is in place.
+ * Lock-in) comes before what the list holds, and that before the window titles, which only matter once the rest is in place. Lock-in being off does not
+ * hide that, though: its sentence says what still pauses focus, and rules on titles do not while no title can be read.
  */
 export function blockingStatus(input: BlockingInput): Blocking {
   const none = (why: BlockingWhy, text: string): Blocking => ({ works: false, why, text, toTitles: false, cue: false });
   if (!input.tracking) return none("tracker-off", BLOCKING_TRACKER_OFF);
   if (!input.available) return none("unavailable", BLOCKING_UNAVAILABLE);
-  if (!input.lockin) return none("lockin-off", BLOCKING_LOCKIN_OFF);
   const block = input.rules.filter((r) => r.kind === "block");
-  if (block.length === 0) return none("empty", BLOCKING_EMPTY);
   const on = block.filter((r) => r.enabled);
-  if (on.length === 0) return none("all-off", BLOCKING_ALL_OFF);
-  if (input.titles === "on") return { works: true, why: null, text: BLOCKING_WORKS, toTitles: false, cue: false };
   const apps = on.filter((r) => r.matchOn === "app").length;
   const waiting = on.length - apps;
+  if (!input.lockin) {
+    if (waiting === 0 || input.titles === "on") return none("lockin-off", BLOCKING_LOCKIN_OFF);
+    return { ...none("lockin-off", apps > 0 ? lockinOffAppsOnly(input.titles) : lockinOffNoTitles(input.titles)), toTitles: true };
+  }
+  if (block.length === 0) return none("empty", BLOCKING_EMPTY);
+  if (on.length === 0) return none("all-off", BLOCKING_ALL_OFF);
+  if (input.titles === "on") return { works: true, why: null, text: BLOCKING_WORKS, toTitles: false, cue: false };
   if (waiting === 0) return { works: true, why: "titles", text: blockingAppsFine(input.titles), toTitles: true, cue: false };
   return { works: apps > 0, why: "titles", text: apps > 0 ? blockingAppsOnly(input.titles) : blockingNoTitles(input.titles), toTitles: true, cue: true };
 }
