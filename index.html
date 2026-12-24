@@ -18,6 +18,15 @@
       <button id="home" type="button">Back to the tree</button>
       <button id="motion" type="button" aria-describedby="motion-note">Motion: on</button>
     </div>
-    <output id="fps" hidden></output>
+    <div id="status">
+      <div id="run" hidden>
+        <p id="run-now"></p>
+        <p id="run-bar" aria-hidden="true"></p>
+        <p id="run-here"></p>
+        <p id="run-note"></p>
+      </div>
+      <output id="fps" hidden></output>
+    </div>
+    <p id="news" role="status"></p>
   </body>
 </html>

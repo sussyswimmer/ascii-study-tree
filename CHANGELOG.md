@@ -1,5 +1,23 @@
 # Changelog
 
+## Lucky visitors: rules and preview
+
+Asked for by the owner on 2026-12-24 (spec 2.14, decision 39). The rules and the look are here; real study time is not, because sessions (P2), plants and the Collection (P4) do not exist yet.
+
+Present:
+- `assets/catalog/visitors.json`: gold hare at 2 h (luck x2), silver fox at 3 h (x3), white stag at 4 h (x4), each for 3 plants or 24 hours. The Rust and the TypeScript side both read it.
+- `src-tauri/src/growth.rs` (pure, 10 tests): the length of a stretch with breaks of up to 10 minutes allowed, which visitor comes and how long it stays, the rarity weights, and rarity and species rolls fixed by the session id. Luck can only keep a roll or better it, never lifts the limit of 2 epics a week and never gives a legendary. Nothing in the app calls it yet.
+- `src/render/garden.ts`: the three animals as meshes on the lawn in front of the trunk. Each springs up on its own clock (`Mesh.grow`). The other meshes are unchanged.
+- `src/main.ts`: `?run=118` stands in for the focused minutes of a stretch and ticks on in real time. It shows the progress bar, the arrival with a ripple and an announcement, and the luck. Without the flag nothing of this shows.
+
+Try it: `?run=119.9` for the hare, `?run=179.9` for the fox, `?run=239.9` for the stag.
+
+Verified on Linux in headless Chromium (2026-12-24): the full `npm run check` and `npm run build` pass; live arrivals of all three, reduced motion, Pause, Replay, a hidden window and 760x520 behave. A frame's work stays between 5 and 6 ms on the island. Not run on Windows or in the Tauri window.
+
+Known limits:
+- From the home view the hare reads as a gold figure with tall ears and only becomes plainly a hare closer in. The front row of flowers hides the animals' feet, and from behind the tree the trunk hides the animal.
+- The visitors stand still apart from a sway. Roaming comes with the other animals in P4.
+
 ## P1 Renderer
 
 Present:

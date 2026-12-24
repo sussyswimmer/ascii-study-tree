@@ -2,6 +2,7 @@
 
 import demo from "../../assets/catalog/demo.json";
 import { subjectColor } from "../theme";
+import type { VisitorId } from "../world/visitors";
 import { type Biome, type FlowerSpec, groundAt as landAt, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, SPECIES, type TreeSpec } from "../world/world";
 
 /** Colours per ramp. A vertex picks its colour by a place along its ramp, so a petal can fade from base to tip. */
@@ -56,6 +57,8 @@ export interface Mesh {
   floor: number;
   /** A ball that holds every vertex, sway included, so a mesh out of view is skipped whole. */
   ball: [x: number, y: number, z: number, radius: number];
+  /** Its own grow value, 0 to 1, for a thing that arrives on its own clock. Without it the mesh follows the garden's. */
+  grow?: number;
 }
 
 /** Steps in the wind's sine table. A vertex only looks up its own. */
@@ -1628,8 +1631,173 @@ function plot(p: Plot, detail: Detail, seed: number, world: number): void {
   fine = 1;
 }
 
-/** One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place, and `world` is the seed of the garden it lies in. */
-export type Thing = { kind: "island" | "tree" | "flowers" | "specks" } | { kind: "plot"; plot: Plot; detail: Detail; world: number };
+// ---- lucky visitors: the gold hare, the silver fox and the white stag. Each is its own mesh, so it arrives on its own clock (Mesh.grow). ----
+
+/** Where a visitor stands on the island (x, z): the lawn between the trunk and the front row of flowers, the one open piece of ground. The first camera sees it over the front row, and down to its feet through the gap between the poppy and the daisy. */
+export const VISITOR_SPOT: [x: number, z: number] = [0.06, 2.3];
+/** Degrees it is turned from facing the first camera, toward that camera's left: nearly side on, since a side view is the shape people know an animal by. */
+const VISITOR_TURN = 78;
+/** How far past its shape a visitor springs before it settles, as a share of the way from its feet. */
+const SPRING = 1.4;
+/** How much brighter than its light a visitor is, and how far its normals lean to the sky. Full light and over lifts the fur toward white, as on fresh growth. */
+const GLOW = 1.5;
+const LEAN = 0.6;
+
+/** A point in the animal's own frame: forward of its feet, above the ground, and out to its near side. `size` scales the animal, widths included. */
+type Place = ((f: number, u: number, s?: number) => V3) & { size: number };
+/** One point of a limb: forward, up, side, radius. */
+type Joint = [f: number, u: number, s: number, r: number];
+
+/** A limb through its joints, rounded off between them. Growth, sway and light are set for the whole animal afterwards. */
+function part(at: Place, joints: Joint[], tones: number, sides?: number): void {
+  const STEPS = 3;
+  const last = joints.length - 1;
+  const pts: Joint[] = [];
+  for (let k = 0; k < last; k++) {
+    const [a, b, c, d] = [joints[Math.max(0, k - 1)], joints[k], joints[k + 1], joints[Math.min(last, k + 2)]];
+    for (let i = 0; i < STEPS + (k === last - 1 ? 1 : 0); i++) {
+      const t = i / STEPS;
+      // Catmull-Rom: the curve passes through every joint.
+      pts.push(b.map((_, n) => b[n] + 0.5 * t * (c[n] - a[n] + t * (2 * a[n] - 5 * b[n] + 4 * c[n] - d[n] + t * (3 * (b[n] - c[n]) + d[n] - a[n])))) as Joint);
+    }
+  }
+  const p = pts.map(([f, u, s]) => at(f, u, s));
+  const nodes = p.map((q, i): Node => ({ p: q, t: norm(sub(p[Math.min(p.length - 1, i + 1)], p[Math.max(0, i - 1)])), r: pts[i][3] * at.size, birth: 0, sway: 0 }));
+  tube(nodes, tones, { span: 1, sides });
+}
+
+/** A smooth closed ball around a point of the animal's frame, with its own reach forward, up and to the side. */
+function ball(at: Place, c: V3, r: V3, tones: number): void {
+  sheet((u, v) => {
+    const ring = Math.sin(u * Math.PI);
+    return at(c[0] + r[0] * ring * Math.cos(v * Math.PI), c[1] + r[1] * Math.cos(u * Math.PI), c[2] + r[2] * ring * Math.sin(v * Math.PI));
+  }, 6, 10, tones, () => [0.55, 1], { origin: at(c[0], c[1], c[2]), birth: 0, span: 1, sway: 0, kind: SOLID, closed: true });
+}
+
+/** The same frame turned about an upright `pivot` forward of the feet, toward the near side: for a head that looks round at the viewer. */
+function turned(at: Place, pivot: number, degrees: number): Place {
+  const c = Math.cos(degrees * RAD);
+  const sn = Math.sin(degrees * RAD);
+  return Object.assign((f: number, u: number, s = 0): V3 => at(pivot + (f - pivot) * c - s * sn, u, (f - pivot) * sn + s * c), { size: at.size });
+}
+
+/** The same limb on both sides of the animal. */
+const pair = (at: Place, joints: Joint[], tones: number, sides?: number): void => {
+  for (const side of [1, -1]) part(at, joints.map(([f, u, s, r]): Joint => [f, u, s * side, r]), tones, sides);
+};
+
+const GOLD = ["#f2ac00", "#ffc21a", "#ffd84a", "#ffec9a"];
+const SILVER = ["#3a64e0", "#6a94ff", "#9ab8ff", "#cfdcff"];
+const MOON = ["#aab6e0", "#eef2ff", "#ffffff", "#ffffff"];
+const PALE = ["#d8d8e8", "#ffffff"];
+const DARK = ["#0a0a12", "#22243a"];
+
+/** Sitting up, alert: round haunches, a small head, and two tall ears in a V, which are what make it a hare. */
+function hare(at: Place): void {
+  const fur = hexRamp(GOLD);
+  const pale = hexRamp(["#ffe9a0", "#fffbe8"]);
+  const dark = hexRamp(DARK);
+  ball(at, [-0.18, 0.43, 0], [0.5, 0.43, 0.41], fur);
+  part(at, [[-0.12, 0.5, 0, 0.32], [0.05, 0.88, 0, 0.32], [0.16, 1.19, 0, 0.26], [0.25, 1.45, 0, 0.19]], fur);
+  ball(at, [0.35, 1.6, 0], [0.38, 0.29, 0.26], fur);
+  // One ear tips forward and the other back, so they part into a V even when it is seen from the side.
+  part(at, [[0.32, 1.78, 0.1, 0.06], [0.42, 2.15, 0.13, 0.14], [0.54, 2.6, 0.16, 0.16], [0.64, 2.98, 0.18, 0.11], [0.68, 3.14, 0.19, 0.02]], fur, 6);
+  part(at, [[0.2, 1.78, -0.1, 0.06], [0.02, 2.1, -0.13, 0.14], [-0.24, 2.5, -0.16, 0.16], [-0.5, 2.84, -0.18, 0.11], [-0.6, 2.96, -0.19, 0.02]], fur, 6);
+  pair(at, [[0.21, 1.02, 0.16, 0.11], [0.35, 0.5, 0.16, 0.09], [0.41, 0.07, 0.16, 0.09]], fur, 5);
+  pair(at, [[-0.2, 0.14, 0.32, 0.14], [0.2, 0.11, 0.34, 0.11], [0.54, 0.09, 0.34, 0.09]], fur, 5);
+  ball(at, [-0.68, 0.35, 0], [0.17, 0.17, 0.17], pale);
+  for (const side of [1, -1]) bead(at(0.47, 1.66, 0.2 * side), 0.055, dark, at(0, 0, 0), 0, 0);
+}
+
+/** Standing alert on long legs, which lift it clear of the flowers in front: big pointed ears, a long pointed snout, a pale chest, and a brush held up behind with a white tip. */
+function fox(at: Place): void {
+  const fur = hexRamp(SILVER);
+  const deep = hexRamp(["#4c68b4", "#8aa4e8", "#c0d0ff"]);
+  const pale = hexRamp(PALE);
+  const dark = hexRamp(DARK);
+  part(at, [[-0.66, 1.3, 0, 0.06], [-0.52, 1.34, 0, 0.29], [-0.1, 1.32, 0, 0.28], [0.3, 1.36, 0, 0.31], [0.52, 1.46, 0, 0.26], [0.6, 1.58, 0, 0.15]], fur);
+  part(at, [[0.42, 1.48, 0, 0.22], [0.58, 1.75, 0, 0.18], [0.64, 1.94, 0, 0.16]], fur);
+  ball(at, [0.52, 1.38, 0], [0.13, 0.27, 0.18], pale);
+  ball(at, [0.68, 2.0, 0], [0.26, 0.21, 0.23], fur);
+  part(at, [[0.76, 1.98, 0, 0.18], [1.08, 1.9, 0, 0.11], [1.4, 1.82, 0, 0.045]], fur, 6);
+  bead(at(1.42, 1.82, 0), 0.06, dark, at(0, 0, 0), 0, 0);
+  // The far ear stands a little ahead of the near one, so both points show from the side.
+  part(at, [[0.54, 2.08, 0.13, 0.2], [0.44, 2.5, 0.19, 0.13], [0.36, 2.95, 0.24, 0.02]], fur, 5);
+  part(at, [[0.78, 2.1, -0.13, 0.2], [0.8, 2.52, -0.19, 0.13], [0.84, 2.98, -0.24, 0.02]], fur, 5);
+  pair(at, [[0.42, 1.2, 0.12, 0.11], [0.45, 0.6, 0.11, 0.08], [0.42, 0.05, 0.11, 0.08]], deep, 5);
+  pair(at, [[-0.44, 1.22, 0.13, 0.14], [-0.55, 0.62, 0.12, 0.085], [-0.46, 0.05, 0.12, 0.08]], deep, 5);
+  part(at, [[-0.6, 1.36, 0, 0.12], [-0.84, 1.48, 0, 0.3], [-1.05, 1.76, 0, 0.42], [-1.2, 2.1, 0, 0.4]], fur);
+  part(at, [[-1.2, 2.1, 0, 0.4], [-1.3, 2.4, 0, 0.3], [-1.36, 2.68, 0, 0.03]], pale);
+  for (const side of [1, -1]) bead(at(0.82, 2.06, 0.18 * side), 0.045, dark, at(0, 0, 0), 0, 0);
+}
+
+/** Standing with its head high: tall legs, an arched neck, and antlers that branch wide above a small head. */
+function stag(at: Place): void {
+  const fur = hexRamp(MOON);
+  const horn = hexRamp(["#f6ecc8", "#ffffff"]);
+  const dark = hexRamp(DARK);
+  part(at, [[-0.72, 1.46, 0, 0.05], [-0.58, 1.48, 0, 0.28], [-0.17, 1.46, 0, 0.28], [0.25, 1.48, 0, 0.32], [0.5, 1.58, 0, 0.27], [0.58, 1.72, 0, 0.15]], fur);
+  part(at, [[0.44, 1.6, 0, 0.25], [0.6, 2.02, 0, 0.18], [0.64, 2.42, 0, 0.14], [0.65, 2.6, 0, 0.13]], fur);
+  // The head looks round at the viewer, so the antlers spread to both sides like a crown.
+  const head = turned(at, 0.62, 50);
+  part(head, [[0.56, 2.66, 0, 0.16], [0.84, 2.62, 0, 0.15], [1.1, 2.5, 0, 0.1], [1.2, 2.46, 0, 0.03]], fur, 6);
+  bead(head(1.21, 2.46, 0), 0.05, dark, at(0, 0, 0), 0, 0);
+  pair(at, [[0.42, 1.28, 0.14, 0.12], [0.47, 0.68, 0.13, 0.08], [0.42, 0.05, 0.13, 0.08]], fur, 5);
+  pair(at, [[-0.51, 1.32, 0.14, 0.15], [-0.61, 0.7, 0.13, 0.085], [-0.53, 0.05, 0.13, 0.08]], fur, 5);
+  pair(head, [[0.6, 2.72, 0.1, 0.05], [0.55, 2.8, 0.28, 0.1], [0.5, 2.84, 0.46, 0.02]], fur, 5);
+  // Each beam sweeps up and back, then forward; its tines stand up from it. Thick enough to hold a cell at the home zoom.
+  pair(head, [[0.62, 2.74, 0.08, 0.09], [0.5, 3.14, 0.34, 0.09], [0.46, 3.56, 0.62, 0.085], [0.6, 3.96, 0.78, 0.075], [0.8, 4.2, 0.8, 0.03]], horn, 5);
+  pair(head, [[0.54, 3.0, 0.24, 0.08], [0.84, 3.22, 0.3, 0.07], [1.0, 3.48, 0.34, 0.03]], horn, 5);
+  pair(head, [[0.46, 3.5, 0.58, 0.08], [0.3, 3.86, 0.82, 0.07], [0.24, 4.16, 0.94, 0.03]], horn, 5);
+  ball(at, [-0.78, 1.56, 0], [0.1, 0.13, 0.1], fur);
+  for (const side of [1, -1]) bead(head(0.78, 2.72, 0.14 * side), 0.045, dark, at(0, 0, 0), 0, 0);
+}
+
+/** Each is far larger than life against the tree, as the flowers are: at 6 x 12 px cells anything smaller is a smudge. */
+const SIZE: Record<VisitorId, number> = { hare: 1.05, fox: 0.95, stag: 1.15 };
+const VISITOR_BUILDERS: Record<VisitorId, (at: Place) => void> = { hare, fox, stag };
+
+function visitor(id: VisitorId): void {
+  const [x, z] = VISITOR_SPOT;
+  const foot: V3 = [x, groundAt(Math.hypot(x, z)), z];
+  const a = VISITOR_TURN * RAD;
+  const ahead: V3 = [-Math.sin(a), 0, Math.cos(a)];
+  const side = cross(UP, ahead);
+  const first = out.kind.length;
+  const size = SIZE[id];
+  VISITOR_BUILDERS[id](Object.assign((f: number, u: number, s = 0): V3 => add(add(add(foot, ahead, f * size), UP, u * size), side, s * size), { size }));
+  let top = 0;
+  for (let i = first; i < out.kind.length; i++) top = Math.max(top, out.pos[i * 3 + 1] - foot[1]);
+  // It springs up out of the ground at its feet, lowest parts first, a little past its shape and back. Sway grows with height, so the feet stay planted.
+  for (let i = first; i < out.kind.length; i++) {
+    const h = Math.max(0, out.pos[i * 3 + 1] - foot[1]);
+    for (let k = 0; k < 3; k++) {
+      out.from[i * 3 + k] = foot[k];
+      out.via[i * 3 + k] = foot[k] + (out.pos[i * 3 + k] - foot[k]) * SPRING;
+    }
+    out.birth[i] = (0.4 * h) / top;
+    out.span[i] = 0.5;
+    out.sway[i] = 0.005 * h * h;
+    // It gives its own light: normals lean to the sky, where the lamp always is, so no side of it falls into shade and the whole shape stays bright against the trunk and the turf.
+    const n = norm([out.nrm[i * 3] * (1 - LEAN), out.nrm[i * 3 + 1] * (1 - LEAN) + LEAN, out.nrm[i * 3 + 2] * (1 - LEAN)]);
+    for (let k = 0; k < 3; k++) out.nrm[i * 3 + k] = n[k];
+    out.kind[i] = BUSH;
+    out.ao[i] *= GLOW;
+  }
+  // A few gold motes drift round it, so it reads as lucky and not as one more thing that lives here.
+  const motes = hexRamp(["#ffc83a", "#fff2b0", "#ffffff"]);
+  for (let i = 0; i < 9; i++) {
+    const r = 0.5 + 0.7 * rand();
+    const round = rand() * TAU;
+    const p: V3 = [x + r * Math.sin(round), foot[1] + 0.3 + (top + 0.3) * rand(), z + r * Math.cos(round)];
+    out.dots.push(vert(p, foot, UP, { birth: 0.5 + 0.4 * rand(), span: 0.1, tone: rand(), ao: 0.7 + 0.5 * rand(), sway: 0.16, kind: SPECK }));
+    out.dotRamp.push(motes);
+    out.phase[out.phase.length - 1] = rand() * TAU; // each mote drifts on its own
+  }
+}
+
+/** One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place, and `world` is the seed of the garden it lies in. A visitor stands at its spot on the island and is built alone. */
+export type Thing = { kind: "island" | "tree" | "flowers" | "specks" } | { kind: "plot"; plot: Plot; detail: Detail; world: number } | { kind: "visitor"; id: VisitorId };
 
 const BUILDERS = { island, tree, flowers, specks };
 
@@ -1639,6 +1807,7 @@ export function buildMesh(things: Thing[], seed: number = demo.treeSeed): Mesh {
   rand = rng(seed);
   for (const thing of things) {
     if (thing.kind === "plot") plot(thing.plot, thing.detail, seed, thing.world);
+    else if (thing.kind === "visitor") visitor(thing.id);
     else BUILDERS[thing.kind]();
   }
   const n = out.kind.length;

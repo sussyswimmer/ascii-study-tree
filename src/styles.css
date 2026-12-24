@@ -111,8 +111,87 @@ button:disabled {
   cursor: default;
 }
 
-#fps {
+/* The stretch and the frame cost share the top left corner, one under the other. */
+#status {
   position: fixed;
   top: 12px;
+  right: 12px;
   left: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+}
+
+/* The sun and the moon pass behind this corner, so the text gets a sheet of its own. */
+#run {
+  width: 30ch;
+  padding: 6px 8px;
+  border: 1px solid var(--edge);
+  background: var(--sheet);
+}
+
+#run p,
+#news {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+#run p:empty {
+  display: none;
+}
+
+#run-note {
+  color: var(--muted);
+}
+
+/* Each visitor's own colour, as its fur glows in the garden (render/garden.ts). All are over 10:1 on black. */
+[data-visitor="hare"] {
+  --visitor: #ffd84a;
+}
+
+[data-visitor="fox"] {
+  --visitor: #b4c8ff;
+}
+
+[data-visitor="stag"] {
+  --visitor: #f4f6ff;
+}
+
+#run-bar,
+#run-here,
+#news {
+  color: var(--visitor, var(--text));
+}
+
+/* News of an arrival, top middle. It stays in the page while empty, so a screen reader hears the text when it comes. */
+#news {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  padding: 8px 14px;
+  border: 1px solid currentColor;
+  background: var(--sheet);
+  text-align: center;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+#news::first-line {
+  font-size: 16px;
+}
+
+#news:empty {
+  padding: 0;
+  border: 0;
+}
+
+/* In a narrow window the middle would run into the stretch, so the news keeps to the right. */
+@media (max-width: 900px) {
+  #news {
+    right: 12px;
+    left: auto;
+    transform: none;
+  }
 }

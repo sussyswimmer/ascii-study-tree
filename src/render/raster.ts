@@ -212,7 +212,7 @@ export class Raster {
         this.sz = new Float32Array(mesh.verts);
         this.sl = new Float32Array(mesh.verts);
       }
-      this.drawn += this.project(mesh, cam, view, grow);
+      this.drawn += this.project(mesh, cam, view, mesh.grow ?? grow);
       this.shown++;
       this.tris += mesh.tris;
       this.verts += mesh.verts;

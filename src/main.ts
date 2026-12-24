@@ -1,11 +1,12 @@
-// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer).
+// Entry point: the garden as shaded 3D ASCII on black. Dev flags: ?fps (frame cost), ?grow=0.5, ?yaw=40, ?zoom=2, ?hour=22, ?points=600 (growth to show), ?seed=7 (which garden), ?cell=3 (glyph width in CSS px), ?glow=1 (share of the glow layer), ?run=118 (focused minutes in the stretch under way at opening; it then ticks up in real time and brings the lucky visitors. Without it none of that shows).
 
 import { GROUND, groundUnder, Rig, viewOf } from "./render/camera";
-import { buildMesh, type Mesh, type Thing } from "./render/garden";
+import { buildMesh, type Mesh, type Thing, VISITOR_SPOT } from "./render/garden";
 import { type Backdrop, Raster } from "./render/raster";
 import { buildSky, isNight } from "./render/sky";
 import { CAP_TILES, CAP_VERTS, Terrain } from "./render/terrain";
 import { CELL, FONT_FAMILY, GLOW, SKY } from "./theme";
+import { BREAK_MINUTES, nextVisitor, type Visitor, visitorAt } from "./world/visitors";
 import { newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The grown world's plots are added around it each frame. */
@@ -19,6 +20,11 @@ const WINDOW = 90;
 const CLICK_PX = 5;
 const CLICK_MS = 400;
 const RIPPLE_MS = 600;
+/** A lucky visitor springs up over this long, and the news of it stays this long. */
+const ARRIVE_MS = 1500;
+const NEWS_MS = 8000;
+/** Cells in the stretch's progress bar: as wide as the line above it. */
+const BAR = 30;
 /** Share of the camera's distance one arrow key press moves the view. */
 const KEY_STEP = 0.12;
 // shortcut: one stored key each, replaced by the settings table and tree.seed in P2.
@@ -50,6 +56,8 @@ function flag<T>(name: string, fallback: T): number | T {
 const heldGrow = flag("grow", null);
 const heldHour = flag("hour", null);
 const points = Math.max(0, flag("points", 0));
+// shortcut: stands in for the session tracker (P2, P5). Focused minutes in the stretch under way when the page opened, or null for no stretch at all.
+const runAtOpen = flag("run", null);
 /** Glyph cell in CSS pixels. The height keeps the theme's 1 to 2 shape. */
 const cellWidth = Math.min(12, Math.max(2, flag("cell", CELL.w)));
 const cellCss = { w: cellWidth, h: (cellWidth * CELL.h) / CELL.w };
@@ -80,6 +88,12 @@ const homeButton = need<HTMLButtonElement>("#home");
 const motion = need<HTMLButtonElement>("#motion");
 const note = need<HTMLElement>("#motion-note");
 const readout = need<HTMLOutputElement>("#fps");
+const runBox = need<HTMLElement>("#run");
+const runNow = need<HTMLElement>("#run-now");
+const runBar = need<HTMLElement>("#run-bar");
+const runHere = need<HTMLElement>("#run-here");
+const runNote = need<HTMLElement>("#run-note");
+const news = need<HTMLElement>("#news");
 function pen(target: HTMLCanvasElement): CanvasRenderingContext2D {
   const made = target.getContext("2d");
   if (!made) throw new Error("2D canvas is not available");
@@ -111,6 +125,8 @@ let fitted = 1;
 let sky: Backdrop | undefined;
 let night = false;
 let growStart = performance.now();
+/** When the page opened, on the same clock. The stretch is counted from here. */
+const opened = growStart;
 /** Motion shown so far, in ms. It stands still while paused, so nothing jumps on resume. */
 let clock = 0;
 let dirty = true;
@@ -118,6 +134,9 @@ let dirty = true;
 let press: { id: number; x: number; y: number; at: number; drag: boolean; zoomed: boolean; lastX: number; lastY: number } | undefined;
 /** The ring spreading from the last click, and when it began. */
 let ripple: { x: number; z: number; at: number } | undefined;
+/** The lucky visitor in the garden: who it is, its mesh, and when it began to spring up. */
+let visitor: { who: Visitor; mesh: Mesh; since: number } | undefined;
+let newsTimer = 0;
 let raf = 0;
 let last = 0;
 
@@ -166,6 +185,11 @@ function draw(now: number, size: { w: number; h: number }): void {
   scene.length = 0;
   scene.push(mesh);
   terrain.pick(rig.cam, viewOf(rig.cam), scene);
+  if (visitor) {
+    // The visitor keeps its own clock. A still and a pause show it finished, like the rest of the garden.
+    visitor.mesh.grow = heldGrow !== null || paused ? 1 : Math.min(1, (now - visitor.since) / ARRIVE_MS);
+    if (visitor.mesh.grow > 0) scene.push(visitor.mesh);
+  }
   const picked = performance.now();
   raster.render(rig.cam, grow, clock / 1000, scene);
   const projected = performance.now();
@@ -246,6 +270,7 @@ function setPaused(next: boolean): void {
   paused = next;
   // Either way the finished garden shows: a pause never restarts the intro.
   growStart = -Infinity;
+  if (visitor) visitor.since = -Infinity;
   // A pause is a wish for no motion, so a glide ends where it was going and the ring goes.
   rig.settle();
   ripple = undefined;
@@ -260,8 +285,63 @@ motion.addEventListener("click", () => {
 calm.addEventListener("change", () => setPaused(calm.matches || heldGrow !== null || storedPause()));
 replay.addEventListener("click", () => {
   growStart = performance.now();
+  // The visitor comes back last, as it does when the page opens with it already earned.
+  if (visitor) visitor.since = growStart + GROW_SECONDS * 1000;
   schedule();
 });
+
+/** Minutes as the garden writes them: 1h58. */
+const clockOf = (minutes: number): string => `${Math.floor(minutes / 60)}h${String(Math.floor(minutes % 60)).padStart(2, "0")}`;
+const plantsOf = (who: Visitor): string => `${who.plants} ${who.plants === 1 ? "plant" : "plants"}`;
+/** Writes a line only when it changed, so a tick that changes nothing touches nothing. */
+function write(line: HTMLElement, text: string, colour?: Visitor): void {
+  if (line.textContent !== text) line.textContent = text;
+  if (colour) line.dataset.visitor = colour.id;
+}
+
+/** The stretch in words, top left: how long it is, what comes next and how near that is, and who is here. Plain text outside any live region, so it can tick without being read out. */
+function showRun(minutes: number): void {
+  const next = nextVisitor(minutes);
+  if (next) {
+    // The bar runs from the last visitor's mark to the next one's, so each stage starts empty.
+    const from = visitorAt(minutes)?.afterMinutes ?? 0;
+    const done = Math.floor((BAR * (minutes - from)) / (next.afterMinutes - from));
+    write(runNow, `${clockOf(minutes)} / ${clockOf(next.afterMinutes)}  ${next.name} next`);
+    write(runBar, "\u2588".repeat(done) + "\u2591".repeat(BAR - done), next);
+    write(runNote, `A break of up to ${BREAK_MINUTES} min keeps the stretch.`);
+  } else {
+    // The last visitor has come: the time, and nothing left to chase.
+    write(runNow, `${clockOf(minutes)} in one stretch`);
+    write(runBar, "");
+    write(runNote, "");
+  }
+  if (visitor) write(runHere, `${visitor.who.name} is here\nLuck x${visitor.who.luck} on your next ${plantsOf(visitor.who)}`, visitor.who);
+}
+
+/**
+ * Brings the visitor the stretch has earned, if it is not here yet, and brings the words up to date.
+ * A visitor earned while the window was hidden arrives when it shows again, so its moment is seen.
+ * `opening` is the one earned before the page opened: it comes at the end of the garden's intro, with no ring and no news.
+ */
+function watchRun(opening = false): void {
+  if (runAtOpen === null || (document.hidden && !opening)) return;
+  const now = performance.now();
+  // From the clock, not from frames drawn: time spent hidden or paused is still part of the stretch.
+  const minutes = Math.max(0, runAtOpen) + (now - opened) / 60_000;
+  const earned = visitorAt(minutes);
+  if (earned && earned !== visitor?.who) {
+    visitor = { who: earned, mesh: buildMesh([{ kind: "visitor", id: earned.id }]), since: opening ? growStart + GROW_SECONDS * 1000 : now };
+    if (!opening) {
+      if (!paused) ripple = { x: VISITOR_SPOT[0], z: VISITOR_SPOT[1], at: now };
+      news.dataset.visitor = earned.id;
+      news.textContent = `The ${earned.name.toLowerCase()} has come.\nLuck x${earned.luck} on your next ${plantsOf(earned)}.`;
+      clearTimeout(newsTimer);
+      newsTimer = setTimeout(() => (news.textContent = ""), NEWS_MS);
+    }
+    redraw();
+  }
+  showRun(minutes);
+}
 
 /** Sends the view to the ground under a place in the window, given in CSS pixels. Paused motion jumps there with no ring. */
 function travelTo(clientX: number, clientY: number): void {
@@ -369,6 +449,12 @@ function start(): void {
   // The sky follows the real clock. Nothing is drawn while the window is hidden; coming back catches up.
   if (heldHour === null) setInterval(refreshSky, SKY_REFRESH_MS);
   document.addEventListener("visibilitychange", refreshSky);
+  if (runAtOpen === null) return;
+  runBox.hidden = false;
+  watchRun(true);
+  // Once a second is enough for words that change once a minute. It draws nothing unless a visitor comes.
+  setInterval(watchRun, 1000);
+  document.addEventListener("visibilitychange", () => watchRun());
 }
 
 readout.hidden = !query.has("fps");
