@@ -221,3 +221,44 @@ fn plants_from_before_p4_have_no_luck() {
         plants::roll(species_catalog(), &id, 130 * 60, 0, &Luck::NONE)
     );
 }
+
+#[test]
+fn a_sleep_ends_a_stretch_the_clock_drives() {
+    // 70 minutes, 8 hours asleep (2 of them count), then two hours: the hare comes with the last.
+    let (mut db, econ) = garden();
+    db.start_session(&econ, T0).unwrap();
+    let woke = tick(&mut db, T0, 70) + 8 * HOUR_MS;
+    db.tick(120, woke).unwrap();
+    assert_eq!(db.stretch_s(woke).unwrap(), 0);
+    let at = tick(&mut db, woke, 119);
+    assert_eq!((here(&db, at), db.stretch_s(at).unwrap()), (None, 119 * 60));
+    db.tick(60, at + MIN_MS).unwrap();
+    let visit = db.visit(at + MIN_MS).unwrap().unwrap();
+    assert_eq!(visit.arrived_at, at + MIN_MS, "when it really came");
+    // A nap no longer than a break keeps a stretch.
+    let (mut db, econ) = garden();
+    db.start_session(&econ, T0).unwrap();
+    let woke = tick(&mut db, T0, 60) + 8 * MIN_MS;
+    db.tick(120, woke).unwrap();
+    let at = tick(&mut db, woke, 5);
+    assert_eq!(db.stretch_s(at).unwrap(), 67 * 60);
+}
+
+#[test]
+fn a_session_under_ten_minutes_is_no_pause_and_start_never_dips() {
+    let (mut db, econ) = garden();
+    let (_, end) = study(&mut db, &econ, T0, 115);
+    let (short, end) = study(&mut db, &econ, end + 2 * MIN_MS, 9);
+    assert!(short.is_none());
+    let start = end + MIN_MS;
+    assert_eq!(db.stretch_s(start).unwrap(), 115 * 60);
+    let (planted, end) = study(&mut db, &econ, start, 10);
+    assert_eq!(planted.unwrap().luck, 2);
+    assert_eq!(db.stretch_s(end).unwrap(), 125 * 60);
+    // The pause before Start is over at Start, not at the first tick.
+    let start = end + 9 * MIN_MS + 30_000;
+    db.start_session(&econ, start).unwrap();
+    assert_eq!(db.stretch_s(start + 45_000).unwrap(), 125 * 60);
+    let at = tick(&mut db, start, 1);
+    assert_eq!(db.stretch_s(at).unwrap(), 126 * 60);
+}

@@ -395,18 +395,18 @@ fn to_next_minute() -> Duration {
     Duration::from_millis((60_000 - into) as u64 + 50)
 }
 
-/// How long after its coming a visitor is still told of. It can show up to 10 minutes late, since
-/// a session counts from its 10th minute; one older than this was here before Tilth looked.
-const VISIT_NEWS_MS: i64 = 15 * 60_000;
-
-/// The visitor to tell of now: one that came lately, and after the last one told of (`told`, when
-/// that one came).
-fn visit_news(visit: Option<Visit>, told: i64, now: i64) -> Option<Visit> {
-    visit.filter(|v| v.arrived_at > told && now - v.arrived_at < VISIT_NEWS_MS)
+/// The visitor to tell of now: one that came after the last one seen here. `seen` is when that
+/// one came, and None before the first look since Tilth started: a visitor found by that look was
+/// here already, so it is only noted. How long ago one came says nothing, because a session
+/// counts from its 10th minute, and those 10 can take an hour.
+fn visit_news(visit: Option<Visit>, seen: &mut Option<i64>) -> Option<Visit> {
+    let came = visit.as_ref().map_or(i64::MIN, |v| v.arrived_at);
+    let before = seen.replace(seen.unwrap_or(i64::MIN).max(came));
+    visit.filter(|_| before.is_some_and(|b| came > b))
 }
 
 fn work(app: AppHandle, notes: Receiver<Note>) {
-    let mut told_visit = i64::MIN;
+    let mut seen_visit = None;
     loop {
         let mut again = false;
         let first = match notes.recv_timeout(to_next_minute()) {
@@ -422,12 +422,10 @@ fn work(app: AppHandle, notes: Receiver<Note>) {
                 Note::Ticked => {
                     let now = now_ms();
                     let visit = garden(&app, |db| db.visit(now)).unwrap_or_default();
-                    if let Some(v) = visit_news(visit, told_visit, now) {
-                        told_visit = v.arrived_at;
-                        if let Some(text) = visitors::arrival_text(visitors::visitor_catalog(), &v)
-                        {
-                            notify_if(&app, Kind::Visitor, &text);
-                        }
+                    if let Some(v) = visit_news(visit, &mut seen_visit)
+                        && let Some(text) = visitors::arrival_text(visitors::visitor_catalog(), &v)
+                    {
+                        notify_if(&app, Kind::Visitor, &text);
                     }
                 }
                 Note::Planted(p) => {
@@ -1611,26 +1609,38 @@ mod tests {
 
     #[test]
     fn a_visitor_is_told_of_once_and_only_as_it_comes() {
-        let visit = Visit {
-            visitor: "gold-hare".into(),
-            arrived_at: 1_000,
-            leaves_at: 86_401_000,
-            plants_left: 3,
-            luck: 2,
+        let visit = |arrived_at| {
+            Some(Visit {
+                visitor: "gold-hare".into(),
+                arrived_at,
+                leaves_at: arrived_at + 86_400_000,
+                plants_left: 3,
+                luck: 2,
+            })
         };
-        let here = |told, now| visit_news(Some(visit.clone()), told, now).is_some();
-        assert!(here(i64::MIN, 1_000));
+        let mut seen = None;
+        assert!(visit_news(None, &mut seen).is_none());
+        assert!(visit_news(visit(1_000), &mut seen).is_some(), "it came");
         assert!(
-            here(i64::MIN, 1_000 + 10 * 60_000),
-            "a session's 10th minute"
+            visit_news(visit(1_000), &mut seen).is_none(),
+            "told already"
         );
-        assert!(!here(1_000, 61_000), "told already");
-        assert!(here(500, 61_000), "another came after the last told of");
         assert!(
-            !here(i64::MIN, 1_000 + VISIT_NEWS_MS),
-            "here before Tilth looked"
+            visit_news(visit(5_000), &mut seen).is_some(),
+            "another came"
         );
-        assert!(visit_news(None, i64::MIN, 0).is_none());
+        assert!(visit_news(None, &mut seen).is_none());
+        assert!(
+            visit_news(visit(1_000), &mut seen).is_none(),
+            "an earlier one, back in sight"
+        );
+        let mut started = None;
+        assert!(
+            visit_news(visit(1_000), &mut started).is_none(),
+            "here before Tilth started"
+        );
+        assert!(visit_news(visit(1_000), &mut started).is_none());
+        assert!(visit_news(visit(9_000), &mut started).is_some());
     }
     use crate::commands::AppState;
 

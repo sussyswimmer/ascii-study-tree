@@ -239,6 +239,65 @@ const visitOf = (g: Garden): [string, number, number] | null => (g.visit ? [g.vi
 }
 
 {
+  // A session stopped under 10 minutes adds nothing, and its minutes are no pause: 115, 9 of another subject, 10 more.
+  const store = open(new Fake());
+  const econ = await store.createSubject("Economics", null);
+  await store.startSession(econ.id);
+  study(store, 115);
+  await store.stopSession();
+  t += 2 * MIN;
+  await store.startSession(econ.id);
+  study(store, 9);
+  await store.stopSession();
+  t += MIN;
+  assert.equal((await store.getGarden()).stretchS, 115 * 60, "12 minutes after the last run that counted, and still going");
+  await store.startSession(econ.id);
+  study(store, 10);
+  const g = await store.getGarden();
+  assert.deepEqual([visitOf(g)?.[0], g.stretchS], ["gold-hare", 125 * 60]);
+
+  // Between Start and the clock's first tick the stretch stands, however long the pause before Start was.
+  await store.stopSession();
+  t += 9.5 * MIN;
+  await store.startSession(econ.id);
+  for (const s of [0, 29, 45, 59]) {
+    t += s * 1000;
+    assert.equal((await store.getGarden()).stretchS, 125 * 60 + s, `${s} s after Start`);
+    t -= s * 1000;
+  }
+  study(store, 1);
+  assert.equal((await store.getGarden()).stretchS, 126 * 60);
+  ok("dev store: a session under 10 minutes is no pause, and the stretch never dips at Start");
+}
+
+{
+  // The clock drives a session (no tracker) and the computer sleeps: the stretch ends there, as with the tracker.
+  const store = open(new Fake());
+  const econ = await store.createSubject("Economics", null);
+  await store.startSession(econ.id);
+  study(store, 70);
+  t += 8 * HOUR;
+  store.tick();
+  assert.equal((await store.getGarden()).stretchS, 0, "asleep far longer than a break");
+  study(store, 119);
+  let g = await store.getGarden();
+  assert.deepEqual([g.visit, g.stretchS], [null, 119 * 60], "it starts from 0 after the sleep");
+  study(store, 1);
+  g = await store.getGarden();
+  assert.deepEqual([visitOf(g)?.[0], g.visit?.arrivedAt], ["gold-hare", t], "and the hare comes when it really comes");
+  assert.equal((await store.stopSession()).planted?.luck, 2);
+  // A nap no longer than a break keeps it.
+  t += HOUR;
+  await store.startSession(econ.id);
+  study(store, 60);
+  t += 8 * MIN;
+  store.tick();
+  study(store, 5);
+  assert.equal((await store.getGarden()).stretchS, 67 * 60, "8 minutes asleep, 2 of them counted");
+  ok("dev store: a sleep ends a stretch the clock drives, and a short one does not");
+}
+
+{
   // By samples: ten idle minutes keep the stretch, a blocked app for more than one does not. A tracked session brings nobody.
   const store = open(new Fake());
   const econ = await store.createSubject("Economics", null);

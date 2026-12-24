@@ -988,15 +988,18 @@ fn unlock_by_hours(tx: &Connection, device: &str, at: i64) -> Result<()> {
 }
 
 /// The runs a stretch is made of (spec 2.15), in time order: those of the counted sessions the
-/// user started, but for ones that ended too long before `at` to matter to a visit then. The
-/// open session's are left out unless `open`. A subquery and not a join, so years of runs are
+/// user started, and of the discarded ones, which add nothing to it but are no pause either; but
+/// for ones that ended too long before `at` to matter to a visit then. The open session's are
+/// left out unless `open`. A subquery and not a join, so years of runs are
 /// passed over quickly: `runs` has no index to join by.
 fn stretch_runs(conn: &Connection, at: i64, open: bool) -> Result<Vec<StretchRun>> {
     let sql = format!(
-        "SELECT started_at, ended_at, ended_by FROM runs
+        "SELECT started_at, ended_at, ended_by,
+           (SELECT d.status <> 'discarded' FROM sessions d WHERE d.id = session_id) FROM runs
          WHERE session_id IN (SELECT x.id FROM sessions x
-           WHERE {COUNTED_SESSION} AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2
-             AND (?3 OR x.status = 'planted'))
+           WHERE ({COUNTED_SESSION} OR (x.deleted_at IS NULL AND x.status = 'discarded'))
+             AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2
+             AND (?3 OR x.status <> 'open'))
          ORDER BY started_at, id"
     );
     let from = at - visitors::look_back_ms(visitors::visitor_catalog());
@@ -1008,6 +1011,7 @@ fn stretch_runs(conn: &Connection, at: i64, open: bool) -> Result<Vec<StretchRun
                 started_at: r.get(0)?,
                 ended_at: r.get(1)?,
                 end: by.as_deref().map_or(End::Break, End::of),
+                adds: r.get(3)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1524,11 +1528,21 @@ impl Db {
                     started_at: r.started_at,
                     ended_at: r.ended_at(),
                     end: r.ended_by.map_or(End::Going, End::of),
+                    adds: true,
                 }),
         );
+        // Until the clock's first tick a session has no run yet, and the pause before it ended
+        // where it began.
+        let at = live.map_or(now, |l| {
+            if l.sampled || !l.engine.runs.is_empty() {
+                now
+            } else {
+                l.engine.started_at.min(now)
+            }
+        });
         let catalog = visitors::visitor_catalog();
         let walked = visitors::walk(catalog, runs);
-        Ok(visitors::stretch_ms(catalog, &walked, now) / 1000)
+        Ok(visitors::stretch_ms(catalog, &walked, at) / 1000)
     }
 
     /// Live plants in slot order.

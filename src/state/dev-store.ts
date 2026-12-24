@@ -147,6 +147,7 @@ import {
   lockinRespond,
   NOT_SHOWING,
   longestRunMs,
+  MAX_GAP_S,
   minutesAlong,
   newEngine,
   newLockin,
@@ -173,7 +174,7 @@ import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, MO
 import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
 import { cleanSetting } from "./settings-rules.ts";
 import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
-import { lookBackMs, stretchMs, type Visit, visitAt, walkRuns } from "./visitor-rules.ts";
+import { lookBackMs, type StretchRun, stretchMs, type Visit, visitAt, walkRuns } from "./visitor-rules.ts";
 import templatesFile from "../../assets/templates.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
 import seedsFile from "../../assets/seeds.json" with { type: "json" };
@@ -460,8 +461,6 @@ const CSV_NAME = /^tilth-[a-z0-9-]+\.csv$/;
 const SCHEMA = 6;
 /** Most days demoStats fills: five years. */
 const DEMO_MAX_DAYS = 1830;
-/** The most one clock gap between ticks counts (growth.rs MAX_GAP_S, P2): a longer one means the machine slept or the clock jumped. */
-const MAX_GAP_S = 120;
 
 /** "sections" or "section", "subjects" or "subject", "rules" or "rule", as the Rust half's Kind::parse takes them. */
 function parseKind(kind: unknown): "sections" | "subjects" | "rules" {
@@ -2016,12 +2015,22 @@ export class DevStore implements Store {
     };
   }
 
-  /** The runs a stretch is made of (spec 2.15), in time order: those of the sessions the user started and `counted`, but for ones that ended too long
-   * before `at` to matter to a visit then. */
-  private stretchRuns(at: number, counted: (s: SessionRow) => boolean): RunRow[] {
+  /** The runs a stretch is made of (spec 2.15), in time order: those of the sessions the user started and `counted`, and of the discarded ones, which
+   * add nothing to it but are no pause either; but for ones that ended too long before `at` to matter to a visit then. */
+  private stretchRuns(at: number, counted: (s: SessionRow) => boolean): StretchRun[] {
     const from = at - lookBackMs();
-    const ids = new Set(this.db.sessions.filter((s) => s.source === "manual" && s.deletedAt === null && (s.endedAt ?? at) > from && counted(s)).map((s) => s.id));
-    return runOrder(this.db.runs.filter((r) => ids.has(r.sessionId)));
+    const adds = new Map<string, boolean>();
+    for (const s of this.db.sessions) {
+      if (s.source !== "manual" || s.deletedAt !== null || (s.endedAt ?? at) <= from) continue;
+      if (counted(s)) adds.set(s.id, true);
+      else if (s.status === "discarded") adds.set(s.id, false);
+    }
+    return runOrder(this.db.runs.filter((r) => adds.has(r.sessionId))).map((r) => ({
+      startedAt: r.startedAt,
+      endedAt: r.endedAt,
+      endedBy: r.endedBy,
+      adds: adds.get(r.sessionId),
+    }));
   }
 
   /** The lucky visitor here at `at` (spec 2.15): the open session counts once it has 10 focused minutes, as last saved. */
@@ -2032,11 +2041,13 @@ export class DevStore implements Store {
 
   /** The stretch going on, in whole focused seconds: the open session's as its engine has them now (sessionNow), whatever it counts. */
   private stretchS(now: number): number {
-    const before = this.stretchRuns(now, (s) => s.status === "planted").map((r) => ({ startedAt: r.startedAt, endedAt: r.endedAt, endedBy: r.endedBy ?? "stop" }));
+    const before = this.stretchRuns(now, (s) => s.status === "planted").map((r) => ({ ...r, endedBy: r.endedBy ?? "stop" }));
     const open = this.openRow();
     const e = open && open.id === this.ownId && open.source === "manual" ? this.engine : null;
     const live = (e?.runs ?? []).map((r) => ({ startedAt: r.startedAt, endedAt: runEndedAt(r), endedBy: r.endedBy }));
-    const s = Math.floor(stretchMs(walkRuns([...before, ...live]), now) / 1000);
+    // Until the clock's first tick a session has no run yet, and the pause before it ended where it began.
+    const at = e && this.mode === "clock" && e.runs.length === 0 ? Math.min(now, e.startedAt) : now;
+    const s = Math.floor(stretchMs(walkRuns([...before, ...live]), at) / 1000);
     return s + (e && this.mode === "clock" ? this.peekClockSecs(now) : 0);
   }
 

@@ -117,6 +117,9 @@ pub struct StretchRun {
     pub started_at: i64,
     pub ended_at: i64,
     pub end: End,
+    /// Whether its focus adds to the stretch. One of a session that was discarded (under 10
+    /// minutes) adds nothing, and is no pause either.
+    pub adds: bool,
 }
 
 /// A visitor's coming.
@@ -162,6 +165,10 @@ pub fn walk<'c>(c: &'c VisitorCatalog, runs: impl IntoIterator<Item = StretchRun
         {
             out.focus_ms = 0;
         }
+        out.last = Some((run.ended_at, run.end));
+        if !run.adds {
+            continue;
+        }
         for visitor in &c.visitors {
             let need = visitor.after_minutes * MINUTE_MS;
             if out.focus_ms < need && out.focus_ms + len >= need {
@@ -172,7 +179,6 @@ pub fn walk<'c>(c: &'c VisitorCatalog, runs: impl IntoIterator<Item = StretchRun
             }
         }
         out.focus_ms += len;
-        out.last = Some((run.ended_at, run.end));
     }
     out
 }
@@ -267,8 +273,39 @@ mod tests {
                 started_at: ms(&r[0]),
                 ended_at: ms(&r[1]),
                 end: r[2].as_str().map_or(End::Going, End::of),
+                adds: true,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_discarded_session_adds_nothing_and_is_no_pause() {
+        let c = visitor_catalog();
+        let run = |a: i64, b: i64, adds| StretchRun {
+            started_at: a * MINUTE_MS,
+            ended_at: b * MINUTE_MS,
+            end: End::Break,
+            adds,
+        };
+        // 115 minutes, 9 of a session stopped too soon, then 5: the hare comes with the last.
+        let walked = walk(
+            c,
+            [run(0, 115, true), run(117, 126, false), run(127, 132, true)],
+        );
+        assert_eq!(walked.focus_ms, 120 * MINUTE_MS);
+        assert_eq!(walked.arrivals.len(), 1);
+        assert_eq!(walked.arrivals[0].at, 132 * MINUTE_MS);
+        // It cannot itself bring one, and a long pause before it still ends the stretch.
+        let walked = walk(c, [run(0, 115, true), run(117, 126, false)]);
+        assert_eq!(
+            (walked.focus_ms, walked.arrivals.len()),
+            (115 * MINUTE_MS, 0)
+        );
+        let walked = walk(
+            c,
+            [run(0, 115, true), run(126, 135, false), run(136, 140, true)],
+        );
+        assert_eq!(walked.focus_ms, 4 * MINUTE_MS);
     }
 
     #[test]

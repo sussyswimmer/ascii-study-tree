@@ -142,7 +142,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - Luck (2.15) changes which plants come. It never changes growth points.
 - A session counts only if it has at least 10 focused minutes. `[DEFAULT]`
 - How P2 credits a manual session, until the tracker (P5) can tell focused time from idle `[DEFAULT, 2026-12-21]`:
-  - Wall-clock time counts as focused. A gap between ticks of more than 2 minutes (the machine slept, the clock jumped) counts as 2 minutes at most, and a clock set back counts nothing.
+  - Wall-clock time counts as focused. A gap between ticks of more than 2 minutes (the machine slept, the clock jumped) counts as 2 minutes at most and ends the unbroken run (3.5), and a clock set back counts nothing.
   - Nothing is credited before 10 focused minutes. At minute 10 the session gets 10 points at once, then 1 a minute. Points are never taken back.
   - A subject's points and the tree's total change together, in one transaction. The total never drops: deleting or archiving a subject leaves its wood on the trunk. Merging moves the points to the other subject.
   - At most one session is open. If the app quits during a session, the next launch closes it where its credited time ended: planted if it reached 10 minutes, discarded otherwise. Only one copy of the app runs at a time.
@@ -155,7 +155,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **A streak day** is a day whose focused time reaches its goal (above 0). Reaching it sends `tilth://goal` once that day, and the goal rain falls (none while motion is paused).
   - **The streak** counts streak days back from today. Today counts once it is a streak day, and until then it does not break the streak. A rest day neither counts nor breaks it. A missed past day breaks it, unless a freeze covers it: one a week (Monday to Sunday). A freeze is used up automatically on the first missed day of that week when there is a streak of at least 1 to save, and it keeps the streak without adding to it. A day the freeze covered that later becomes a streak day (an inbox session planted after it) gives the freeze back to its week. The best streak is the longest such run in the history.
   - **Multipliers**, for each credited minute of a session:
-    - x1.25 from the 26th minute of an unbroken run. Until the tracker (P5) can see idle time, a manual session is one unbroken run.
+    - x1.25 from the 26th minute of an unbroken run. A manual session the wall clock drives is one unbroken run, but for the machine's sleep.
     - x1.1 once that day's goal is already met before the minute starts. The day's time before a minute counts other sessions and this session's own earlier minutes on that day, the ones in the 10 credited at once included: with a 2-minute goal on a fresh day, minutes 3 to 10 of the first session get x1.1.
     - Combined they never pass x1.5.
     - Points are worked out in thousandths, and a session's points are the whole part of its sum, so nothing rounds twice. The 10 minutes credited at once at minute 10 are weighed one by one, in order.
@@ -471,7 +471,8 @@ The owner asked for this on 2026-12-24: study for more than 2 hours in a row and
 | 4 h | White stag | x4 | 63% |
 
 - **A stretch** is the focused time of the sessions the user starts, run after run. It goes on across a Stop and a new Start, so changing subject keeps it.
-  - A pause of up to 10 minutes keeps it (getting up for water costs nothing) and adds nothing to it. A longer one ends it, and the next starts from 0.
+  - A pause of up to 10 minutes keeps it (getting up for water costs nothing) and adds nothing to it. A longer one ends it, and the next starts from 0. A computer asleep is a pause, with the tracker or without.
+  - A session stopped before its 10th minute adds nothing to it, and its minutes are no pause either.
   - When a blocked app ended the run before the pause, only up to 1 minute keeps it.
   - Sessions the tracker noticed bring nobody, because nobody has confirmed them yet.
 - **A visitor comes** at the moment the stretch reaches its mark. A session counts from its 10th focused minute, as it does for points, so a visitor that has come is never taken back. A second stretch can bring the same one again.

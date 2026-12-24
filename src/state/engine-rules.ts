@@ -37,6 +37,8 @@ export const SAMPLE_MS = 5_000;
 export const SAMPLE_CAP_S = 10;
 /** A gap between samples longer than this (sleep, a locked screen) counts nothing and ends the run. */
 export const SLEEP_GAP_MS = 30_000;
+/** The most one clock gap between ticks counts (growth.rs MAX_GAP_S, P2): a longer one means the machine slept or the clock jumped. */
+export const MAX_GAP_S = 120;
 /** An auto session closes once this long has passed since its last STUDY sample. */
 export const AUTO_CLOSE_MS = 300_000;
 /** A credited minute earns the run bonus when its run has more focused seconds than this at the minute's end (25 minutes). */
@@ -352,7 +354,10 @@ export function applySample(e: Engine, c: Classed, at: number, newRunId: () => s
   return changes;
 }
 
-/** Adds `ms` of wall-clock focus at `at` (a manual session without the tracker, P2): the session's first run starts at its start, as P3 wrote it. */
+/**
+ * Adds `ms` of wall-clock focus at `at` (a manual session without the tracker, P2): the session's first run starts at its start, as P3 wrote it. Where
+ * the clock has gone on more than MAX_GAP_S past the time that counted, the machine slept: the run ends there, and the next one starts after it.
+ */
 export function addClock(e: Engine, ms: number, at: number, newRunId: () => string): Change[] {
   const changes: Change[] = [];
   const add = Math.max(0, ms);
@@ -362,6 +367,11 @@ export function addClock(e: Engine, ms: number, at: number, newRunId: () => stri
     e.focusMs += add;
     changes.push({ started: 0 });
   } else focus(e, add, at, newRunId, changes);
+  const i = openRun(e);
+  if (i !== null && at - runEndedAt(e.runs[i]) > MAX_GAP_S * 1000) {
+    const ended = endRun(e, "sleep");
+    if (ended) changes.push(ended);
+  }
   return changes;
 }
 

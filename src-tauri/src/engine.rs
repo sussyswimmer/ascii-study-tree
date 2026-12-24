@@ -35,6 +35,7 @@
 use chrono::NaiveDate;
 
 use crate::classify::{Class, State};
+use crate::growth::MAX_GAP_S;
 
 /// The most one sample covers.
 pub const SAMPLE_CAP_MS: i64 = 10_000;
@@ -292,7 +293,9 @@ impl Live {
     }
 
     /// Adds `ms` of wall-clock focus at `at` (a manual session with the tracker off, P2). The
-    /// first run of a session starts at the session's start, as P3 wrote it.
+    /// first run of a session starts at the session's start, as P3 wrote it. Where the clock has
+    /// gone on more than `MAX_GAP_S` past the time that counted, the machine slept: the run ends
+    /// there, and the next one starts after it.
     pub fn add_clock(&mut self, ms: i64, at: i64) -> Vec<Change> {
         let mut changes = Vec::new();
         let ms = ms.max(0);
@@ -310,6 +313,11 @@ impl Live {
             changes.push(Change::Started(0));
         } else {
             self.focus(ms, at, &mut changes);
+        }
+        if let Some(i) = self.open_run()
+            && at - self.runs[i].ended_at() > MAX_GAP_S * 1000
+        {
+            changes.extend(self.end_run(ended_by::SLEEP));
         }
         changes
     }
@@ -756,12 +764,42 @@ mod tests {
         let mut live = Live::new(Source::Manual, T);
         assert_eq!(live.add_clock(0, T + 1_000), vec![]);
         assert_eq!(
-            live.add_clock(120_000, T + 3_600_000),
+            live.add_clock(120_000, T + 120_000),
             vec![Change::Started(0)]
         );
         assert_eq!(live.runs[0].started_at, T);
-        assert_eq!(live.add_clock(60_000, T + 3_660_000), vec![]);
+        assert_eq!(live.add_clock(60_000, T + 180_000), vec![]);
         assert_eq!(live.runs[0].ended_at(), T + 180_000);
+    }
+
+    #[test]
+    fn a_sleep_ends_the_clocks_run() {
+        // 70 minutes, 8 hours asleep (2 of them count), 50 minutes.
+        let mut live = Live::new(Source::Manual, T);
+        live.add_clock(70 * MINUTE_MS, T + 70 * MINUTE_MS);
+        let woke = T + 550 * MINUTE_MS;
+        assert_eq!(live.add_clock(2 * MINUTE_MS, woke), vec![Change::Ended(0)]);
+        assert_eq!(live.runs[0].ended_by, Some(ended_by::SLEEP));
+        assert_eq!(live.runs[0].ended_at(), T + 72 * MINUTE_MS);
+        assert_eq!(
+            live.add_clock(MINUTE_MS, woke + MINUTE_MS),
+            vec![Change::Started(1)]
+        );
+        live.add_clock(49 * MINUTE_MS, woke + 50 * MINUTE_MS);
+        assert_eq!(live.runs[1].started_at, woke);
+        assert_eq!(live.focus_ms, 122 * MINUTE_MS);
+        assert_eq!(live.longest_run_ms(), 72 * MINUTE_MS);
+        // A gap that all counts, and the ms a tick leaves over, end nothing.
+        assert_eq!(
+            live.add_clock(2 * MINUTE_MS, woke + 52 * MINUTE_MS + 999),
+            vec![]
+        );
+        // One that sleeps on the first tick, before any run: the run starts with the session.
+        let mut first = Live::new(Source::Manual, T);
+        assert_eq!(
+            first.add_clock(2 * MINUTE_MS, T + 60 * MINUTE_MS),
+            vec![Change::Started(0), Change::Ended(0)]
+        );
     }
 
     fn span(a: i64, b: i64) -> Span {

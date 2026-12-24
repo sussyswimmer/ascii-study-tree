@@ -2259,8 +2259,11 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
       if (p.rarity === "legendary") return;
       const s = db.sessions.find((x) => x.id === p.sessionId) as RawSession;
       const epicsBefore = epicsInWeek(db.plants.slice(0, i), p.plantedAt, localDate);
-      const then = new Set(plantedSessions.filter((x) => (x.endedAt ?? 0) <= p.plantedAt).map((x) => x.id));
-      const luck = visitAt(walkRuns(runs.filter((r) => then.has(r.sessionId))).arrivals, db.plants.slice(0, i), p.plantedAt)?.luck ?? 1;
+      const then = new Map(
+        db.sessions.filter((x) => ["planted", "discarded"].includes(x.status) && (x.endedAt ?? 0) <= p.plantedAt).map((x) => [x.id, x.status === "planted"]),
+      );
+      const stood = runs.filter((r) => then.has(r.sessionId)).map((r) => ({ ...r, adds: then.get(r.sessionId) }));
+      const luck = visitAt(walkRuns(stood).arrivals, db.plants.slice(0, i), p.plantedAt)?.luck ?? 1;
       const found = new Set(db.plants.slice(0, i).map((x) => x.species));
       const roll = (epics: number): { species: string; rarity: Rarity } => rollPlant(p.sessionId, s.longestRunS ?? 0, epics, SPECIES_CATALOG, luck, found);
       assert.deepEqual({ species: p.species, rarity: p.rarity }, roll(epicsBefore), "the roll with the cap and the luck");
@@ -2700,10 +2703,22 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   // The clock's first run starts at the session's start (P3).
   const ck = newEngine("manual", T);
   assert.deepEqual(addClock(ck, 0, T + 1_000, id), []);
-  assert.deepEqual(addClock(ck, 120_000, T + 3_600_000, id), [{ started: 0 }]);
+  assert.deepEqual(addClock(ck, 120_000, T + 120_000, id), [{ started: 0 }]);
   assert.equal(ck.runs[0].startedAt, T);
-  assert.deepEqual(addClock(ck, 60_000, T + 3_660_000, id), []);
+  assert.deepEqual(addClock(ck, 60_000, T + 180_000, id), []);
   assert.equal(runEndedAt(ck.runs[0]), T + 180_000);
+  // A sleep ends the clock's run: 70 minutes, 8 hours asleep (2 of them count), 50 minutes.
+  const nap = newEngine("manual", T);
+  addClock(nap, 70 * MIN, T + 70 * MIN, id);
+  const woke = T + 550 * MIN;
+  assert.deepEqual(addClock(nap, 2 * MIN, woke, id), [{ ended: 0 }]);
+  assert.deepEqual([nap.runs[0].endedBy, runEndedAt(nap.runs[0])], ["sleep", T + 72 * MIN]);
+  assert.deepEqual(addClock(nap, MIN, woke + MIN, id), [{ started: 1 }]);
+  addClock(nap, 49 * MIN, woke + 50 * MIN, id);
+  assert.deepEqual([nap.runs[1].startedAt, nap.focusMs, longestRunMs(nap)], [woke, 122 * MIN, 72 * MIN]);
+  assert.deepEqual(addClock(nap, 2 * MIN, woke + 52 * MIN + 999, id), [], "a gap that all counts, and the ms a tick leaves over, end nothing");
+  const first = newEngine("manual", T);
+  assert.deepEqual(addClock(first, 2 * MIN, T + 60 * MIN, id), [{ started: 0 }, { ended: 0 }]);
   // weighRuns with one run from the start is P3's weigh, tick by tick.
   for (const [prev, next, goal] of [[0, 600, 0], [540, 2700, 0], [600, 3600, 1800], [1500, 1620, 600]]) {
     assert.deepEqual(weighRuns(prev, next, 0, { otherS: 0, minutes: 0 }, goal, (k2) => k2 >= 26), weigh(prev, next, 0, { otherS: 0, minutes: 0 }, goal));

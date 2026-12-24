@@ -1002,15 +1002,17 @@ fn check_history(db: &Db, date_of: impl Fn(i64) -> NaiveDate) -> usize {
     // Non-legendary plants are their session's roll, the cap aside, with the luck of the visitor
     // here then (spec 2.15): worked out again from the sessions that had ended and the plants
     // that stood.
-    let runs: Vec<(i64, i64, i64, String)> = db
+    let runs: Vec<(i64, i64, i64, String, bool)> = db
         .conn()
         .prepare(
-            "SELECT x.ended_at, r.started_at, r.ended_at, r.ended_by FROM runs r
-             JOIN sessions x ON x.id = r.session_id WHERE x.status = 'planted'
+            "SELECT x.ended_at, r.started_at, r.ended_at, r.ended_by, x.status = 'planted' FROM runs r
+             JOIN sessions x ON x.id = r.session_id WHERE x.status IN ('planted', 'discarded')
              ORDER BY r.started_at, r.id",
         )
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
@@ -1027,6 +1029,7 @@ fn check_history(db: &Db, date_of: impl Fn(i64) -> NaiveDate) -> usize {
                 started_at: r.1,
                 ended_at: r.2,
                 end: End::of(&r.3),
+                adds: r.4,
             }),
         );
         let before: Vec<(Rarity, i64)> = plants[..i]

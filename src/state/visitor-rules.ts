@@ -44,6 +44,8 @@ export interface StretchRun {
   startedAt: number;
   endedAt: number;
   endedBy: RunEnd | null;
+  /** False for a run of a session that was discarded (under 10 minutes): it adds nothing to the stretch, and is no pause either. */
+  adds?: boolean;
 }
 
 /** A visitor's coming. */
@@ -70,13 +72,14 @@ export function walkRuns(runs: readonly StretchRun[], catalog: VisitorCatalog = 
     const len = run.endedAt - run.startedAt;
     if (len <= 0) continue;
     if (out.endedAt !== null && run.startedAt - out.endedAt > pauseMs(out.endedBy, catalog)) out.focusMs = 0;
+    out.endedAt = run.endedAt;
+    out.endedBy = run.endedBy;
+    if (run.adds === false) continue;
     for (const visitor of catalog.visitors) {
       const need = visitor.afterMinutes * MINUTE_MS;
       if (out.focusMs < need && out.focusMs + len >= need) out.arrivals.push({ visitor, at: run.startedAt + (need - out.focusMs) });
     }
     out.focusMs += len;
-    out.endedAt = run.endedAt;
-    out.endedBy = run.endedBy;
   }
   return out;
 }
