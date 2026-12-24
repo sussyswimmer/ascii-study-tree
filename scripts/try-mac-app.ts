@@ -985,6 +985,7 @@ await step("The window's place", async () => {
     return existsSync(file) ? JSON.stringify((JSON.parse(readFileSync(file, "utf8")) as { main?: unknown }).main) : "no file";
   };
   const wrong: string[] = [];
+  const { full: screen } = await ask<{ full: Box }>({ do: "screen" });
   const again = async (what: string): Promise<number[]> => {
     const was = await still();
     const { pid } = await tilth();
@@ -994,7 +995,10 @@ await step("The window's place", async () => {
     await openGarden();
     const now = await still();
     console.log(`${what}: was ${was.join()}, kept as ${file}, came back at ${now.join()}`);
-    if (String(now) !== String(was)) wrong.push(`${what}: ${was.join()} came back at ${now.join()}`);
+    // macOS brings a window that hangs over the screen's side whole onto the screen as it is first shown, by just what it hung over. Nothing else may
+    // move, and the size is always the one it had.
+    const whole = [Math.max(screen.x, Math.min(was[0], screen.x + screen.w - was[2])), ...was.slice(1)];
+    if (String(now) !== String(was) && String(now) !== String(whole)) wrong.push(`${what}: ${was.join()} came back at ${now.join()}`);
     return was;
   };
   const place = async (x: number, y: number, w: number, h: number): Promise<void> => {
@@ -1017,7 +1021,7 @@ await step("The window's place", async () => {
   await until("Zoom makes it larger", 6, async () => ((await garden())?.w ?? 0) > 900);
   const large = await again("filling the screen");
   assert.deepEqual(wrong, [], "the window comes back where it was, and as large");
-  ok(`the window comes back where it was after Cmd+Q: moved, over the screen's edge, and filling the screen at ${large.join()}`);
+  ok(`the window comes back where it was after Cmd+Q: moved, whole if it hung over the screen's side, and filling the screen at ${large.join()}`);
 });
 
 await step("Settings and the export", async () => {
