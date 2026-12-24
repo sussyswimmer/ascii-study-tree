@@ -365,7 +365,7 @@ window.addEventListener(
   },
   { capture: true, passive: true },
 );
-function pointerMoved(e: PointerEvent): boolean {
+export function pointerMoved(e: PointerEvent): boolean {
   return `${e.screenX},${e.screenY}` !== pointerBefore;
 }
 

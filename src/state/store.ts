@@ -24,6 +24,7 @@ import { listen } from "@tauri-apps/api/event";
 import { DB_KEY, type DemoFilled, DevStore, type DevStoreOptions, type KeyValue } from "./dev-store";
 import { ANIMALS_MAX_KEY } from "./plant-rules";
 import type {
+  App,
   Desktop,
   Garden,
   Goal,
@@ -151,6 +152,9 @@ class TauriStore implements Store {
   }
   async onPlanted(handler: (planted: Planted) => void): Promise<() => void> {
     return listen<Planted>(PLANTED_EVENT, (event) => handler(event.payload));
+  }
+  listApps(): Promise<App[]> {
+    return call("list_apps");
   }
   listRules(): Promise<Rule[]> {
     return call("list_rules");
@@ -391,6 +395,7 @@ export const store: Client = {
   onTick: (handler) => backend.onTick(handler),
   onGoal: (handler) => backend.onGoal(handler),
   onPlanted: (handler) => backend.onPlanted(handler),
+  listApps: () => backend.listApps(),
   listRules: () => backend.listRules(),
   createRule: (input) => backend.createRule(input),
   updateRule: (id, patch) => backend.updateRule(id, patch),

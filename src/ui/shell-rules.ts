@@ -1027,9 +1027,17 @@ export interface Tried {
 
 /**
  * "Try a title" (Rules panel): classes typed text as a window title, or as an app name, with the rules in force (map rules of archived or deleted
- * subjects left out) and no idle time. Pure: the text is used for this answer only and kept nowhere. Undefined for blank text.
+ * subjects left out) and no idle time. Pure: the text is used for this answer only and kept nowhere. Undefined for blank text. `noRule` is what to say when
+ * nothing matches (app-rules.ts names the app).
  */
-export function tryText(text: string, as: MatchOn, rules: readonly Rule[], subjects: readonly Subject[], manual: boolean): Tried | undefined {
+export function tryText(
+  text: string,
+  as: MatchOn,
+  rules: readonly Rule[],
+  subjects: readonly Subject[],
+  manual: boolean,
+  noRule = as === "title" ? "No rule matches this title." : "No rule matches.",
+): Tried | undefined {
   if (text.trim() === "") return undefined;
   const live = new Set(subjects.filter((s) => !s.archived).map((s) => s.id));
   const sample = as === "title" ? { app: "", title: text, idleS: 0 } : { app: text, title: "", idleS: 0 };
@@ -1045,7 +1053,7 @@ export function tryText(text: string, as: MatchOn, rules: readonly Rule[], subje
   return {
     state: c.state,
     verdict: "Neutral",
-    detail: `${subject ? `No allow or block rule matches.${forSubject}` : "No rule matches."} ${manual ? "In a session you start it counts as focused." : "It starts nothing on its own."}`,
+    detail: `${subject ? `No allow or block rule matches.${forSubject}` : noRule} ${manual ? "In a session you start it counts as focused." : "It starts nothing on its own."}`,
   };
 }
 

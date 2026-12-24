@@ -95,6 +95,14 @@ export interface Garden {
 /** P8: Garden.tracker.titles. */
 export type Titles = "on" | "off" | "lost";
 
+/** An app on this computer, for a rule to name. */
+export interface App {
+  /** What the user knows it by: "Google Chrome". */
+  name: string;
+  /** What a rule on apps is matched against, as the tracker reads it: "google chrome" on a Mac, "chrome" on Windows. */
+  key: string;
+}
+
 /** P5: an allow, block or map rule (spec 2.7). Patterns are `|`-separated, case-insensitive substrings; no regular expressions. */
 export interface Rule {
   id: string;
@@ -427,6 +435,11 @@ export interface Store {
 
   // ---- P5 ----
 
+  /**
+   * The apps on this computer, those running with a window first, then the rest, each part by name, one entry a key. Read afresh at each call, in up to 3
+   * seconds, and kept nowhere. A source that fails gives a shorter list, not an error. Works while the garden is shut.
+   */
+  listApps(): Promise<App[]>;
   /** Live rules in rule order (sort, then id). */
   listRules(): Promise<Rule[]>;
   /**
