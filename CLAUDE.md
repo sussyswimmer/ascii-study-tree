@@ -416,6 +416,7 @@ tilth/
     check-stats.ts          # P6: ranges, filters, every view's numbers and CSV, clock changes, speed on 5 years of data (CI gate)
     check-charts.ts         # P6: chart layout, readouts, painting, names in any script, the time axis, fit to a short window, contrast on black (CI gate)
     try-installer.ps1       # installs, starts and uninstalls Tilth on GitHub's Windows machine, and refuses to run anywhere else
+    try-app.ts, win-hand.ps1 # called by it: uses the installed Tilth with a real mouse and keyboard (onboarding, tracker, hotkeys, lock-in, widget, tray, export)
     gen-icon.py             # the app icon in every size (Pillow, then the installed tauri CLI)
     fixtures/p7-import.json # exports good and bad, read by check:store and import_tests.rs
     check-shell.ts          # P7's Settings, visits and widget rules (settings-rules, visits-rules, widget-rules), and the shell's pure rules: search, drag order, hover intent, timer text, onboarding drafts, Collection and notes, P5 rule words and order, Try a title, idle field, focus bar, inbox times and split preview, onboarding apps, the Stats panel's tabs, keys and dates, short names, the goal meter and the bar's fit (CI gate)

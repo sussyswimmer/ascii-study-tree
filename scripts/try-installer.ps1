@@ -88,7 +88,12 @@ Until "starting Tilth again shows the hidden one" 20 { Shown }
 Shot "shown-again"
 StopTilth
 
-# 5. Uninstall: the program and its launch-at-login entry go, and the garden stays.
+# 5. Use it: onboarding, the tracker, hotkeys, lock-in, the widget, the tray (try-app.ts).
+node scripts/try-app.ts $exe $Shots
+if ($LASTEXITCODE -ne 0) { Fail "Using the installed Tilth went wrong; see above." }
+Until "Tilth ended" 15 { (Tilths).Count -eq 0 }
+
+# 6. Uninstall: the program and its launch-at-login entry go, and the garden stays.
 foreach ($key in $runKey, $approvedKey) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null } }
 Set-ItemProperty $runKey "Tilth" "`"$exe`" --hidden"
 Set-ItemProperty $approvedKey "Tilth" ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
