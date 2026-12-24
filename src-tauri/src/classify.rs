@@ -15,8 +15,8 @@
 //!   spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages"
 //!   are taken off, is exactly the name ("(3) YouTube - Google Chrome", "Discord | Friends"). So
 //!   "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the
-//!   counter stands behind the dash: when what follows the title's first spaced dash begins with
-//!   one, its first part may be the name too ("Personal — (3) YouTube").
+//!   counter stands behind an em dash: when what follows the title's first spaced em dash begins
+//!   with one, its first part may be the name too ("Personal — (3) YouTube").
 //! - The end of a page's title (title rules of every kind): an alternative that begins with a slash
 //!   and a space ("/ X") matches only where the page's title ends, since that is where X puts its
 //!   name and "1 / x - Google Search" is maths. After it may come only what a browser adds
@@ -306,14 +306,14 @@ fn first_part(title: &str) -> &str {
     trim(without_pages(trim(&rest[..cut.unwrap_or(rest.len())])))
 }
 
-/// Whether a lowercased title with plain dashes is of the site's own page: its first part is the
-/// name, or the part after a Safari profile's name is, when that begins with a counter. Without one
-/// the title holds "- name" and matches as a substring.
+/// Whether a lowercased title is of the site's own page: its first part is the name, or the part
+/// after a Safari profile's name is, when that begins with a counter. Without one the title holds
+/// "- name" and matches as a substring.
 fn is_page_of(title: &str, name: &str) -> bool {
-    first_part(title) == name
-        || title.split_once(" - ").is_some_and(|(_, page)| {
-            let page = trim(page);
-            without_counter(page) != page && first_part(page) == name
+    first_part(&plain_dashes(title)) == name
+        || title.split_once(" \u{2014} ").is_some_and(|(_, page)| {
+            let page = plain_dashes(trim(page));
+            without_counter(&page) != page && first_part(&page) == name
         })
 }
 
@@ -401,7 +401,7 @@ fn only_browser(after: &str) -> bool {
 /// name, or at the end of the page's title (see the module notes).
 pub fn title_matches(alternatives: &[String], title: &str) -> bool {
     let whole = title.trim_end();
-    let title = plain_dashes(title);
+    let plain = plain_dashes(title);
     alternatives.iter().any(|a| {
         if a.starts_with("/ ") {
             return whole
@@ -413,7 +413,7 @@ pub fn title_matches(alternatives: &[String], title: &str) -> bool {
         }
         let site = plain_dashes(a);
         site.strip_prefix("- ")
-            .is_some_and(|name| title.contains(&site) || is_page_of(&title, trim(name)))
+            .is_some_and(|name| plain.contains(&site) || is_page_of(title, trim(name)))
     })
 }
 

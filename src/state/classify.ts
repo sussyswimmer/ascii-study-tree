@@ -24,7 +24,7 @@
 // matches the site's own home page, whose title begins with the name: the title's first part, which is what is left of it up to the first spaced dash or
 // spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages" are taken off, is exactly the name ("(3) YouTube - Google
 // Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the counter stands behind
-// the dash: when what follows the title's first spaced dash begins with one, its first part may be the name too ("Personal — (3) YouTube").
+// an em dash: when what follows the title's first spaced em dash begins with one, its first part may be the name too ("Personal — (3) YouTube").
 //
 // The end of a page's title (title rules of every kind, titleMatches): an alternative that begins with a slash and a space ("/ X") matches only where the
 // page's title ends, since that is where X puts its name and "1 / x - Google Search" is maths. After it may come only what a browser adds (onlyBrowser): its
@@ -130,13 +130,13 @@ function firstPart(title: string): string {
 }
 
 /**
- * Whether a lowercased title with plain dashes is of the site's own page: its first part is the name, or the part after a Safari profile's name is, when
- * that begins with a counter. Without one the title holds "- name" and matches as a substring.
+ * Whether a lowercased title is of the site's own page: its first part is the name, or the part after a Safari profile's name is, when that begins with a
+ * counter. Without one the title holds "- name" and matches as a substring.
  */
 function isPageOf(title: string, name: string): boolean {
-  if (firstPart(title) === name) return true;
-  const dash = title.indexOf(" - ");
-  const page = dash < 0 ? "" : title.slice(dash + 3).replace(EDGE_SPACE, "");
+  if (firstPart(plainDashes(title)) === name) return true;
+  const dash = title.indexOf(" \u2014 ");
+  const page = dash < 0 ? "" : plainDashes(title.slice(dash + 3).replace(EDGE_SPACE, ""));
   return COUNTER.test(page) && firstPart(page) === name;
 }
 
@@ -214,7 +214,7 @@ export function titleMatches(pattern: string, lowered: string): boolean {
     }
     if (whole.includes(alt)) return true;
     const site = plainDashes(alt);
-    return site.startsWith("- ") && (title.includes(site) || isPageOf(title, site.slice(2).replace(EDGE_SPACE, "")));
+    return site.startsWith("- ") && (title.includes(site) || isPageOf(lowered, site.slice(2).replace(EDGE_SPACE, "")));
   });
 }
 

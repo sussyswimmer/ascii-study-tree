@@ -2724,6 +2724,38 @@
         "subjectId": null,
         "ruleId": "block-1"
       }
+    },
+    {
+      "name": "YouTube's home page with a counter in a Safari profile with a dash in its name",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "IB - Econ — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a document whose title ends in a number and YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Notes - (3) YouTube - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
     }
   ],
   "appKeys": [
