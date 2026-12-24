@@ -922,6 +922,8 @@ select.field,
   clip-path: inset(0);
   opacity: 1;
   visibility: visible;
+  /* Open, it lies over a panel of the same ground: a brighter edge says which is on top. */
+  box-shadow: inset -1px 0 0 var(--edge-line);
   transition: clip-path var(--slide), opacity 90ms ease-out;
 }
 
