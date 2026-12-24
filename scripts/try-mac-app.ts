@@ -302,20 +302,16 @@ function iconless(apps: string[]): string[] {
   });
 }
 /**
- * GitHub's Intel Macs have an icon service that never answers. The Dock and every app that then needs an icon, for the Apple menu's recent items say,
- * wait for it for good, Tilth among them. So it is asked before Tilth is ever started, and started again when it stands still. Tilth's own icon must be drawn.
+ * On GitHub's Intel Macs with macOS 26 the icon service never answers, not even for Apple's own apps, and starting it again does not help. The Dock and
+ * every app that then needs an icon, for the Apple menu's recent items say, wait for it for good, and Tilth with them. Asked before Tilth is ever started,
+ * so that such a Mac is not taken for a fault of Tilth's, and Tilth's own icon is known to be drawn. Gives whether anything can be used on this Mac.
  */
-async function wakeIcons(): Promise<void> {
+function iconsAnswer(): boolean {
   // Apple's own first, then one that has no icon, then Tilth's: the first that gets no answer says whose fault it is.
-  const apps = ["/System/Applications/TextEdit.app", join(desks, "Essay.app"), appPath];
-  if (iconless(apps).length === 0) return;
-  console.log("::warning::This Mac's icon service does not answer. It is started again.");
-  for (const name of ICON_SERVICE) sample(name);
-  for (const name of [...ICON_SERVICE, "Dock"]) attempt("sudo", "-n", "/usr/bin/killall", "-9", name);
-  await until("the Dock is back", 30, async () => (await tiles(), true)).catch((e) => console.log(words(e)));
-  const still = iconless(apps);
-  assert.ok(still.length !== 1 || still[0] !== appPath, "macOS draws every icon but Tilth's");
-  if (still.length > 0) console.log("::warning::This Mac's icon service still does not answer, so what follows may stand still with it.");
+  const apple = "/System/Applications/TextEdit.app";
+  const none = iconless([apple, join(desks, "Essay.app"), appPath]);
+  assert.ok(none.includes(apple) || !none.includes(appPath), "macOS draws TextEdit's icon and not Tilth's");
+  return !none.includes(apple);
 }
 
 const since = (at: number): string => `${((Date.now() - at) / 1000).toFixed(1)} s`;
@@ -599,13 +595,14 @@ let titles = false;
 /** When the copy that Rules started was first seen running. */
 let restarted = 0;
 
+let icons = true;
 await step("The hand works", async () => {
   const may = await ask<{ control: boolean; screen: boolean }>({ do: "allowed" });
   console.log(`mac-hand may use the mouse and keyboard: ${may.control}, see window titles: ${may.screen}; screen ${JSON.stringify(await ask({ do: "screen" }))}`);
   assert.ok(may.control, "macOS lets this script use the mouse, the keyboard and the accessibility tree");
   // Before Tilth is ever started, so that a Dock that does not answer is known to be this Mac's own trouble.
   console.log(`the Dock before Tilth: ${await dockNow()}`);
-  await wakeIcons();
+  icons = iconsAnswer();
   // Which of the system's idle clocks this script's input counts for: the tracker is idle, and nothing works, if its clock is not one of them.
   for (const how of ["mouse", "active", "driver"]) {
     const before = await ask({ do: "idle" });
@@ -614,6 +611,13 @@ await step("The hand works", async () => {
     await sleep(1200);
   }
 });
+
+if (!icons) {
+  for (const name of ICON_SERVICE) sample(name);
+  await ask({ do: "end" }).catch(() => null);
+  console.log("::error::This Mac's icon service does not answer, for TextEdit either, so no app can be used on it. Nothing was tried.");
+  process.exit(1);
+}
 
 const started = await step("The first start", async () => {
   const at = Date.now();

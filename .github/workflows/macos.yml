@@ -2,7 +2,7 @@
 #
 # The two halves of `npm run check` run side by side with `app`, which builds one app for Apple silicon
 # and Intel, installs it from its disk image, uses it, and keeps the .dmg for download. It does so on
-# both kinds of Mac. GitHub runs short of Apple silicon Macs, and drops a job that has waited about 45
+# both kinds of Mac. GitHub runs short of Apple silicon Macs, and drops a job that has waited 15 to 60
 # minutes for one ("not acquired by Runner"), so the two halves of the check run on Intel Macs, and one
 # kind's shortage leaves the other's answer.
 #
@@ -79,8 +79,10 @@ jobs:
             mac: macos-latest
             image: tilth-disk-image
             shots: tilth-mac-screenshots
+          # Not macos-26-intel: its icon service never answers, not even for TextEdit, and every app that
+          # needs an icon stands still with it (issue 14751 of actions/runner-images).
           - name: App on Intel
-            mac: macos-26-intel
+            mac: macos-15-intel
             image: tilth-disk-image-intel
             shots: tilth-mac-screenshots-intel
     # Apple's notary can take a while.
