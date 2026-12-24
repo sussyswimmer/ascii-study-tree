@@ -1,5 +1,25 @@
 # Changelog
 
+## Blocking catches more, and says when it cannot (2026-12-24)
+
+The owner reported that blocking did not work on their Mac. Reading the path found these holes, now closed in both stores:
+- A site's own home page ("YouTube", "(3) YouTube", a Safari profile's "Personal — YouTube") is matched by a rule that names the site.
+- Reddit's posts and Discord in a browser are on the blocklist. Gardens made before get both once, and a rule the user changed stays as it is.
+- The overlay stays up while nobody touches the keyboard, and comes back after Allow 5 min over a video. Allow 5 min now ends at the next Start.
+- An overlay that did not open, or was closed by something else, is opened again. On Windows and Linux it follows the app to another monitor.
+- The Blocklist opens with one line: that blocking works in sessions you start, or the reason it does not. Where window titles cannot be read, the composer says "Sites cannot be blocked yet." with a way to fix it.
+
+Demo: `npm run dev`, then `?dev&mac&titles=off`.
+
+## Daylight (2026-12-24)
+
+The owner found the interface cold and asked for something lighter and more welcoming, and picked Daylight over a dark green look.
+- Panels, sidebar and composer are light green paper with deep green ink, in Nunito (OFL, bundled, Vietnamese included). The garden stays on black.
+- On the rail each subject is a round badge in its colour with its short name on it, so no name is cut at the edge.
+- The Stats charts are drawn in ink and pigment on a sheet of the panel's paper; `check:charts` holds their contrast there.
+- The opening's name and greeting stand on a slip of paper where the composer arrives, and the seed of light is easier to see.
+- The paper is not dimmed at night: that would drop four inks and the charts' quiet marks under their contrast.
+
 ## The opening (2026-12-24)
 
 At the owner's word the garden no longer pops straight into the tree: it opens, in about 4 seconds.
