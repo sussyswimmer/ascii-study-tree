@@ -486,17 +486,16 @@ const closeQuestions = (): void => {
 const failed: string[] = [];
 let picture = 0;
 
-/** Once a run: how busy this Mac is, and where Tilth and macOS's own Dock stand. When both wait, it is the Mac that does not draw. */
-let sampled = false;
+/** How busy this Mac is, and where macOS's own Dock and Tilth stand: once at the first failure, and once more when Tilth answers nothing at all. */
+let sampled = 0;
 function stuck(): void {
-  if (sampled) return;
-  sampled = true;
+  sampled++;
   const say = (what: string, text: string | null): void => console.log(`::group::${what}\n${text ?? "no answer"}\n::endgroup::`);
-  say("The busiest programs", attempt("/usr/bin/top", "-l", "2", "-n", "12", "-o", "cpu", "-stats", "pid,command,cpu,mem,state"));
-  say("The display", attempt("/usr/sbin/system_profiler", "SPDisplaysDataType"));
-  for (const name of ["Dock", "tilth", "com.apple.WebKit.WebContent"]) {
-    const text = attempt("/usr/bin/sample", name, "1", "-mayDie", "-file", "/dev/stdout");
-    say(`Where ${name} stands`, text && text.split("\n").slice(0, 90).join("\n"));
+  if (sampled === 1) say("The busiest programs", attempt("/usr/bin/top", "-l", "2", "-n", "12", "-o", "cpu", "-stats", "pid,command,cpu,mem,state"));
+  // As root: macOS lets nobody else look into the Dock, or into an app signed as Tilth is.
+  for (const name of ["Dock", "tilth"]) {
+    const text = attempt("sudo", "-n", "/usr/bin/sample", name, "1", "-mayDie", "-file", "/dev/stdout");
+    say(`Where ${name} stands`, text && text.split("\n").slice(0, 110).map((l) => l.slice(0, 260)).join("\n"));
   }
 }
 
@@ -520,9 +519,10 @@ async function evidence(name: string): Promise<void> {
   await tell("the Dock", dockNow);
   await tell("session", openSession);
   await tell("idle", () => ask({ do: "idle" }));
-  stuck();
+  if (sampled === 0) stuck();
   try {
     const nodes = await seen();
+    if (nodes.length === 0 && sampled < 2 && (await copies()).length > 0) stuck();
     console.log(`::group::What VoiceOver sees (${nodes.length})`);
     for (const n of nodes.slice(0, 250)) {
       const at = n.x === undefined ? "" : ` @${Math.round(n.x)},${Math.round(n.y ?? 0)} ${Math.round(n.w ?? 0)}x${Math.round(n.h ?? 0)}`;
@@ -568,6 +568,8 @@ await step("The hand works", async () => {
   const may = await ask<{ control: boolean; screen: boolean }>({ do: "allowed" });
   console.log(`mac-hand may use the mouse and keyboard: ${may.control}, see window titles: ${may.screen}; screen ${JSON.stringify(await ask({ do: "screen" }))}`);
   assert.ok(may.control, "macOS lets this script use the mouse, the keyboard and the accessibility tree");
+  // Before Tilth is ever started, so that a Dock that does not answer is known to be this Mac's own trouble.
+  console.log(`the Dock before Tilth: ${await dockNow()}`);
   // Which of the system's idle clocks this script's input counts for: the tracker is idle, and nothing works, if its clock is not one of them.
   for (const how of ["mouse", "active", "driver"]) {
     const before = await ask({ do: "idle" });
