@@ -635,15 +635,17 @@ await step("Launch at login", async () => {
 await step("The garden", async () => {
   const w = await openGarden();
   await sleep(7500); // Its opening takes about 4 s, from the first frame drawn; the garden is whole well before this.
-  const path = shot("garden", w);
+  shot("garden", w);
+  // Only where the island lies, between the rail and the composer: those two are light whether or not the garden is drawn.
+  const path = shot("garden-island", { x: w.x + 60, y: w.y + w.h * 0.62, w: w.w - 60, h: w.h * 0.38 - 86 });
   assert.ok(path, "the window can be pictured");
   const share = await lit(path);
-  assert.ok(share > 4, `the island is drawn: ${share.toFixed(1)} % of the window is lit`);
+  assert.ok(share > 8, `the island is drawn: ${share.toFixed(1)} % of where it lies is lit`);
   const menus = (await seen("menubar")).flatMap(called);
   for (const entry of [/^About Tilth/, /^Settings/, /^Hide Tilth/, /^Quit Tilth/, /^Edit$/, /^Window$/]) {
     assert.ok(menus.some((m) => entry.test(m)), `the app's menus have ${entry}: ${menus.join(" | ")}`);
   }
-  ok(`the island is drawn (${share.toFixed(1)} % of the window is lit), and the app has its menus`);
+  ok(`the island is drawn (${share.toFixed(1)} % of where it lies is lit), and the app has its menus`);
 });
 
 await step("Without the permission", async () => {
