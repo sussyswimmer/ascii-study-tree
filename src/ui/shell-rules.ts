@@ -385,6 +385,40 @@ export function uiColor(hex: string): string {
   return `rgb(${r} ${g} ${b})`;
 }
 
+/** The paper the shell's cards are made of (tokens.css --paper), and the least a subject's colour must stand off it to be seen as a shape (WCAG 1.4.11). */
+export const PAPER = "#e9f2de";
+const PAPER_LEAST = 3;
+
+function luminance(rgb: readonly number[]): number {
+  const [r, g, b] = rgb.map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function hexRgb(hex: string): number[] {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+}
+
+/** How far two colours stand apart, 1 to 21 (WCAG). */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(hexRgb(a)), luminance(hexRgb(b))].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * A subject's colour as the UI shows it on paper, as CSS: the pigment itself, which is what the user picked, deepened only as far as it takes to stand
+ * 3:1 off the paper (a pale colour from an import). Its hue is kept, so it is still the colour its branch has in the garden. Grey for a colour that
+ * cannot be read.
+ */
+export function paperColor(hex: string): string {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return "rgb(69 96 72)";
+  let rgb = hexRgb(hex);
+  const paper = luminance(hexRgb(PAPER));
+  // Each step keeps the hue and takes a tenth of the light; 40 steps reach black, which stands 18:1 off the paper.
+  for (let i = 0; i < 40 && (paper + 0.05) / (luminance(rgb) + 0.05) < PAPER_LEAST; i++) rgb = rgb.map((v) => v * 0.9);
+  const [r, g, b] = rgb.map((v) => Math.round(v * 255));
+  return `rgb(${r} ${g} ${b})`;
+}
+
 // ---- onboarding's draft ----
 
 export interface Template {

@@ -1,33 +1,6 @@
 /* The mini widget (widget.html, src-tauri/src/widget.rs): 240 x 200, no frame, always on top. The tree's newest growth in the garden's own glyphs,
-   a bar of glyphs under it (a session's focus, or today against its goal), then the subject, the time and Start or Stop.
-   It is the shell's look at a small size: black, the garden's font, thin lines, and the one accent for what grows the tree. */
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
-
-/* The shell's own tokens (src/ui/shell.css), the few this page uses. */
-:root {
-  --ink: #eceee9;
-  --ink-2: #b1b6ae;
-  /* 6.6:1 on black: muted text that still reads. */
-  --ink-3: #8e958c;
-  /* 3.3:1 on black: a control at rest, an unlit cell. Never text. */
-  --ink-4: #5b615a;
-  --hover: #161816;
-  --press: #1f221f;
-  --line-2: #3d423c;
-  --edge-line: #646b63;
-  --focus-ring: #eceee9;
-  --accent: #b4e2a8;
-  --accent-hover: #c9efbf;
-  --on-accent: #0a1408;
-  --warn: #e9a06c;
-  color-scheme: dark;
-}
+   and under it a label of the shell's paper: a bar of glyphs (a session's focus, or today against its goal), then the subject, the time and Start or
+   Stop. It is the shell's look at a small size: the picture is the garden's night, the label daylight. Typefaces and tokens are in tokens.css. */
 
 html,
 body {
@@ -36,13 +9,13 @@ body {
   overflow: hidden;
   background: #000000;
   color: var(--ink-2);
-  font: 12px/1.4 "JetBrains Mono", monospace;
+  font: 600 13px/1.35 var(--sans);
   user-select: none;
   -webkit-user-select: none;
 }
 
-/* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and light
-   text on black is not thickened, as macOS does by default. */
+/* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and text
+   is not thickened, as macOS does by default. */
 :root[data-webkit],
 :root[data-webkit] body {
   overscroll-behavior: none;
@@ -67,18 +40,18 @@ body {
   background: #000000;
 }
 
-/* A window with no frame needs an edge of its own: the line every card has. Over the picture, and never in the pointer's way. */
+/* A window with no frame needs an edge of its own: a hair of pale green. Over the picture, and never in the pointer's way. */
 #widget::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 1px solid var(--line-2);
+  border: 1px solid rgba(190, 230, 170, 0.28);
   pointer-events: none;
 }
 
 #widget :is(p, b) {
   margin: 0;
-  font-weight: 400;
+  font-weight: inherit;
 }
 
 #widget button {
@@ -108,13 +81,14 @@ body {
   white-space: nowrap;
 }
 
+/* On the label a subject's colour is its pigment (--cp), as on any paper of the shell. */
 .dot {
   flex: none;
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: var(--c, var(--ink-3));
+  background: var(--cp, var(--c, var(--ink-3)));
 }
 
 .ico {
@@ -123,7 +97,7 @@ body {
   height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -169,7 +143,7 @@ body {
   display: grid;
   place-items: center;
   color: var(--ink-4);
-  font-size: 22px;
+  font: 22px/1 var(--mono);
   white-space: pre;
   pointer-events: none;
 }
@@ -180,17 +154,17 @@ body {
   top: 5px;
   right: 5px;
   display: flex;
-  background: rgba(0, 0, 0, 0.78);
-  border-radius: 7px;
+  background: rgba(6, 12, 6, 0.8);
+  border-radius: 13px;
 }
 
 #widget .w-tool {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  color: var(--ink-4);
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--ink-3);
   transition: background-color 120ms, color 120ms;
 }
 
@@ -211,22 +185,25 @@ body {
   outline-offset: -2px;
 }
 
-/* ---------- The bar: one more row of glyphs under the picture ---------- */
+/* ---------- The bar: one more row of glyphs, the first line of the label ---------- */
 
-/* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. */
+/* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. The label
+   starts here: paper, its top corners round against the picture. */
 .w-bar {
   flex: none;
-  height: 10px;
-  padding: 0 12px;
+  height: 13px;
+  padding: 4px 12px 0;
   overflow: hidden;
-  font-size: 11px;
-  line-height: 10px;
+  background: var(--paper);
+  border-radius: 12px 12px 0 0;
+  box-shadow: 0 -6px 14px rgba(170, 222, 140, 0.12);
+  font: 11px/9px var(--mono);
   letter-spacing: -0.6px;
   white-space: pre;
 }
 
 .w-bar-on {
-  color: var(--accent);
+  color: var(--leaf);
 }
 
 .w-bar-off {
@@ -234,11 +211,11 @@ body {
 }
 
 .w-bar-f {
-  color: var(--c, var(--ink-2));
+  color: var(--cp, var(--c, var(--ink-2)));
 }
 
 .w-bar-i {
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .w-bar-d {
@@ -253,7 +230,8 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 10px 2px 12px;
+  padding: 0 9px 3px 12px;
+  background: var(--paper);
 }
 
 .w-words {
@@ -264,14 +242,17 @@ body {
 .w-name {
   display: flex;
   align-items: center;
-  gap: 7px;
-  color: var(--ink-2);
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 700;
   line-height: 16px;
 }
 
 /* Words that are not a subject's name. */
 .w-name.plain {
-  color: var(--ink-3);
+  color: var(--ink-2);
+  font-weight: 600;
+  font-size: 12.5px;
   line-height: 15px;
 }
 
@@ -296,7 +277,8 @@ body {
 
 .w-time b {
   color: var(--ink);
-  font-size: 17px;
+  font-size: 18px;
+  font-weight: 800;
   line-height: 21px;
   font-variant-numeric: tabular-nums;
 }
@@ -311,12 +293,12 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12.5px;
 }
 
 /* A session's first ten minutes: the composer's own words, a size smaller so they fit beside Stop. Gone at 10:00. */
 .w-aside.small {
-  font-size: 10px;
+  font-size: 11.5px;
 }
 
 /* Time pulled away: its colour beside its word. */
@@ -327,42 +309,45 @@ body {
 /* A problem said in place: a bright line at its left and bright text, never colour alone. */
 .w-note {
   padding-left: 8px;
-  border-left: 2px solid var(--warn);
+  border-left: 3px solid var(--warn);
   color: var(--ink);
-  font-size: 11px;
+  font-size: 12.5px;
   line-height: 14px;
   user-select: text;
   -webkit-user-select: text;
 }
 
-/* Start grows the tree: the accent. Stop is a line. */
+/* Start grows the tree: the young leaf, on its lip. Stop is plain paper. */
 #widget .w-go {
   flex: none;
-  min-width: 56px;
+  min-width: 58px;
   height: 30px;
+  margin-bottom: 2px;
   padding: 0 13px;
-  border: 1px solid var(--accent);
+  border: 1.5px solid var(--accent-edge);
   border-radius: 15px;
   background: var(--accent);
+  box-shadow: 0 2px 0 var(--accent-edge);
   color: var(--on-accent);
+  font-weight: 800;
   white-space: nowrap;
   transition: background-color 120ms, border-color 120ms;
 }
 
 #widget .w-go:hover {
-  border-color: var(--accent-hover);
   background: var(--accent-hover);
 }
 
 #widget .w-go.stop {
   border-color: var(--edge-line);
-  background: none;
+  background: var(--raise);
+  box-shadow: 0 2px 0 var(--line-2);
   color: var(--ink);
 }
 
 #widget .w-go.stop:hover {
   border-color: var(--ink-2);
-  background: var(--hover);
+  background-image: linear-gradient(var(--hover), var(--hover));
 }
 
 #widget .w-go[aria-disabled="true"] {

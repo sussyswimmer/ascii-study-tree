@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>Tilth</title>
+    <link rel="stylesheet" href="/src/tokens.css" />
     <link rel="stylesheet" href="/src/overlay.css" />
     <script type="module" src="/src/overlay.ts"></script>
   </head>
@@ -12,14 +13,16 @@
   <body>
     <main class="lockin" role="alertdialog" aria-labelledby="lockin-title" aria-describedby="lockin-rule lockin-goal">
       <pre class="banner" id="lockin-banner" aria-hidden="true"></pre>
-      <h1 id="lockin-title">Your tree is waiting</h1>
-      <p id="lockin-rule" class="rule"></p>
-      <p id="lockin-goal" class="goal"></p>
-      <div class="actions">
-        <button type="button" id="lockin-back" class="primary">Back to work</button>
-        <button type="button" id="lockin-allow">Allow 5 min</button>
+      <div class="sheet">
+        <h1 id="lockin-title">Your tree is waiting</h1>
+        <p id="lockin-rule" class="rule"></p>
+        <p id="lockin-goal" class="goal"></p>
+        <div class="actions">
+          <button type="button" id="lockin-back" class="primary">Back to work</button>
+          <button type="button" id="lockin-allow">Allow 5 min</button>
+        </div>
+        <p id="lockin-note" class="note" role="status"></p>
       </div>
-      <p id="lockin-note" class="note" role="status"></p>
     </main>
   </body>
 </html>

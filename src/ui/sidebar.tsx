@@ -35,6 +35,7 @@ import {
   stepSubject,
   topLine,
   uiColor as uiColorOf,
+  paperColor,
 } from "./shell-rules";
 
 const PIN_KEY = "sidebar.pinned";
@@ -1269,6 +1270,7 @@ function Swatch({ color, name, checked, onPick }: { color: string; name: string;
   const ref = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     ref.current?.style.setProperty("--c", uiColorOf(color));
+    ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return (
     <button ref={ref} type="button" role="menuitemradio" aria-checked={checked} aria-label={name} title={name} class="swatch" onClick={onPick}>

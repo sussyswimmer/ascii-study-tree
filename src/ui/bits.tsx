@@ -6,23 +6,31 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { uiColor } from "./shell-rules";
+import { paperColor, uiColor } from "./shell-rules";
 
-/** A subject's colour as a small dot. Its name is always written next to it: colour is never the only cue. */
+/** A subject's colour as a small dot: --c as the garden shows it (for dusk), --cp as its pigment (for paper). Its name is always written next to it: colour is never the only cue. */
 export function Dot({ color, class: extra }: { color: string; class?: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     ref.current?.style.setProperty("--c", uiColor(color));
+    ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return <span ref={ref} class={extra ? `dot ${extra}` : "dot"} aria-hidden="true" />;
 }
 
-/** Sets --c on an element to a subject's colour. */
+/** Sets a subject's colour on an element: --c as the garden shows it (for dusk), --cp as its pigment (for paper). */
 export function useColor<T extends HTMLElement>(color: string | undefined) {
   const ref = useRef<T>(null);
   useLayoutEffect(() => {
-    if (color) ref.current?.style.setProperty("--c", uiColor(color));
-    else ref.current?.style.removeProperty("--c");
+    const style = ref.current?.style;
+    if (!style) return;
+    if (color) {
+      style.setProperty("--c", uiColor(color));
+      style.setProperty("--cp", paperColor(color));
+    } else {
+      style.removeProperty("--c");
+      style.removeProperty("--cp");
+    }
   }, [color]);
   return ref;
 }

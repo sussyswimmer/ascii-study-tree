@@ -15,7 +15,7 @@
   gap: 10px;
   width: 276px;
   max-width: calc(100vw - var(--rail) - 28px);
-  padding: 12px 14px 12px;
+  padding: 14px 16px 12px;
   border-radius: var(--r-card);
   animation: visit-in 200ms ease-out;
 }
@@ -34,8 +34,8 @@
 
 
 .news h2 {
-  font-size: var(--t-row);
-  font-weight: 400;
+  font-size: 17px;
+  font-weight: 800;
   line-height: 1.3;
   color: var(--ink);
 }
@@ -57,34 +57,37 @@
 /* A mark in the gutter, then the line, which may wrap under itself. */
 .news-line {
   display: grid;
-  grid-template-columns: 14px 1fr;
+  grid-template-columns: 16px 1fr;
   align-items: baseline;
   color: var(--ink);
   font-size: var(--t-body);
-  line-height: 1.45;
+  line-height: 1.4;
   overflow-wrap: anywhere;
 }
 
 .news-mark {
   justify-self: start;
   color: var(--ink-3);
-  font-size: 9px;
-  line-height: 1;
+  font: 10px/1 var(--mono);
 }
 
 .news-line.plant .news-mark {
-  color: var(--accent);
+  color: var(--leaf);
 }
 
 .news-line.fresh .news-mark {
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.news-line.fresh {
+  font-weight: 700;
 }
 
 /* A subject's own colour, beside its name. */
 .news-line.branch .news-mark {
   align-self: center;
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
 }
 
 .news-line.streak .news-mark {
@@ -92,7 +95,7 @@
 }
 
 .news-more {
-  padding-left: 14px;
+  padding-left: 16px;
   color: var(--ink-3);
   font-size: var(--t-small);
 }
@@ -103,13 +106,14 @@
   align-items: center;
   gap: 8px;
   width: calc(100% + 12px);
-  min-height: 32px;
+  min-height: 36px;
   margin: 0 -6px -4px;
-  padding: 0 6px;
-  border-top: 1px solid var(--line);
-  border-radius: 0 0 var(--r-ctl) var(--r-ctl);
-  color: var(--accent);
+  padding: 0 10px;
+  background: var(--hover);
+  border-radius: 12px;
+  color: var(--leaf);
   font-size: var(--t-body);
+  font-weight: 750;
   text-align: left;
   transition: background-color 120ms;
 }
@@ -130,7 +134,7 @@
 }
 
 .news-inbox:hover {
-  background: var(--hover);
+  background: var(--press);
 }
 
 .news-inbox:focus-visible {
@@ -174,49 +178,54 @@
 .tour-scrim {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(3, 8, 3, 0.62);
 }
 
-/* What a step points at: a faint line round it and a tick of new-growth green at each corner, as box-drawing corners. Clicks pass to nothing: the
-   tour's own layer takes them, so the thing pointed at is shown, not used. */
+/* What a step points at: a faint line round it and a tick of new-growth green at each corner, as box-drawing corners. It lies on the garden, so
+   its green is the garden's. Clicks pass to nothing: the tour's own layer takes them, so the thing pointed at is shown, not used. */
 .tour-frame {
   position: absolute;
   left: var(--x, 0);
   top: var(--y, 0);
   width: var(--w, 0);
   height: var(--h, 0);
-  border: 1px solid rgba(100, 107, 99, 0.55);
+  border: 1px solid rgba(180, 226, 168, 0.3);
+  border-radius: 6px;
 }
 
 .tour-frame i {
   position: absolute;
-  width: 12px;
-  height: 12px;
-  border: 0 solid var(--accent);
+  width: 14px;
+  height: 14px;
+  border: 0 solid var(--dusk-leaf);
 }
 
 .tour-frame i:nth-child(1) {
   left: -2px;
   top: -2px;
-  border-width: 2px 0 0 2px;
+  border-width: 3px 0 0 3px;
+  border-top-left-radius: 7px;
 }
 
 .tour-frame i:nth-child(2) {
   right: -2px;
   top: -2px;
-  border-width: 2px 2px 0 0;
+  border-width: 3px 3px 0 0;
+  border-top-right-radius: 7px;
 }
 
 .tour-frame i:nth-child(3) {
   left: -2px;
   bottom: -2px;
-  border-width: 0 0 2px 2px;
+  border-width: 0 0 3px 3px;
+  border-bottom-left-radius: 7px;
 }
 
 .tour-frame i:nth-child(4) {
   right: -2px;
   bottom: -2px;
-  border-width: 0 2px 2px 0;
+  border-width: 0 3px 3px 0;
+  border-bottom-right-radius: 7px;
 }
 
 .tour-card {
@@ -226,9 +235,9 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  width: 316px;
+  width: 324px;
   max-width: calc(100vw - 24px);
-  padding: 16px 18px 14px;
+  padding: 18px 20px 16px;
 }
 
 .tour-body {
@@ -236,16 +245,16 @@
 }
 
 .tour-card h2 {
-  font-size: var(--t-title);
-  font-weight: 400;
-  line-height: 1.3;
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1.25;
   color: var(--ink);
 }
 
 .tour-card p:not(.steps) {
   margin-top: 6px;
   color: var(--ink-2);
-  line-height: 1.6;
+  line-height: 1.55;
 }
 
 /* Skip keeps to the left, away from the way forward. */
@@ -272,6 +281,8 @@
   place-items: center;
   padding: 24px;
   overflow-y: auto;
+  /* A little of dusk behind the card, so the paper sits in something and is not cut out of plain black. */
+  background: radial-gradient(ellipse 70% 60% at 50% 42%, #16241a 0%, #070b07 72%, #000000 100%);
 }
 
 .recover {
@@ -279,20 +290,19 @@
   flex-direction: column;
   gap: 14px;
   width: min(580px, 100%);
-  padding: 20px 26px 18px;
+  padding: 24px 30px 22px;
 }
 
 .recover-kicker {
-  color: var(--ink-3);
+  color: var(--leaf);
   font-size: var(--t-small);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-weight: 750;
 }
 
 .recover h1 {
-  font-size: 18px;
-  font-weight: 400;
-  line-height: 1.3;
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.2;
   color: var(--ink);
 }
 
@@ -302,13 +312,16 @@
   gap: 8px;
   margin-top: -4px;
   color: var(--ink-2);
-  line-height: 1.6;
+  font-size: 15px;
+  line-height: 1.55;
 }
 
 /* Why, in the store's own words: a warm line at its left and bright text, as a problem is said anywhere in the shell. */
 .recover-reason {
-  padding-left: 10px;
-  border-left: 2px solid var(--warn);
+  padding: 8px 12px;
+  background: rgba(196, 98, 30, 0.1);
+  border-left: 3px solid var(--warn);
+  border-radius: 3px 10px 10px 3px;
   color: var(--ink);
 }
 
