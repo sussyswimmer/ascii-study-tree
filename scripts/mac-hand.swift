@@ -469,8 +469,13 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     if error != .success { throw Refused(why: "AXFullScreen answered \(error.rawValue)") }
     return true
   case "place":
-    // Moves a window and gives it a size, as dragging it would.
+    // Moves a window and gives it a size, as dragging it would, and says where it says it is then. VoiceOver's mode is off
+    // meanwhile: with it macOS slides a window to its new place, and a size asked for on the way is lost.
     let window = try element(order)
+    let app = AXUIElementCreateApplication(pid_t(try number(order, "pid")))
+    let spoken = value(app, "AXEnhancedUserInterface") as? Bool ?? false
+    if spoken { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, false as CFTypeRef) }
+    defer { if spoken { AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, true as CFTypeRef) } }
     var at = CGPoint(x: try number(order, "x"), y: try number(order, "y"))
     var size = CGSize(width: try number(order, "w"), height: try number(order, "h"))
     guard let place = AXValueCreate(.cgPoint, &at), let large = AXValueCreate(.cgSize, &size) else { throw Refused(why: "No such place.") }
@@ -478,7 +483,7 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
       let error = AXUIElementSetAttributeValue(window, name as CFString, value)
       if error != .success { throw Refused(why: "\(name) answered \(error.rawValue)") }
     }
-    return true
+    return describe(window, depth: 0).node
   case "attribute":
     // One attribute that holds an element or a plain value, such as a window's AXCloseButton: the element's place, or the value.
     guard let got = value(try element(order), try words(order, "name")) else { return NSNull() }

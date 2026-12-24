@@ -975,32 +975,51 @@ await step("The window's place", async () => {
       return same && now;
     });
   };
+  // What Tilth wrote down as it quit, to tell a place kept wrong from one put back wrong.
+  const kept = (): string => {
+    const file = join(DATA, ".window-state.json");
+    return existsSync(file) ? JSON.stringify((JSON.parse(readFileSync(file, "utf8")) as { main?: unknown }).main) : "no file";
+  };
+  const wrong: string[] = [];
   const again = async (what: string): Promise<number[]> => {
     const was = await still();
     const { pid } = await tilth();
     await press(KEY.Q, "cmd");
     await until("Cmd+Q ends Tilth", 12, async () => !(await copies()).some((c) => c.pid === pid));
+    const file = kept();
     await openGarden();
-    assert.deepEqual(await still(), was, `${what}, the window comes back where it was, and as large`);
+    const now = await still();
+    console.log(`${what}: was ${was.join()}, kept as ${file}, came back at ${now.join()}`);
+    if (String(now) !== String(was)) wrong.push(`${what}: ${was.join()} came back at ${now.join()}`);
     return was;
+  };
+  const place = async (x: number, y: number, w: number, h: number): Promise<void> => {
+    const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
+    assert.ok(root, "VoiceOver sees the window");
+    const says = await ask<Node>({ do: "place", i: root.i, pid: (await tilth()).pid, x, y, w, h });
+    assert.deepEqual([says.x, says.y, says.w, says.h], [x, y, w, h], "the window goes where it is put");
+    assert.deepEqual(await still(), [x, y, w, h], "and stays there");
   };
   await noSession();
   await openGarden();
-  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
-  assert.ok(root, "VoiceOver sees the window");
-  await ask({ do: "place", i: root.i, x: 90, y: 60, w: 800, h: 600 });
-  const small = await again("moved and made smaller");
-  assert.ok(small[2]! <= 810 && small[0]! >= 80, `it was moved: ${small.join()}`);
+  await place(90, 60, 800, 600);
+  await again("moved and made smaller");
+  await place(300, 80, 820, 560);
+  await again("hanging over the screen's right edge");
+  await place(90, 60, 800, 600);
   const zoom = (await seen("menubar")).find((n) => is(n, /^(Zoom|Maximize)$/) && n.role === "AXMenuItem");
   assert.ok(zoom, "the Window menu has Zoom");
   await ask({ do: "act", i: zoom.i, action: "AXPress" });
   await until("Zoom makes it larger", 6, async () => ((await garden())?.w ?? 0) > 900);
   const large = await again("filling the screen");
-  ok(`the window comes back where it was after Cmd+Q, at ${small.join()} and filling the screen at ${large.join()}`);
+  assert.deepEqual(wrong, [], "the window comes back where it was, and as large");
+  ok(`the window comes back where it was after Cmd+Q: moved, over the screen's edge, and filling the screen at ${large.join()}`);
 });
 
 await step("Settings and the export", async () => {
   await openGarden();
+  // Tilth may have just started, and a page still loading does not hear the menu.
+  await until("the garden's page is up", 20, () => reads(/^What are you studying\?$/));
   await press(KEY.comma, "cmd");
   await until("Cmd+, opens Settings", 8, () => reads(/^Export everything$/));
   const downloads = join(homedir(), "Downloads");
