@@ -2756,6 +2756,198 @@
         "subjectId": null,
         "ruleId": "allow-1"
       }
+    },
+    {
+      "name": "X in a German Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X und 3 weitere Seiten - Persönlich - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Chinese Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "主頁 / X 和另外 3 個頁面 - 個人 - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Spanish Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Inicio / X y 3 páginas más - Personal: Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Edge Beta",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X - Personal - Microsoft​ Edge Beta",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Cốc Cốc",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Trang chủ / X - Cốc Cốc",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "a Brave search for 1 / x",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Brave Search - Brave",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Brave search for 1 / x in Edge with no profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Brave Search - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Bing search for 1 / x in Edge with no profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Search - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Bing search for 1 / x in Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Search and 3 more pages - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x and a number in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "y = 1 / x + 3 | Desmos - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x from 1 to 3 in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x from 1 to 3 - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x and a number in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x in 3 steps - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
     }
   ],
   "appKeys": [

@@ -20,9 +20,10 @@
 //! - The end of a page's title (title rules of every kind): an alternative that begins with a slash
 //!   and a space ("/ X") matches only where the page's title ends, since that is where X puts its
 //!   name and "1 / x - Google Search" is maths. After it may come only what a browser adds
-//!   (`only_browser`): its name, the words Chromium has for a tab, Edge's "and 3 more pages", and one
-//!   profile's name, which stands behind an em dash (Firefox), behind the browser's name, or before
-//!   Edge's. Before Edge's name, a part that begins with "Google " is a site ("Google Search").
+//!   (`only_browser`): its name, the words Chromium has for a tab, Edge's "and 3 more pages" in any
+//!   language, and one profile's name, which stands behind an em dash (Firefox), behind the browser's
+//!   name, or before Edge's. Before Edge's name, "Search" (Bing's pages) and a part that begins with
+//!   "Google " are sites, and "Brave Search" is one everywhere.
 //! - Lowercasing is Rust's `str::to_lowercase` and JavaScript's `toLowerCase`: full Unicode case
 //!   mapping, Final_Sigma included, no locale.
 //! - The app name (`normalize_app`) is the part after the last `/` or `\`, lowercased, with a
@@ -318,7 +319,7 @@ fn is_page_of(title: &str, name: &str) -> bool {
 }
 
 /// Browsers' own names, as they end a lowercased title.
-const BROWSERS: [&str; 14] = [
+const BROWSERS: [&str; 18] = [
     "google chrome",
     "chromium",
     "brave",
@@ -327,12 +328,16 @@ const BROWSERS: [&str; 14] = [
     "vivaldi",
     "yandex browser",
     "comet",
+    "whale",
+    "c\u{1ed1}c c\u{1ed1}c",
     "mozilla firefox",
     "firefox",
     "librewolf",
     "waterfox",
     "zen browser",
     "tor browser",
+    "pale moon",
+    "seamonkey",
 ];
 
 /// What a browser says of a tab or a window after the page's title: Chromium's words for screen
@@ -365,11 +370,30 @@ fn is_named(part: &str, names: &[&str]) -> bool {
     })
 }
 
+/// Whether `part` is a browser's name. "Brave Search" is a site.
+fn is_browser(part: &str) -> bool {
+    is_named(part, &BROWSERS) && !is_named(part, &["brave search"])
+}
+
+/// Whether `text` is what Edge says of a window's other tabs, in any language: words with one number
+/// among them (" and 3 more pages", " und 3 weitere seiten").
+fn is_other_tabs(text: &str) -> bool {
+    let numbers = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|n| !n.is_empty());
+    text.starts_with(' ')
+        && numbers.count() == 1
+        && !text.contains(|c: char| c.is_ascii_punctuation() && c != '\'')
+}
+
 /// Whether what follows a page's title in a lowercased window title is a browser's alone (see the
 /// module notes on the end of a page's title).
 fn only_browser(after: &str) -> bool {
-    // Edge writes a zero-width space in its name.
-    let after = after.replace('\u{200b}', "").replace(" \u{2013} ", " - ");
+    // Edge writes a zero-width space in its name, and in Spanish a colon before it.
+    let after = after
+        .replace('\u{200b}', "")
+        .replace(": microsoft edge", " - microsoft edge")
+        .replace(" \u{2013} ", " - ");
     // Each part, and whether an em dash stands before it.
     let mut parts = Vec::new();
     for (i, group) in after.split(" \u{2014} ").enumerate() {
@@ -377,7 +401,9 @@ fn only_browser(after: &str) -> bool {
             parts.push((part, i > 0 && j == 0));
         }
     }
-    if !without_pages(parts[0].0).is_empty() {
+    let is_edge = |part: &str| is_named(part, &["microsoft edge"]);
+    let in_edge = parts.iter().any(|(part, _)| is_edge(part));
+    if !(parts[0].0.is_empty() || in_edge && is_other_tabs(parts[0].0)) {
         return false;
     }
     let mut profile = false;
@@ -385,14 +411,12 @@ fn only_browser(after: &str) -> bool {
         let (part, em_dash) = parts[i];
         let before = parts[i - 1].0;
         // The amount of memory is a part of its own.
-        if is_named(part, &BROWSERS) || is_named(part, &LABELS) || before == "high memory usage" {
+        if is_browser(part) || is_named(part, &LABELS) || before == "high memory usage" {
             return true;
         }
-        let edge = parts
-            .get(i + 1)
-            .is_some_and(|(next, _)| *next == "microsoft edge");
-        let named =
-            em_dash || is_named(before, &BROWSERS) || (edge && !part.starts_with("google "));
+        let before_edge = parts.get(i + 1).is_some_and(|(next, _)| is_edge(next));
+        let site = part.starts_with("google ") || is_named(part, &["search", "brave search"]);
+        let named = em_dash || is_browser(before) || (before_edge && !site);
         named && !std::mem::replace(&mut profile, true)
     })
 }

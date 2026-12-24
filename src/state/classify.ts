@@ -28,8 +28,9 @@
 //
 // The end of a page's title (title rules of every kind, titleMatches): an alternative that begins with a slash and a space ("/ X") matches only where the
 // page's title ends, since that is where X puts its name and "1 / x - Google Search" is maths. After it may come only what a browser adds (onlyBrowser): its
-// name, the words Chromium has for a tab, Edge's "and 3 more pages", and one profile's name, which stands behind an em dash (Firefox), behind the browser's
-// name, or before Edge's. Before Edge's name, a part that begins with "Google " is a site ("Google Search").
+// name, the words Chromium has for a tab, Edge's "and 3 more pages" in any language, and one profile's name, which stands behind an em dash
+// (Firefox), behind the browser's name, or before Edge's. Before Edge's name, "Search" (Bing's pages) and a part that begins with "Google " are sites, and
+// "Brave Search" is one everywhere.
 //
 // App names (appKey): lowercased, everything up to the last `/` or `\` dropped, then one trailing `.exe` or `.app` dropped.
 
@@ -150,12 +151,16 @@ const BROWSERS: readonly string[] = [
   "vivaldi",
   "yandex browser",
   "comet",
+  "whale",
+  "c\u1ed1c c\u1ed1c",
   "mozilla firefox",
   "firefox",
   "librewolf",
   "waterfox",
   "zen browser",
   "tor browser",
+  "pale moon",
+  "seamonkey",
 ];
 
 /**
@@ -185,19 +190,28 @@ const LABELS: readonly string[] = [
 /** Whether `part` is one of `names`, alone or with more words after it ("google chrome (incognito)"). */
 const isNamed = (part: string, names: readonly string[]): boolean => names.some((name) => part === name || part.startsWith(`${name} `));
 
+/** Whether `part` is a browser's name. "Brave Search" is a site. */
+const isBrowser = (part: string): boolean => isNamed(part, BROWSERS) && !isNamed(part, ["brave search"]);
+
+/** Whether `text` is what Edge says of a window's other tabs, in any language: words with one number among them (" and 3 more pages", " und 3 weitere seiten"). */
+const isOtherTabs = (text: string): boolean => text.startsWith(" ") && text.match(/[0-9]+/g)?.length === 1 && !/[!-&(-/:-@[-`{-~]/.test(text);
+
 /** Whether what follows a page's title in a lowercased window title is a browser's alone (see the notes on the end of a page's title at the top). */
 function onlyBrowser(after: string): boolean {
-  // Edge writes a zero-width space in its name.
-  const groups = after.replace(/\u200b/g, "").replace(/ \u2013 /g, " - ").split(" \u2014 ");
+  // Edge writes a zero-width space in its name, and in Spanish a colon before it.
+  const groups = after.replace(/\u200b/g, "").replace(/: microsoft edge/g, " - microsoft edge").replace(/ \u2013 /g, " - ").split(" \u2014 ");
   const parts = groups.flatMap((group, i) => group.split(" - ").map((part, j) => ({ part, emDash: i > 0 && j === 0 })));
-  if (parts[0].part.replace(MORE_PAGES, "") !== "") return false;
+  const isEdge = (part: string): boolean => isNamed(part, ["microsoft edge"]);
+  const first = parts[0].part;
+  if (first !== "" && !(parts.some(({ part }) => isEdge(part)) && isOtherTabs(first))) return false;
   let profile = false;
   return parts.slice(1).every(({ part, emDash }, i) => {
     const before = parts[i].part;
     // The amount of memory is a part of its own.
-    if (isNamed(part, BROWSERS) || isNamed(part, LABELS) || before === "high memory usage") return true;
-    const edge = parts[i + 2]?.part === "microsoft edge";
-    if (profile || !(emDash || isNamed(before, BROWSERS) || (edge && !part.startsWith("google ")))) return false;
+    if (isBrowser(part) || isNamed(part, LABELS) || before === "high memory usage") return true;
+    const beforeEdge = i + 2 < parts.length && isEdge(parts[i + 2].part);
+    const site = part.startsWith("google ") || isNamed(part, ["search", "brave search"]);
+    if (profile || !(emDash || isBrowser(before) || (beforeEdge && !site))) return false;
     profile = true;
     return true;
   });
