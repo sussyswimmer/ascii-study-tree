@@ -76,7 +76,7 @@ function setBox(el: HTMLElement | null, box: { x: number; y: number; w?: number;
 function giveFocusBack(before: Element | null): void {
   // Nothing had focus: the page itself is no place to give it back to.
   const from = before === document.body ? null : before;
-  for (const to of [from, document.querySelector(".composer input, .composer button"), document.querySelector('[data-rail="opener"]')]) {
+  for (const to of [from, document.querySelector(".composer-box input, .composer-box button"), document.querySelector('[data-rail="opener"]')]) {
     if (!(to instanceof HTMLElement) || !to.isConnected || to.closest("[inert]")) continue;
     to.focus({ preventScroll: true });
     if (document.activeElement === to) return;

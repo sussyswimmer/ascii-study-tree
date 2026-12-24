@@ -185,6 +185,78 @@ body {
   outline-offset: -2px;
 }
 
+/* A session locked to a link: the way out, in the same corner and always lit, and at the picture's foot how the lock stands. */
+#widget .w-stop {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px rgba(246, 252, 238, 0.42), 0 4px 14px rgba(0, 0, 0, 0.6);
+  color: var(--paper-ink);
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+#widget .w-stop:hover {
+  background: var(--paper-raise);
+}
+
+#widget .w-stop[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.w-stop-mark {
+  color: var(--paper-leaf);
+  font: 700 12px/1 var(--mono);
+  letter-spacing: -1px;
+}
+
+.w-lock {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 10px;
+  background: rgba(6, 12, 6, 0.85);
+  color: var(--dusk-ink-2);
+  font-size: 11.5px;
+  font-weight: 650;
+  pointer-events: none;
+}
+
+.w-lock .ico {
+  width: 12px;
+  height: 12px;
+  color: var(--dusk-leaf);
+}
+
+.w-lock.wait .ico {
+  color: var(--dusk-warn);
+}
+
+.w-lock.open .ico {
+  color: var(--dusk-ink-3);
+}
+
+.w-lock span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- The bar: one more row of glyphs, the first line of the label ---------- */
 
 /* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. The label

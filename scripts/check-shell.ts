@@ -1664,7 +1664,7 @@ import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotke
   assert.equal(ariaShortcut("Ctrl+Win+Up"), "Control+Meta+ArrowUp");
   assert.equal(ariaShortcut("F8"), "F8");
   assert.equal(ariaShortcut(""), undefined, "no attribute for no hotkey");
-  assert.deepEqual(Object.keys(HOTKEY_NAMES), [...HOTKEY_ACTIONS], "a name for each of the store's three hotkeys");
+  assert.deepEqual(Object.keys(HOTKEY_NAMES), [...HOTKEY_ACTIONS], "a name for each of the store's hotkeys");
   // The store's refusal names the other action by the name its row has here.
   const uses = (name: string): RegExp => new RegExp(`^Error: ${name.replace("/", "\\/")} already uses it\\.$`);
   assert.throws(() => checkHotkey({}, "open", "Ctrl+Alt+G", false), uses(HOTKEY_NAMES.toggle));
@@ -1682,7 +1682,7 @@ import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotke
   assert.throws(() => checkHotkey({}, "open", "Shift+Opt+2", true), /^Error: On this keyboard it types \u20ac\.$/);
   for (const keys of ["Cmd+Opt+K", "Ctrl+Opt+G", "Ctrl+G", "Cmd+Shift+G", "Opt+Space", "Opt+F5", "F5"]) assert.equal(checkHotkey({}, "open", keys, true), keys, keys);
   assert.equal(checkHotkey({}, "open", "Alt+G", false), "Alt+G");
-  assert.deepEqual(hotkeyRows({ "hotkey.open": "Opt+G" }, true).map((h) => h.problem), [null, "On this keyboard it types \u00a9.", null], "one saved before says why at launch");
+  assert.deepEqual(hotkeyRows({ "hotkey.open": "Opt+G" }, true).map((h) => h.problem), [null, "On this keyboard it types \u00a9.", null, null], "one saved before says why at launch");
   const typedByOpt = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].flatMap((c) => [macTypes(`Opt+${c}`), macTypes(`Opt+Shift+${c}`)]);
   assert.ok(typedByOpt.every((c) => c !== null && [...c].length === 1), "each letter and digit types one character, with Shift and without");
   ok("on a Mac a letter or digit with Opt alone is no hotkey, and the row says what it types");
@@ -1893,6 +1893,8 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual(hotkeyTrouble(true, TAKEN, TAKEN), { error: "", problem: "", retry: false }, "recording: the row says only what to press");
   // The rows a launch leaves in trouble all keep their way out, whatever the store answers to a retry.
   for (const row of hotkeyRows({ "hotkey.toggle": "Ctrl+Alt+P", "hotkey.open": "Ctrl+Alt+P", "hotkey.widget": "Ctrl+Comma" }, false)) {
+    // The link's keys are tried only when a session is locked.
+    if (row.action === "link") continue;
     assert.ok(row.problem !== null);
     let said = "";
     try {
@@ -2789,6 +2791,68 @@ import * as B from "../src/ui/blocking-rules.ts";
   assert.ok(readFileSync(new URL("../src/ui/blocking.tsx", import.meta.url), "utf8").includes('class="tracking block-cue"'));
   assert.ok(readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8").includes("#shell:has(.tracking) .panel"), "cards leave room for a slip over the composer");
   ok("blocking's words are plain and short");
+}
+
+// ---- A session locked to a link (src/ui/link-rules.ts, 2.15) ----
+import * as L from "../src/ui/link-rules.ts";
+import { hotkeyRows as rowsOf } from "../src/state/desktop-rules.ts";
+
+{
+  const keys = rowsOf({}, true)[3].keys;
+  assert.equal(keys, "Cmd+Opt+Shift+U");
+  const on = { phase: "on", browser: "Google Chrome", away: false, stuck: false, lost: false, returns: 0, keys } as const;
+  const offNow = { ...on, phase: "off", keys: "" } as const;
+  assert.equal(L.isLocked(undefined), false);
+  assert.equal(L.isLocked(offNow), false);
+  for (const phase of ["waiting", "on", "unlocked"] as const) assert.equal(L.isLocked({ ...on, phase }), true, phase);
+
+  // Before Start: the site is named, never the whole link, and a front page stands for its site.
+  const essay = "docs.google.com/document/d/abc/edit?tab=t.0";
+  assert.equal(L.siteOf(essay), "docs.google.com");
+  assert.equal(L.siteOf("https://www.example.com/a"), "example.com");
+  assert.equal(L.siteOf("essay plan"), "");
+  assert.equal(L.linkButton(""), L.LINK_LABEL);
+  assert.equal(L.linkButton(essay), "Locked to docs.google.com when you start");
+  assert.deepEqual([L.isFront("example.com"), L.isFront("example.com/a"), L.isFront("no")], [true, false, false]);
+  assert.equal(L.linkNote("essay plan", false, keys), L.NOT_A_LINK);
+  assert.ok(L.linkNote(essay, false, keys).startsWith("This page and those under it count."));
+  assert.ok(L.linkNote(essay, true, keys).startsWith("Any page of docs.google.com counts."));
+  assert.ok(L.linkNote("example.com", false, keys).startsWith("Any page of example.com counts."));
+  for (const text of ["", essay]) assert.ok(L.linkNote(text, false, keys).endsWith(`until you press ${keys} or stop the session.`), "the way out is said before Start");
+  assert.ok(L.linkNote("", false, "").endsWith("until you stop the session."));
+
+  // While it runs: one thing to do at most, and unlocking is never a button.
+  const said = [
+    { ...on },
+    { ...on, returns: 1 },
+    { ...on, returns: 3 },
+    { ...on, phase: "unlocked" as const },
+    { ...on, phase: "waiting" as const },
+    { ...on, phase: "waiting" as const, stuck: true },
+    { ...on, phase: "waiting" as const, lost: true, browser: null },
+  ];
+  const lines = said.map(L.linkLine);
+  assert.deepEqual(lines.map((l) => l.button?.action ?? null), [null, null, null, "relock", "here", "here", null]);
+  assert.deepEqual(lines.map((l) => l.tone), ["held", "held", "held", "open", "wait", "wait", "wait"]);
+  assert.equal(lines[0].text, `Locked to your link. ${keys} unlocks.`);
+  assert.ok(lines[1].text.endsWith("Brought back once.") && lines[2].text.endsWith("Brought back 3 times."));
+  assert.equal(L.linkSaid(said[0]), L.linkSaid(said[2]), "being brought back is not read out each time");
+  assert.equal(L.linkSaid(offNow), "");
+  for (const l of lines) assert.ok(l.short.length <= 24, `"${l.short}" fits the widget`);
+
+  const words = [
+    ...lines.flatMap((l) => [l.text, l.short, l.button?.text ?? "Stop", l.button?.short ?? "Stop"]),
+    ...["", essay, "example.com", "no"].flatMap((t) => [L.linkNote(t, false, keys), L.linkNote(t, true, ""), L.linkButton(t)]),
+    ...L.SET_UP.steps, L.SET_UP.why, L.SET_UP.waits, L.SET_UP.button, L.readySaid("Brave"), L.BACK_TO_LINK, L.OVERLAY_RULE, L.overlayKeys(keys), L.STOP_FOCUS, L.STOP_MARK,
+  ];
+  for (const text of words) {
+    assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
+    assert.doesNotMatch(text, /n't|--/, `"${text}"`);
+  }
+  // The slip names the folder the app shows, and the overlay's corner says what the widget's does.
+  assert.ok(L.SET_UP.steps.some((s) => s.includes(/const FOLDER: &str = "([^"]+)"/.exec(readFileSync(new URL("../src-tauri/src/linksetup.rs", import.meta.url), "utf8"))![1])));
+  assert.ok(readFileSync(new URL("../overlay.html", import.meta.url), "utf8").includes(`${L.STOP_MARK}</span>${L.STOP_FOCUS}</button>`));
+  ok("a locked session says how it stands and which keys let go, with one thing to do at most");
 }
 
 console.log("check:shell passed");

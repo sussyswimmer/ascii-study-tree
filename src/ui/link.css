@@ -1,0 +1,210 @@
+/* A session locked to a link, at the composer (link.tsx): the button beside the question, the slip over the composer, and the line while it runs. */
+
+/* ---------- The button beside the question ---------- */
+
+#shell .link-btn {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--ink-3);
+  transition: background-color 120ms, color 120ms;
+}
+
+#shell .link-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+#shell .link-btn[aria-expanded="true"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+/* Start will lock to a link: the young leaf, with its edge, so it is not told by colour alone. */
+#shell .link-btn.set {
+  background: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent-edge);
+  color: var(--on-accent);
+}
+
+:root[data-still] #shell .link-btn {
+  transition: none;
+}
+
+/* ---------- The slip before Start ---------- */
+
+/* In the place of the composer's list of subjects, on the same paper. */
+.link-slip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 12px 18px 14px;
+  background: var(--paper);
+  border-radius: 20px;
+  box-shadow: var(--lit);
+  color: var(--ink-2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.link-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.link-head h2 {
+  margin: 0;
+  font-size: var(--t-row);
+  font-weight: 800;
+}
+
+.link-ready {
+  flex: 1;
+  color: var(--leaf);
+  font-size: var(--t-small);
+  font-weight: 650;
+}
+
+.link-head .icon-btn {
+  margin: -4px -8px -4px 0;
+}
+
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+#shell .link-row .field {
+  flex: 1;
+  height: 40px;
+  font-size: var(--t-row);
+}
+
+.link-whole {
+  flex: none;
+  gap: 8px;
+  font-weight: 650;
+}
+
+.link-note {
+  margin: 8px 0 0;
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.link-row > .link-note {
+  flex: 1;
+  margin: 0;
+}
+
+.link-note.bad {
+  color: var(--warn);
+  font-weight: 650;
+}
+
+.link-steps {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 12px;
+  padding-left: 22px;
+  color: var(--ink);
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.link-steps li::marker {
+  color: var(--ink-3);
+  font-weight: 800;
+}
+
+/* Over any card, as the composer's list is. Its words about how to begin lie where the slip opens, and say nothing it does not. */
+.composer:has(.link-slip) {
+  z-index: 26;
+}
+
+.composer:has(.link-slip) .composer-hint {
+  display: none;
+}
+
+/* ---------- The line while a locked session runs ---------- */
+
+/* The shell's slip over the composer (.tracking), as the line about blocking is. */
+#shell .link-cue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 40px);
+  min-height: 28px;
+  padding: 2px 12px;
+  border-radius: 14px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+#shell .link-cue .ico {
+  width: 14px;
+  height: 14px;
+  color: var(--leaf);
+}
+
+#shell .link-cue.wait .ico {
+  color: var(--warn);
+}
+
+#shell .link-cue.open .ico {
+  color: var(--ink-3);
+}
+
+.link-cue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#shell .link-cue:has(.link-cue-do) {
+  padding-right: 3px;
+}
+
+.link-cue-do {
+  flex: none;
+  height: 24px;
+  margin-left: 2px;
+  padding: 0 10px;
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1.5px var(--edge-line);
+  background: var(--raise);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 700;
+}
+
+.link-cue-do:hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+
+/* What a session came to, and the tour's own words, have the floor while they show. */
+#shell:has(.result, .tour) .link-cue {
+  visibility: hidden;
+}
+
+/* A narrow window: the switch goes under the field. */
+@media (max-width: 620px) {
+  .link-row:has(.link-whole) {
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+  #shell .link-row .field {
+    flex: 1 0 100%;
+  }
+}

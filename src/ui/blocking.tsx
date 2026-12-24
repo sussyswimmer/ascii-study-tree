@@ -113,7 +113,7 @@ export function BlockCue({ blocking, busy }: { blocking: Omit<BlockingInput, "ru
     hiddenThisLaunch = true;
     setHidden(true);
     // Focus was on the button that goes: it stays at the composer.
-    (document.querySelector<HTMLElement>(".composer input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true });
+    (document.querySelector<HTMLElement>(".composer-box input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true });
   };
   return (
     <>

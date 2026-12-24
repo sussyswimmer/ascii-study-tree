@@ -142,6 +142,34 @@ button:focus-visible {
   outline-offset: 3px;
 }
 
+/* A session locked to a link: the way out stands in the corner, under Tilth's mark. */
+button.corner {
+  position: fixed;
+  z-index: 1;
+  top: 22px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background: var(--paper);
+  font-weight: 800;
+}
+
+button.corner:hover {
+  background-color: var(--paper-raise);
+}
+
+.mark {
+  color: var(--leaf);
+  font: 700 16px/1 var(--mono);
+  letter-spacing: -1px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 .note {
   min-height: 1.5em;
   margin-top: 10px;

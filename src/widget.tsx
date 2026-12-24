@@ -5,6 +5,9 @@
 // Start starts the subject named over it, by its id (widget-rules.ts startOf), and Stop stops the session: the app's own start_session and
 // stop_session, which tell every window as the tray's Start and Stop do. With no subject named, Start opens the garden on its composer.
 //
+// While a session is locked to a link (spec 2.15) the way out stands in the corner: Tilth's mark and "Stop focus", in place of the two small buttons.
+// A line on the picture says how the lock stands and which keys unlock it, and the button in the label is the lock's own ("Lock again"), or none.
+//
 // It follows the store as the garden's own shell does: ticks, samples, a reached goal, a plant, the inbox and "tilth://changed" (a session started
 // or stopped anywhere, an import, a recovery) and "tilth://edited" (a rename, a new colour, a changed goal, Pause motion) each read the garden again. It
 // is also read once a minute, which catches the day turning over, and when the pointer comes onto the widget.
@@ -20,6 +23,8 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { devStore, type Garden, store } from "./state/store";
 import { Dot, Icon, useColor } from "./ui/bits";
 import { lastTickAt, liveSeconds, stateWord, trackedSeconds } from "./ui/shell-rules";
+import { useLink } from "./ui/link-life";
+import { isLocked, linkLine, linkSaid, STOP_FOCUS, STOP_MARK } from "./ui/link-rules";
 import { macPage } from "./ui/webkit";
 import { Picture } from "./widget/picture";
 import { BAR_CELLS, faceOf, readFailed, SHUT_TEXT, swaying, UNREAD_TEXT, watched } from "./widget/widget-rules";
@@ -171,6 +176,13 @@ function Widget() {
   const paused = calm || garden?.settings.motion === "paused";
   const secs = useSeconds(garden);
   const face = faceOf(garden, secs, BAR_CELLS, shut);
+  const link = useLink();
+  const lock = isLocked(link) && face.mode === "session" ? linkLine(link) : null;
+  // Told as it changes: held, waiting, unlocked.
+  const lockSaid = link ? linkSaid(link) : "";
+  useEffect(() => {
+    if (lockSaid !== "") setSaid(lockSaid);
+  }, [lockSaid]);
   const [busy, setBusy] = useState(false);
   /** A problem, shown in the name's place for a while, and what a press came to, said to a screen reader. */
   const [note, setNote] = useState<{ text: string; n: number } | null>(null);
@@ -249,6 +261,30 @@ function Widget() {
     setBusy(false);
     reload();
   };
+  const stopFocus = async (): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      await store.stopSession();
+      setSaid("Session stopped.");
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+    reload();
+  };
+  const turnLock = async (): Promise<void> => {
+    if (busy || !lock?.button) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      await store.linkDo(lock.button.action);
+    } catch (e) {
+      fail(e);
+    }
+    setBusy(false);
+  };
   const openGarden = (): void => {
     store.openGarden(false).catch(fail);
   };
@@ -266,14 +302,29 @@ function Widget() {
             {"\\|/"}
           </p>
         )}
-        <div class="w-tools">
-          <button type="button" class="w-tool" aria-label="Open garden" title="Open garden" onClick={openGarden}>
-            <Icon name="garden" />
-          </button>
-          <button type="button" class="w-tool" aria-label="Close widget" title="Close widget" onClick={close}>
-            <Icon name="close" />
-          </button>
-        </div>
+        {lock ? (
+          <>
+            <button type="button" class="w-stop" aria-disabled={busy} onClick={() => void stopFocus()}>
+              <span class="w-stop-mark" aria-hidden="true">
+                {STOP_MARK}
+              </span>
+              {STOP_FOCUS}
+            </button>
+            <p class={`w-lock ${lock.tone}`} title={lock.text}>
+              <Icon name="link" />
+              <span>{lock.short}</span>
+            </p>
+          </>
+        ) : (
+          <div class="w-tools">
+            <button type="button" class="w-tool" aria-label="Open garden" title="Open garden" onClick={openGarden}>
+              <Icon name="garden" />
+            </button>
+            <button type="button" class="w-tool" aria-label="Close widget" title="Close widget" onClick={close}>
+              <Icon name="close" />
+            </button>
+          </div>
+        )}
       </div>
       {face.bar.kind === "focus" ? (
         <FocusBar cells={face.bar.cells} label={face.bar.label} color={face.color} />
@@ -298,7 +349,7 @@ function Widget() {
               {face.time !== "" && (
                 <p class={face.held ? "w-time held" : "w-time"} role={face.mode === "session" ? "timer" : undefined}>
                   <b aria-hidden="true">{face.time}</b>
-                  {face.aside && (
+                  {face.aside && !(face.small && lock?.button) && (
                     <span class={face.aside === "Distracted" ? "w-aside warn" : face.small ? "w-aside small" : "w-aside"} aria-hidden="true">
                       {face.aside}
                     </span>
@@ -309,7 +360,12 @@ function Widget() {
             </>
           )}
         </div>
-        {read && (
+        {lock?.button && (
+          <button type="button" class="w-go stop" aria-label={lock.button.text} title={lock.button.text} aria-disabled={busy} onClick={() => void turnLock()}>
+            {lock.button.short}
+          </button>
+        )}
+        {read && !lock && (
           <button
             type="button"
             class={face.button === "Stop" ? "w-go stop" : "w-go"}
