@@ -1,6 +1,75 @@
 {
   "version": 1,
   "starterTemplates": [],
-  "allowlist": [],
-  "blocklist": []
+  "allowlist": [
+    {
+      "label": "Google Docs",
+      "match": "title",
+      "pattern": "- Google Docs"
+    },
+    {
+      "label": "RevisionDojo",
+      "match": "title",
+      "pattern": "RevisionDojo"
+    },
+    {
+      "label": "Google Classroom",
+      "match": "title",
+      "pattern": "Google Classroom|- Classroom"
+    },
+    {
+      "label": "Google Slides",
+      "match": "title",
+      "pattern": "- Google Slides"
+    },
+    {
+      "label": "Google Sheets",
+      "match": "title",
+      "pattern": "- Google Sheets"
+    },
+    {
+      "label": "Google Search",
+      "match": "title",
+      "pattern": "- Google Search",
+      "flag": "manual"
+    }
+  ],
+  "blocklist": [
+    {
+      "label": "YouTube",
+      "match": "title",
+      "pattern": "- YouTube",
+      "flag": "mapped"
+    },
+    {
+      "label": "Instagram",
+      "match": "title",
+      "pattern": "Instagram"
+    },
+    {
+      "label": "Discord",
+      "match": "app",
+      "pattern": "discord"
+    },
+    {
+      "label": "Discord website",
+      "match": "title",
+      "pattern": "- Discord|• Discord"
+    },
+    {
+      "label": "Reddit",
+      "match": "title",
+      "pattern": "reddit|: r/"
+    },
+    {
+      "label": "X",
+      "match": "title",
+      "pattern": "/ X|on X:"
+    },
+    {
+      "label": "Steam",
+      "match": "app",
+      "pattern": "steam|steamwebhelper"
+    }
+  ]
 }

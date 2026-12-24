@@ -1,16 +1,9 @@
 {
-  "note": "Placeholder data for the P0 static scene. Nothing here is real user data. Remove once the garden reads from the store (P2).",
-  "treeSeed": 12,
-  "streakDays": 6,
-  "focusedMin": 72,
-  "goalMin": 120,
-  "inboxCount": 2,
+  "note": "Placeholder subjects for the study tree. Nothing here is real user data. Remove once the garden reads from the store (P2).",
   "subjects": [
     { "name": "ECON", "points": 900, "leaf": 1 },
     { "name": "MATH AA", "points": 720, "leaf": 0.9 },
     { "name": "CHINESE B", "points": 420, "leaf": 0.8 },
     { "name": "SAT", "points": 260, "leaf": 0.55 }
-  ],
-  "animal": "rabbit/sit",
-  "plants": ["daisy", "mushroom", "fern", "tulip", "bluebell", "sunflower", "lavender", "grass"]
+  ]
 }

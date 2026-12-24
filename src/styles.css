@@ -1,21 +1,7 @@
-@font-face {
-  font-family: "JetBrains Mono";
-  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: block;
-}
+/* The garden's own page: the black sheet and its canvases. Typefaces and tokens are in tokens.css, the shell around the garden in ui/shell.css. */
 
 :root {
   --sheet: #000000;
-  --text: #c4c8d2;
-  --muted: #8a8f9c;
-  /* 3.3:1 on black, so a button's border can be seen. */
-  --edge: #5a5f6c;
-  /* A pressed button keeps its text at 4.9:1. */
-  --press: #4a4f5c;
-  --focus: #ffd66b;
-  color-scheme: dark;
 }
 
 html,
@@ -24,8 +10,16 @@ body {
   margin: 0;
   overflow: hidden;
   background: var(--sheet);
-  color: var(--text);
-  font: 12px/1.4 "JetBrains Mono", monospace;
+  color: var(--dusk-ink-2);
+  font: 500 14px/1.45 var(--sans);
+}
+
+/* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and light
+   text on black is not thickened, as macOS does by default. */
+:root[data-webkit],
+:root[data-webkit] body {
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
 }
 
 canvas {
@@ -52,67 +46,31 @@ canvas {
   cursor: grabbing;
 }
 
-#controls {
-  position: fixed;
-  right: 12px;
-  bottom: 12px;
-  left: 12px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  /* The strip spans the window, so only its own controls may take the pointer from the garden. */
-  pointer-events: none;
-}
-
-#controls > * {
-  pointer-events: auto;
-}
-
-#motion-note {
-  max-width: 30ch;
-  margin: 0;
-  padding: 4px 8px;
-  background: var(--sheet);
-  text-align: right;
-}
-
-button {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid var(--edge);
-  border-radius: 0;
-  background: var(--sheet);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: var(--text);
-}
-
-button:active {
-  background: var(--press);
-}
-
-button:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-button:disabled {
-  border-style: dashed;
-  border-color: var(--edge);
-  background: var(--sheet);
-  color: var(--muted);
-  cursor: default;
-}
-
 #fps {
   position: fixed;
   top: 12px;
-  left: 12px;
+  /* Clear of the rail. */
+  left: 64px;
+  right: 12px;
+  z-index: 5;
+  pointer-events: none;
+  color: var(--dusk-ink-2);
+  font: 12px/1.4 var(--mono);
+}
+
+/* A branch label under the pointer can be clicked. */
+#view.on-label {
+  cursor: pointer;
+}
+
+/* Read by screen readers, not shown: the tree's branches as text. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

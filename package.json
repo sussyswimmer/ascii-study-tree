@@ -14,13 +14,26 @@
     "check:sprites": "node scripts/check-sprites.ts",
     "check:world": "node scripts/check-world.ts",
     "check:camera": "node scripts/check-camera.ts",
+    "check:tree": "node scripts/check-tree.ts",
+    "check:rain": "node scripts/check-rain.ts",
+    "check:opening": "node scripts/check-opening.ts",
+    "check:plants": "node scripts/check-plants.ts",
+    "check:animals": "node scripts/check-animals.ts",
+    "check:decor": "node scripts/check-decor.ts",
+    "check:store": "node scripts/check-store.ts",
+    "check:stats": "node scripts/check-stats.ts",
+    "check:charts": "node scripts/check-charts.ts",
+    "check:shell": "node scripts/check-shell.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "check": "npm run typecheck && npm run check:sprites && npm run check:world && npm run check:camera && npm run lint:rust && npm run test:rust"
+    "check:web": "npm run typecheck && npm run check:sprites && npm run check:world && npm run check:camera && npm run check:tree && npm run check:rain && npm run check:opening && npm run check:plants && npm run check:animals && npm run check:decor && npm run check:store && npm run check:stats && npm run check:charts && npm run check:shell",
+    "check:rust": "npm run lint:rust && npm run test:rust",
+    "check": "npm run check:web && npm run check:rust"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2"
+    "@tauri-apps/api": "^2",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",

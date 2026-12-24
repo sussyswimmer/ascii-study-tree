@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "note": "Optional starter templates for onboarding (spec 2.6). Generic names only: each one is added as editable rows, and nothing is saved until Done.",
+  "templates": [
+    {
+      "id": "ib",
+      "name": "IB",
+      "sections": [
+        {
+          "name": "IB",
+          "subjects": ["Language A", "Language B", "Individuals and Societies", "Sciences", "Mathematics", "The Arts", "Theory of Knowledge", "Extended Essay"]
+        }
+      ]
+    },
+    {
+      "id": "ap",
+      "name": "AP",
+      "sections": [
+        {
+          "name": "AP",
+          "subjects": ["AP English", "AP Calculus", "AP Biology", "AP Chemistry", "AP History"]
+        }
+      ]
+    },
+    {
+      "id": "a-levels",
+      "name": "A-Levels",
+      "sections": [
+        {
+          "name": "A-Levels",
+          "subjects": ["Maths", "Further Maths", "Physics", "Chemistry", "English Literature"]
+        }
+      ]
+    },
+    {
+      "id": "sat-act",
+      "name": "SAT/ACT",
+      "sections": [
+        {
+          "name": "SAT/ACT",
+          "subjects": ["Reading and Writing", "Math", "Science", "Practice tests"]
+        }
+      ]
+    },
+    {
+      "id": "university",
+      "name": "University",
+      "sections": [
+        {
+          "name": "University",
+          "subjects": ["Lectures", "Readings", "Problem sets", "Exam revision"]
+        }
+      ]
+    },
+    {
+      "id": "languages",
+      "name": "Languages",
+      "sections": [
+        {
+          "name": "Languages",
+          "subjects": ["Vocabulary", "Grammar", "Listening", "Speaking", "Reading", "Writing"]
+        }
+      ]
+    }
+  ]
+}

@@ -5,19 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
     <title>Tilth</title>
+    <link rel="stylesheet" href="/src/tokens.css" />
     <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/ui/shell.css" />
+    <link rel="stylesheet" href="/src/ui/opening.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
 
   <body>
     <canvas id="glow" aria-hidden="true"></canvas>
     <canvas id="view" role="img" aria-label="Tilth garden drawn in 3D characters. Drag to turn it, scroll to zoom, click the ground to travel there. Arrow keys move the view and the Home key returns to the tree."></canvas>
-    <div id="controls">
-      <p id="motion-note" hidden>Motion is paused because your system asks for reduced motion.</p>
-      <button id="replay" type="button">Replay growth</button>
-      <button id="home" type="button">Back to the tree</button>
-      <button id="motion" type="button" aria-describedby="motion-note">Motion: on</button>
+    <div id="shell"></div>
+    <div id="opening" aria-hidden="true" hidden>
+      <span class="opening-mark">\|/</span>
+      <p class="opening-name">Tilth</p>
+      <p id="opening-greeting" class="opening-greeting"></p>
     </div>
     <output id="fps" hidden></output>
+    <ul id="branches" class="unseen" aria-label="Branches of the tree and time studied"></ul>
   </body>
 </html>

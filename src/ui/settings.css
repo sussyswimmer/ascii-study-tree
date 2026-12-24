@@ -1,0 +1,386 @@
+/* P7's part of Settings, onboarding's last step and the composer's hotkey. It builds on shell.css: its tokens, the card beside the garden, the
+   settings row and the switch. Brought in by settings.tsx, onboarding.tsx and composer.tsx (settings-env.d.ts); Vite links it from the built page.
+   Everything here is under #shell, so it holds whichever of the two stylesheets the page reads first.
+   The order: the index, a row's wide line, hotkeys, quiet hours, your data, then onboarding and the composer. */
+
+/* ---------- Settings: the index under the card's head ---------- */
+
+/* The head keeps its place; the index sticks right under it, so the head's own fade gives way to the index's line. */
+#shell .settings-panel > .panel-head {
+  margin-bottom: 0;
+}
+
+#shell .settings-panel > .panel-head::after {
+  display: none;
+}
+
+/* A jump brings a section's top line under the index's own, so one line shows there, not two. --set-head is the head and index together, measured. */
+#shell .settings-panel {
+  scroll-padding-top: calc(var(--set-head, 105px) - 1px);
+}
+
+/* One word a section, in two short rows, out to the card's edges. */
+#shell .set-index {
+  position: sticky;
+  /* The card's own padding (6px) is above the head, which is 52px tall from the card's edge. */
+  top: 46px;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 2px;
+  margin: 0 -16px;
+  padding: 0 12px 8px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+
+#shell .set-jump {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 13px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 650;
+  white-space: nowrap;
+  transition: color 120ms, background-color 120ms;
+}
+
+#shell .set-jump:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* The section in sight: on a plate and in heavier letters, as a tab in sight is. It is said too (aria-current). */
+#shell .set-jump.on {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 750;
+}
+
+#shell .set-index + .panel-block {
+  margin-top: 0;
+  padding-top: 14px;
+}
+
+/* A heading the index jumped to holds focus, so the next Tab is its first setting. Its ring hugs the words. */
+#shell .settings-panel .panel-block > h3 {
+  width: fit-content;
+  border-radius: 4px;
+}
+
+:root[data-still] #shell .set-jump {
+  transition: none;
+}
+
+/* ---------- A settings row with a line of its own under it ---------- */
+
+#shell .set-row > .set-wide {
+  flex-basis: 100%;
+  margin-top: 0;
+}
+
+/* A problem on a row: its words, and the way out at its right. */
+#shell .set-row > .panel-error.set-wide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+/* A button that waits (aria-disabled keeps it in the tab order, so focus is never dropped to the page). */
+#shell .settings-panel .btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#shell .settings-panel .btn[aria-disabled="true"]:hover {
+  background-image: none;
+  border-color: var(--edge-line);
+}
+
+/* ---------- Hotkeys ---------- */
+
+/* The name keeps to one line, so the keys and Clear sit beside it down to the narrowest card. */
+#shell .hotkey > .set-text {
+  flex-basis: 116px;
+}
+
+#shell .hotkey > .set-ctl {
+  margin-left: auto;
+}
+
+/* The keys in a field, as wide for one hotkey as for another, their names in the glyphs' own typeface, as on a key. The field is a button that
+   records new keys, and at its end a small one clears them, or cancels while recording. */
+#shell .keys-field {
+  display: inline-flex;
+  align-items: center;
+  min-width: 140px;
+  height: 34px;
+  background: var(--well);
+  border: 1.5px solid var(--edge-line);
+  border-radius: var(--r-ctl);
+  transition: border-color 120ms;
+}
+
+#shell .keys-field:hover {
+  border-color: var(--ink-2);
+}
+
+#shell .recorder {
+  flex: 1 1 auto;
+  align-self: stretch;
+  padding: 0 4px 0 11px;
+  border-radius: var(--r-ctl);
+  color: var(--ink);
+  font: 12px/1 var(--mono);
+  text-align: left;
+  white-space: nowrap;
+}
+
+/* Not set, or waiting for keys: words, in the interface's own typeface. */
+#shell .recorder.unset,
+#shell .keys-field.on .recorder {
+  color: var(--ink-3);
+  font: 600 var(--t-small) / 1 var(--sans);
+}
+
+/* The field shows where focus is; the button inside it has no ring of its own. */
+#shell .recorder:focus-visible {
+  outline: none;
+}
+
+#shell .keys-field:has(.recorder:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Recording: a dark edge twice over, and the row's note says what to do. Not the accent, which is kept for what grows the tree. */
+#shell .keys-field.on {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+#shell .keys-field.on .recorder {
+  color: var(--ink);
+}
+
+#shell .keys-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  border-radius: 50%;
+  color: var(--ink-3);
+  transition: background-color 120ms, color 120ms;
+}
+
+#shell .keys-x:hover {
+  background: var(--press);
+  color: var(--ink);
+}
+
+#shell .keys-x:focus-visible {
+  outline-offset: -1px;
+}
+
+#shell .keys-x .ico {
+  width: 12px;
+  height: 12px;
+}
+
+#shell .hotkey .hint {
+  color: var(--ink);
+}
+
+:root[data-still] #shell :is(.keys-field, .keys-x) {
+  transition: none;
+}
+
+/* ---------- Notifications: quiet hours ---------- */
+
+/* The two times belong to the switch above them: no line between. */
+#shell .set-row + .set-row.quiet-times {
+  min-height: 0;
+  padding-top: 0;
+}
+
+#shell .quiet-times .set-label {
+  color: var(--ink-2);
+}
+
+#shell .time-in {
+  width: 66px;
+}
+
+/* The name is short, so the two times sit beside it. */
+#shell .quiet-times > .set-text {
+  flex-basis: 80px;
+}
+
+#shell .quiet-times > .set-ctl {
+  margin-left: auto;
+}
+
+#shell .quiet-to {
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+
+/* ---------- Your data ---------- */
+
+/* What an export or an import just did, under its row. Empty, it takes no room, but it stays in the page (not display: none): a status that comes
+   into being together with its words is often not read out. */
+#shell .data-said {
+  margin: 0 0 8px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+#shell .data-said.panel-error {
+  color: var(--ink);
+}
+
+#shell .data-said:empty {
+  margin: 0;
+}
+
+#shell .data-blocked {
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--ink-4);
+  color: var(--ink-2);
+}
+
+/* The question an import asks: the file, what it holds, what Replace does, and the two answers, the quiet way out first. */
+#shell .import-ask {
+  --well: #ffffff;
+  --raise: #ffffff;
+  margin-top: 4px;
+  padding: 12px 14px 14px;
+  background: var(--paper-raise);
+  border-radius: var(--r-group);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+#shell .import-ask:focus-visible {
+  outline-offset: 0;
+}
+
+#shell .import-file {
+  color: var(--ink);
+  font-weight: 750;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#shell .import-holds {
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.45;
+}
+
+#shell .import-asks {
+  margin-top: 8px;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+#shell .import-ask .panel-error {
+  margin-top: 8px;
+}
+
+/* Why Replace is held back, beside it: a session is open. */
+#shell .import-ask .import-why {
+  margin: 8px 0 0;
+  padding-left: 10px;
+  border-left: 3px solid var(--ink-4);
+}
+
+#shell .import-ask .import-why:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#shell .import-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+/* ---------- Onboarding: a button that waits, and the last step ---------- */
+
+/* While a step waits for the store its buttons look unavailable but keep focus (aria-disabled), so a failure is said with the keyboard still there. */
+#shell .onboard .btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#shell .onboard .btn.quiet[aria-disabled="true"]:hover {
+  background: none;
+  color: var(--ink-3);
+}
+
+#shell .onboard .btn.primary[aria-disabled="true"]:hover {
+  background: var(--accent);
+  border-color: var(--accent-edge);
+}
+
+
+#shell .ob-login {
+  padding: 2px 0 4px;
+}
+
+#shell .ob-login .ob-check {
+  width: fit-content;
+}
+
+/* ---------- The composer's hotkey ---------- */
+
+/* The Start/Stop hotkey, on a small key between the question and Start, its name in the glyphs' own typeface. It shows while the box is empty and
+   there is room for it. */
+#shell .composer-key {
+  flex: none;
+  padding: 4px 8px 3px;
+  background: var(--raise);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--line-2), 0 1.5px 0 var(--line-2);
+  color: var(--ink-3);
+  font: 11px/1.4 var(--mono);
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#shell .composer input:not(:placeholder-shown) ~ .composer-key {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  #shell .composer-key {
+    display: none;
+  }
+}
+
+/* With the sidebar out the composer is narrower. */
+@media (max-width: 880px) {
+  :root[data-side-open] #shell .composer-key {
+    display: none;
+  }
+}
+
+/* While a session runs the hotkey stands before Stop only where the bar keeps every cell and its figures (composer.tsx measures). Where it would
+   cost the bar anything it is out of the row, and kept in the page so that it can be measured; Stop still carries it as a title. */
+#shell .composer-key.cut {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}

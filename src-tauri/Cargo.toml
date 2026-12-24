@@ -18,9 +18,76 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# "tray-icon" is the tray (CLAUDE.md 2.8, tray.rs).
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+uuid = { version = "1.29", features = ["v7", "v4"] }
+# Local calendar dates and weekdays for goals, streaks and the week (spec 3.3 keeps dates as
+# local YYYY-MM-DD, and std has no time zones). "clock" brings `Local`; nothing else is needed.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+
+# Desktop only: the plugin does not build for mobile targets.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2.5"
+# P7, the plugins CLAUDE.md 1 names: hotkeys (hotkeys.rs), launch at login (desktop.rs), the main
+# window's and the widget's places (desktop.rs, widget.rs), notifications (notify.rs).
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-autostart = "2.7"
+tauri-plugin-window-state = "2.5"
+tauri-plugin-notification = "2.8"
+# P5 tracker (tracker.rs), the first of the two crates CLAUDE.md 1 locks in. active-win-pos-rs reads
+# the foreground window's process and title (Win32, AppKit/CoreGraphics, X11 or KWin/Hyprland).
+active-win-pos-rs = "0.11"
+
+# The second: user-idle reads the seconds since the last keyboard or mouse input (GetLastInputInfo,
+# the X11 screen-saver extension). Not on a Mac, where it hears other users' sessions too and
+# releases a kernel handle twice at each read: mac.rs `idle_s` asks CoreGraphics.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+user-idle = "0.6"
+
+# macOS only (mac.rs), all already in the build at these versions through tao, wry and tray-icon:
+# the older permission for window titles, the session's lock and idle time, the windows on screen and
+# whether the display sleeps (CoreGraphics), the app in front (AppKit), and the hold on App Nap
+# (Foundation). The Accessibility calls are declared in mac.rs itself. apps.rs lists the running
+# apps and asks for Finder's names (AppKit, Foundation). appkit.rs uses both too: the Dock icon,
+# the overlay's and the widget's windows, full screen and notifications. block2 is for the blocks
+# those take.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "libc"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDate", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "CGEventSource", "CGEventTypes", "CGGeometry", "CGSession", "CGWindow", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSFileManager", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSUserNotification", "NSValue", "block2"] }
+# Launch at login (desktop.rs login_entry), what the autostart plugin runs, called directly so that
+# the entry names Tilth's bundle. Already in the build, as on Windows below.
+auto-launch = "0.6"
+# Whether the user has turned Tilth off in Login Items (mac.rs login_refused), which leaves the entry's
+# file as it is. Already in the build at this version, through auto-launch.
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+
+# Linux only: the tracker reads an X11 window's WM_NAME itself when active-win-pos-rs gives an
+# empty title (tracker.rs `x11_wm_name`). The crate's _NET_WM_NAME read returns Ok("") for a
+# window that sets only WM_NAME (xterm and other plain Xlib apps), so its own WM_NAME fallback
+# never runs. xcb is already in the build through active-win-pos-rs, same version and feature.
+[target.'cfg(target_os = "linux")'.dependencies]
+xcb = { version = "1.7", features = ["randr"] }
+
+# Windows only, both already in the build at these versions. auto-launch is what the autostart plugin
+# runs, called directly so that launch at login is always for this user alone (desktop.rs
+# login_entry): the plugin has no way to say so. windows-sys asks the keyboard layouts whether a
+# Ctrl+Alt hotkey types a character there (hotkeys.rs typed_by), and which programs have a window
+# (apps.rs): its features beyond the keyboard's are for that.
+[target.'cfg(windows)'.dependencies]
+auto-launch = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# Unix only: turns SIGTERM and SIGINT into a normal quit, so the last tick is counted
+# (lib.rs quit_on_signals). On Linux it is already built for the single-instance plugin.
+[target.'cfg(unix)'.dependencies]
+signal-hook-registry = "1.4"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

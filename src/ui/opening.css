@@ -1,0 +1,103 @@
+/* The opening (render/opening.ts, played by main.ts): the garden wakes before the interface does, then the shell arrives part by part.
+   main.ts marks the page (data-opening) and sets each part's share, 0 to 1, frame by frame as a custom property through the CSSOM, so the timeline
+   is one pure function and a held frame (?opening=3.7) shows exactly what that second looks like. With motion paused or reduced there is no opening
+   and none of this applies. Colours and sizes are shell.css's tokens. */
+
+/* Waiting: the shell is mounted, laid out and ready, but nobody can see or press it, and test tools wait for it. A part that makes itself visible
+   on its own (a pinned sidebar) waits too. */
+:root[data-opening="wait"] #shell,
+:root[data-opening="wait"] #shell * {
+  visibility: hidden;
+}
+
+/* Arrived: usable from the first moment, while each part fades in and settles the last few pixels into its place: the rail from the left, the top
+   line from above, the composer from below, one after the other. `translate` is its own property, so no part's transform is disturbed. */
+:root[data-opening="in"] :is(.rail, .sidebar) {
+  opacity: var(--opening-rail, 1);
+  translate: calc((1 - var(--opening-rail, 1)) * -10px) 0;
+}
+
+:root[data-opening="in"] .topline {
+  opacity: var(--opening-top, 1);
+  translate: 0 calc((1 - var(--opening-top, 1)) * -8px);
+}
+
+:root[data-opening="in"] :is(.composer, .result) {
+  opacity: var(--opening-composer, 1);
+  translate: 0 calc((1 - var(--opening-composer, 1)) * 12px);
+}
+
+/* A new garden: onboarding's card arrives in the shell's place, its dimming of the garden with it. */
+:root[data-opening="in"] .onboard-wrap {
+  opacity: var(--opening-rail, 1);
+}
+
+:root[data-opening="in"] .onboard {
+  translate: 0 calc((1 - var(--opening-rail, 1)) * 10px);
+}
+
+/* The name and a greeting by the time of day, for a moment: a slip of paper lying where the composer is about to arrive, so it reads over a
+   garden of any size (the foot of the window is turf in all of them, never the tree's crown) and hands its place on. The mark, the name and the
+   greeting are the sidebar's own: glyph mark, round letters, deep green ink. Not for screen readers: the wait is short, and nothing is said. */
+#opening {
+  position: fixed;
+  z-index: 14;
+  left: 50%;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  height: 52px;
+  padding: 0 28px 0 24px;
+  background: var(--paper);
+  border-radius: 26px;
+  box-shadow: var(--lit);
+  color: var(--paper-ink);
+  font-family: var(--sans);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: var(--opening-title, 0);
+  translate: -50% calc((1 - var(--opening-title, 0)) * 10px);
+}
+
+/* Beside a pinned sidebar it lies where the composer does. */
+:root[data-side-open] #opening {
+  --cw: min(680px, calc(100vw - var(--side) - 32px));
+  left: calc(50% + max(0px, calc(var(--side) + 16px + var(--cw) / 2 - 50vw)));
+}
+
+#opening p {
+  margin: 0;
+}
+
+.opening-mark {
+  color: var(--paper-leaf);
+  font: 15px/1 var(--mono);
+  white-space: pre;
+}
+
+.opening-name {
+  font-size: 21px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+/* The greeting after a short rule, a step quieter. */
+.opening-greeting {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  color: var(--paper-ink-2);
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.opening-greeting::before {
+  width: 1.5px;
+  height: 20px;
+  border-radius: 1px;
+  background: var(--paper-ink-4);
+  content: "";
+}

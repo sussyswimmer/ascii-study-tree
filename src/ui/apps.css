@@ -1,0 +1,101 @@
+/* The picker of the apps on this computer (apps.tsx), in "Try a title" and in the form of a rule on apps. */
+
+.app-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#shell .app-box .field {
+  width: 100%;
+  padding-right: 36px;
+  text-overflow: ellipsis;
+}
+
+.app-more {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 100%;
+  border-radius: var(--r-ctl);
+  color: var(--ink-2);
+}
+
+.app-more .ico {
+  width: 15px;
+  height: 15px;
+  transform: rotate(90deg);
+}
+
+.app-more:hover {
+  color: var(--ink);
+}
+
+/* Fixed, so it lies over the panel's edges and is not cut off by them. Its place and room come from the script. */
+.app-pop {
+  position: fixed;
+  z-index: 3;
+  left: var(--x, 0);
+  top: var(--y, 0);
+  width: var(--w, auto);
+  overflow: hidden;
+  background: var(--paper-raise);
+  border-radius: var(--r-group);
+  box-shadow: 0 0 0 1px rgba(28, 52, 33, 0.18), 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.app-pop.up {
+  top: auto;
+  bottom: var(--y, 0);
+}
+
+.app-list {
+  position: relative;
+  max-height: var(--h, 264px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.app-list .opt {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: var(--t-body);
+}
+
+.app-note {
+  padding: 10px 14px;
+  color: var(--ink-2);
+}
+
+/* A row's name over its field in the rule's form, where the picker cannot lie inside a label (a click on the list would be a click on the field). */
+.form-row > label {
+  flex: none;
+  width: 64px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 650;
+}
+
+.try-more {
+  display: block;
+  margin-top: 4px;
+}
+
+.app-meant {
+  margin-top: 8px;
+}
+
+.app-unknown {
+  margin: 2px 0 10px;
+}
+
+.app-unknown .panel-error {
+  margin-top: 0;
+}

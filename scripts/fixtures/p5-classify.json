@@ -1,0 +1,2143 @@
+{
+  "about": "P5 classify vectors shared by check:store (src/state/classify.ts) and cargo test (src-tauri classify.rs). Each case classes `sample` with the named rule set, `idleLimitS` and `manualOpen`; `expect` is {state, subjectId, ruleId}. appKeys: [raw app name, the key rules match]. Rule order is sort, then id by code point.",
+  "version": 1,
+  "ruleSets": {
+    "seeds": [
+      {
+        "id": "allow-1",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "- Google Docs",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 0
+      },
+      {
+        "id": "allow-2",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "RevisionDojo",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 1
+      },
+      {
+        "id": "allow-3",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "Google Classroom|- Classroom",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 2
+      },
+      {
+        "id": "allow-4",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "- Google Slides",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 3
+      },
+      {
+        "id": "allow-5",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "- Google Sheets",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 4
+      },
+      {
+        "id": "allow-6",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "- Google Search",
+        "enabled": true,
+        "flag": "manual",
+        "subjectId": null,
+        "sort": 5
+      },
+      {
+        "id": "block-1",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "- YouTube",
+        "enabled": true,
+        "flag": "mapped",
+        "subjectId": null,
+        "sort": 6
+      },
+      {
+        "id": "block-2",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "Instagram",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 7
+      },
+      {
+        "id": "block-3",
+        "kind": "block",
+        "matchOn": "app",
+        "pattern": "discord",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 8
+      },
+      {
+        "id": "block-3-web",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "- Discord|• Discord",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 9
+      },
+      {
+        "id": "block-4",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "reddit|: r/",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 10
+      },
+      {
+        "id": "block-5",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "/ X|on X:",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 11
+      },
+      {
+        "id": "block-6",
+        "kind": "block",
+        "matchOn": "app",
+        "pattern": "steam|steamwebhelper",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 12
+      },
+      {
+        "id": "map-1",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "Mandarin|HSK",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-chinese",
+        "sort": 20
+      },
+      {
+        "id": "map-2",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": " calculus |  | integral ",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-math",
+        "sort": 21
+      },
+      {
+        "id": "map-3",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "physics",
+        "enabled": false,
+        "flag": null,
+        "subjectId": "subject-physics",
+        "sort": 22
+      },
+      {
+        "id": "map-4",
+        "kind": "map",
+        "matchOn": "app",
+        "pattern": "anki",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-languages",
+        "sort": 23
+      },
+      {
+        "id": "map-5",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "математика|Ωμέγα|οδός",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-russian",
+        "sort": 24
+      }
+    ],
+    "order": [
+      {
+        "id": "b",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "notes",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 1
+      },
+      {
+        "id": "a",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "notes",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 1
+      },
+      {
+        "id": "c",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "notes",
+        "enabled": false,
+        "flag": null,
+        "subjectId": null,
+        "sort": 0
+      },
+      {
+        "id": "m-late",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "notes",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-late",
+        "sort": 5
+      },
+      {
+        "id": "m-early",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "notes",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-early",
+        "sort": 4
+      },
+      {
+        "id": "blk-2",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "chess",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 9
+      },
+      {
+        "id": "blk-1",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "chess",
+        "enabled": true,
+        "flag": "mapped",
+        "subjectId": null,
+        "sort": 8
+      },
+      {
+        "id": "m-chess",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "chess club",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-chess",
+        "sort": 30
+      },
+      {
+        "id": "g-search",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "google search",
+        "enabled": true,
+        "flag": "manual",
+        "subjectId": null,
+        "sort": 2
+      },
+      {
+        "id": "g-any",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "google",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 3
+      },
+      {
+        "id": "odd-allow",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": "odd",
+        "enabled": true,
+        "flag": "mapped",
+        "subjectId": null,
+        "sort": 10
+      },
+      {
+        "id": "odd-block",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "weird",
+        "enabled": true,
+        "flag": "manual",
+        "subjectId": null,
+        "sort": 11
+      },
+      {
+        "id": "empty",
+        "kind": "allow",
+        "matchOn": "title",
+        "pattern": " | |",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 0
+      },
+      {
+        "id": "Z",
+        "kind": "allow",
+        "matchOn": "app",
+        "pattern": "editor",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 12
+      },
+      {
+        "id": "z",
+        "kind": "allow",
+        "matchOn": "app",
+        "pattern": "editor",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 12
+      },
+      {
+        "id": "é",
+        "kind": "allow",
+        "matchOn": "app",
+        "pattern": "viewer",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 13
+      },
+      {
+        "id": "f",
+        "kind": "allow",
+        "matchOn": "app",
+        "pattern": "viewer",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 13
+      }
+    ],
+    "none": [],
+    "sites": [
+      {
+        "id": "blk-yt",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "— YouTube",
+        "enabled": true,
+        "flag": "mapped",
+        "subjectId": null,
+        "sort": 0
+      },
+      {
+        "id": "blk-app",
+        "kind": "block",
+        "matchOn": "app",
+        "pattern": "- chess",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 1
+      },
+      {
+        "id": "blk-two",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "- News – World|-Dash",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 2
+      },
+      {
+        "id": "blk-sigma",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "- ΟΔΟΣ|- İzle",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 3
+      },
+      {
+        "id": "blk-plain",
+        "kind": "block",
+        "matchOn": "title",
+        "pattern": "Forum",
+        "enabled": true,
+        "flag": null,
+        "subjectId": null,
+        "sort": 4
+      },
+      {
+        "id": "map-yt",
+        "kind": "map",
+        "matchOn": "title",
+        "pattern": "- youtube",
+        "enabled": true,
+        "flag": null,
+        "subjectId": "subject-film",
+        "sort": 5
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "idle at the limit",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay - Google Docs",
+        "idleS": 120
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "idle",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "idle past the limit, even on a blocked app",
+      "rules": "seeds",
+      "sample": {
+        "app": "Discord.exe",
+        "title": "Discord",
+        "idleS": 5000
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "idle",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a second under the limit is not idle",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay - Google Docs",
+        "idleS": 119
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "idle limit 30",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay - Google Docs",
+        "idleS": 30
+      },
+      "idleLimitS": 30,
+      "manualOpen": true,
+      "expect": {
+        "state": "idle",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Google Docs title",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay draft - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Docs title in any case",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "ESSAY - GOOGLE DOCS",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "RevisionDojo",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome",
+        "title": "RevisionDojo | IB Physics questions",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-2"
+      }
+    },
+    {
+      "name": "Classroom, second alternative",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Stream - Classroom",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-3"
+      }
+    },
+    {
+      "name": "Google Search in a manual session",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "derivatives - Google Search - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "Google Search outside a manual session",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "derivatives - Google Search - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "YouTube with no map rule",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Funny cats - YouTube - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube with a map rule is study",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "HSK 4 listening practice - YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-chinese",
+        "ruleId": "map-1"
+      }
+    },
+    {
+      "name": "YouTube mapped through a later alternative",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox",
+        "title": "Integral by parts - YouTube — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-math",
+        "ruleId": "map-2"
+      }
+    },
+    {
+      "name": "Instagram with a map rule stays distract",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Mandarin memes • Instagram",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": "subject-chinese",
+        "ruleId": "block-2"
+      }
+    },
+    {
+      "name": "Discord by a Windows path",
+      "rules": "seeds",
+      "sample": {
+        "app": "C:\\Users\\sam\\AppData\\Local\\Discord\\app-1.0.9\\Discord.exe",
+        "title": "#general | Study Group - Discord",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3"
+      }
+    },
+    {
+      "name": "Steam by a macOS bundle path",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Steam.app",
+        "title": "Steam",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-6"
+      }
+    },
+    {
+      "name": "Google Docs in Chrome on a Mac",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Essay - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "YouTube in Chrome on a Mac without the permission to read titles",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Discord on a Mac without the permission to read titles",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Discord.app",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3"
+      }
+    },
+    {
+      "name": "steamwebhelper",
+      "rules": "seeds",
+      "sample": {
+        "app": "C:/Program Files (x86)/Steam/bin/cef/steamwebhelper.EXE",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-6"
+      }
+    },
+    {
+      "name": "Reddit in capitals",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "REDDIT - Dive into anything",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-4"
+      }
+    },
+    {
+      "name": "X by its title",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Home / X",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "a map rule alone is neutral with its subject",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "HSK vocabulary list.pdf",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": "subject-chinese",
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a disabled map rule names nothing",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Physics notes",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "an app map rule",
+      "rules": "seeds",
+      "sample": {
+        "app": "Anki.exe",
+        "title": "Decks",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": "subject-languages",
+        "ruleId": null
+      }
+    },
+    {
+      "name": "an app map rule does not match the title",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "anki decks",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "an app pattern does not match the title",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "discord invite",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Cyrillic, lowercased both ways",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "МАТЕМАТИКА - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-russian",
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Greek capitals with a final sigma",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "ΩΜΈΓΑ ΚΑΙ ΆΛΦΑ",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": "subject-russian",
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a final sigma in the title lowercases to ς",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "ΟΔΌΣ",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": "subject-russian",
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a middle sigma lowercases to σ",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "ΟΔΌΣΑ",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Greek without the accent does not match",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "ΩΜΕΓΑ",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "dotted capital I lowercases with a combining dot",
+      "rules": "seeds",
+      "sample": {
+        "app": "İnstagram.exe",
+        "title": "İNSTAGRAM",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "German sharp s is not ss",
+      "rules": "order",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "STRASSE",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "nothing matches",
+      "rules": "seeds",
+      "sample": {
+        "app": "notepad.exe",
+        "title": "Untitled - Notepad",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "no rules at all",
+      "rules": "none",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "no rules at all, idle",
+      "rules": "none",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "",
+        "idleS": 300
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "idle",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "same sort, the smaller id wins",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "my notes",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-early",
+        "ruleId": "a"
+      }
+    },
+    {
+      "name": "the first block rule decides: mapped, and a map matches",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "chess club openings",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-chess",
+        "ruleId": "m-chess"
+      }
+    },
+    {
+      "name": "the first block rule decides: mapped, but no map matches",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "chess puzzles",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "blk-1"
+      }
+    },
+    {
+      "name": "a manual allow rule passed over outside a manual session",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "maths - google search",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "g-any"
+      }
+    },
+    {
+      "name": "a manual allow rule in a manual session",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "maths - google search",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "g-search"
+      }
+    },
+    {
+      "name": "mapped on an allow rule is ignored",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "odd one",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "odd-allow"
+      }
+    },
+    {
+      "name": "manual on a block rule is ignored",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "weird one",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "odd-block"
+      }
+    },
+    {
+      "name": "a pattern of empty alternatives never matches",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": " | |",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "ids compare by code point: Z before z",
+      "rules": "order",
+      "sample": {
+        "app": "/usr/bin/editor",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "Z"
+      }
+    },
+    {
+      "name": "ids compare by code point: f before é",
+      "rules": "order",
+      "sample": {
+        "app": "viewer.app",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "f"
+      }
+    },
+    {
+      "name": "only one trailing extension is dropped",
+      "rules": "order",
+      "sample": {
+        "app": "editor.exe.exe",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "Z"
+      }
+    },
+    {
+      "name": "an extension that is not .exe or .app stays",
+      "rules": "order",
+      "sample": {
+        "app": "viewer.bin",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "f"
+      }
+    },
+    {
+      "name": "a map rule matches even when idle is not reached",
+      "rules": "order",
+      "sample": {
+        "app": "x",
+        "title": "notes",
+        "idleS": 119
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-early",
+        "ruleId": "a"
+      }
+    },
+    {
+      "name": "YouTube's home page in Safari",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page with a counter",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "(3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page with a counter past 99",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "(99+) YouTube - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page in Firefox",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox.exe",
+        "title": "YouTube — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page after an en dash",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "YOUTUBE – Work",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page in Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "YouTube and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page in Edge with a counter and one other tab",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "(12) YouTube and 1 more page - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a video in Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Funny cats - YouTube and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a video in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — Funny cats - YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube after an en dash",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Funny cats – YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "spaces around the name",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "  (3)  YouTube  ",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page is study when a subject names it",
+      "rules": "sites",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-film",
+        "ruleId": "map-yt"
+      }
+    },
+    {
+      "name": "a document that begins with YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube essay plan - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a document that ends with YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Essay on YouTube - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a document in Edge that begins with YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube essay plan - Google Docs and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a dash with no spaces is part of the name",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube-Kids",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "an en dash with no spaces is part of the name",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube–Kids",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "another product of the site",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube Music",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "more pages with no number",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "YouTube and more pages",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a bracket that is no counter",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "(a) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a bracket left open",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "(3 YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "How YouTube works | An essay",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Google Docs' own home page",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Google Docs' own home page in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Google Docs' own home page in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "School — Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "Google Classroom's page by its short name",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Classroom",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-3"
+      }
+    },
+    {
+      "name": "a Reddit post",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "What is the best way to learn derivatives? : r/learnmath",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-4"
+      }
+    },
+    {
+      "name": "a Reddit post in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Cats : r/aww - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-4"
+      }
+    },
+    {
+      "name": "a Reddit home page",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Reddit - The heart of the internet",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-4"
+      }
+    },
+    {
+      "name": "r/ in a page of something else",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Colour/shade notes, r/s and p/q",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Discord in a browser",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Discord | #general | Study Group",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "Discord in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Discord | #general | Study Group - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "Discord in a browser with a counter",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "(2) Discord | Friends",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "Discord in a browser with something unread",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "• Discord | #general | Study Group - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "Discord in a browser as it opens",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Discord",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "Discord in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — Discord | Friends",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "a page about Discord",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Discord (software) - Wikipedia",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page that ends its name with Discord",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Apple of Discord - Wikipedia",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page that names Discord after a bar",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "How to join a server | Discord tips",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page on discord",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "The causes of discord in Verona | Romeo and Juliet",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a search for Discord",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "discord bot tutorial - Google Search",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a document about Discord",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Discord moderation essay - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "an app rule names no site",
+      "rules": "sites",
+      "sample": {
+        "app": "chess",
+        "title": "chess",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a site's name with a dash in it",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "Today - News - World - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "blk-two"
+      }
+    },
+    {
+      "name": "a site's name with a dash in it is never a first part",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "News – World",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a dash with no space after it names no site",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "dash - x",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a site's name in Greek capitals",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "(1) οδός | x",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a site's name in Greek",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "(1) ΟΔΟΣ | x",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "blk-sigma"
+      }
+    },
+    {
+      "name": "a site's name in Turkish",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "İZLE",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "blk-sigma"
+      }
+    },
+    {
+      "name": "an alternative with no dash is a substring only",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "A forum of forums",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "blk-plain"
+      }
+    },
+    {
+      "name": "a tab in place of the spaces",
+      "rules": "sites",
+      "sample": {
+        "app": "x",
+        "title": "x —\tYouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    }
+  ],
+  "appKeys": [
+    [
+      "Discord.exe",
+      "discord"
+    ],
+    [
+      "C:\\Program Files\\Discord\\Discord.EXE",
+      "discord"
+    ],
+    [
+      "/Applications/Safari.app",
+      "safari"
+    ],
+    [
+      "/Applications/Google Chrome.app",
+      "google chrome"
+    ],
+    [
+      "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+      "safari"
+    ],
+    [
+      "/Applications/zoom.us.app",
+      "zoom.us"
+    ],
+    [
+      "/Users/sam/Library/Application Support/Steam/Steam.AppBundle/Steam",
+      "steam"
+    ],
+    [
+      "/System/Library/CoreServices/loginwindow.app",
+      "loginwindow"
+    ],
+    [
+      "/usr/bin/code",
+      "code"
+    ],
+    [
+      "steam",
+      "steam"
+    ],
+    [
+      "chrome.exe.exe",
+      "chrome.exe"
+    ],
+    [
+      "Notes.App",
+      "notes"
+    ],
+    [
+      "a/b\\c.exe",
+      "c"
+    ],
+    [
+      "",
+      ""
+    ],
+    [
+      ".exe",
+      ""
+    ],
+    [
+      "Ünïcode.EXE",
+      "ünïcode"
+    ],
+    [
+      "tool.bin",
+      "tool.bin"
+    ]
+  ]
+}
