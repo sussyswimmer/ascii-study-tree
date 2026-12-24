@@ -60,6 +60,8 @@ The owner opened P8 the same day P7b closed. The rules are in `CLAUDE.md` 2.8 ("
 - **The widget and the lock-in overlay** never take the keyboard, answer the first click and stand over full-screen apps. The overlay follows an app that goes to full screen under it.
 - **One permission**, for the title of the window in front (see "On a Mac, sites are blocked in any browser" above). Without it only rules on apps work, and Tilth says so.
 - **The glyph ramp** is now the same choice in every engine. Left to choose freely, WebKit put question marks in the sky. An older note below says that the ramp is the same at scales 1, 1.25 and 1.5. That was wrong: each scale has its own, and `src/render/ramp.ts` lists them.
+- **Subject names over the tree** are whole: the tails of g, j, p, q and y used to be cut off ("Enolish"). The first steps show every app in the list, or part of a row where there are more.
+- **The overlay** goes when you go to Tilth's own window, and in a full-screen browser it covers the page wherever the toolbar is. A search for "youtube" is not YouTube.
 - **A GitHub job** builds the disk image on a real Mac, installs it and uses it with a real mouse and keyboard and through what VoiceOver reads. It signs and notarizes the app once an Apple Developer account's keys are there (`docs/mac-release.md`).
 - **No new dependency downloaded**: the Mac code calls crates that Tauri already builds with.
 
