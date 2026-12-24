@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { devStore, type Garden, store } from "./state/store";
 import { Dot, Icon, useColor } from "./ui/bits";
 import { lastTickAt, liveSeconds, stateWord, trackedSeconds } from "./ui/shell-rules";
+import { macPage } from "./ui/webkit";
 import { Picture } from "./widget/picture";
 import { BAR_CELLS, faceOf, readFailed, SHUT_TEXT, swaying, UNREAD_TEXT, watched } from "./widget/widget-rules";
 
@@ -347,4 +348,6 @@ function FocusBar({ cells, label, color }: { cells: [number, number, number]; la
 
 const root = document.getElementById("widget");
 if (!root) throw new Error("widget.html has no #widget");
+// A Mac's web view gives a clicked button no focus (ui/webkit.ts). Nothing happens elsewhere.
+macPage();
 render(<Widget />, root);

@@ -8,6 +8,8 @@ import { IDLE_KEY, idleLimitFrom, LOCKIN_KEY, switchOn, TRACKER_KEY } from "../s
 import type { Garden, Rule, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Card, Icon, InlineInput, SetRow, Switch, useEscape } from "./bits";
+import { altWord, titlesRowShown } from "./mac-rules";
+import { onMac, useDesktop } from "./settings-desktop";
 import {
   dropIndex,
   dropRule,
@@ -28,6 +30,7 @@ import {
   stepRule,
   tryText,
 } from "./shell-rules";
+import { TitlesRow } from "./titles";
 
 /** The live rules, read again whenever the garden changes (a rule restored from the trash shows at once) and after each change made here. */
 function useRules(garden: Garden): { rules: Rule[] | undefined; failed: string; reload(): Promise<void> } {
@@ -89,6 +92,8 @@ function Tracking({ garden }: { garden: Garden }) {
   };
   // The tracker may still be finding its first window (seconds after launch): read the garden now and then until it has one.
   const waiting = tracking && !garden.tracker.available;
+  // P8: a Mac has a row for its window titles' permission. Whether this is one comes with the desktop.
+  const { desktop } = useDesktop();
   useEffect(() => {
     if (!waiting) return;
     const id = setInterval(() => store.notify(), 5000);
@@ -117,6 +122,7 @@ function Tracking({ garden }: { garden: Garden }) {
           onToggle={() => void set(TRACKER_KEY, tracking ? "0" : "1")}
         />
       </SetRow>
+      {titlesRowShown(desktop?.mac, garden.tracker.titles) && <TitlesRow titles={garden.tracker.titles} open={garden.openSession} />}
       <IdleRow seconds={idleLimitFrom(garden.settings)} onSave={(s) => set(IDLE_KEY, String(s))} />
       <SetRow
         label="Lock-in during sessions you start"
@@ -372,7 +378,7 @@ function RuleList({ kind, rules, reload }: { kind: "allow" | "block"; rules: Rul
     <section class="panel-block" aria-labelledby={`rules-${kind}`}>
       <h3 id={`rules-${kind}`}>{words.title}</h3>
       <p class="panel-note top" id={`rules-${kind}-lede`}>
-        {words.lede} Drag, or press Alt with Up or Down, to change the order.
+        {words.lede} Drag, or press {altWord(onMac())} with Up or Down, to change the order.
       </p>
       {mine.length === 0 && editing !== "new" && <p class="panel-note">{words.empty}</p>}
       <ul class="rule-list" ref={list} aria-labelledby={`rules-${kind}`} aria-describedby={`rules-${kind}-lede`}>

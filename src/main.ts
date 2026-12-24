@@ -25,10 +25,12 @@ import { inTreeOrder } from "./state/garden-rules";
 import { devStore, type Garden, type Recovery, store, type WhatsNew } from "./state/store";
 import { CELL, FONT_FAMILY, GLOW, SKY, subjectColor } from "./theme";
 import type { Box as Spot, GardenHost } from "./ui/host";
+import { pinchDist } from "./ui/mac-rules";
 import { mountShell } from "./ui/shell";
 import { dayWatch } from "./ui/shell-rules";
 import { SeenWatch, windowShown } from "./ui/visits-life";
 import { replaced, shownAtLoad } from "./ui/visits-rules";
+import { macPage } from "./ui/webkit";
 import { hash32, newSeed, SPACING, worldReach } from "./world/world";
 
 /** The island and what stands on it, in the order it is built. The study tree is a mesh of its own, and the grown world's plots are added around them each frame. */
@@ -105,6 +107,8 @@ function forget(key: string): void {
 }
 
 const query = new URLSearchParams(location.search);
+// A Mac's web view needs a little help before anything is clicked (ui/webkit.ts). Nothing happens elsewhere.
+macPage();
 /** A number given in the address, or the fallback when it is missing or not a number. */
 function flag<T>(name: string, fallback: T): number | T {
   const raw = query.get(name);
@@ -1169,6 +1173,8 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
   moved();
 });
+// A trackpad's two-finger scroll comes here too, as many small steps that run on a moment after the fingers lift. A step zooms by its own size, so
+// they add up to what one turn of a wheel of the same length gives.
 canvas.addEventListener(
   "wheel",
   (e) => {
@@ -1179,6 +1185,27 @@ canvas.addEventListener(
   },
   { passive: false },
 );
+/**
+ * A pinch on a Mac's trackpad. WebKit there sends it as gesture events of its own, each with how far the fingers have spread since it began
+ * (`scale`); no other engine sends them (Chromium sends a pinch as a wheel turned with Ctrl). The view follows the fingers: twice as far apart is
+ * twice as close. Their default is prevented, so the web view never magnifies the page instead.
+ */
+let pinchFrom: number | undefined;
+for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+  canvas.addEventListener(type, (e) => {
+    e.preventDefault();
+    if (type === "gestureend") {
+      pinchFrom = undefined;
+      return;
+    }
+    if (press) press.zoomed = true;
+    if (type === "gesturestart" || pinchFrom === undefined) pinchFrom = rig.cam.dist;
+    const scale = (e as Event & { scale?: number }).scale;
+    if (typeof scale !== "number") return;
+    rig.zoomTo(pinchDist(pinchFrom, scale));
+    moved();
+  });
+}
 
 function start(): void {
   const observer = new ResizeObserver(([entry]) => {

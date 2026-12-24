@@ -10,6 +10,8 @@ import type { Garden, Section, Subject } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
 import { attempt, Dot, Icon, InlineInput, Menu, Meter, useEscape } from "./bits";
+import { altWord } from "./mac-rules";
+import { onMac } from "./settings-desktop";
 import type { Panel } from "./shell";
 import {
   CLOSED,
@@ -582,7 +584,7 @@ export function Side(p: SideProps) {
           type="button"
           class={p.panel?.kind === "subject" && p.panel.id === s.id ? "row-main current" : "row-main"}
           data-focus-key={`s:${s.id}`}
-          aria-label={`${s.name}, ${minutesText(s.minutes7d)} this week${studying ? ", studying now" : ""}. Alt and arrow keys move it.`}
+          aria-label={`${s.name}, ${minutesText(s.minutes7d)} this week${studying ? ", studying now" : ""}. ${altWord(onMac())} and arrow keys move it.`}
           onPointerDown={(e) => startPress("subject", s.id, e)}
           onClick={() => {
             if (!justDragged.current) p.openSubject(s.id);
@@ -653,7 +655,7 @@ export function Side(p: SideProps) {
               class="head-main"
               data-focus-key={`g:${section.id}`}
               aria-expanded={!shut}
-              aria-label={`${section.name}, ${subjects.length} ${subjects.length === 1 ? "subject" : "subjects"}. Alt and arrow keys move it.`}
+              aria-label={`${section.name}, ${subjects.length} ${subjects.length === 1 ? "subject" : "subjects"}. ${altWord(onMac())} and arrow keys move it.`}
               onPointerDown={(e) => startPress("section", section.id, e)}
               onClick={() => {
                 if (justDragged.current) return;

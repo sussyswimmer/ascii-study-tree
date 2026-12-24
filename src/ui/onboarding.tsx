@@ -8,13 +8,16 @@
 // It writes the setting tour.done "0": the tour is still to be shown, and the shell shows it once onboarding is gone (tour-signal.ts). That is written
 // as the first step is left (by Next or by Skip), together with 'onboarded', so a garden that is quit before the last step is still owed its tour;
 // and once more as onboarding ends, should the first write have failed.
+// P8 adds, on a Mac that does not let Tilth read window titles, a step that asks for it (spec 2.8, titles.tsx). It is the last one, after launch at
+// login, because it may end in a restart and onboarding does not come back after one: by then every other answer is saved, and the tour follows.
 // A button that waits for the store is aria-disabled, not disabled: it keeps focus, so a failure is said with the keyboard still on the button.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import templateFile from "../../assets/templates.json";
 import { TOUR_KEY } from "../state/desktop-rules";
-import { type Desktop, type Rule, store } from "../state/store";
+import { type Desktop, type Rule, type Session, store, type Titles } from "../state/store";
 import { Steps } from "./bits";
+import { loginLede, titlesStepWanted } from "./mac-rules";
 import "./settings.css";
 import { forwardWord, nextStep, type OnboardStep, onboardSteps } from "./settings-rules";
 import {
@@ -32,6 +35,7 @@ import {
   splitRows,
   type Template,
 } from "./shell-rules";
+import { TitlesStep } from "./titles";
 
 const TEMPLATES: readonly Template[] = templateFile.templates;
 
@@ -46,7 +50,8 @@ interface StepProps {
 /** aria-disabled for a button that waits for the store: set while it waits, left out otherwise. The press itself is turned away in the handler. */
 const waits = (busy: boolean): true | undefined => (busy ? true : undefined);
 
-export function Onboarding({ onFinish }: { onFinish(): void }) {
+/** `titles` and `open` are the garden's: whether window titles can be read (P8), and the session under way, which a restart would end. */
+export function Onboarding({ titles, open, onFinish }: { titles: Titles; open: Pick<Session, "source"> | null; onFinish(): void }) {
   const [step, setStep] = useState<OnboardStep>("subjects");
   /** What this computer's onboarding holds: read once, before the first step shows. A read that fails leaves the apps step in (it says why) and the
    * login step out. */
@@ -74,8 +79,11 @@ export function Onboarding({ onFinish }: { onFinish(): void }) {
       alive = false;
     };
   }, []);
+  /** Whether the titles step is among the steps: decided as onboarding opens, so the count of steps never changes under the user. */
+  const asks = useRef<boolean | null>(null);
   if (!found) return null;
-  const steps = onboardSteps({ apps: found.apps, login: found.desktop?.autostart.available === true });
+  asks.current ??= titlesStepWanted(found.desktop?.mac === true, titles);
+  const steps = onboardSteps({ apps: found.apps, login: found.desktop?.autostart.available === true, titles: asks.current });
   const forward = (): void => {
     const next = nextStep(steps, step);
     if (next !== null) return setStep(next);
@@ -87,6 +95,7 @@ export function Onboarding({ onFinish }: { onFinish(): void }) {
   const at = { at: steps.indexOf(step) + 1, of: steps.length, word: forwardWord(steps, step), onFinish: forward };
   if (step === "apps") return <AppsStep {...at} />;
   if (step === "login" && found.desktop) return <LoginStep {...at} desktop={found.desktop} />;
+  if (step === "titles") return <TitlesStep at={at.at} of={at.of} open={open} onFinish={forward} />;
   return <SubjectsStep {...at} onLeave={oweTour} />;
 }
 
@@ -507,9 +516,7 @@ function LoginStep({ at, of, word, desktop, onFinish }: StepProps & { desktop: D
         </header>
         <h1 id="ob-login-title">Launch Tilth at login?</h1>
         <p id="ob-login-lede" class="ob-lede">
-          {desktop.tray
-            ? "Tilth can start with your computer and wait in the tray, so study is noticed without opening it first."
-            : "Tilth can start with your computer, so study is noticed without opening it first."}
+          {loginLede(desktop.tray, desktop.mac)}
         </p>
         <div class="ob-login">
           <label class="check ob-check">

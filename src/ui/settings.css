@@ -353,6 +353,7 @@
   line-height: 1.4;
   white-space: nowrap;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 #shell .composer input:not(:placeholder-shown) ~ .composer-key {

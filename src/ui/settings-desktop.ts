@@ -4,8 +4,12 @@
 import { useEffect, useState } from "preact/hooks";
 import { type Desktop, store } from "../state/store";
 
-/** Whether this is a Mac, where the modifiers have other names. */
-export const onMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+/**
+ * Whether this is a Mac, for a word that is written where no desktop is at hand (the sidebar's "Option and arrow keys"). It is the desktop's own answer
+ * once one has been read, so the dev store's ?mac counts too; until then the user agent's.
+ */
+let mac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
+export const onMac = (): boolean => mac;
 
 /**
  * The desktop, undefined until it is first read. `failed` says why it could not be read. `set` takes the desktop a change resolved to, so the row
@@ -22,6 +26,7 @@ export function useDesktop(): { desktop: Desktop | undefined; failed: string; se
     store
       .onDesktop((next) => {
         heard = true;
+        mac = next.mac;
         if (alive) setDesktop(next);
       })
       .then(
@@ -29,7 +34,10 @@ export function useDesktop(): { desktop: Desktop | undefined; failed: string; se
         (e: unknown) => console.error("Tilth: changes to the desktop are not heard.", e),
       );
     store.getDesktop().then(
-      (first) => alive && !heard && setDesktop(first),
+      (first) => {
+        mac = first.mac;
+        if (alive && !heard) setDesktop(first);
+      },
       (e: unknown) => alive && setFailed(e instanceof Error ? e.message : String(e)),
     );
     return () => {

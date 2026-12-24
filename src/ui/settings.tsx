@@ -13,11 +13,9 @@ import { ANIMALS_MAX_KEY } from "../state/plant-rules";
 import { type Desktop, type Garden, type HotkeyAction, IMPORT_MAX_BYTES, IMPORT_TOO_BIG, store, type Trash } from "../state/store";
 import { attempt, Card, Dot, Icon, SetRow, Switch } from "./bits";
 import type { GardenHost } from "./host";
-import { onMac, useDesktop } from "./settings-desktop";
+import { autostartNote, closeLabel, noTrayNote } from "./mac-rules";
+import { useDesktop } from "./settings-desktop";
 import {
-  AUTOSTART_NOTE,
-  AUTOSTART_NOTE_NO_TRAY,
-  AUTOSTART_UNAVAILABLE,
   closeNote,
   headingId,
   HOTKEY_NAMES,
@@ -35,7 +33,6 @@ import {
   importKept,
   type ImportStage,
   importText,
-  NO_TRAY_NOTE,
   QUIET_NOTE,
   quietAside,
   quietParts,
@@ -477,6 +474,8 @@ const NO_ERRORS: Readonly<Record<HotkeyAction, string>> = { toggle: "", open: ""
  * row in the store's words and the old keys keep working. Keys that are saved but did not register at launch say so, with a way to try them again.
  */
 function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop): void; say(text: string): void }) {
+  /** The names a Mac's keyboard has (Cmd, Opt), and its way of sending no keyup under Cmd. */
+  const mac = desktop.mac;
   const [rec, setRec] = useState<{ action: HotkeyAction; state: Recording } | null>(null);
   /** The recording as the key listeners see it: written before the next key can come, not at the next draw. */
   const live = useRef(rec);
@@ -563,7 +562,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
     const onKey = (e: KeyboardEvent): void => {
       const now = live.current;
       if (!now) return;
-      const step = recordStep(now.state, e.type === "keyup" ? "keyup" : "keydown", e, onMac);
+      const step = recordStep(now.state, e.type === "keyup" ? "keyup" : "keydown", e, mac);
       // A plain Tab is let through, so the keyboard is never held in the row.
       if (step.do === "leave") return cancel();
       e.preventDefault();
@@ -593,7 +592,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("pointerdown", onPointer, true);
     };
-  }, [recording, cancel]);
+  }, [recording, cancel, mac]);
 
   return (
     <div ref={box}>
@@ -695,7 +694,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
 
 // ---- Desktop ----
 
-/** Launch at login, the widget and closing to the tray (spec 2.8). A row the system cannot honour is off and disabled, and its note says why. */
+/** Launch at login, the widget and closing to the tray, a Mac's menu bar (spec 2.8). A row the system cannot honour is off and disabled, and its note says why. */
 function DesktopRows({ desktop, set }: { desktop: Desktop; set(desktop: Desktop): void }) {
   /** When the widget was last turned on from here, to tell a widget that could not open from one that was closed. */
   const asked = useRef<number | null>(null);
@@ -710,7 +709,7 @@ function DesktopRows({ desktop, set }: { desktop: Desktop; set(desktop: Desktop)
       <SwitchRow
         id="autostart"
         label="Launch at login"
-        note={!login.available ? AUTOSTART_UNAVAILABLE : desktop.tray ? AUTOSTART_NOTE : AUTOSTART_NOTE_NO_TRAY}
+        note={autostartNote(login, desktop.tray, desktop.mac)}
         on={login.available && login.on}
         disabled={!login.available}
         send={async (next) => set(await store.setAutostart(next))}
@@ -729,8 +728,8 @@ function DesktopRows({ desktop, set }: { desktop: Desktop; set(desktop: Desktop)
       />
       <SwitchRow
         id="close-tray"
-        label="Close to the tray"
-        note={desktop.tray ? closeNote(desktop.closeToTray) : NO_TRAY_NOTE}
+        label={closeLabel(desktop.mac)}
+        note={desktop.tray ? closeNote(desktop.closeToTray) : noTrayNote(desktop.mac)}
         on={desktop.tray && desktop.closeToTray}
         disabled={!desktop.tray}
         send={(next) => store.setSetting(CLOSE_KEY, next ? "1" : "0")}

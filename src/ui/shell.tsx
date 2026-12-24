@@ -14,8 +14,10 @@ import { Composer } from "./composer";
 import type { GardenHost, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
 import { InboxPanel } from "./inbox";
+import { lostNoteDue, TITLES_LOST_NOTE } from "./mac-rules";
 import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
 import { RulesPanel } from "./rules";
+import { useDesktop } from "./settings-desktop";
 import { GOAL_MET_TEXT, newAnimals, newDecor, type Note, plantNote, queueAnimals, queueDecor, queueNote, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
 import { StatsPanel } from "./stats";
@@ -32,6 +34,9 @@ const besideOf = (panel: Panel | null): false | "panel" | "wide" | "stats" =>
 
 /** How long the line that says which garden a recovery opened stays in its status region. */
 const OPENED_MS = 10_000;
+/** P8: whether this launch has said that macOS took the window titles' permission back (spec 2.8: one note a launch). A new garden in the same run
+ * (an import, a recovery) is not a new launch. */
+let lostTold = false;
 /** How long a stopped session's result, or a note (the goal met, a plant, an animal, a decoration), shows before it fades away. */
 const RESULT_MS = 4500;
 
@@ -399,6 +404,25 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     setPanel({ kind: "inbox" });
   }, []);
 
+  // P8: the desktop is read as the shell starts, so a word that differs on a Mac ("Option and arrow keys") is right wherever it is written.
+  useDesktop();
+  // P8: macOS took back the permission to read window titles (spec 2.8). Said once a launch, when the garden is in sight to be read; the row in Rules
+  // says it for as long as it lasts. A garden still in onboarding is asked there instead.
+  useEffect(() => {
+    if (onboarding) {
+      lostTold = true;
+      return;
+    }
+    if (!lostNoteDue(garden.tracker.titles, lostTold)) return;
+    const tell = (): void => {
+      if (lostTold) return;
+      lostTold = true;
+      pushNote(TITLES_LOST_NOTE);
+    };
+    if (host.inSight) return tell();
+    return host.onSight((inSight) => inSight && tell());
+  }, [garden.tracker.titles, onboarding, host, pushNote]);
+
   // "tilth://compose": the tray or a hotkey had nothing to start, so the garden opens at the composer (spec 2.8). Not under a card that keeps focus.
   const covered = useRef(false);
   covered.current = onboarding || tour;
@@ -419,9 +443,32 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     };
   }, []);
 
+  // P8, "tilth://settings": the app's own menu on a Mac (Settings, Cmd+,) opens Settings, and gives it the keyboard if it is open already. Like the
+  // composer, not under a card that keeps focus.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    store
+      .onSettings(() => {
+        if (covered.current) return;
+        setPanel({ kind: "settings" });
+        document.querySelector<HTMLElement>(".settings-panel")?.focus();
+      })
+      .then(
+        (stop) => (gone ? stop() : (off = stop)),
+        (e: unknown) => console.error("Tilth: the shell cannot hear Settings being asked for.", e),
+      );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+
   if (onboarding) {
     return (
       <Onboarding
+        titles={garden.tracker.titles}
+        open={garden.openSession}
         onFinish={() => {
           focusComposer.current = true;
           setOnboarding(false);

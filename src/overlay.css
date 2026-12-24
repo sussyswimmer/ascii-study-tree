@@ -33,6 +33,14 @@ body {
   font: 13px/1.5 "JetBrains Mono", monospace;
 }
 
+/* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and light
+   text on black is not thickened, as macOS does by default. */
+:root[data-webkit],
+:root[data-webkit] body {
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+
 .lockin {
   box-sizing: border-box;
   height: 100%;

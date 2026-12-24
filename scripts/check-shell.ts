@@ -6,7 +6,8 @@
 // order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
 // keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit, and Settings'
 // sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts);
-// and after review a recording saved by a modifier's release, a hotkey row's trouble, an import's stages and the hotkey beside Stop.
+// and after review a recording saved by a modifier's release, a hotkey row's trouble, an import's stages and the hotkey beside Stop; and a Mac's
+// words, its window titles' step and row, a pinch, and which web view is a Mac's (P8, mac-rules.ts and webkit-rules.ts).
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -1378,7 +1379,7 @@ import {
   WIDGET_OPENS_MS,
   widgetFailed,
 } from "../src/ui/settings-rules.ts";
-import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_DEFAULT } from "../src/state/desktop-rules.ts";
+import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, macTypes, QUIET_DEFAULT } from "../src/state/desktop-rules.ts";
 
 {
   // The sections: what Settings had, then P7's in the spec's order (2.11), Recently removed last.
@@ -1556,6 +1557,24 @@ import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_
   assert.equal(hotkeySaid("open", ""), "Open garden has no hotkey now.");
   ok("the composer shows the Start/Stop hotkey only while it is set and works");
 
+  // A Mac types characters with Opt alone, so such a hotkey is refused there, and only there.
+  assert.throws(() => checkHotkey({}, "open", "Opt+KeyG", true), /^Error: On this keyboard it types \u00a9\.$/);
+  assert.throws(() => checkHotkey({}, "open", "Shift+Opt+2", true), /^Error: On this keyboard it types \u20ac\.$/);
+  for (const keys of ["Cmd+Opt+K", "Ctrl+Opt+G", "Ctrl+G", "Cmd+Shift+G", "Opt+Space", "Opt+F5", "F5"]) assert.equal(checkHotkey({}, "open", keys, true), keys, keys);
+  assert.equal(checkHotkey({}, "open", "Alt+G", false), "Alt+G");
+  assert.deepEqual(hotkeyRows({ "hotkey.open": "Opt+G" }, true).map((h) => h.problem), [null, "On this keyboard it types \u00a9.", null], "one saved before says why at launch");
+  const typedByOpt = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].flatMap((c) => [macTypes(`Opt+${c}`), macTypes(`Opt+Shift+${c}`)]);
+  assert.ok(typedByOpt.every((c) => c !== null && [...c].length === 1), "each letter and digit types one character, with Shift and without");
+  ok("on a Mac a letter or digit with Opt alone is no hotkey, and the row says what it types");
+
+  // Launch at login on a Mac waits for Tilth to be in Applications.
+  const mac = { tray: true, installed: true, atLogin: true, mac: true };
+  assert.deepEqual(desktopFrom({}, mac).autostart, { on: true, available: true });
+  assert.deepEqual(desktopFrom({}, { ...mac, stays: false }).autostart, { on: false, available: false, move: true });
+  assert.deepEqual(desktopFrom({}, { ...mac, installed: false, stays: false }).autostart, { on: false, available: false }, "moving a debug build would not help");
+  assert.deepEqual([desktopFrom({}, mac).mac, desktopFrom({}, { ...mac, mac: false }).mac], [true, false]);
+  ok("launch at login is off until a Mac's Tilth is moved to Applications");
+
   // The desktop's rows.
   assert.notEqual(closeNote(true), closeNote(false));
   assert.match(closeNote(false), /quits Tilth/);
@@ -1661,6 +1680,22 @@ import { checkHotkey, checkQuiet, HOTKEY_ACTIONS, hotkeyRows, hotkeyText, QUIET_
   }
   assert.equal(nextStep(["subjects", "apps"], "login"), null, "a step that is not there ends it");
   ok("onboarding's steps count right with and without the apps and the login step");
+
+  // P8: the window titles' step on a Mac. It is last, so a restart from it skips no other step.
+  assert.deepEqual(onboardSteps({ apps: true, login: true, titles: true }), ["subjects", "apps", "login", "titles"]);
+  assert.deepEqual(onboardSteps({ apps: true, login: false, titles: true }), ["subjects", "apps", "titles"]);
+  assert.deepEqual(onboardSteps({ apps: false, login: false, titles: true }), ["subjects", "titles"]);
+  assert.deepEqual(onboardSteps({ apps: true, login: true, titles: false }), onboardSteps({ apps: true, login: true }), "no step where titles can be read");
+  for (const apps of [true, false]) {
+    for (const login of [true, false]) {
+      const steps = onboardSteps({ apps, login, titles: true });
+      assert.equal(steps[steps.length - 1], "titles");
+      assert.equal(steps.length, 2 + Number(apps) + Number(login), "Step n of m counts it");
+      if (login) assert.equal(forwardWord(steps, "login"), "Next", "launch at login is no longer the last step, and is saved before the titles are asked for");
+      assert.equal(nextStep(steps, "titles"), null);
+    }
+  }
+  ok("a Mac's titles step is the last, after every answer a restart could lose");
 }
 
 // ---- P7, after review: a Mac's missing keyup, a hotkey that still does not work, an import that outlives its card, the hotkey beside Stop ----
@@ -2105,7 +2140,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
     unlocks: [],
     animalsMax: 3,
     inboxCount: 0,
-    tracker: { on: true, available: true },
+    tracker: { on: true, available: true, titles: "on" },
     ...more,
   });
   const session = (more: Partial<Session> = {}): Session => ({ id: "x1", subjectId: econ.id, startedAt: NOW, focusedS: 0, points: 0, source: "manual", idleS: 0, distractedS: 0, state: null, ...more });
@@ -2138,7 +2173,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.equal(W.faceOf(garden({ subjects: [fresh] }), 0).picture, "The tree");
   ok("the widget at rest: the subject studied last, today against its goal, a met goal, a rest day, an empty garden");
 
-  const early = W.faceOf(garden({ openSession: session({ focusedS: 120 }), tracker: { on: false, available: false } }), 125);
+  const early = W.faceOf(garden({ openSession: session({ focusedS: 120 }), tracker: { on: false, available: false, titles: "on" } }), 125);
   assert.deepEqual(
     [early.mode, early.name, early.time, early.aside, early.held, early.button, early.spoken],
     ["session", "Economics", "2:05", "Counts from 10:00", false, "Stop", "Time focused, 2 min. Counts from 10:00."],
@@ -2151,7 +2186,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual([idle.time, idle.aside, idle.held, idle.spoken], ["14:00", "Idle", true, "Time focused, 14 min. Idle."]);
   const away = W.faceOf(garden({ openSession: session({ focusedS: 840, distractedS: 300, state: "distract" }) }), 840);
   assert.deepEqual([away.aside, away.held], ["Distracted", true]);
-  const clocked = W.faceOf(garden({ openSession: session({ focusedS: 840, state: "idle" }), tracker: { on: false, available: true } }), 840);
+  const clocked = W.faceOf(garden({ openSession: session({ focusedS: 840, state: "idle" }), tracker: { on: false, available: true, titles: "on" } }), 840);
   assert.deepEqual([clocked.aside, clocked.held], ["", false], "with the tracker off the clock drives the session, whatever a last sample said");
   assert.equal(W.faceOf(garden({ openSession: session({ subjectId: "gone" }) }), 0).name, "Your subject", "a session whose subject cannot be found still shows");
   const auto = W.faceOf(garden({ openSession: session({ source: "auto", subjectId: null, focusedS: 17 * 60 + 40 }) }), 17 * 60 + 40);
@@ -2184,7 +2219,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.equal(W.swaying(garden({ openSession: session({ state: null }) }), false), true, "before the first sample the session counts as it runs");
   assert.equal(W.swaying(garden({ openSession: session({ state: "idle" }) }), false), false);
   assert.equal(W.swaying(garden({ openSession: session({ state: "distract" }) }), false), false);
-  assert.equal(W.swaying(garden({ openSession: session({ state: "idle" }), tracker: { on: false, available: true } }), false), true, "the clock drives it");
+  assert.equal(W.swaying(garden({ openSession: session({ state: "idle" }), tracker: { on: false, available: true, titles: "on" } }), false), true, "the clock drives it");
   assert.equal(W.swaying(garden({ openSession: session({ source: "auto", state: "study" }) }), false), true);
   assert.equal(W.swaying(garden({ openSession: session({ state: "study" }) }), true), false, "motion paused: never");
   ok("the widget's leaves sway only while study is going on, and never with motion paused");
@@ -2366,7 +2401,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
     unlocks: [],
     animalsMax: 3,
     inboxCount: 0,
-    tracker: { on: true, available: true },
+    tracker: { on: true, available: true, titles: "on" },
     ...more,
   });
   const session = (more: Partial<Session> = {}): Session => ({ id: "x1", subjectId: econ.id, startedAt: NOW, focusedS: 0, points: 0, source: "manual", idleS: 0, distractedS: 0, state: null, ...more });
@@ -2419,6 +2454,90 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.equal(W.EARLY_TEXT, "Counts from 10:00");
   assert.ok(readFileSync(new URL("../src/ui/composer.tsx", import.meta.url), "utf8").includes(`"${W.EARLY_TEXT}"`), "the composer says the same words");
   ok("the widget's first ten minutes say what the composer's say");
+}
+
+// ---- P8: a Mac (src/ui/mac-rules.ts, src/ui/webkit-rules.ts) ----
+import * as M from "../src/ui/mac-rules.ts";
+import { macWebKit } from "../src/ui/webkit-rules.ts";
+import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_NOTE } from "../src/ui/settings-rules.ts";
+
+{
+  // The words. Windows and Linux read exactly what they read before P8.
+  assert.deepEqual([M.trayWord(false), M.trayWord(true)], ["tray", "menu bar"]);
+  assert.deepEqual([M.altWord(false), M.altWord(true)], ["Alt", "Option"]);
+  assert.deepEqual([M.closeLabel(false), M.closeLabel(true)], ["Close to the tray", "Close to the menu bar"]);
+  assert.equal(M.noTrayNote(false), NO_TRAY_NOTE);
+  assert.equal(M.noTrayNote(true), "There is no menu bar icon on this computer, so closing the window quits Tilth.");
+  assert.equal(M.autostartNote({ available: true }, true, false), AUTOSTART_NOTE);
+  assert.equal(M.autostartNote({ available: true }, false, false), AUTOSTART_NOTE_NO_TRAY);
+  assert.equal(M.autostartNote({ available: false }, true, false), AUTOSTART_UNAVAILABLE);
+  assert.equal(M.autostartNote({ available: true }, true, true), "Tilth starts with your computer, hidden in the menu bar.");
+  assert.equal(M.autostartNote({ available: true }, false, true), AUTOSTART_NOTE_NO_TRAY);
+  assert.equal(M.autostartNote({ available: false, move: true }, true, true), "Move Tilth to Applications first.", "a Mac's Tilth in a folder that does not stay (spec 2.8)");
+  assert.equal(M.autostartNote({ available: false, move: true }, false, true), "Move Tilth to Applications first.");
+  assert.equal(M.autostartNote({ available: false }, true, true), AUTOSTART_UNAVAILABLE, "a debug build on a Mac: moving it would not help");
+  assert.equal(M.loginLede(true, false), "Tilth can start with your computer and wait in the tray, so study is noticed without opening it first.");
+  assert.equal(M.loginLede(true, true), "Tilth can start with your computer and wait in the menu bar, so study is noticed without opening it first.");
+  assert.equal(M.loginLede(false, true), M.loginLede(false, false));
+  for (const mac of [true, false]) {
+    for (const text of [M.closeLabel(mac), M.noTrayNote(mac), M.autostartNote({ available: true }, true, mac), M.loginLede(true, mac)]) {
+      assert.equal(/\btray\b/.test(text), !mac, `"${text}"`);
+      assert.equal(/menu bar/.test(text), mac, `"${text}"`);
+    }
+  }
+  ok("a Mac says menu bar where Windows says tray, and Option where it says Alt");
+
+  // Window titles: who is asked, where the row shows, and what it says.
+  assert.deepEqual(
+    (["on", "off", "lost"] as const).map((t) => [M.titlesStepWanted(true, t), M.titlesStepWanted(false, t)]),
+    [[false, false], [true, false], [true, false]],
+    "onboarding asks on a Mac that cannot read titles, and nowhere else",
+  );
+  assert.deepEqual(
+    (["on", "off", "lost"] as const).map((t) => [M.titlesRowShown(true, t), M.titlesRowShown(false, t), M.titlesRowShown(undefined, t)]),
+    [[true, false, false], [true, true, true], [true, true, true]],
+    "Rules has the row on a Mac, and hides it on Windows and Linux, where titles are always on",
+  );
+  assert.match(M.titlesNote("on"), /^Rules on titles work\./);
+  assert.match(M.titlesNote("off"), /^Off\. .*match nothing/);
+  assert.match(M.titlesNote("lost"), /^Off\. .*match nothing/);
+  assert.notEqual(M.titlesNote("off"), M.titlesNote("lost"));
+  assert.equal(M.restartNote(null), "");
+  assert.equal(M.restartNote(undefined), "");
+  assert.equal(M.restartNote({ source: "manual" }), "Your session ends when Tilth restarts.");
+  assert.equal(M.restartNote({ source: "auto" }), "The tracked session ends when Tilth restarts.");
+  assert.deepEqual([M.lostNoteDue("lost", false), M.lostNoteDue("lost", true), M.lostNoteDue("off", false), M.lostNoteDue("on", false)], [true, false, false, false]);
+  // What the step must say (spec 2.8): what it is for, macOS's name for it, the front window only, nothing kept, no recording.
+  const said = [M.TITLES_LEDE, ...M.TITLES_POINTS, M.TITLES_WITHOUT].join(" ");
+  for (const must of [/Screen Recording/, /only the title of the window in front/, /No title is kept/, /never recorded/, /app names still work/, /sessions you start still count/]) assert.match(said, must);
+  assert.match(M.TITLES_ASKED, /starts again/);
+  // UI copy: plain, no em dashes, no emoji.
+  const copy = [said, M.TITLES_TITLE, M.TITLES_ASKED, M.TITLES_ROW_ASKED, M.TITLES_OPEN, M.TITLES_RESTART, M.TITLES_LATER, M.TITLES_LOST_NOTE, M.AUTOSTART_MOVE, ...(["on", "off", "lost"] as const).map(M.titlesNote)];
+  for (const text of copy) assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
+  ok("window titles: asked for on a Mac alone, with what the permission is and is not");
+
+  // A pinch: fingers twice as far apart come twice as close, and a scale that is no number moves nothing.
+  assert.equal(M.pinchDist(12, 1), 12);
+  assert.equal(M.pinchDist(12, 2), 6);
+  assert.equal(M.pinchDist(12, 0.5), 24);
+  assert.deepEqual([0, -1, Number.NaN, Number.POSITIVE_INFINITY].map((scale) => M.pinchDist(12, scale)), [12, 12, 12, 12]);
+  ok("a pinch zooms by how far the fingers spread");
+
+  // Which web view needs the click-to-focus help: a Mac's own, not Chrome there, not WebKit on Linux, not Windows.
+  const UA = {
+    tauriMac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    safari: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+    chromeMac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    webview2: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+    webkitGtk: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+    chromeLinux: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    ipad: "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+  };
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(UA).map(([name, ua]) => [name, macWebKit(ua)])),
+    { tauriMac: true, safari: true, chromeMac: false, webview2: false, webkitGtk: false, chromeLinux: false, ipad: false },
+  );
+  ok("only a Mac's own web view is set up as one");
 }
 
 console.log("check:shell passed");

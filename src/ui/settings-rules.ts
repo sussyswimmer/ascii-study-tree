@@ -359,16 +359,19 @@ export function importBlocked(open: Pick<Session, "source"> | null | undefined):
 
 // ---- onboarding's steps ----
 
-export type OnboardStep = "subjects" | "apps" | "login";
+export type OnboardStep = "subjects" | "apps" | "login" | "titles";
 
 /**
- * Onboarding's steps on this computer: the subjects, the apps when there are seeded rules to choose from, and launch at login where the system can
- * register it (never in a debug build, spec 2.8).
+ * Onboarding's steps on this computer: the subjects, the apps when there are seeded rules to choose from, launch at login where the system can
+ * register it (never in a debug build, spec 2.8), and on a Mac that does not let Tilth read window titles, the step that asks for it (P8).
+ * That one is last, though it follows from the apps: it may end in a restart, by Tilth's own button or by macOS's "Quit & Reopen", and onboarding
+ * does not come back after one (the garden is marked onboarded as the first step is left). Last, a restart there skips nothing.
  */
-export function onboardSteps(has: { apps: boolean; login: boolean }): OnboardStep[] {
+export function onboardSteps(has: { apps: boolean; login: boolean; titles?: boolean }): OnboardStep[] {
   const steps: OnboardStep[] = ["subjects"];
   if (has.apps) steps.push("apps");
   if (has.login) steps.push("login");
+  if (has.titles) steps.push("titles");
   return steps;
 }
 

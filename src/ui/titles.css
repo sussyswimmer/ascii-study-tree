@@ -1,0 +1,48 @@
+/* Window titles on a Mac (titles.tsx): onboarding's last step, and the row in Rules. */
+
+/* What the permission does and does not allow: three short lines, each behind a small mark of the garden's kind. */
+#shell .ob-points {
+  display: grid;
+  gap: 6px;
+  margin: -2px 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  list-style: none;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+#shell .ob-points li {
+  display: flex;
+  gap: 10px;
+}
+
+#shell .ob-points li::before {
+  flex: none;
+  color: var(--ink-3);
+  content: "\25c6";
+  content: "\25c6" / "";
+}
+
+/* What to do once System Settings is open. The line is there from the start, empty, so that it is read out when it fills. */
+#shell .ob-asked {
+  color: var(--ink);
+  line-height: 1.6;
+}
+
+#shell :is(.ob-asked, .titles-row .hint).none {
+  display: none;
+}
+
+#shell .titles-row .hint {
+  color: var(--ink);
+}
+
+/* Off, the row has more to say and up to two buttons: they go under the words, where they begin, in both states alike. */
+#shell .titles-row.off .set-ctl {
+  flex-basis: 100%;
+  justify-content: flex-start;
+  gap: 6px 8px;
+  padding: 4px 0 2px;
+}

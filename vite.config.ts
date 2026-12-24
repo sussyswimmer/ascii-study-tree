@@ -23,6 +23,10 @@ const sendDevCsp: Plugin = {
   },
 };
 
+// The Tauri CLI names what it builds for. macOS 13.0 ships Safari 16.1, older than Vite's default target, whose stylesheets write media queries as
+// ranges ("width<=900px"), which Safari reads only from 16.4. So a Mac's build aims lower; every other build keeps the default.
+const forMac = process.env.TAURI_ENV_TARGET_TRIPLE?.endsWith("apple-darwin") === true;
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [sendDevCsp],
@@ -50,6 +54,7 @@ export default defineConfig(() => ({
   },
   // Three pages: the garden, the lock-in overlay that src-tauri/src/lockin.rs opens over a blocked app, and the mini widget (src-tauri/src/widget.rs).
   build: {
+    ...(forMac ? { target: "safari16" } : {}),
     rolldownOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),

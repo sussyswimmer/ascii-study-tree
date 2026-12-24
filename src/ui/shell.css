@@ -171,6 +171,7 @@
   letter-spacing: -0.6px;
   white-space: pre;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .meter-on {
@@ -841,7 +842,16 @@ select.field,
 /* The subject being studied: a soft ring of its own colour, and brighter letters. */
 .dot-btn.now .dot,
 .srow.now .dot {
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 32%, transparent);
+  /* Where there is no color-mix (macOS 13.0's web view): a thin ring of the colour itself, a hair off the dot. A plain fallback line would not do,
+     since a value with var() in it is only found wanting once it is used, and then gives no ring at all. */
+  box-shadow: 0 0 0 2px #000, 0 0 0 3px var(--c);
+}
+
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  .dot-btn.now .dot,
+  .srow.now .dot {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 32%, transparent);
+  }
 }
 
 .dot-btn.now {
@@ -979,6 +989,7 @@ select.field,
   font-size: var(--t-row);
   text-align: left;
   user-select: none;
+  -webkit-user-select: none;
   touch-action: none;
   transition: background-color 120ms, color 120ms;
 }
@@ -1086,6 +1097,7 @@ select.field,
   border-radius: var(--r-ctl);
   text-align: left;
   user-select: none;
+  -webkit-user-select: none;
   touch-action: none;
 }
 
@@ -1680,6 +1692,7 @@ select.field,
   white-space: pre;
   color: var(--c, var(--ink-2));
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .bar-f {

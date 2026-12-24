@@ -7,8 +7,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { LockinEvent } from "./state/types.ts";
 import banner from "../assets/banners/tilth.txt?raw";
+import { macPage } from "./ui/webkit.ts";
 
 const LOCKIN_EVENT = "tilth://lockin";
+
+// A Mac's web view: its own text smoothing, and focus for a clicked button (ui/webkit.ts). Nothing happens elsewhere.
+macPage();
 
 /** "1:12" for 72 minutes, "0:05" for 5; seconds round up, so a goal with any time left never reads 0:00. */
 export function goalLeftText(goalLeftS: number): string {
