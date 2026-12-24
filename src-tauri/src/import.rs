@@ -476,7 +476,7 @@ fn hold_together(table: &str, rows: &[Row]) -> bool {
 
 /// A setting that belongs to this computer and stays when a garden is imported: its id, its
 /// hotkeys, whether its widget shows, what it has already told the person at it (the tour, the
-/// tray), and the last day it looked at the streak.
+/// tray), the last day it looked at the streak, and whether macOS ever let it read titles.
 fn is_device_setting(key: &str) -> bool {
     let own = [
         DEVICE_KEY,
@@ -484,6 +484,7 @@ fn is_device_setting(key: &str) -> bool {
         "widget.on",
         "close.told",
         "notify.streak.day",
+        db::TITLES_KEY,
     ];
     own.contains(&key) || key.starts_with("hotkey.")
 }

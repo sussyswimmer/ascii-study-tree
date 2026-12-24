@@ -83,8 +83,17 @@ export interface Garden {
   /** P5: auto sessions waiting in the Review inbox. */
   inboxCount: number;
   /** P5: whether the tracker is switched on (setting tracker.on, default on) and whether this system gives it a window to read. */
-  tracker: { on: boolean; available: boolean };
+  tracker: {
+    on: boolean;
+    available: boolean;
+    /** P8: whether macOS lets Tilth read other apps' window titles (its Screen Recording permission): "off" it was never seen to, "lost" it did before and
+     * does not now. A new permission shows only once Tilth has restarted. Always "on" elsewhere. */
+    titles: Titles;
+  };
 }
+
+/** P8: Garden.tracker.titles. */
+export type Titles = "on" | "off" | "lost";
 
 /** P5: an allow, block or map rule (spec 2.7). Patterns are `|`-separated, case-insensitive substrings; no regular expressions. */
 export interface Rule {
@@ -313,7 +322,8 @@ export interface Hotkey {
 export interface Desktop {
   /** Whether there is a tray icon. Without one, closing the window quits. */
   tray: boolean;
-  autostart: { on: boolean; available: boolean };
+  /** `move` (P8, a Mac; sent only when true): not available until Tilth is moved to Applications. */
+  autostart: { on: boolean; available: boolean; move?: boolean };
   /** toggle, open, widget, in that order. */
   hotkeys: Hotkey[];
   widgetOn: boolean;
@@ -325,6 +335,8 @@ export interface Desktop {
     /** Quiet hours, "HH:MM-HH:MM", or "" for none. */
     quiet: string;
   };
+  /** P8: whether this is a Mac: "menu bar" for "tray", Cmd and Opt for Win and Alt, and the Screen Recording step. */
+  mac: boolean;
 }
 
 /** What changed while the garden was out of sight (get_whats_new; seen.rs and seen-rules.ts). */
@@ -401,7 +413,7 @@ export interface Store {
    * goal changes today's daily row (if it has one) and whether it is a streak day, never a past row. animals.max takes 0 to 5 the same way, else
    * "The animal limit is 0 to 5.". P6: stats.term takes a date "YYYY-MM-DD" not after today, or "" to clear it, else "Pick a date up to today.".
    * P7: tour.done, close.tray, notify.plant, notify.goal and notify.streak take "1" or "0"; notify.quiet "HH:MM-HH:MM", two different times, or "" for
-   * none. hotkey.* and widget.on change through setHotkey and setWidget only.
+   * none. hotkey.* and widget.on change through setHotkey and setWidget only, and titles.had (P8) is Tilth's own note.
    */
   setSetting(key: string, value: string): Promise<void>;
   listTrash(): Promise<Trash>;
@@ -506,4 +518,17 @@ export interface Store {
    * all is used and nothing else is done. The file that would not open is kept. It can take 10 seconds while another program holds the file.
    */
   recover(action: Recover): Promise<void>;
+
+  // ---- P8: a Mac ----
+
+  /**
+   * Asks macOS for the Screen Recording permission that window titles need (Garden.tracker.titles): its own prompt the first time, and System Settings on
+   * the right page after that. It resolves at once, before the user has answered. Fails in words when System Settings would not open. Nothing happens on
+   * other systems.
+   */
+  askTitles(): Promise<void>;
+  /** Ends Tilth as Quit does (an open session ends there) and starts it again with its window shown. The page goes away with it. */
+  restartApp(): Promise<void>;
+  /** "tilth://settings": open Settings (the app's own menu, Cmd+,). */
+  onSettings(handler: () => void): Promise<() => void>;
 }

@@ -606,6 +606,54 @@
       }
     },
     {
+      "name": "Google Docs in Chrome on a Mac",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Essay - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": false,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "YouTube in Chrome on a Mac without the Screen Recording permission",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "Discord on a Mac without the Screen Recording permission",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Discord.app",
+        "title": "",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3"
+      }
+    },
+    {
       "name": "steamwebhelper",
       "rules": "seeds",
       "sample": {
@@ -1114,6 +1162,26 @@
     [
       "/Applications/Safari.app",
       "safari"
+    ],
+    [
+      "/Applications/Google Chrome.app",
+      "google chrome"
+    ],
+    [
+      "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+      "safari"
+    ],
+    [
+      "/Applications/zoom.us.app",
+      "zoom.us"
+    ],
+    [
+      "/Users/sam/Library/Application Support/Steam/Steam.AppBundle/Steam",
+      "steam"
+    ],
+    [
+      "/System/Library/CoreServices/loginwindow.app",
+      "loginwindow"
     ],
     [
       "/usr/bin/code",

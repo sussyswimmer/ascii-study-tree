@@ -37,12 +37,31 @@ tauri-plugin-global-shortcut = "2.4"
 tauri-plugin-autostart = "2.7"
 tauri-plugin-window-state = "2.5"
 tauri-plugin-notification = "2.8"
-# P5 tracker (tracker.rs), the two crates CLAUDE.md 1 locks in. active-win-pos-rs reads the
-# foreground window's process and title (Win32, AppKit/CoreGraphics, X11 or KWin/Hyprland);
-# user-idle reads the seconds since the last keyboard or mouse input (GetLastInputInfo,
-# IOKit HIDIdleTime, the X11 screen-saver extension).
+# P5 tracker (tracker.rs), the first of the two crates CLAUDE.md 1 locks in. active-win-pos-rs reads
+# the foreground window's process and title (Win32, AppKit/CoreGraphics, X11 or KWin/Hyprland).
 active-win-pos-rs = "0.11"
+
+# The second: user-idle reads the seconds since the last keyboard or mouse input (GetLastInputInfo,
+# the X11 screen-saver extension). Not on a Mac, where it hears other users' sessions too and
+# releases a kernel handle twice at each read: mac.rs `idle_s` asks CoreGraphics.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
 user-idle = "0.6"
+
+# macOS only (mac.rs), all already in the build at these versions through tao, wry and tray-icon:
+# the Screen Recording permission, the session's lock and idle time, the windows on screen
+# (CoreGraphics), the app in front (AppKit), and the hold on App Nap (Foundation). block2 is for
+# blocks. appkit.rs uses AppKit and Foundation too: the Dock icon, the overlay's and the widget's
+# windows, full screen and notifications.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "libc"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDate", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGGeometry", "CGSession", "CGWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSUserNotification", "NSValue", "block2"] }
+# Launch at login (desktop.rs login_entry), what the autostart plugin runs, called directly so that
+# the entry names Tilth's bundle. Already in the build, as on Windows below.
+auto-launch = "0.6"
 
 # Linux only: the tracker reads an X11 window's WM_NAME itself when active-win-pos-rs gives an
 # empty title (tracker.rs `x11_wm_name`). The crate's _NET_WM_NAME read returns Ok("") for a

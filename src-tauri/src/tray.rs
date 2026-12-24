@@ -17,8 +17,15 @@ const OPEN: &str = "open";
 const WIDGET: &str = "widget";
 const QUIT: &str = "quit";
 
+#[cfg(not(target_os = "macos"))]
 const IDLE_ICON: Image<'_> = tauri::include_image!("icons/tray.png");
+#[cfg(not(target_os = "macos"))]
 const RUNNING_ICON: Image<'_> = tauri::include_image!("icons/tray-running.png");
+// Black on clear: macOS takes the shape alone and tints it to suit the menu bar (a template image).
+#[cfg(target_os = "macos")]
+const IDLE_ICON: Image<'_> = tauri::include_image!("icons/tray-mac.png");
+#[cfg(target_os = "macos")]
+const RUNNING_ICON: Image<'_> = tauri::include_image!("icons/tray-mac-running.png");
 
 /// What the garden is doing, as the tray and Start from outside the page need it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -168,7 +175,8 @@ fn make(app: &AppHandle, view: View, handlers: Handlers) -> tauri::Result<Tray> 
     )?;
     let act = handlers.act;
     let tray = TrayIconBuilder::with_id(ID)
-        .icon(icon(view.running))
+        // A template on a Mac; the same as `icon` elsewhere.
+        .icon_templated(icon(view.running))
         // Windows 11 keeps the first tooltip an icon had and has screen readers say it before the
         // one it has now, so the first is the name alone.
         .tooltip("Tilth")
@@ -239,7 +247,7 @@ impl Tray {
         if old.is_none_or(|o| o.running != view.running)
             && let Some(tray) = &tray
         {
-            tray.set_icon(Some(icon(view.running)))?;
+            tray.set_icon_templated(Some(icon(view.running)))?;
         }
         Ok(())
     }

@@ -16,7 +16,11 @@
 //!   appearance (`ignored`), and the window goes with it.
 //! - **Where**: borderless, always on top, out of the taskbar, covering the work area of the
 //!   monitor the foreground window was last seen on (from the tracker), else the one under the
-//!   cursor, else the primary monitor.
+//!   cursor, else the primary monitor. On a Mac, over a full-screen window it covers all of
+//!   that: the menu bar and the Dock are out of sight there, and the app would show in their place.
+//! - **On a Mac** it is built hidden and shown by `appkit::show_floating`: over a full-screen app
+//!   too, without bringing Tilth to the front. It cannot be focused at all there; a click still
+//!   reaches its buttons, the first one too.
 //! - **The page** (`overlay.html`, `src/overlay.ts`) asks `lockin_state` on load, since the show
 //!   event goes out before it listens, then follows `tilth://lockin`. It answers with
 //!   `lockin_respond`.
@@ -27,11 +31,15 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
 
 use crate::commands::EventSink;
 use crate::db::Event;
 use crate::tracker::Rect;
+#[cfg(any(target_os = "macos", test))]
+use crate::widget::Screen;
 
 /// The page the overlay loads (a second Vite entry).
 pub const PAGE: &str = "overlay.html";
@@ -128,7 +136,53 @@ fn run(app: AppHandle, orders: Receiver<Order>) {
     }
 }
 
+/// What to cover on a Mac, in points, as the tracker gives the window in front there: the work area
+/// of the screen its middle is on, and as much more as a full-screen window shows. With no window,
+/// the screen under the pointer, else the first.
+#[cfg(any(target_os = "macos", test))]
+fn cover(front: Option<Rect>, pointer: Option<(f64, f64)>, screens: &[Screen]) -> Option<Rect> {
+    let middle = front.map(|r| (r.x + r.width / 2.0, r.y + r.height / 2.0));
+    let screen = middle
+        .or(pointer)
+        .and_then(|(x, y)| {
+            screens.iter().find(|s| {
+                let f = s.full;
+                x >= f.x && y >= f.y && x < f.x + f.width && y < f.y + f.height
+            })
+        })
+        .or(screens.first())?;
+    let (full, work) = (screen.full, screen.work);
+    let below = |r: Rect| r.y + r.height;
+    // A window as wide as the screen and down to its foot: the Dock is out of the way. In full
+    // screen it goes up past the menu bar's place too, or to the notch where there is one.
+    let Some(front) = front.filter(|r| {
+        r.x <= full.x && r.x + r.width >= full.x + full.width && below(*r) >= below(full)
+    }) else {
+        return Some(work);
+    };
+    let top = front.y.max(full.y).min(work.y);
+    Some(Rect {
+        x: full.x,
+        y: top,
+        width: full.width,
+        height: below(full) - top,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn area(app: &AppHandle) -> Option<Rect> {
+    let screens = crate::widget::screens(app);
+    // Tauri gives the pointer by the primary screen's scale, whichever screen it is on.
+    let pointer = app.cursor_position().ok().and_then(|p| {
+        let scale = app.primary_monitor().ok()??.scale_factor();
+        let p = p.to_logical::<f64>(scale);
+        Some((p.x, p.y))
+    });
+    cover(foreground(), pointer, &screens)
+}
+
 /// The work area to cover, in physical pixels, and its scale.
+#[cfg(not(target_os = "macos"))]
 fn area(app: &AppHandle) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>, f64)> {
     let monitors = app.available_monitors().ok()?;
     let point = foreground()
@@ -154,8 +208,8 @@ fn area(app: &AppHandle) -> Option<(PhysicalPosition<i32>, PhysicalSize<u32>, f6
     Some((work.position, work.size, monitor.scale_factor()))
 }
 
-fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
-    let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(PAGE.into()))
+fn builder<'a>(app: &'a AppHandle, label: &str) -> WebviewWindowBuilder<'a, tauri::Wry, AppHandle> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(PAGE.into()))
         .title("Tilth")
         .decorations(false)
         .shadow(false)
@@ -169,8 +223,25 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
         // Shown at creation and never focused by it: the only way tao shows a window
         // without activating it on Windows.
         .focused(false)
-        .focusable(true)
-        .visible(true);
+        .focusable(!cfg!(target_os = "macos"))
+        .accept_first_mouse(true)
+        .visible(!cfg!(target_os = "macos"))
+}
+
+#[cfg(target_os = "macos")]
+fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
+    let builder = builder(app, label);
+    let builder = match area(app) {
+        Some(a) => builder.position(a.x, a.y).inner_size(a.width, a.height),
+        None => builder.center(),
+    };
+    crate::appkit::show_floating(&builder.build()?, true);
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
+    let mut builder = builder(app, label);
     let area = area(app);
     if let Some((pos, size, scale)) = area {
         let scale = if scale > 0.0 { scale } else { 1.0 };
@@ -195,4 +266,52 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_mac_covers_the_screen_the_app_is_on() {
+        // In points: a laptop's screen with a menu bar 38 high and a Dock 70, and a second screen
+        // above it and to the right.
+        let laptop = Screen {
+            full: rect(0.0, 0.0, 1512.0, 982.0),
+            work: rect(0.0, 38.0, 1512.0, 874.0),
+            scale: 1.0,
+        };
+        let second = Screen {
+            full: rect(1512.0, -400.0, 1920.0, 1080.0),
+            work: rect(1512.0, -375.0, 1920.0, 1055.0),
+            scale: 1.0,
+        };
+        let screens = [laptop, second];
+        let over = |front| cover(front, None, &screens).unwrap();
+        assert_eq!(over(Some(rect(100.0, 60.0, 900.0, 700.0))), laptop.work);
+        assert_eq!(over(Some(rect(1400.0, 0.0, 900.0, 600.0))), second.work);
+        // Zoomed, it still leaves the menu bar; in full screen it does not.
+        assert_eq!(over(Some(laptop.work)), laptop.work);
+        assert_eq!(over(Some(laptop.full)), laptop.full);
+        assert_eq!(over(Some(second.full)), second.full);
+        // Below a notch, and one that only reaches under the Dock.
+        let notched = rect(0.0, 38.0, 1512.0, 944.0);
+        assert_eq!(over(Some(notched)), notched);
+        assert_eq!(over(Some(rect(300.0, 60.0, 900.0, 960.0))), laptop.work);
+        // No window seen yet: under the pointer, else the first screen, and none without screens.
+        let pointer = Some((2000.0, 10.0));
+        assert_eq!(cover(None, pointer, &screens), Some(second.work));
+        assert_eq!(over(None), laptop.work);
+        assert_eq!(over(Some(rect(9000.0, 0.0, 10.0, 10.0))), laptop.work);
+        assert_eq!(cover(None, pointer, &[]), None);
+    }
 }

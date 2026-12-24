@@ -44,6 +44,7 @@ use crate::desktop;
 use crate::engine::Source;
 use crate::growth;
 use crate::import;
+use crate::mac;
 use crate::seen::{self, WhatsNew};
 use crate::stats::{self, StatsData};
 
@@ -304,6 +305,9 @@ impl AppState {
         if let Ok(session) = &started {
             let clocked = matches!(inner.db.drive(now), Ok(Some((_, Drive::Clock))));
             inner.clock = clocked.then(|| Clock::new(session.id.clone(), now, mono));
+            // With the tracker off nothing held it off until now; the tracker's thread, which lets
+            // it go again, could itself be slowed down.
+            mac::hold_off_nap(true);
         }
         self.send(inner);
         started
@@ -365,6 +369,11 @@ impl AppState {
         let out = Self::sync(&mut inner, now, mono);
         self.send(inner);
         out
+    }
+
+    /// The OS layer says whether macOS lets it read window titles; None on other systems.
+    pub fn set_titles_readable(&self, readable: Option<bool>) {
+        self.lock().db.set_titles_readable(readable);
     }
 
     /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
@@ -629,6 +638,7 @@ pub fn shutdown(app: &AppHandle) {
 
 #[tauri::command]
 pub fn get_garden(state: State<'_, AppState>, legacy_seed: Option<f64>) -> Res<Garden> {
+    state.set_titles_readable(mac::titles_readable());
     state.garden(legacy_seed, now_ms(), Instant::now())
 }
 
@@ -961,6 +971,21 @@ pub fn get_recovery(state: State<'_, AppState>) -> Option<Recovery> {
 #[tauri::command(async)]
 pub fn recover(state: State<'_, AppState>, action: String) -> Res<()> {
     state.recover(&action, now_ms())
+}
+
+/// Asks macOS for the permission that window titles need (P8, `mac.rs`). Does nothing elsewhere.
+#[tauri::command(async)]
+pub fn ask_titles() -> Res<()> {
+    mac::ask_titles()
+}
+
+/// Quits as Quit does, the last tick counted, and starts Tilth again with its window shown (P8: a
+/// permission macOS has just given is seen only by a new copy).
+#[tauri::command]
+pub fn restart_app(app: AppHandle) -> Res<()> {
+    mac::start_again(&app.config().identifier)?;
+    app.exit(0);
+    Ok(())
 }
 
 #[cfg(test)]

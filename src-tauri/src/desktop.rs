@@ -20,6 +20,15 @@
 //!
 //! Everything here still runs: the tray says so, closing the window quits, no hotkey is
 //! registered and the widget stays away. `garden_opened` brings them in once it is open.
+//!
+//! # On a Mac
+//!
+//! - **The Dock icon** (the activation policy Regular) is there while the main window is, and goes
+//!   with it (Accessory) when it is closed to the menu bar or never shown (`before_run`). It comes
+//!   back in `come_forward`.
+//! - **A window in full screen** has a desktop of its own, and hidden there it leaves that black. So
+//!   a close takes it out of full screen first and hides it once it is out (`Desk.leaving`).
+//! - **The app's own menu** is Tauri's, with Settings added (`app_menu`).
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,9 +42,12 @@ use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window, WindowEvent,
 };
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+#[cfg(target_os = "macos")]
+use tauri::Wry;
 
 use crate::commands::{self, AppState, now_ms};
 use crate::db::{self, Db, Event, Planted};
@@ -51,6 +63,8 @@ pub const DESKTOP_EVENT: &str = "tilth://desktop";
 pub const EDITED_EVENT: &str = "tilth://edited";
 /// Focus the composer. No payload.
 pub const COMPOSE_EVENT: &str = "tilth://compose";
+/// Open Settings: the app's own menu on a Mac, or Cmd+,. No payload.
+pub const SETTINGS_EVENT: &str = "tilth://settings";
 /// `{ shown }`: the main window was hidden or shown.
 pub const SHOWN_EVENT: &str = "tilth://shown";
 
@@ -66,6 +80,9 @@ const TOLD_KEY: &str = "close.told";
 const RISK_KEY: &str = "notify.streak.day";
 
 const NO_AUTOSTART: &str = "Launch at login is only for an installed Tilth.";
+/// A Mac: Tilth runs from its disk image, or from where macOS puts a fresh download, and will not
+/// be there at the next login.
+const MOVE_FIRST: &str = "Move Tilth to Applications first.";
 
 /// The parts of the main window that are kept. Whether it was hidden is not.
 pub fn window_parts() -> StateFlags {
@@ -76,6 +93,9 @@ pub fn window_parts() -> StateFlags {
 pub struct Autostart {
     pub on: bool,
     pub available: bool,
+    /// It is not available until Tilth is moved to Applications. Sent only when it is so.
+    #[serde(rename = "move", skip_serializing_if = "std::ops::Not::not")]
+    pub move_first: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -98,6 +118,8 @@ pub struct Desktop {
     pub widget_on: bool,
     pub close_to_tray: bool,
     pub notify: Notify,
+    /// Whether this is a Mac: its menu bar for the tray, Cmd and Opt for Win and Alt.
+    pub mac: bool,
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,6 +329,10 @@ pub struct Desk {
     /// last was not.
     minimized: AtomicBool,
     maximized: AtomicBool,
+    /// macOS only: the window-state file as it was before the main window went to full screen, while
+    /// it is there, and whether the window is on its way out of it to be closed.
+    windowed: Mutex<Option<Vec<u8>>>,
+    leaving: AtomicBool,
     widget: Widget,
 }
 
@@ -442,7 +468,11 @@ fn notify_if(app: &AppHandle, kind: Kind, text: &str) -> bool {
 fn hidden_once(app: &AppHandle) {
     let told = garden(app, |db| read_setting(db, TOLD_KEY));
     if matches!(told, Ok(None))
-        && notify_if(app, Kind::Hidden, notify::HIDDEN_TEXT)
+        && notify_if(
+            app,
+            Kind::Hidden,
+            notify::hidden_text(cfg!(target_os = "macos")),
+        )
         && let Err(e) = garden(app, |db| write_setting(db, TOLD_KEY, "1"))
     {
         eprintln!("tilth: {e}");
@@ -465,6 +495,8 @@ pub fn setup(app: &AppHandle) {
         place: Mutex::new(None),
         minimized: AtomicBool::new(false),
         maximized: AtomicBool::new(false),
+        windowed: Mutex::new(None),
+        leaving: AtomicBool::new(false),
         widget: Widget::new(app.clone(), dir, |app| {
             // The widget could not open: off again, rather than a tick with no window.
             if let Err(e) = keep_widget(app, false) {
@@ -489,17 +521,125 @@ pub fn setup(app: &AppHandle) {
     std::thread::spawn(move || work(to, rx));
     // With no tray icon a hidden window could not be found again, and a garden that would not open
     // has to be said: nothing is tracked until the window's recovery page is answered.
-    let hidden = desk.has_tray()
-        && app.state::<AppState>().recovery().is_none()
-        && std::env::args().any(|arg| arg == HIDDEN_ARG);
+    let hidden = desk.has_tray() && app.state::<AppState>().recovery().is_none() && asked_to_hide();
     if cfg!(windows) {
         fit_main(app);
     }
+    #[cfg(target_os = "macos")]
+    settle_on_mac(app);
     if hidden {
         remember_place(app);
     } else {
         show_main(app);
     }
+}
+
+/// Whether this copy was started with the window to stay hidden.
+fn asked_to_hide() -> bool {
+    std::env::args().any(|arg| arg == HIDDEN_ARG)
+}
+
+/// Before Tilth is built: a start at login must not take the front from what the user is doing.
+#[cfg(target_os = "macos")]
+pub fn before_build(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
+    builder.activate_ignoring_other_apps(!asked_to_hide())
+}
+
+/// Built and not yet running: a start with `--hidden` has no Dock icon. Said twice, because the
+/// event loop sets its own idea of it once it runs, and until then macOS would show the icon.
+/// Should the window show after all (no menu bar icon, a garden that will not open), it brings the
+/// icon with it.
+#[cfg(target_os = "macos")]
+pub fn before_run(app: &mut tauri::App) {
+    if asked_to_hide() {
+        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        crate::appkit::set_in_dock(false);
+    }
+}
+
+/// The parts of a start that only a Mac has.
+#[cfg(target_os = "macos")]
+fn settle_on_mac(app: &AppHandle) {
+    if let Err(e) = app_menu(app) {
+        eprintln!("tilth: the app's menu has no Settings: {e}");
+    }
+    renew_login_entry(app);
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    // The window-state plugin keeps the place by one screen's scale and may put it back by
+    // another's.
+    let lost = || -> tauri::Result<bool> {
+        let scale = window.scale_factor()?;
+        let at = window.outer_position()?.to_logical::<f64>(scale);
+        let size = window.outer_size()?.to_logical::<f64>(scale);
+        let bar = widget::Area {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: TITLE_BAR,
+        };
+        Ok(!within_reach(bar, &widget::screens(app)))
+    };
+    if lost().unwrap_or(false)
+        && let Err(e) = window.center()
+    {
+        eprintln!("tilth: the window was not brought back to the screen: {e}");
+    }
+    crate::appkit::watch_full_screen(app, &window, entering_full_screen, left_full_screen);
+}
+
+/// A window's title bar on a Mac, in points: what it is dragged by.
+#[cfg(any(target_os = "macos", test))]
+const TITLE_BAR: f64 = 28.0;
+
+/// Whether the title bar can be taken hold of: at least 100 points of it, and its full height, on
+/// one screen's free part. All in points.
+#[cfg(any(target_os = "macos", test))]
+fn within_reach(bar: widget::Area, screens: &[widget::Screen]) -> bool {
+    screens.is_empty()
+        || screens.iter().any(|s| {
+            let w = s.work;
+            let across = (bar.x + bar.width).min(w.x + w.width) - bar.x.max(w.x);
+            across >= 100.0_f64.min(bar.width)
+                && bar.y >= w.y - 1.0
+                && bar.y + bar.height <= w.y + w.height
+        })
+}
+
+/// Tauri's menu for a Mac (About, Services, Hide, Quit, File, Edit, View, Window), with Settings
+/// where every Mac app has it. Cmd+W there is the window's red button, and Cmd+Q ends the app
+/// through `RunEvent::Exit`, as Quit in the menu bar's menu does.
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    const SETTINGS: &str = "app-settings";
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.first() {
+        let settings = MenuItem::with_id(app, SETTINGS, "Settings...", true, Some("Cmd+,"))?;
+        // After About and its line.
+        first.insert_items(&[&settings, &PredefinedMenuItem::separator(app)?], 2)?;
+    }
+    app.set_menu(menu)?;
+    // The menu bar icon's entries come by here too, under ids of their own.
+    app.on_menu_event(|app, event| {
+        if event.id().as_ref() == SETTINGS {
+            open_garden(app, false);
+            emit(app, SETTINGS_EVENT, ());
+        }
+    });
+    Ok(())
+}
+
+/// Runs `then` on the main thread after `wait`, which another thread waits out.
+#[cfg(target_os = "macos")]
+fn later(app: &AppHandle, wait: Duration, then: fn(&AppHandle)) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || then(&to));
+    });
 }
 
 /// Takes the garden's hotkeys and widget in, from any thread: at launch, and again whenever
@@ -519,6 +659,66 @@ pub fn garden_opened(app: &AppHandle) {
             .show(Settings::from(|key| all.get(key).cloned()).widget_on);
         changed(&to);
     });
+}
+
+/// The window is about to go to full screen: its own place is saved and kept, because the
+/// window-state plugin does not tell a full-screen window's from it.
+#[cfg(target_os = "macos")]
+fn entering_full_screen(app: &AppHandle) {
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
+    if let Err(e) = app.save_window_state(window_parts()) {
+        eprintln!("tilth: the window's place was not kept: {e}");
+        return;
+    }
+    *locked(&desk.windowed) = place_file(app).and_then(|file| std::fs::read(file).ok());
+}
+
+/// How long a window may take to leave full screen before it is hidden anyway. The animation takes
+/// under a second.
+#[cfg(target_os = "macos")]
+const OUT_WITHIN: Duration = Duration::from_secs(3);
+
+/// The window is out of full screen. tao puts its frame back in the same turn of the main thread and
+/// a little after, so a close waits a moment more.
+#[cfg(target_os = "macos")]
+fn left_full_screen(app: &AppHandle) {
+    if let Some(desk) = app.try_state::<Desk>() {
+        *locked(&desk.windowed) = None;
+    }
+    later(app, Duration::from_millis(100), finish_leaving);
+}
+
+/// Hides the window that was closed in full screen, once, unless it was asked for again meanwhile.
+#[cfg(target_os = "macos")]
+fn finish_leaving(app: &AppHandle) {
+    let leaving = app
+        .try_state::<Desk>()
+        .is_some_and(|d| d.leaving.swap(false, Ordering::Relaxed));
+    if leaving && let Some(window) = app.get_webview_window(MAIN) {
+        hide_main(&window.as_ref().window());
+    }
+}
+
+/// Starts a full-screen window on its way out, to be hidden once it is. False when it is not in full
+/// screen.
+#[cfg(target_os = "macos")]
+fn leaves_full_screen(window: &Window) -> bool {
+    let app = window.app_handle();
+    let Some(desk) = app.try_state::<Desk>() else {
+        return false;
+    };
+    // Closed twice.
+    if desk.leaving.load(Ordering::Relaxed) {
+        return true;
+    }
+    if !window.is_fullscreen().unwrap_or(false) || window.set_fullscreen(false).is_err() {
+        return false;
+    }
+    desk.leaving.store(true, Ordering::Relaxed);
+    later(app, OUT_WITHIN, finish_leaving);
+    true
 }
 
 fn plugin(app: &AppHandle) -> hotkeys::Plugin<'_> {
@@ -617,8 +817,12 @@ fn resized(window: &Window) {
 /// quit from the tray puts the last seen place back.
 pub fn quitting(app: &AppHandle) {
     keep_maximized(app);
-    if let Some(desk) = app.try_state::<Desk>()
-        && let Some(place) = locked(&desk.place).take()
+    let kept = app.try_state::<Desk>().and_then(|desk| {
+        // The second is a quit in full screen, on a Mac.
+        let hidden = locked(&desk.place).take();
+        hidden.or_else(|| locked(&desk.windowed).take())
+    });
+    if let Some(place) = kept
         && let Some(file) = place_file(app)
         && let Err(e) = std::fs::write(file, place)
     {
@@ -700,7 +904,54 @@ fn fit_main(app: &AppHandle) {
 fn show_main(app: &AppHandle) {
     if let Some(desk) = app.try_state::<Desk>() {
         *locked(&desk.place) = None;
+        desk.leaving.store(false, Ordering::Relaxed);
     }
+    #[cfg(target_os = "macos")]
+    come_forward(app);
+    #[cfg(not(target_os = "macos"))]
+    front_main(app);
+}
+
+/// Brings the window forward, and the Dock icon with it when it was closed to the menu bar.
+#[cfg(target_os = "macos")]
+fn come_forward(app: &AppHandle) {
+    use crate::appkit;
+    appkit::unhide();
+    if appkit::in_dock() {
+        front_main(app);
+    } else if appkit::is_active() {
+        // Opened from the Finder, say, which has put Tilth in front already.
+        appkit::lend_front_to_dock();
+        later(app, Duration::from_millis(10), into_dock);
+    } else {
+        into_dock(app);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn into_dock(app: &AppHandle) {
+    // Closed again meanwhile.
+    if !main_wanted(app) {
+        return;
+    }
+    crate::appkit::set_in_dock(true);
+    front_main(app);
+    // macOS takes a moment to make an app of the Dock's of it, and a call to the front before that
+    // can leave the menu bar with the app before.
+    later(app, Duration::from_millis(100), |app| {
+        if main_wanted(app) {
+            front_main(app);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn main_wanted(app: &AppHandle) -> bool {
+    app.try_state::<Desk>()
+        .is_some_and(|desk| locked(&desk.place).is_none())
+}
+
+fn front_main(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
@@ -711,6 +962,8 @@ fn show_main(app: &AppHandle) {
     {
         eprintln!("tilth: the window did not come forward: {e}");
     }
+    #[cfg(target_os = "macos")]
+    crate::appkit::raise(&window);
 }
 
 /// Brings the main window back, and to the composer with `compose`.
@@ -733,18 +986,11 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 return;
             }
             api.prevent_close();
-            if let Err(e) = app.save_window_state(window_parts()) {
-                eprintln!("tilth: the window's place was not kept: {e}");
-            }
-            keep_maximized(app);
-            if let Err(e) = window.hide() {
-                eprintln!("tilth: the window was not hidden: {e}");
+            #[cfg(target_os = "macos")]
+            if leaves_full_screen(window) {
                 return;
             }
-            remember_place(app);
-            record(app, false);
-            emit(app, SHOWN_EVENT, Shown { shown: false });
-            tell(app, Note::Hidden);
+            hide_main(window);
         }
         // Keys are recorded in this window only, so leaving it ends that, whatever the page does.
         (MAIN, WindowEvent::Focused(false)) => record(app, false),
@@ -756,12 +1002,44 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             }
         }
         (widget::LABEL, WindowEvent::Moved(to)) => {
-            if let Some(desk) = app.try_state::<Desk>() {
-                desk.widget.moved(*to);
+            if let Some(desk) = app.try_state::<Desk>()
+                && let Some(to) = widget::place_of(window, *to)
+            {
+                desk.widget.moved(to);
             }
         }
         _ => {}
     }
+}
+
+/// Closes the main window to the tray.
+fn hide_main(window: &Window) {
+    let app = window.app_handle();
+    if let Err(e) = app.save_window_state(window_parts()) {
+        eprintln!("tilth: the window's place was not kept: {e}");
+    }
+    keep_maximized(app);
+    // A window that never said it left full screen: the place it had before.
+    if let Some(desk) = app.try_state::<Desk>()
+        && let Some(windowed) = locked(&desk.windowed).take()
+        && let Some(file) = place_file(app)
+        && let Err(e) = std::fs::write(file, windowed)
+    {
+        eprintln!("tilth: the window's place was not kept: {e}");
+    }
+    if let Err(e) = window.hide() {
+        eprintln!("tilth: the window was not hidden: {e}");
+        return;
+    }
+    remember_place(app);
+    #[cfg(target_os = "macos")]
+    {
+        crate::appkit::step_back();
+        crate::appkit::set_in_dock(false);
+    }
+    record(app, false);
+    emit(app, SHOWN_EVENT, Shown { shown: false });
+    tell(app, Note::Hidden);
 }
 
 /// Whether closing the main window hides it. Not with no tray, nor while the garden cannot be
@@ -861,13 +1139,65 @@ fn desktop(app: &AppHandle) -> Desktop {
         widget_on: settings.widget_on,
         close_to_tray: settings.close_to_tray,
         notify: settings.notify,
+        mac: cfg!(target_os = "macos"),
     }
 }
 
 /// The system's launch-at-login entry.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn login_entry(app: &AppHandle) -> Result<tauri::State<'_, AutoLaunchManager>, String> {
     Ok(app.autolaunch())
+}
+
+/// The system's launch-at-login entry, a file in the user's LaunchAgents folder. Not through the
+/// plugin, which leaves out whose it is: with Tilth's identifier, Login Items in System Settings
+/// shows Tilth by its name and icon.
+#[cfg(target_os = "macos")]
+fn login_entry(app: &AppHandle) -> Result<auto_launch::AutoLaunch, String> {
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .map_err(|e| e.to_string())?;
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name(&app.package_info().name)
+        .set_app_path(&exe.display().to_string())
+        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
+        .set_bundle_identifiers(&[app.config().identifier.as_str()])
+        .set_args(&[HIDDEN_ARG])
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// Tilth was moved since launch at login was turned on, and the entry starts a program that is not
+/// there: it is written again for this one.
+#[cfg(target_os = "macos")]
+fn renew_login_entry(app: &AppHandle) {
+    if !autostart(app).on {
+        return;
+    }
+    let file = app.path().home_dir().map(|home| {
+        home.join("Library/LaunchAgents")
+            .join(format!("{}.plist", app.package_info().name))
+    });
+    let gone = file
+        .ok()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .and_then(|entry| program_of(&entry))
+        .is_some_and(|program| !std::path::Path::new(&program).exists());
+    if gone
+        && let Err(e) = login_entry(app).and_then(|entry| entry.enable().map_err(|e| e.to_string()))
+    {
+        eprintln!("tilth: launch at login still starts Tilth from its old place: {e}");
+    }
+}
+
+/// The program a LaunchAgents file starts, as auto-launch writes it.
+#[cfg(any(target_os = "macos", test))]
+fn program_of(entry: &str) -> Option<String> {
+    let (_, after) = entry.split_once("<key>ProgramArguments</key>")?;
+    let (_, after) = after.split_once("<string>")?;
+    let (program, _) = after.split_once("</string>")?;
+    let plain = program.replace("&lt;", "<").replace("&gt;", ">");
+    Some(plain.replace("&amp;", "&"))
 }
 
 /// The system's launch-at-login entry, for this user only. The plugin does not offer that choice:
@@ -888,11 +1218,24 @@ fn login_entry(app: &AppHandle) -> Result<auto_launch::AutoLaunch, String> {
 /// The system's own entry is the truth. A debug build neither registers itself nor reports on an
 /// installed copy's entry.
 fn autostart(app: &AppHandle) -> Autostart {
-    let available = !cfg!(debug_assertions);
+    autostart_with(!cfg!(debug_assertions), stays_put(), || {
+        login_entry(app).is_ok_and(|e| e.is_enabled().unwrap_or(false))
+    })
+}
+
+fn autostart_with(installed: bool, stays: bool, on: impl FnOnce() -> bool) -> Autostart {
+    let available = installed && stays;
     Autostart {
-        on: available && login_entry(app).is_ok_and(|e| e.is_enabled().unwrap_or(false)),
+        on: available && on(),
         available,
+        move_first: installed && !stays,
     }
+}
+
+/// Whether Tilth will be where it is at the next login.
+fn stays_put() -> bool {
+    !cfg!(target_os = "macos")
+        || std::env::current_exe().is_ok_and(|exe| crate::mac::stays_put(&exe))
 }
 
 /// Some of the record changed: tells the windows, and the tray looks again.
@@ -933,6 +1276,7 @@ pub mod ipc {
     /// changed; the old keys keep working. Either way it ends a recording.
     #[tauri::command]
     pub fn set_hotkey(app: AppHandle, action: String, keys: String) -> Result<Desktop, String> {
+        let keys = hotkeys::recorded(&keys);
         let done = Action::parse(&action).and_then(|action| {
             locked(&app.state::<Desk>().keys).change(&plugin(&app), action, &keys, |text| {
                 garden(&app, |db| write_setting(db, action.setting(), text))
@@ -956,6 +1300,9 @@ pub mod ipc {
     pub fn set_autostart(app: AppHandle, on: bool) -> Result<Desktop, String> {
         if cfg!(debug_assertions) {
             return Err(NO_AUTOSTART.to_string());
+        }
+        if !stays_put() {
+            return Err(MOVE_FIRST.to_string());
         }
         let failed = |e: String| format!("Launch at login was not changed: {e}");
         let entry = login_entry(&app).map_err(failed)?;
@@ -1205,11 +1552,13 @@ mod tests {
             autostart: Autostart {
                 on: false,
                 available: true,
+                move_first: false,
             },
             hotkeys: Table::default().rows().clone(),
             widget_on: settings.widget_on,
             close_to_tray: settings.close_to_tray,
             notify: settings.notify,
+            mac: true,
         };
         let row = |action| serde_json::json!({ "action": action, "keys": "", "problem": null });
         assert_eq!(
@@ -1221,7 +1570,81 @@ mod tests {
                 "widgetOn": false,
                 "closeToTray": true,
                 "notify": { "plant": true, "goal": true, "streak": true, "quiet": "22:00-08:00" },
+                "mac": true,
             })
+        );
+    }
+
+    #[test]
+    fn launch_at_login_needs_a_tilth_that_stays() {
+        let record =
+            |installed, stays| serde_json::to_value(autostart_with(installed, stays, || true));
+        assert_eq!(
+            record(true, true).unwrap(),
+            serde_json::json!({ "on": true, "available": true })
+        );
+        assert_eq!(
+            record(true, false).unwrap(),
+            serde_json::json!({ "on": false, "available": false, "move": true })
+        );
+        // Moving a debug build would not help.
+        assert_eq!(
+            record(false, false).unwrap(),
+            serde_json::json!({ "on": false, "available": false })
+        );
+    }
+
+    #[test]
+    fn the_program_a_login_entry_starts_is_read_back() {
+        // As auto-launch 0.6 writes it.
+        let entry = "<dict>\n  <key>Label</key>\n  <string>Tilth</string>\n  \
+            <key>AssociatedBundleIdentifiers</key>\n  <array><string>com.tilth.app</string></array>\n  \
+            <key>ProgramArguments</key>\n  \
+            <array><string>/Users/a/R&amp;D &lt;1&gt;/Tilth.app/Contents/MacOS/tilth</string>\
+            <string>--hidden</string></array>\n  <key>RunAtLoad</key>\n  <true/>\n  </dict>";
+        assert_eq!(
+            program_of(entry).as_deref(),
+            Some("/Users/a/R&D <1>/Tilth.app/Contents/MacOS/tilth")
+        );
+        assert_eq!(program_of("<dict></dict>"), None);
+        assert_eq!(program_of(""), None);
+    }
+
+    #[test]
+    fn a_macs_window_is_kept_where_its_title_bar_can_be_held() {
+        let area = |x, y, width, height| widget::Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        let screen = |x, width| widget::Screen {
+            full: area(x, 0.0, width, 900.0),
+            work: area(x, 25.0, width, 805.0),
+            scale: 1.0,
+        };
+        let screens = [screen(0.0, 1440.0), screen(1440.0, 1920.0)];
+        let held = |x, y| within_reach(area(x, y, 1100.0, TITLE_BAR), &screens);
+        for (x, y) in [
+            (170.0, 25.0),
+            (-900.0, 300.0),
+            (1000.0, 60.0),
+            (3260.0, 60.0),
+        ] {
+            assert!(held(x, y), "{x},{y}");
+        }
+        for (x, y) in [
+            (-1050.0, 300.0),
+            (3300.0, 60.0),
+            (170.0, 0.0),
+            (170.0, 820.0),
+            (170.0, 2000.0),
+        ] {
+            assert!(!held(x, y), "{x},{y}");
+        }
+        assert!(
+            within_reach(area(0.0, 0.0, 9.0, 9.0), &[]),
+            "no screen to go by"
         );
     }
 

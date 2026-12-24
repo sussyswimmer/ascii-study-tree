@@ -107,6 +107,10 @@
 //! P7 rules `[DEFAULT, 2026-12-23]`: opening at launch, backups and recovery are in `backup.rs`,
 //! imports in `import.rs`, and when the garden was last seen in `seen.rs`, which keeps it as the
 //! one `events` row of type 'seen', out of `set_setting`'s reach. `tour.done` is "1" or "0".
+//!
+//! P8 rules `[DEFAULT, 2026-12-24]`: `titles.had` is "1" from the first read of the garden that finds
+//! macOS letting Tilth read window titles, so that a permission it takes back later reads as lost
+//! (`db_p5.rs` `titles`). It is this device's own, and nobody else may set it.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -130,7 +134,7 @@ mod p5;
 pub(crate) use p5::is_rule;
 pub use p5::{
     CHANGED_EVENT, Drive, Event, InboxCount, InboxSession, LockinEvent, Resolved, Rule, RuleInput,
-    RulePatch, SampleEvent, Tracker,
+    RulePatch, SampleEvent, Titles, Tracker,
 };
 
 /// Migrations in order. Migration n sets `PRAGMA user_version` to n.
@@ -156,6 +160,8 @@ const DAY_MS: i64 = 86_400_000;
 pub const DEVICE_KEY: &str = "device_id";
 /// "1" once the tour was finished or skipped (P7), so it does not come back.
 pub const TOUR_KEY: &str = "tour.done";
+/// "1" once macOS has let Tilth read window titles (P8).
+pub const TITLES_KEY: &str = "titles.had";
 /// The settings that are "1" or "0". The desktop's are checked in `desktop::check_setting`.
 const SWITCHES: [&str; 3] = [p5::TRACKER_KEY, p5::LOCKIN_KEY, TOUR_KEY];
 
@@ -607,6 +613,8 @@ pub struct Db {
     live: Option<LiveSession>,
     /// Whether the system gives the tracker a foreground window (P5). Set by the OS layer.
     tracker_available: bool,
+    /// Whether macOS lets Tilth read window titles (P8); None on other systems. Set by the OS layer.
+    titles_readable: Option<bool>,
     /// Per block rule, the moment before which it may not bring the overlay (Back to work,
     /// Allow 5 min).
     quiet: BTreeMap<String, i64>,
@@ -1310,6 +1318,7 @@ impl Db {
             last_tick_day: None,
             live: None,
             tracker_available: false,
+            titles_readable: None,
             quiet: BTreeMap::new(),
             events: Vec::new(),
         })
@@ -1322,11 +1331,12 @@ impl Db {
     }
 
     /// Takes what the system told the database this one replaces (an import, a recovery): how
-    /// dates are read and whether the tracker sees a window. The tracker says so only when it
-    /// changes, so a new database would never hear.
+    /// dates are read and whether the tracker sees a window and its title. The tracker says so
+    /// only when it changes, so a new database would never hear.
     pub(crate) fn take_over(&mut self, old: Db) {
         self.date_of = old.date_of;
         self.tracker_available = old.tracker_available;
+        self.titles_readable = old.titles_readable;
     }
 
     /// Folds the write-ahead log into the file and removes it, so the file is whole in itself and
@@ -1387,6 +1397,7 @@ impl Db {
         let (seed, total_points) = Self::ensure_tree(&tx, &self.device_id, legacy_seed, now)?;
         let streak = apply_freezes(&tx, today, now)?;
         tx.commit()?;
+        let titles = self.titles(now)?;
         let settings = self.settings()?;
         let animals_max = plants::animals_max_from(
             plants::animal_catalog(),
@@ -1410,6 +1421,7 @@ impl Db {
             tracker: Tracker {
                 on: self.tracker_on()?,
                 available: self.tracker_available,
+                titles,
             },
         })
     }
@@ -2373,7 +2385,9 @@ impl Db {
             return fail("That setting is too long or empty.");
         }
         let lower = key.to_lowercase();
-        if lower == DEVICE_KEY || lower == p5::SEEDED_KEY || desktop::is_own_setting(&lower) {
+        if [DEVICE_KEY, p5::SEEDED_KEY, TITLES_KEY].contains(&lower.as_str())
+            || desktop::is_own_setting(&lower)
+        {
             return fail("That setting cannot be changed.");
         }
         let goal_day = streak::goal_weekday(key);

@@ -310,7 +310,8 @@ fn the_detection_settings_are_checked() {
         g.tracker,
         Tracker {
             on: true,
-            available: false
+            available: false,
+            titles: Titles::On,
         }
     );
     db.set_tracker_available(true);
@@ -332,7 +333,8 @@ fn the_detection_settings_are_checked() {
         db.get_garden(None, T0).unwrap().tracker,
         Tracker {
             on: false,
-            available: true
+            available: true,
+            titles: Titles::On,
         }
     );
     db.set_setting(p5::TRACKER_KEY, "1", T0).unwrap();
@@ -1489,6 +1491,41 @@ fn lock_in_shows_once_per_appearance_and_listens_to_its_answers() {
         .query_row("SELECT DISTINCT session_id FROM blocks", [], |r| r.get(0))
         .unwrap();
     assert_eq!(session, Some(stop.session.id));
+}
+
+// ---- P8: window titles on a Mac ----
+
+#[test]
+fn window_titles_are_on_off_or_lost() {
+    let mut db = db();
+    let read = |db: &mut Db| db.get_garden(None, T0).unwrap();
+    // No other system asks anyone, and nothing is noted.
+    let g = read(&mut db);
+    assert_eq!(g.tracker.titles, Titles::On);
+    assert!(!g.settings.contains_key(TITLES_KEY));
+    // A Mac that never gave the permission, that gives it, and that takes it back.
+    db.set_titles_readable(Some(false));
+    let g = read(&mut db);
+    assert_eq!(g.tracker.titles, Titles::Off);
+    assert!(!g.settings.contains_key(TITLES_KEY));
+    db.set_titles_readable(Some(true));
+    let g = read(&mut db);
+    assert_eq!(g.tracker.titles, Titles::On);
+    assert_eq!(g.settings[TITLES_KEY], "1");
+    db.set_titles_readable(Some(false));
+    assert_eq!(read(&mut db).tracker.titles, Titles::Lost);
+    let wire = serde_json::to_value(read(&mut db).tracker).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({ "on": true, "available": true, "titles": "lost" })
+    );
+    // Tilth's own note.
+    for key in ["titles.had", " Titles.Had "] {
+        assert_eq!(
+            db.set_setting(key, "0", T0).unwrap_err().0,
+            "That setting cannot be changed."
+        );
+    }
 }
 
 // ---- AppState: the clock and the tracker ----

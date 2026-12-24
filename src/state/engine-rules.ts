@@ -25,7 +25,7 @@
 //   (at < answered + 10 000 ms), 'allow5' before 300 s.
 
 import { cmpText, type RuleFlag, type RuleKind, type MatchOn, type Classed, type SampleState } from "./classify.ts";
-import type { RuleInput } from "./types.ts";
+import type { RuleInput, Titles } from "./types.ts";
 import { COUNT_FROM_S, countedMinutes, countedSeconds, type Day, dayNumber, type DayShare, splitByDay, WEIGHT_CAP } from "./garden-rules.ts";
 
 // ---- constants ----
@@ -48,6 +48,8 @@ export const ALLOW_QUIET_MS = 300_000;
 // ---- settings ----
 
 export const TRACKER_KEY = "tracker.on";
+/** P8: "1" once macOS has let Tilth read window titles, written by Tilth alone. */
+export const TITLES_KEY = "titles.had";
 export const LOCKIN_KEY = "lockin.on";
 export const IDLE_KEY = "idle.s";
 /** The setting that marks the seed rules as inserted, once. */
@@ -57,6 +59,12 @@ export const IDLE_MIN_S = 30;
 export const IDLE_MAX_S = 1800;
 export const SWITCH_ERROR = "Use 1 or 0.";
 export const IDLE_ERROR = "The idle limit is 30 to 1800 seconds.";
+
+/** P8: Garden.tracker.titles from what macOS says now (null: a system that asks nobody) and whether it ever said yes here (db_p5.rs Titles::of). */
+export function titlesOf(readable: boolean | null, had: boolean): Titles {
+  if (readable !== false) return "on";
+  return had ? "lost" : "off";
+}
 
 /** A tracker.on or lockin.on value: exactly "1" or "0". Throws SWITCH_ERROR otherwise. */
 export function checkSwitch(value: unknown): "1" | "0" {

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+pub mod appkit;
 pub mod backup;
 pub mod classify;
 pub mod commands;
@@ -8,6 +10,7 @@ pub mod growth;
 pub mod hotkeys;
 pub mod import;
 pub mod lockin;
+pub mod mac;
 pub mod notify;
 pub mod plants;
 pub mod seen;
@@ -31,8 +34,10 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         desktop::launched_again(app, &args);
     }));
+    #[cfg(target_os = "macos")]
+    let builder = desktop::before_build(builder);
     let commands = commands();
-    builder
+    let app = builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(
@@ -85,20 +90,26 @@ pub fn run() {
             known
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|app, event| match event {
-            RunEvent::Exit => {
-                // No sample lands after the last tick.
-                tracker::stop(app);
-                commands::shutdown(app);
-                desktop::quitting(app);
-            }
-            // Opening Tilth again on macOS (the Dock, Finder) starts no second copy: the system
-            // tells this one.
-            #[cfg(target_os = "macos")]
-            RunEvent::Reopen { .. } => desktop::open_garden(app, false),
-            _ => {}
-        });
+        .expect("error while building tauri application");
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        desktop::before_run(&mut app);
+        app
+    };
+    app.run(|app, event| match event {
+        RunEvent::Exit => {
+            // No sample lands after the last tick.
+            tracker::stop(app);
+            commands::shutdown(app);
+            desktop::quitting(app);
+        }
+        // Opening Tilth again on macOS (the Dock, Finder) starts no second copy: the system
+        // tells this one.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => desktop::open_garden(app, false),
+        _ => {}
+    });
 }
 
 /// Every command (CLAUDE.md 3.2).
@@ -138,6 +149,8 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::import_json,
         commands::get_recovery,
         commands::recover,
+        commands::ask_titles,
+        commands::restart_app,
         desktop::ipc::get_desktop,
         desktop::ipc::set_hotkey,
         desktop::ipc::record_hotkey,

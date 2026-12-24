@@ -9,6 +9,9 @@
 // rare: ?recovery=damaged, ?recovery=busy or ?recovery=newer (the garden cannot be opened; a backup is on offer once a garden with a subject
 // in it was opened again on this browser),
 // ?tray=0 (no tray icon) and ?installed=0 (cannot open at login). With ?dev, window.__tilth.shown(false) hides the window and shown(true) shows it.
+// P8 adds a Mac: askTitles and restartApp, Garden.tracker.titles, Desktop.mac, and the event "tilth://settings". In a plain browser ?mac shows one (as does a
+// browser on a Mac), and with it ?titles=off or ?titles=lost the permission for window titles never given, or taken back, and ?stays=0 a copy still to be moved
+// to Applications; restartApp reloads the page. With ?dev, window.__tilth.menuSettings() sends what the app's menu does.
 // P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
 // fills an empty dev store with a made-up history to look at.
 //
@@ -76,6 +79,8 @@ export const SHOWN_EVENT = "tilth://shown";
 /** P7: a session was started or stopped, maybe outside this page, or another garden was opened (an import, a recovery). */
 export const CHANGED_EVENT = "tilth://changed";
 export const EDITED_EVENT = "tilth://edited";
+/** P8: the app's own menu asks for Settings. */
+export const SETTINGS_EVENT = "tilth://settings";
 
 /** Whether the page runs inside Tauri. */
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -246,6 +251,15 @@ class TauriStore implements Store {
   recover(action: Recover): Promise<void> {
     return call("recover", { action });
   }
+  askTitles(): Promise<void> {
+    return call("ask_titles");
+  }
+  restartApp(): Promise<void> {
+    return call("restart_app");
+  }
+  async onSettings(handler: () => void): Promise<() => void> {
+    return listen(SETTINGS_EVENT, () => handler());
+  }
 }
 
 /** localStorage, each touch of it able to throw (blocked storage throws on the getter itself; a full one on setItem). The dev store catches them. */
@@ -279,6 +293,7 @@ function download(name: string, text: string, type: string): string {
 function makeDevStore(): DevStore {
   const flags = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const trouble = flags.get("recovery");
+  const titles = flags.get("titles");
   const options: Omit<DevStoreOptions, "storage"> = {
     clock: () => Date.now(),
     random: (n: number) => crypto.getRandomValues(new Uint8Array(n)),
@@ -286,7 +301,14 @@ function makeDevStore(): DevStore {
     clear: (handle: unknown) => clearInterval(handle as ReturnType<typeof setInterval>),
     saveFile: download,
     trouble: trouble === "damaged" || trouble === "busy" || trouble === "newer" ? trouble : undefined,
-    desktop: { tray: flags.get("tray") !== "0", installed: flags.get("installed") !== "0", mac: typeof navigator !== "undefined" && navigator.userAgent.includes("Mac") },
+    desktop: {
+      tray: flags.get("tray") !== "0",
+      installed: flags.get("installed") !== "0",
+      mac: flags.has("mac") || (typeof navigator !== "undefined" && navigator.userAgent.includes("Mac")),
+      titles: titles === "off" || titles === "lost" ? titles : "on",
+      stays: flags.get("stays") !== "0",
+    },
+    restart: () => window.location.reload(),
   };
   try {
     return new DevStore({ ...options, storage: local });
@@ -410,6 +432,9 @@ export const store: Client = {
   imports: () => imports,
   getRecovery: () => backend.getRecovery(),
   recover: after((action: Recover) => backend.recover(action)),
+  askTitles: () => backend.askTitles(),
+  restartApp: () => backend.restartApp(),
+  onSettings: (handler) => backend.onSettings(handler),
   now: () => (devStore ? devStore.now() : Date.now()),
   notify() {
     for (const listener of changed) listener();
@@ -447,6 +472,7 @@ if (devStore && typeof window !== "undefined" && new URLSearchParams(window.loca
       return filled;
     },
     shown: (shown: boolean): void => dev.shown(shown),
+    menuSettings: (): void => dev.menuSettings(),
   };
   let held: object = { ...tracker };
   Object.defineProperty(window, "__tilth", {

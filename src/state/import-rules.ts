@@ -5,7 +5,7 @@
 // JSON object, which JSON.parse passes over.
 
 import { type Day, cleanColor, cleanName } from "./garden-rules.ts";
-import { cleanRule, isDay } from "./engine-rules.ts";
+import { cleanRule, isDay, TITLES_KEY } from "./engine-rules.ts";
 import { RARITIES, SPECIES_CATALOG } from "./plant-rules.ts";
 import { cleanSetting } from "./settings-rules.ts";
 import type { RuleInput } from "./types.ts";
@@ -257,4 +257,4 @@ export function summaryOf(file: Import, localDate: (ms: number) => Day): { expor
 
 /** A setting that belongs to this computer and stays when a garden is imported (import.rs is_device_setting). */
 export const isDeviceSetting = (key: string): boolean =>
-  ["device_id", TOUR_KEY, WIDGET_KEY, "close.told", "notify.streak.day"].includes(key) || key.startsWith("hotkey.");
+  ["device_id", TOUR_KEY, WIDGET_KEY, "close.told", "notify.streak.day", TITLES_KEY].includes(key) || key.startsWith("hotkey.");

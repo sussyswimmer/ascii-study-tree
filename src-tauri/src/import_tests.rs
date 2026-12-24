@@ -288,7 +288,7 @@ fn a_garden_goes_out_and_comes_back_whole() {
             db.create_subject("Mine", None, None, now)?;
             // Kept by name: the window's own (written by the desktop side).
             db.conn().execute_batch(
-                "INSERT INTO settings (key, value, updated_at) VALUES ('hotkey.toggle', 'Ctrl+Alt+J', 0), ('widget.on', '1', 0), ('tour.done', '1', 0), ('close.told', '1', 0), ('notify.streak.day', '2027-01-15', 0);",
+                "INSERT INTO settings (key, value, updated_at) VALUES ('hotkey.toggle', 'Ctrl+Alt+J', 0), ('widget.on', '1', 0), ('tour.done', '1', 0), ('close.told', '1', 0), ('notify.streak.day', '2027-01-15', 0), ('titles.had', '1', 0);",
             )?;
             db.set_tracker_available(true);
             Ok(db.device_id().to_string())
@@ -333,6 +333,7 @@ fn a_garden_goes_out_and_comes_back_whole() {
     assert_eq!(settings["tour.done"], "1");
     assert_eq!(settings["close.told"], "1");
     assert_eq!(settings["notify.streak.day"], "2027-01-15");
+    assert_eq!(settings["titles.had"], "1");
     assert_eq!(
         (settings["goal.5"].as_str(), settings["motion"].as_str()),
         ("45", "off")

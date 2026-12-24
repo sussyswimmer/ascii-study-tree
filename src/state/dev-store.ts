@@ -88,6 +88,11 @@
 // - Recovery is only acted out: with the option `trouble` the store opens as if the garden could not be ("damaged", or from a "newer" Tilth), every call
 //   about the garden fails with the app's words, and recover() really does restore the newest backup, or starts a new garden, with the rows that were
 //   there kept under ASIDE_KEY. Rows that truly cannot be read are still copied aside and started afresh, as P2 decided.
+//
+// P8 (spec 2.8 "How P8 puts Tilth on a Mac"):
+// - With the option `desktop.mac` the store stands in for a Mac, whose Screen Recording permission is `desktop.titles`: "on", "off" or "lost". Which of
+//   the last two it is comes from the setting titles.had, as in the app, so opening the store sets that note to what the option asks for. Nothing a page
+//   can do gives or takes the permission: askTitles changes nothing, and restartApp calls `restart` (the browser reloads the page).
 
 import {
   addToDay,
@@ -155,11 +160,13 @@ import {
   shown,
   splitSession,
   switchOn,
+  TITLES_KEY,
+  titlesOf,
   TRACKER_KEY,
   weighInbox,
   weighRuns,
 } from "./engine-rules.ts";
-import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
+import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, MOVE_FIRST, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
 import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
 import { cleanSetting } from "./settings-rules.ts";
 import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
@@ -196,6 +203,7 @@ import type {
   Subject,
   SubjectPatch,
   Tick,
+  Titles,
   Trash,
   Unlock,
   WhatsNew,
@@ -245,8 +253,11 @@ export interface DevStoreOptions {
   saveFile?: (name: string, text: string, type: string) => string;
   /** P7: opens as if the garden could not be, to try the recovery window. */
   trouble?: Recovery["kind"];
-  /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac's key names (default false). */
-  desktop?: { tray?: boolean; installed?: boolean; mac?: boolean };
+  /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac (default false). P8: whether
+   * that Mac lets Tilth read window titles (default "on"), and whether its copy is in a folder that stays (default true). */
+  desktop?: { tray?: boolean; installed?: boolean; mac?: boolean; titles?: Titles; stays?: boolean };
+  /** P8: starts the app again: the browser reloads the page. Left out, nothing happens. */
+  restart?: () => void;
 }
 
 /** P7: one backup in BACKUPS_KEY. */
@@ -473,8 +484,12 @@ export class DevStore implements Store {
   private readonly shownListeners = new Set<(event: { shown: boolean }) => void>();
   private readonly changedListeners = new Set<(event: object) => void>();
   private readonly editedListeners = new Set<(event: object) => void>();
+  private readonly settingsListeners = new Set<(event: object) => void>();
+  /** P8: what macOS says of the permission; null when this is no Mac. */
+  private readonly titlesReadable: boolean | null;
+  private readonly restart: () => void;
   /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
-  private readonly system: { tray: boolean; installed: boolean; mac: boolean };
+  private readonly system: { tray: boolean; installed: boolean; mac: boolean; stays: boolean };
   private atLogin = false;
   private trouble: Recovery["kind"] | null = null;
   /** "busy" is let go on the second try. */
@@ -518,7 +533,11 @@ export class DevStore implements Store {
     this.clear = options.clear;
     this.localDate = options.localDate ?? localDateOf;
     this.saveFile = options.saveFile;
-    this.system = { tray: options.desktop?.tray ?? true, installed: options.desktop?.installed ?? true, mac: options.desktop?.mac ?? false };
+    const mac = options.desktop?.mac ?? false;
+    this.system = { tray: options.desktop?.tray ?? true, installed: options.desktop?.installed ?? true, mac, stays: !mac || (options.desktop?.stays ?? true) };
+    const titles = options.desktop?.titles ?? "on";
+    this.titlesReadable = mac ? titles === "on" : null;
+    this.restart = options.restart ?? (() => {});
     this.trouble = options.trouble ?? null;
     this.tag = Array.from(this.random(4), (v) => v.toString(16).padStart(2, "0")).join("");
     try {
@@ -554,6 +573,10 @@ export class DevStore implements Store {
       // Copied aside: the store starts afresh and the save below writes over them.
     }
     const known = this.db.sessions.length + this.db.subjects.length + this.db.sections.length > 0;
+    if (this.titlesReadable === false) {
+      if (titles === "lost") this.db.settings[TITLES_KEY] = "1";
+      else delete this.db.settings[TITLES_KEY];
+    }
     this.open();
     if (known) this.dailyBackup();
   }
@@ -650,6 +673,12 @@ export class DevStore implements Store {
     if (this.db.plants.length + this.db.unlocks.length !== had) this.save();
     const today = this.localDate(now);
     const streak = this.applyFreezes(today, now);
+    const titles = titlesOf(this.titlesReadable, this.db.settings[TITLES_KEY] === "1");
+    // P8: the first time they can be read is noted, so that later they can be lost.
+    if (this.titlesReadable && this.db.settings[TITLES_KEY] !== "1") {
+      this.db.settings[TITLES_KEY] = "1";
+      this.save();
+    }
     const tree = this.db.tree as TreeRow;
     const open = this.openRow();
     const goals = goalsFrom(this.db.settings);
@@ -673,7 +702,7 @@ export class DevStore implements Store {
       unlocks: unlockOrderOut(this.db.unlocks),
       animalsMax: animalsMaxFrom(this.db.settings),
       inboxCount: this.inboxRows().length,
-      tracker: { on: switchOn(this.db.settings, TRACKER_KEY), available: this.trackerAvailable },
+      tracker: { on: switchOn(this.db.settings, TRACKER_KEY), available: this.trackerAvailable, titles },
     };
   }
 
@@ -906,8 +935,8 @@ export class DevStore implements Store {
     const name = typeof key === "string" ? key.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") : "";
     if (typeof value !== "string") throw new Error("A setting's value is text.");
     if (name === "" || [...name].length > KEY_MAX || [...value].length > VALUE_MAX) throw new Error("That setting is too long or empty.");
-    // device_id and P5's rules.seeded, in any letter case, as the Rust half refuses them.
-    if (name.toLowerCase() === DEVICE_KEY || name.toLowerCase() === SEEDED_KEY) throw new Error("That setting cannot be changed.");
+    // device_id, P5's rules.seeded and P8's titles.had, in any letter case, as the Rust half refuses them.
+    if ([DEVICE_KEY, SEEDED_KEY, TITLES_KEY].includes(name.toLowerCase())) throw new Error("That setting cannot be changed.");
     // P7: hotkeys and the widget change through calls of their own.
     if (isOwnSetting(name.toLowerCase())) throw new Error("That setting cannot be changed.");
     // The value is checked before the cap, as the Rust half checks.
@@ -1293,6 +1322,7 @@ export class DevStore implements Store {
 
   async setAutostart(on: boolean): Promise<Desktop> {
     if (!this.system.installed) throw new Error(NO_AUTOSTART);
+    if (!this.system.stays) throw new Error(MOVE_FIRST);
     this.atLogin = on;
     try {
       this.storage.setItem(LOGIN_KEY, on ? "1" : "0");
@@ -1332,6 +1362,18 @@ export class DevStore implements Store {
     console.info("Tilth dev store: the app would quit here.");
   }
 
+  /** P8: no page can ask macOS for anything, so nothing changes. */
+  async askTitles(): Promise<void> {}
+
+  async restartApp(): Promise<void> {
+    this.restart();
+  }
+
+  /** Dev only: what the app's own menu sends for Settings. */
+  menuSettings(): void {
+    this.emit(this.settingsListeners, {}, "settings");
+  }
+
   /** Dev only: what the app sends when its main window is hidden (closed to the tray) or shown. */
   shown(shown: boolean): void {
     this.emit(this.shownListeners, { shown }, "shown");
@@ -1362,6 +1404,10 @@ export class DevStore implements Store {
 
   onEdited(handler: () => void): Promise<() => void> {
     return this.listen(this.editedListeners, () => handler());
+  }
+
+  onSettings(handler: () => void): Promise<() => void> {
+    return this.listen(this.settingsListeners, () => handler());
   }
 
   /** A section, a subject or a setting was changed. */

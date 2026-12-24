@@ -54,7 +54,7 @@ import {
 } from "../src/state/garden-rules.ts";
 import { leafDensity } from "../src/render/tree.ts";
 import { ASIDE_KEY, BACKUP_MAX, BACKUPS_KEY, BAD_KEY, DB_KEY, DevStore, type DevStoreOptions, type KeyValue, SHUT, SKEW_KEY } from "../src/state/dev-store.ts";
-import { BAD_QUIET, badKeys, hotkeyRows, hotkeyText, NO_AUTOSTART } from "../src/state/desktop-rules.ts";
+import { BAD_QUIET, badKeys, hotkeyRows, hotkeyText, MOVE_FIRST, NO_AUTOSTART } from "../src/state/desktop-rules.ts";
 import * as importRules from "../src/state/import-rules.ts";
 import { AWAY_MS } from "../src/state/seen-rules.ts";
 import { PIGMENTS } from "../src/theme.ts";
@@ -120,6 +120,7 @@ import {
   shown,
   splitSession,
   switchOn,
+  titlesOf,
   weighRuns,
 } from "../src/state/engine-rules.ts";
 import { splitPreview } from "../src/ui/shell-rules.ts";
@@ -2678,7 +2679,7 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   const { store, disk, heard } = await p5Garden(start);
   const subject = await store.createSubject("Econ", null);
   feed(store, 1, NOTEPAD); // the tracker is available from its first sample
-  assert.deepEqual((await store.getGarden()).tracker, { on: true, available: true });
+  assert.deepEqual((await store.getGarden()).tracker, { on: true, available: true, titles: "on" });
   const s0 = t;
   const session = await store.startSession(subject.id);
   assert.deepEqual([session.source, session.idleS, session.distractedS, session.state], ["manual", 0, 0, null]);
@@ -2728,7 +2729,7 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   // tracker.on "0": samples are not taken at all.
   await store.setSetting("tracker.on", "0");
   assert.equal(store.sample(DOCS), null);
-  assert.deepEqual((await store.getGarden()).tracker, { on: false, available: false });
+  assert.deepEqual((await store.getGarden()).tracker, { on: false, available: false, titles: "on" });
   await store.startSession(subject.id);
   for (let i = 0; i < 12; i++) after(store, TICK_MS);
   assert.equal((await store.stopSession()).session.focusedS, 720);
@@ -3112,7 +3113,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   const start = at(2027, 1, 4, 9);
   const { store, disk } = await p5Garden(start);
   let g = await store.getGarden();
-  assert.deepEqual([g.inboxCount, g.tracker], [0, { on: true, available: false }]);
+  assert.deepEqual([g.inboxCount, g.tracker], [0, { on: true, available: false, titles: "on" }]);
   // track(): 5 s samples on the dev clock, a tick each 60 s of it.
   const ticks: Tick[] = [];
   await store.onTick((x) => ticks.push(x));
@@ -3627,6 +3628,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     widgetOn: false,
     closeToTray: true,
     notify: { plant: true, goal: true, streak: true, quiet: "22:00-08:00" },
+    mac: false,
   });
   // Conflicts, in the spec's words; the old one keeps working.
   await saying(store.setHotkey("widget", "alt+ctrl+g"), "Start/Stop focus already uses it.", "another action's, however it is typed");
@@ -3658,7 +3660,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     assert.equal((await store.getDesktop()).notify.quiet, good);
   }
   for (const bad of ["22:00", "22:00-22:00", "24:00-08:00", "9:00-10:00", "22:60-08:00", "22:00 - 08:00", "off"]) await saying(store.setSetting("notify.quiet", bad), BAD_QUIET, bad);
-  for (const own of ["hotkey.toggle", "Hotkey.Open", " widget.on ", "close.told"]) await saying(store.setSetting(own, "1"), "That setting cannot be changed.", own);
+  for (const own of ["hotkey.toggle", "Hotkey.Open", " widget.on ", "close.told", "titles.had", " Titles.Had "]) await saying(store.setSetting(own, "1"), "That setting cannot be changed.", own);
   await store.setSetting("tour.done", "1");
   await store.setSetting("tour.done", "0");
   await saying(store.setSetting("tour.done", "yes"), "Use 1 or 0.", "tour.done");
@@ -3670,6 +3672,11 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual([(await bare.getDesktop()).tray, (await bare.getDesktop()).autostart], [false, { on: false, available: false }]);
   await saying(bare.setAutostart(true), NO_AUTOSTART, "not installed");
   assert.equal((await openWith(new Fake(), { desktop: { mac: true } }).getDesktop()).hotkeys[0].keys, "Cmd+Opt+G");
+  // P8: a Mac's copy still to be moved to Applications (?mac&stays=0). Nowhere else does the folder matter.
+  const image = openWith(new Fake(), { desktop: { mac: true, stays: false } });
+  assert.deepEqual((await image.getDesktop()).autostart, { on: false, available: false, move: true });
+  await saying(image.setAutostart(true), MOVE_FIRST, "still on its disk image");
+  assert.deepEqual((await openWith(new Fake(), { desktop: { stays: false } }).getDesktop()).autostart, { on: false, available: true });
 
   // Start and Stop from outside the page: the last manual subject still live, else the composer.
   heard.length = 0;
@@ -3717,6 +3724,37 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   store.shown(false);
   assert.deepEqual(heard.slice(2), ["shown true", "shown false"]);
   ok("p7 desktop: hotkeys written one way, conflicts in the spec's words, the old one kept; switches and quiet hours; login; toggleFocus; its events");
+}
+
+// ---- P8 A Mac: its name in the desktop, the permission for window titles, and starting again ----
+{
+  assert.deepEqual([titlesOf(null, false), titlesOf(null, true), titlesOf(true, false), titlesOf(false, false), titlesOf(false, true)], ["on", "on", "on", "off", "lost"]);
+  t = at(2027, 1, 4, 9);
+  const disk = new Fake();
+  const seen = async (titles?: "on" | "off" | "lost", mac = true): Promise<[string, string | undefined]> => {
+    const store = openWith(disk, { desktop: { mac, titles } });
+    assert.equal((await store.getDesktop()).mac, mac);
+    const g = await store.getGarden();
+    return [g.tracker.titles, g.settings["titles.had"]];
+  };
+  assert.deepEqual(await seen("off", false), ["on", undefined], "no other system asks, and nothing is noted");
+  assert.deepEqual(await seen("off"), ["off", undefined], "never given");
+  assert.deepEqual(await seen(), ["on", "1"], "given, and noted at once");
+  assert.deepEqual(await seen("on"), ["on", "1"]);
+  // As the app finds it: the note stands and macOS says no. The option asks for a Mac that never said yes, or one that did.
+  assert.deepEqual(await seen("lost"), ["lost", "1"]);
+  assert.deepEqual(await seen("off"), ["off", undefined]);
+  assert.deepEqual(await seen("lost"), ["lost", "1"]);
+  let again = 0;
+  const heard: string[] = [];
+  const store = openWith(disk, { desktop: { mac: true, titles: "off" }, restart: () => again++ });
+  await store.onSettings(() => heard.push("settings"));
+  await store.askTitles();
+  assert.equal((await store.getGarden()).tracker.titles, "off", "no page can give it");
+  await store.restartApp();
+  store.menuSettings();
+  assert.deepEqual([again, heard], [1, ["settings"]]);
+  ok("p8 a Mac: window titles on, off or lost, noted once in titles.had; asking changes nothing; restarting and the menu's Settings");
 }
 
 // ---- P7.2 What's new since the garden was last seen ----
@@ -3863,6 +3901,8 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   const vectors = JSON.parse(readFileSync(new URL("fixtures/p7-import.json", import.meta.url), "utf8")) as P7;
   t = at(2027, 1, 15, 8);
   const disk = new Fake();
+  // A Mac that lets titles be read notes it (P8), before the rest so that no day's backup is made here.
+  await openWith(disk, { desktop: { mac: true } }).getGarden();
   const store = open(disk);
   const mine = await store.createSubject("Mine", null);
   await store.setHotkey("open", "Ctrl+Alt+O");
@@ -3882,7 +3922,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     await saying(store.importJson(JSON.stringify(file)), bad.error, bad.what);
   }
   // Settings the garden keeps are taken: their edges, a term that began where it is already tomorrow, an unknown key, and any value of one not taken.
-  for (const [key, value] of [["notify.quiet", ""], ["notify.quiet", "23:59-00:00"], ["close.tray", "0"], ["notify.goal", "1"], ["goal.7", "1440"], ["stats.term", ""], ["stats.term", "2100-01-01"], ["later.key", "banana"], ["hotkey.open", "banana"], ["notify.streak.day", "banana"]]) {
+  for (const [key, value] of [["notify.quiet", ""], ["notify.quiet", "23:59-00:00"], ["close.tray", "0"], ["notify.goal", "1"], ["goal.7", "1440"], ["stats.term", ""], ["stats.term", "2100-01-01"], ["later.key", "banana"], ["hotkey.open", "banana"], ["notify.streak.day", "banana"], ["titles.had", "banana"]]) {
     const file = structuredClone(vectors.export);
     file.tables.settings.push({ key, value, updated_at: 0 });
     const fresh = open(new Fake());
@@ -3950,7 +3990,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual(counts, [1], "the inbox badge is told");
   assert.equal(replaced, 1, "and every window that another garden is open");
   const { settings } = garden;
-  assert.deepEqual([settings.device_id, settings["hotkey.toggle"], settings["hotkey.open"], settings["widget.on"], settings["tour.done"], settings["goal.2"], settings.motion], [device, undefined, "Ctrl+Alt+O", "1", "1", "20", "on"], "this device's own settings stay, the rest come");
+  assert.deepEqual([settings.device_id, settings["hotkey.toggle"], settings["hotkey.open"], settings["widget.on"], settings["tour.done"], settings["titles.had"], settings["goal.2"], settings.motion], [device, undefined, "Ctrl+Alt+O", "1", "1", "1", "20", "on"], "this device's own settings stay, the rest come");
   t += DAY;
   assert.equal(await guarded.getWhatsNew(), null, "an import is not news");
   assert.equal(JSON.parse(disk.getItem(`${BACKUPS_KEY}-import-0`) ?? "").subjects[0].name, "Mine", "the garden that was here is kept");

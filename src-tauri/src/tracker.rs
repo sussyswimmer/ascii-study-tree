@@ -20,7 +20,7 @@
 //!   no title, but only while the user is giving input (idle under 5 s). Otherwise it is no
 //!   sample, so a locked screen ends the run after 30 s and counts nothing (3.5).
 //! - **The lock screen** (`is_lock_screen`): Windows puts it in front as a window of its own, and
-//!   it counts as no window.
+//!   it counts as no window. So do a Mac's lock screen, login window and screen saver.
 //! - **Availability**: the tracker is available from the first look that could be a sample: a
 //!   window found and the idle seconds read. Until then samples are not sent and a manual
 //!   session keeps P2's clock. A system that has given no such look after 12 looks (a minute) is
@@ -45,9 +45,22 @@
 //!   window comes from KWin or Hyprland only; elsewhere the tracker is unavailable. user-idle
 //!   opens the X display with no null check, so idle is read only when `DISPLAY` is set and a
 //!   window was just read.
-//! - macOS (P8): without the Screen Recording permission, window titles come back empty, so
-//!   title rules never match and only app rules work (3.5's one-time explainer is P8's).
-//!   active-win-pos-rs's window rectangle is in points there, not pixels.
+//! - macOS (P8, `mac.rs`):
+//!   - Without the Screen Recording permission, window titles come back empty, so title rules never
+//!     match and only app rules work.
+//!   - The app is its bundle's path ("/Applications/Google Chrome.app"), so its key is the bundle's
+//!     name in lowercase ("google chrome").
+//!   - active-win-pos-rs finds no window for an app that has none open (Finder in front of the
+//!     desktop) and takes the frontmost piece of one that has several. So the app in front is then
+//!     asked for by itself, as Windows has its desktop in front as a window, and an empty title is
+//!     looked for in the window below (`mac::title_below`).
+//!   - A locked screen, another user's session in front (fast user switching) and a screen saver
+//!     are no window. macOS leaves the last app in front in the last two.
+//!   - The idle seconds are this session's own, not user-idle's (`mac::idle_s`).
+//!   - AppKit's objects are let go at the end of each look, since this thread has no pool of its
+//!     own to do it.
+//!   - Rectangles are in points, not pixels.
+//!   - App Nap is held off while the tracker is on or a session is open (`mac::hold_off_nap`).
 
 use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError};
@@ -59,6 +72,7 @@ use tauri::{AppHandle, Manager};
 use crate::classify::{Sample, normalize_app};
 use crate::commands::{AppState, now_ms};
 use crate::lockin;
+use crate::mac;
 
 /// Seconds between two looks (2.7).
 pub const LOOK_S: u64 = 5;
@@ -193,7 +207,9 @@ impl Sampler {
             // Locked: nobody is studying, so nothing is counted and the engine's gap rule ends
             // the run (CLAUDE.md 3.5). Input under 5 s ago still counts, because Windows has been
             // seen to keep this window in front for a while after an unlock.
-            Some(window) if locked && is_lock_screen(&window.app) => return Stepped::Skipped,
+            Some(window) if locked && is_lock_screen(&window.app, ON_MAC) => {
+                return Stepped::Skipped;
+            }
             Some(window) => {
                 if window.own && matches!(state.lockin_showing(now), Ok(Some(_))) {
                     return Stepped::Skipped;
@@ -233,14 +249,23 @@ impl Sampler {
     }
 }
 
-/// Whether an app is Windows' lock screen, which is a window in front like any other.
-fn is_lock_screen(app: &str) -> bool {
-    normalize_app(app) == "lockapp"
+const ON_MAC: bool = cfg!(target_os = "macos");
+
+/// Whether an app is the system's lock screen, which is in front like any other: Windows' own, or a
+/// Mac's login window and screen saver.
+fn is_lock_screen(app: &str, mac: bool) -> bool {
+    let key = normalize_app(app);
+    if mac {
+        key == "loginwindow" || key == "screensaverengine"
+    } else {
+        key == "lockapp"
+    }
 }
 
 /// user-idle's seconds as the tracker counts them. On Windows it subtracts two 32-bit
 /// millisecond ticks in an order that lets input between them wrap the answer to 49.7 days, so
 /// an answer within a minute of that is input made just now.
+#[cfg(any(not(target_os = "macos"), test))]
 fn idle_seconds(read: u64) -> i64 {
     const WRAP_S: u64 = u32::MAX as u64 / 1000;
     if cfg!(windows) && (WRAP_S - 60..=WRAP_S).contains(&read) {
@@ -260,8 +285,51 @@ pub fn read_system() -> Look {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn read_system_unguarded() -> Look {
-    let window = active_win_pos_rs::get_active_window().ok().map(|w| {
+    objc2::rc::autoreleasepool(|_| {
+        let idle_s = mac::idle_s();
+        let windows = mac::windows();
+        if mac::away() || mac::saver_up(&windows) {
+            return Look {
+                window: None,
+                idle_s,
+            };
+        }
+        let window = match front_window() {
+            Some((pid, mut window)) => {
+                if window.title.is_empty() {
+                    window.title = mac::title_below(&windows, pid).unwrap_or_default();
+                }
+                Some(window)
+            }
+            None => mac::front_app().map(|(pid, app)| Window {
+                app,
+                title: String::new(),
+                own: pid == i64::from(std::process::id()),
+                rect: None,
+            }),
+        };
+        Look { window, idle_s }
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_system_unguarded() -> Look {
+    let window = front_window().map(|(_, window)| window);
+    let idle_s = if idle_readable(window.is_some()) {
+        user_idle::UserIdle::get_time()
+            .ok()
+            .map(|t| idle_seconds(t.as_seconds()))
+    } else {
+        None
+    };
+    Look { window, idle_s }
+}
+
+/// The foreground window as active-win-pos-rs gives it, after its process.
+fn front_window() -> Option<(i64, Window)> {
+    active_win_pos_rs::get_active_window().ok().map(|w| {
         let path = w.process_path.to_string_lossy();
         let app = if path.is_empty() {
             w.app_name
@@ -280,21 +348,16 @@ fn read_system_unguarded() -> Look {
         } else {
             w.title
         };
-        Window {
+        let own = w.process_id == u64::from(std::process::id());
+        let pid = i64::try_from(w.process_id).unwrap_or(-1);
+        let window = Window {
             app,
             title,
-            own: w.process_id == u64::from(std::process::id()),
+            own,
             rect,
-        }
-    });
-    let idle_s = if idle_readable(window.is_some()) {
-        user_idle::UserIdle::get_time()
-            .ok()
-            .map(|t| idle_seconds(t.as_seconds()))
-    } else {
-        None
-    };
-    Look { window, idle_s }
+        };
+        (pid, window)
+    })
 }
 
 /// The X11 window's WM_NAME, for a window whose title active-win-pos-rs gave as empty. The
@@ -355,7 +418,7 @@ fn idle_readable(_window_read: bool) -> bool {
     std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn idle_readable(_window_read: bool) -> bool {
     true
 }
@@ -375,12 +438,18 @@ pub fn spawn(app: AppHandle) -> Tracker {
             let state = app.state::<AppState>();
             // A garden that would not open (P7) has nothing to track.
             if state.recovery().is_some() {
+                mac::hold_off_nap(false);
                 sampler.pause();
                 continue;
             }
-            match state.with_db(|db| db.tracker_on()) {
-                Ok(true) => {}
-                Ok(false) => {
+            let on = state.with_db(|db| {
+                let on = db.tracker_on()?;
+                Ok((on, on || db.open_session()?.is_some()))
+            });
+            match on {
+                Ok((true, _)) => mac::hold_off_nap(true),
+                Ok((false, open)) => {
+                    mac::hold_off_nap(open);
                     sampler.pause();
                     continue;
                 }
@@ -606,7 +675,11 @@ mod tests {
     #[test]
     fn a_locked_screen_counts_nothing_and_ends_the_run() {
         let (state, heard, subject) = setup();
-        let lock = r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe";
+        let lock = if ON_MAC {
+            "/System/Library/CoreServices/loginwindow.app"
+        } else {
+            r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"
+        };
         let mut sampler = Sampler::new();
         sampler.step(look(window("notes", "x"), 0), T0, &state);
         state.start(&subject, T0, Instant::now()).unwrap();
@@ -636,6 +709,22 @@ mod tests {
         let woke = at + 3_600_000;
         let stepped = sampler.step(look(window(lock, ""), 3_600), woke, &state);
         assert_eq!(stepped, Stepped::Skipped);
+    }
+
+    #[test]
+    fn each_system_has_its_own_lock_screen() {
+        let lock = r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe";
+        assert!(is_lock_screen(lock, false));
+        assert!(!is_lock_screen(lock, true));
+        for app in [
+            "/System/Library/CoreServices/loginwindow.app",
+            "/System/Library/CoreServices/ScreenSaverEngine.app",
+            "loginwindow",
+        ] {
+            assert!(is_lock_screen(app, true), "{app}");
+            assert!(!is_lock_screen(app, false), "{app}");
+        }
+        assert!(!is_lock_screen("/System/Applications/Notes.app", true));
     }
 
     #[test]

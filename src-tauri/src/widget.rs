@@ -7,10 +7,13 @@
 //!   window takes focus on Windows.
 //! - Windows are built and destroyed on the widget's own thread, never in a command or on the
 //!   main thread. The main thread never waits for this one.
-//! - **Its place** is in `widget.json` in the app data folder, in physical pixels, written half
-//!   a second after the last move. It is not in the database, so an import leaves it alone. A
-//!   place that is off every screen is not used: the widget goes to the lower right corner of
-//!   the primary screen's work area.
+//! - **On a Mac** the window is built hidden and shown by `appkit::show_floating`, so that it
+//!   stands over a full-screen app and never brings Tilth to the front. It cannot be focused at all
+//!   there: a click still reaches its buttons, the first one too, and the keys stay where they were.
+//! - **Its place** is in `widget.json` in the app data folder, in physical pixels (in points on a
+//!   Mac, `in_points`), written half a second after the last move. It is not in the database, so
+//!   an import leaves it alone. A place that is off every screen is not used: the widget goes to
+//!   the lower right corner of the primary screen's work area.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,8 +21,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "macos"))]
+use tauri::PhysicalPosition;
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 /// The page the widget loads (a third Vite entry).
 pub const PAGE: &str = "widget.html";
@@ -34,28 +39,43 @@ const MARGIN: f64 = 16.0;
 /// down, in CSS px: enough to see it and drag it back.
 const GRIP: f64 = 48.0;
 
-/// The widget's top left corner, in physical pixels.
+/// The widget's top left corner, in physical pixels, or in points on a Mac.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
     pub x: i32,
     pub y: i32,
 }
 
+/// A stretch of the desktop.
+pub type Area = crate::tracker::Rect;
+
+/// A screen, in physical pixels, or in points on a Mac.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Area {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub struct Screen {
+    pub full: Area,
+    /// Without the taskbar, or the menu bar and the Dock.
+    pub work: Area,
+    /// Its units to one CSS px.
+    pub scale: f64,
 }
 
-/// A screen, in physical pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Screen {
-    full: Area,
-    /// Without the taskbar.
-    work: Area,
-    scale: f64,
+/// A Mac lays its screens out in points and gives no place in pixels. Tauri gives each screen's
+/// place and size as that times the screen's own scale, so two screens of different scales overlap
+/// or stand apart, and a window's place is by the scale of the screen it is on. In points they all
+/// fit together again, and a CSS px is one point.
+#[cfg(any(target_os = "macos", test))]
+fn in_points(screen: Screen) -> Screen {
+    let points = |a: Area| Area {
+        x: a.x / screen.scale,
+        y: a.y / screen.scale,
+        width: a.width / screen.scale,
+        height: a.height / screen.scale,
+    };
+    Screen {
+        full: points(screen.full),
+        work: points(screen.work),
+        scale: 1.0,
+    }
 }
 
 /// Where the widget goes: its kept place if enough of it would be on a screen, else the lower
@@ -117,8 +137,8 @@ impl Widget {
     }
 
     /// The window moved, by the user or by this file.
-    pub fn moved(&self, to: PhysicalPosition<i32>) {
-        self.send(Order::Moved(Place { x: to.x, y: to.y }));
+    pub fn moved(&self, to: Place) {
+        self.send(Order::Moved(to));
     }
 
     fn send(&self, order: Order) {
@@ -228,8 +248,35 @@ fn save(file: &Path, unsaved: &mut Option<Place>) {
     }
 }
 
+/// Where the moved window is: what the event says, in pixels.
+#[cfg(not(target_os = "macos"))]
+pub fn place_of(_window: &tauri::Window, to: PhysicalPosition<i32>) -> Option<Place> {
+    Some(Place { x: to.x, y: to.y })
+}
+
+/// Where the moved window is, in points. The event has it by a scale the window may have left by
+/// now, so the window is asked for both at once.
+#[cfg(target_os = "macos")]
+pub fn place_of(window: &tauri::Window, _to: tauri::PhysicalPosition<i32>) -> Option<Place> {
+    let at = window
+        .outer_position()
+        .ok()?
+        .to_logical::<f64>(window.scale_factor().ok()?);
+    Some(Place {
+        x: at.x.round() as i32,
+        y: at.y.round() as i32,
+    })
+}
+
 /// The screens, the primary one first.
-fn screens(app: &AppHandle) -> Vec<Screen> {
+pub fn screens(app: &AppHandle) -> Vec<Screen> {
+    let screens = screens_as_given(app);
+    #[cfg(target_os = "macos")]
+    let screens = screens.into_iter().map(in_points).collect();
+    screens
+}
+
+fn screens_as_given(app: &AppHandle) -> Vec<Screen> {
     let primary = app.primary_monitor().ok().flatten();
     let mut monitors = app.available_monitors().unwrap_or_default();
     if let Some(primary) = &primary {
@@ -280,14 +327,19 @@ fn build(app: &AppHandle, kept: Option<Place>) -> tauri::Result<Option<Place>> {
         // Shown at creation and never focused by it: the only way tao shows a window
         // without activating it on Windows.
         .focused(false)
-        .focusable(true)
-        .visible(true);
+        .focusable(!cfg!(target_os = "macos"))
+        .accept_first_mouse(true)
+        .visible(!cfg!(target_os = "macos"));
     if let Some(at) = at {
         // Close enough for the first frame; the exact pixels are set below.
         let scale = screens.first().map_or(1.0, |s| s.scale);
         builder = builder.position(f64::from(at.x) / scale, f64::from(at.y) / scale);
     }
     let window = builder.build()?;
+    // The builder's points are exact on a Mac.
+    #[cfg(target_os = "macos")]
+    crate::appkit::show_floating(&window, false);
+    #[cfg(not(target_os = "macos"))]
     if let Some(at) = at {
         window.set_position(PhysicalPosition::new(at.x, at.y))?;
     }
@@ -350,6 +402,31 @@ mod tests {
         let there = Some(Place { x: -1000, y: 300 });
         assert_eq!(kept(-1000, 300, &[main, left]), there);
         assert_eq!(kept(-1000, 300, &[main]), corner);
+    }
+
+    #[test]
+    fn a_macs_screens_fit_together_in_points() {
+        // A Retina screen of 1440 x 900 points, and a plain one of 1920 x 1080 to its right, as
+        // Tauri gives them: each by its own scale.
+        let retina = in_points(screen(0.0, 0.0, 2880.0, 1800.0, 2.0));
+        let plain = in_points(screen(1440.0, 0.0, 1920.0, 1080.0, 1.0));
+        assert_eq!(retina.full, screen(0.0, 0.0, 1440.0, 900.0, 1.0).full);
+        assert_eq!((retina.work.height, retina.scale), (860.0, 1.0));
+        assert_eq!(plain, screen(1440.0, 0.0, 1920.0, 1080.0, 1.0));
+        // The corner, 16 points in, and places on both screens.
+        let screens = [retina, plain];
+        assert_eq!(place(None, &screens), Some(Place { x: 1184, y: 644 }));
+        for (x, y) in [(100, 100), (1430, 500), (1500, 40), (3300, 1000)] {
+            let kept = Some(Place { x, y });
+            assert_eq!(place(kept, &screens), kept, "{x},{y}");
+        }
+        // The second screen is gone.
+        let kept = Some(Place { x: 1500, y: 40 });
+        assert_eq!(
+            place(kept, &[retina]),
+            Some(Place { x: 1184, y: 644 }),
+            "off every screen"
+        );
     }
 
     /// A window that goes a moment after it is closed, as the main thread's does.

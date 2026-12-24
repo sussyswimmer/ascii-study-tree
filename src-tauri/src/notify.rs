@@ -11,6 +11,7 @@
 
 use chrono::NaiveDate;
 use tauri::AppHandle;
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
 
 use crate::plants::{self, Rarity};
@@ -27,7 +28,15 @@ pub const BAD_QUIET: &str = "Quiet hours are two different times, such as 22:00-
 const RISK_FROM: u32 = 20 * 60;
 
 pub const GOAL_TEXT: &str = "Today's goal is met.";
-pub const HIDDEN_TEXT: &str = "Tilth is still running in the tray.";
+
+/// Where Tilth went when its window was closed: a Mac has a menu bar and no tray.
+pub fn hidden_text(mac: bool) -> &'static str {
+    if mac {
+        "Tilth is still running in the menu bar."
+    } else {
+        "Tilth is still running in the tray."
+    }
+}
 
 /// Minutes of the day, from the first up to but not including the second; past midnight when the
 /// first is later.
@@ -153,8 +162,23 @@ fn capital(text: &str) -> String {
     }
 }
 
+/// Hands a notification to the system (`appkit::notify` says why a Mac has its own way).
+#[cfg(target_os = "macos")]
+pub fn send(app: &AppHandle, text: &str) {
+    if let Err(e) = crate::appkit::notify(app, "Tilth", text) {
+        eprintln!("tilth: a notification was not sent: {e}");
+    }
+}
+
+/// Runs `open` when a notification is clicked. Main thread.
+#[cfg(target_os = "macos")]
+pub fn on_click(app: &AppHandle, open: fn(&AppHandle)) {
+    crate::appkit::on_notification_click(app, open);
+}
+
 /// Hands a notification to the system. Never on the main thread: on Linux it may first open the
 /// session bus.
+#[cfg(not(target_os = "macos"))]
 pub fn send(app: &AppHandle, text: &str) {
     let sent = app
         .notification()
@@ -168,6 +192,7 @@ pub fn send(app: &AppHandle, text: &str) {
 }
 
 /// Runs `open` when a notification is clicked. The system reports it on a thread of its own.
+#[cfg(not(target_os = "macos"))]
 pub fn on_click(app: &AppHandle, open: fn(&AppHandle)) {
     let to = app.clone();
     let listened = app.notification().on_action(move |action| {

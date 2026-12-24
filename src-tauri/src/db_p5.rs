@@ -100,6 +100,30 @@ pub struct Tracker {
     pub on: bool,
     /// Whether the system gives the tracker a foreground window.
     pub available: bool,
+    pub titles: Titles,
+}
+
+/// Whether other apps' window titles can be read (P8): macOS's Screen Recording permission.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Titles {
+    /// Always, on Windows and Linux.
+    On,
+    /// Not, and never seen to be.
+    Off,
+    /// Not any more.
+    Lost,
+}
+
+impl Titles {
+    /// `readable`: what macOS says, None on other systems. `had`: whether it was ever on here.
+    pub fn of(readable: Option<bool>, had: bool) -> Titles {
+        match readable {
+            None | Some(true) => Titles::On,
+            Some(false) if had => Titles::Lost,
+            Some(false) => Titles::Off,
+        }
+    }
 }
 
 /// `tilth://sample`: one sample while a session is open, or the one that opens it. Never holds
@@ -930,6 +954,33 @@ impl Db {
 
     pub fn tracker_available(&self) -> bool {
         self.tracker_available
+    }
+
+    /// Whether macOS lets Tilth read window titles; None (at first, and on other systems) where
+    /// nobody has to be asked. Set by the OS layer.
+    pub fn set_titles_readable(&mut self, readable: Option<bool>) {
+        self.titles_readable = readable;
+    }
+
+    /// `Tracker::titles`. The first time macOS lets them be read, that is noted (`TITLES_KEY`).
+    pub(super) fn titles(&self, now: i64) -> Result<Titles> {
+        let had: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                [TITLES_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let had = had.as_deref() == Some("1");
+        if self.titles_readable == Some(true) && !had {
+            self.conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, '1', ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![TITLES_KEY, now],
+            )?;
+        }
+        Ok(Titles::of(self.titles_readable, had))
     }
 
     /// Whether samples count: the tracker on and available.
