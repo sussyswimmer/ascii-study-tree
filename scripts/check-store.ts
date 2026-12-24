@@ -3754,7 +3754,16 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   await store.restartApp();
   store.menuSettings();
   assert.deepEqual([again, heard], [1, ["settings"]]);
-  ok("p8 a Mac: window titles on, off or lost, noted once in titles.had; asking changes nothing; restarting and the menu's Settings");
+  // The switch in System Settings, while Tilth runs: the pages hear of each change, once.
+  await store.onChanged(() => heard.push("changed"));
+  const after = async (on: boolean): Promise<string> => {
+    store.allowTitles(on);
+    store.allowTitles(on);
+    return (await store.getGarden()).tracker.titles;
+  };
+  assert.deepEqual([await after(true), await after(false)], ["on", "lost"]);
+  assert.deepEqual(heard, ["settings", "changed", "changed"]);
+  ok("p8 a Mac: window titles on, off or lost, noted once in titles.had; asking changes nothing, the switch shows at once; restarting and the menu's Settings");
 }
 
 // ---- P7.2 What's new since the garden was last seen ----

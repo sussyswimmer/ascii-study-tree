@@ -86,8 +86,8 @@ export interface Garden {
   tracker: {
     on: boolean;
     available: boolean;
-    /** P8: whether macOS lets Tilth read other apps' window titles (its Screen Recording permission): "off" it was never seen to, "lost" it did before and
-     * does not now. A new permission shows only once Tilth has restarted. Always "on" elsewhere. */
+    /** P8: whether macOS lets Tilth read other apps' window titles (its Accessibility permission, or Screen Recording where that was given before): "off"
+     * it was never seen to, "lost" it did before and does not now. A change while Tilth runs is told with "tilth://changed". Always "on" elsewhere. */
     titles: Titles;
   };
 }
@@ -335,7 +335,7 @@ export interface Desktop {
     /** Quiet hours, "HH:MM-HH:MM", or "" for none. */
     quiet: string;
   };
-  /** P8: whether this is a Mac: "menu bar" for "tray", Cmd and Opt for Win and Alt, and the Screen Recording step. */
+  /** P8: whether this is a Mac: "menu bar" for "tray", Cmd and Opt for Win and Alt, and the window titles step. */
   mac: boolean;
 }
 
@@ -522,7 +522,7 @@ export interface Store {
   // ---- P8: a Mac ----
 
   /**
-   * Asks macOS for the Screen Recording permission that window titles need (Garden.tracker.titles): its own prompt the first time, and System Settings on
+   * Asks macOS for the Accessibility permission that window titles need (Garden.tracker.titles): its own prompt the first time, and System Settings on
    * the right page after that. It resolves at once, before the user has answered. Fails in words when System Settings would not open. Nothing happens on
    * other systems.
    */
