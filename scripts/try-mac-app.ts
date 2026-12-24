@@ -486,6 +486,20 @@ const closeQuestions = (): void => {
 const failed: string[] = [];
 let picture = 0;
 
+/** Once a run: how busy this Mac is, and where Tilth and macOS's own Dock stand. When both wait, it is the Mac that does not draw. */
+let sampled = false;
+function stuck(): void {
+  if (sampled) return;
+  sampled = true;
+  const say = (what: string, text: string | null): void => console.log(`::group::${what}\n${text ?? "no answer"}\n::endgroup::`);
+  say("The busiest programs", attempt("/usr/bin/top", "-l", "2", "-n", "12", "-o", "cpu", "-stats", "pid,command,cpu,mem,state"));
+  say("The display", attempt("/usr/sbin/system_profiler", "SPDisplaysDataType"));
+  for (const name of ["Dock", "tilth", "com.apple.WebKit.WebContent"]) {
+    const text = attempt("/usr/bin/sample", name, "1", "-mayDie", "-file", "/dev/stdout");
+    say(`Where ${name} stands`, text && text.split("\n").slice(0, 90).join("\n"));
+  }
+}
+
 async function evidence(name: string): Promise<void> {
   shot(`failed-${++picture}-${name.toLowerCase().replace(/[^a-z]+/g, "-").slice(0, 40)}`);
   const tell = async (what: string, get: () => unknown): Promise<void> => {
@@ -506,6 +520,7 @@ async function evidence(name: string): Promise<void> {
   await tell("the Dock", dockNow);
   await tell("session", openSession);
   await tell("idle", () => ask({ do: "idle" }));
+  stuck();
   try {
     const nodes = await seen();
     console.log(`::group::What VoiceOver sees (${nodes.length})`);
