@@ -1,5 +1,11 @@
 # Changelog
 
+## A list of your apps in Rules (2026-12-24)
+
+At the owner's request, Try a title and the rules on apps offer a list of the apps on this computer. Type part of a name, slips and all, and pick it. Try a title always says why something is Neutral, and a misspelt app is caught before it becomes a rule. No new dependency; the list is stored nowhere.
+
+Demo: `npm run dev`, then `?dev&mac`, Rules, Try a title, App, and type "googl ehcorme".
+
 ## Blocking catches more, and says when it cannot (2026-12-24)
 
 The owner reported that blocking did not work on their Mac. Reading the path found these holes, now closed in both stores:
