@@ -30,17 +30,34 @@ Checked:
 - **Chromium**: every new screen at 1100x720 and 760x520 by keyboard, with contrast measured. Each page fix was replayed at both sizes on the final code.
 
 Not checked:
-- **Windows**: nothing has run there. Owed on the PC: the tray, hotkeys, toasts, the widget opening without focus, launch at login, the installer and the uninstaller.
+- **Windows on a real PC** (what GitHub's Windows machine covered is below): display scaling, several monitors, the lock screen and sleep, notifications as they pop up, a real login, and SmartScreen's warning.
 - **macOS**: nothing (P8).
-- Launch at login and its onboarding step in a real installed app, a real tray host (the menu was driven over D-Bus), several monitors, and a real screen reader.
+- On Linux, launch at login in an installed app and a real tray host (the menu was driven over D-Bus). Anywhere, a real screen reader.
 
 Known limits:
-- On Linux, a window maximized when Tilth quits comes back maximized but forgets where it was before (seen under openbox; not tried on Windows).
+- On Linux, a window maximized when Tilth quits comes back maximized but forgets where it was before (seen under openbox).
 - Only the last 3 import backups are kept, so after four imports in one day that day's first garden is in none; the day before's is.
 - A backup made while the clock was ahead counts as the newest until the clock catches up.
 - Turned off, quiet hours forget their times when Tilth closes. A garden quit in the middle of onboarding is not asked the later steps again; both are in Rules and Settings.
 - "Grew for 45m" can say too much when the subject was also studied earlier the same day.
 - Decorations at every 10 total hours (spec 2.5) are in no phase's list and are not built.
+- On Windows, a notification clicked later in Notification Center does not open the garden, and rules do not see past a title's 254th character.
+
+### On Windows (2026-12-24)
+
+A GitHub Actions job now runs every check on Windows, builds the installer, and uses the installed Tilth with a real mouse and keyboard (`scripts/try-installer.ps1`, `scripts/try-app.ts`). The installer is 2.9 MB. It covers onboarding, launch at login, the tracker, `Ctrl+Alt+G` from another app, the lock-in overlay and the widget (neither takes the keyboard), minimizing, close to tray, the tray icon, export, quitting in mid-session, an upgrade and the uninstaller, which leaves the garden.
+
+Found by the job, its screenshots and two reviews, and fixed:
+- Windows' lock screen is a window in front, so locked time was counted as focus, then as idle. It now counts nothing.
+- `Ctrl+Alt+G` is AltGr+G, which types "]" on Hungarian and Czech keyboards. A hotkey that types a character is now refused.
+- The window opened behind the taskbar on small or scaled screens and hid part of the composer.
+- The garden kept drawing while minimized. A window closed while minimized forgot that it was maximized.
+- An export failed when Downloads held a folder of the same name.
+- Upgrading by hand turned launch at login off. Run as administrator, Tilth set it for everyone on the computer.
+- A quit could hang, very rarely, waiting for the tracker. Idle time could, very rarely, read as 49.7 days.
+- A screen reader heard the tray's first tooltip before its current one.
+
+Seen by tests of the rule alone, not by the real thing: the lock screen, the AltGr check in Settings, the hang and the 49.7 days.
 
 ## Fable's design pass (2026-12-23)
 

@@ -266,6 +266,8 @@ Every completed session plants one plant around the base, chosen from a catalogu
     - AltGr is Ctrl and Alt together there, so a Ctrl+Alt hotkey that types a character on one of the user's keyboard layouts is refused, the default included: on a Hungarian or Czech keyboard the row says "On this keyboard it types ]." and Start/Stop focus has no hotkey until the user picks one.
     - Launch at login is written for this user only, run as administrator or not, and an upgrade keeps it.
     - A minimized window tells its page it is out of sight, so nothing is drawn and the garden does not count as seen. One closed or quit while minimized is still remembered as maximized.
+    - The window is fitted into the screen's free part before it first shows, so the composer is never behind the taskbar (a laptop at 150 % has less room than the window's 1100 x 720).
+    - The tray icon's first tooltip is "Tilth" alone, because Windows 11 has screen readers say an icon's first tooltip before its current one.
     - A click on a notification opens the garden only while the notification is on screen, not later from Notification Center: the plugin hears no more of it.
   - **A start with `--hidden`** sends no event until the window is first shown, so the page asks the window itself, and draws nothing and marks nothing seen until it is up. When the garden cannot be opened, the window shows in spite of `--hidden`, because nothing is tracked until its recovery page is answered.
 
@@ -609,7 +611,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
 | P11 | Public release (later) | Code signing (Windows certificate, Apple notarization), auto-updater, every UI string kept in one file so it can be translated, a crash-report opt-in |
 
-GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull request and to `main` (one that changes nothing but docs is skipped): both halves of `npm run check` on Windows, and the NSIS installer built, installed, started and uninstalled. The installer and screenshots are kept 14 days on the run's page. It does not see the tray, hotkeys, notifications, the tracker or several monitors; those still need a real PC.
+GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull request and to `main` (one that changes nothing but docs is skipped): both halves of `npm run check` on Windows, and the NSIS installer built, installed, used, upgraded and uninstalled. Using it (`scripts/try-app.ts`) is a real mouse and keyboard on onboarding, launch at login, the tracker, hotkeys, lock-in, the widget, minimizing, the tray, export and quitting. The installer and screenshots are kept 14 days on the run's page. That machine is Windows Server 2025 with one small screen at 100 %, so several monitors, display scaling, the lock screen, sleep, notifications as they pop up, a real login and SmartScreen's warning still need a real PC.
 
 Do not start a phase until the one before it meets its "done when".
 
