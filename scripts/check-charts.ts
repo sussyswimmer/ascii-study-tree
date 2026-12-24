@@ -1,6 +1,7 @@
 // check:charts: the Stats screen's charts (spec 2.10, src/render/charts.ts). Laying a chart out is pure, so it runs in Node with no browser.
 // No chart is wider than it was given, every row has the same cells, only names use glyphs the bundled font lacks, marks land where their numbers say,
 // neighbours differ by shade alone, the readout and the pointer agree with the drawing, and the painter stays on whole pixels.
+// It also holds the garden's glyph ramp (src/render/ramp.ts) to Chromium's glyphs in every engine, from measurements recorded in Chromium and WebKit.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,6 +33,7 @@ import {
   timeAxis,
   trailingMean,
 } from "../src/render/charts.ts";
+import { GLYPHS, HOUSE, LEVELS, pickRamp } from "../src/render/ramp.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const SX = 4;
@@ -824,6 +826,175 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   // A lit column is told from a quiet one by more than a shade of difference.
   assert.ok(onBlack(dim(LOOK.accent, LOOK.lit)) / onBlack(dim(LOOK.accent, LOOK.quiet)) >= 2);
   ok("contrast: quiet marks stay 3 to 1 on black, text 4.5 to 1");
+}
+
+// 18. The garden's glyph ramp (src/render/ramp.ts) is Chromium's in every engine. The measurements are recorded (fixtures/ramp-measures.json): Chromium
+// and WebKitGTK as they weigh the font's glyphs, and stand-ins for a third engine, drawn with the baseline a pixel off or with bolder or thinner strokes.
+{
+  interface Measure {
+    engine: string;
+    drawn: string;
+    cell: [number, number];
+    ramp: string;
+    free: string;
+    ink: number[];
+    even: number[];
+  }
+  const { measures } = JSON.parse(readFileSync(new URL("./fixtures/ramp-measures.json", import.meta.url), "utf8")) as { measures: Measure[] };
+  const text = (picked: number[]): string => picked.map((g) => GLYPHS[g]).join("");
+  const rowOf = (height: number): string => HOUSE.find(([h]) => h === height)?.[1] ?? "";
+  const inkOf = (m: { ink: number[] }, glyph: string): number => m.ink[GLYPHS.indexOf(glyph)];
+  const shared = (a: string, b: string): number => [...a].filter((glyph) => b.includes(glyph)).length;
+  const alphabet = HOUSE.map(([, glyphs]) => glyphs).join("");
+  const name = (m: Measure): string => `${m.engine}, ${m.drawn}, ${m.cell.join(" x ")}`;
+  /**
+   * A ramp anyone could draw with: twelve different glyphs, never one lighter than the one before, and none of the same ink but the mirrored pair.
+   * Its steps are reasonable: it starts within a level and a half of the lightest glyph the engine has, ends within two and a half of the heaviest,
+   * and no step is wider than three levels. Returns the widest step, in levels.
+   */
+  const sane = (ink: number[], ramp: string, what: string): number => {
+    assert.equal(ramp.length, LEVELS, `${what}: ${ramp} has twelve glyphs`);
+    assert.equal(new Set(ramp).size, LEVELS, `${what}: ${ramp} has no glyph twice`);
+    const usable = ink.filter((weight) => weight > 0);
+    const lo = Math.min(...usable);
+    const level = (LEVELS - 1) / (Math.max(...usable) - lo);
+    const at = [...ramp].map((glyph) => (ink[GLYPHS.indexOf(glyph)] - lo) * level);
+    let widest = 0;
+    for (let i = 1; i < LEVELS; i++) {
+      const twins = "/\\".includes(ramp[i]) && "/\\".includes(ramp[i - 1]);
+      assert.ok(at[i] > at[i - 1] || (twins && at[i] === at[i - 1]), `${what}: ${ramp} rises from ${ramp[i - 1]} to ${ramp[i]}`);
+      widest = Math.max(widest, at[i] - at[i - 1]);
+    }
+    assert.ok(ink[GLYPHS.indexOf(ramp[0])] > 0 && at[0] <= 1.5 && at[LEVELS - 1] >= LEVELS - 1 - 2.5, `${what}: ${ramp} runs from light to heavy (levels ${at[0].toFixed(1)} to ${at[LEVELS - 1].toFixed(1)})`);
+    assert.ok(widest <= 3, `${what}: ${ramp} has no step wider than three levels (${widest.toFixed(2)})`);
+    return widest;
+  };
+
+  // The house ramps are whole: a row for each scale Chromium was measured at, twelve glyphs each, in order of height.
+  assert.deepEqual(HOUSE.map(([height]) => height), [12, 15, 18, 21, 24, 30, 36]);
+  for (const [height, glyphs] of HOUSE) assert.ok(glyphs.length === LEVELS && new Set(glyphs).size === LEVELS && [...glyphs].every((glyph) => GLYPHS.includes(glyph)), `the house ramp for ${height} px`);
+  assert.ok(GLYPHS.length === 94 && GLYPHS[0] === "!" && GLYPHS[93] === "~");
+
+  // Chromium is unchanged, byte for byte: at each scale the house ramp is its free choice, which is what the app showed before, and it is what it gets.
+  const chromium = measures.filter((m) => m.engine === "chromium" && m.drawn === "as measured");
+  assert.deepEqual(chromium.map((m) => m.cell), [[6, 12], [8, 15], [9, 18], [11, 21], [12, 24], [15, 30], [18, 36]], "Chromium is recorded at scales 1, 1.25, 1.5, 1.75, 2, 2.5 and 3");
+  for (const m of chromium) {
+    const row = rowOf(m.cell[1]);
+    assert.equal(text(pickRamp(m.ink, m.even, m.cell[1], [])), row, `${name(m)}: the free choice is the house ramp`);
+    assert.equal(text(pickRamp(m.ink, m.even, m.cell[1])), row, `${name(m)}: and so is what Chromium gets`);
+    sane(m.ink, row, name(m));
+  }
+  ok("ramp: Chromium keeps its own glyphs at scales 1 to 3, each scale's house ramp being its free choice there");
+
+  // The mirrored pair is why a ramp is not held to rise strictly: Chromium itself weighs / and \ alike at scales 1.5 and 2.5 and has both, side by side.
+  const tied = chromium.filter((m) => inkOf(m, "/") === inkOf(m, "\\")).map((m) => m.cell[1]);
+  assert.deepEqual(tied, [18, 30]);
+  for (const m of chromium.filter((c) => tied.includes(c.cell[1]))) assert.match(rowOf(m.cell[1]), /\\\//);
+  // No other two glyphs of one ink ever stand in a ramp: where a measure has such a pair among the row's glyphs, one of them gives way.
+  const flat = chromium[0];
+  const level = { ...flat, ink: flat.ink.map((weight, g) => (GLYPHS[g] === "S" ? inkOf(flat, "C") : weight)) };
+  const stepped = text(pickRamp(level.ink, level.even, 12));
+  assert.ok(stepped.includes("C") && !stepped.includes("S") && shared(stepped, rowOf(12)) === 11, `C and S of one ink: ${stepped} keeps one`);
+  sane(level.ink, stepped, "C and S of one ink");
+  ok("ramp: every level is a step up in ink, but for / and \\, which Chromium itself weighs alike at scales 1.5 and 2.5");
+
+  // WebKit lands on the same twelve glyphs at every scale, whatever its hinting, where its free choice has `?` in the sky and other letters on the ground.
+  const webkit = measures.filter((m) => m.engine.startsWith("webkitgtk") && m.drawn === "as measured");
+  assert.deepEqual(webkit.filter((m) => m.engine === "webkitgtk").map((m) => m.cell[1]), [12, 15, 18, 21, 24, 30, 36]);
+  assert.deepEqual([...new Set(webkit.map((m) => m.engine))], ["webkitgtk", "webkitgtk slight hinting", "webkitgtk no hinting"]);
+  for (const m of webkit) {
+    const row = rowOf(m.cell[1]);
+    const got = text(pickRamp(m.ink, m.even, m.cell[1]));
+    assert.equal([...got].sort().join(""), [...row].sort().join(""), `${name(m)}: ${got} is made of the house ramp's glyphs, ${row}`);
+    // Only the order of the mirrored pair may differ, and only where its ink is the same or nearly.
+    assert.equal(got.replace("\\/", "/\\"), row.replace("\\/", "/\\"), `${name(m)}: ${got} is ${row}, the pair aside`);
+    sane(m.ink, got, name(m));
+    const free = text(pickRamp(m.ink, m.even, m.cell[1], []));
+    assert.ok(free !== got && shared(free, row) < LEVELS, `${name(m)}: left to the free choice it would be ${free}`);
+  }
+  const plain = webkit.find((m) => m.engine === "webkitgtk" && m.cell[1] === 12);
+  assert.ok(plain && plain.free.includes("?") && !plain.ramp.includes("?") && inkOf(plain, "/") === inkOf(plain, "\\"), "WebKit at scale 1 had ? among its specks, and weighs / and \\ alike");
+  ok("ramp: WebKit gets Chromium's twelve glyphs at every scale and hinting, where its free choice had ? and letters of its own");
+
+  // A third engine: the baseline a pixel lower or higher, the strokes bolder or thinner. The ramp stays the house's but for a glyph that cannot serve.
+  const others = measures.filter((m) => m.drawn !== "as measured");
+  assert.ok(others.length >= 10 && ["lower", "higher", "bolder", "thinner"].every((word) => others.some((m) => m.drawn.includes(word))));
+  for (const m of others) {
+    const row = rowOf(m.cell[1]);
+    const got = text(pickRamp(m.ink, m.even, m.cell[1]));
+    sane(m.ink, got, name(m));
+    assert.ok(shared(got, row) >= 10 && shared(got, alphabet) >= 11 && !got.includes("?"), `${name(m)}: ${got} keeps to ${row}`);
+    assert.ok(shared(text(pickRamp(m.ink, m.even, m.cell[1], [])), row) < shared(got, row), `${name(m)}: the free choice strays further`);
+    // A glyph of the row is left out only when it cannot serve here: cut to nothing or a sliver, of another's ink, or over two levels from its own.
+    const usable = m.ink.filter((weight) => weight > 0);
+    const lo = Math.min(...usable);
+    const share = (Math.max(...usable) - lo) / (LEVELS - 1);
+    [...row].forEach((glyph, at) => {
+      if (got.includes(glyph)) return;
+      const weight = inkOf(m, glyph);
+      const twin = [...got].some((other) => inkOf(m, other) === weight);
+      assert.ok(weight === 0 || twin || Math.abs(weight - (lo + share * at)) > 2 * share, `${name(m)}: ${glyph} is left out of ${got} for a reason`);
+    });
+  }
+  const cut = others.find((m) => m.engine === "webkitgtk" && m.drawn === "baseline 1 px higher" && m.cell[1] === 12);
+  assert.ok(cut && inkOf(cut, "`") === 0 && shared(cut.ramp, rowOf(12)) === 11, "a baseline a pixel higher cuts the backtick to a sliver, and the other eleven stay");
+  ok("ramp: with the baseline a pixel lower or higher, or bolder or thinner strokes, the ramp is still the house's, in steps of three levels at most");
+
+  // What is recorded is what is picked, so a change to the choice has to be meant.
+  for (const m of measures) {
+    assert.equal(text(pickRamp(m.ink, m.even, m.cell[1])), m.ramp, `${name(m)}: the ramp`);
+    assert.equal(text(pickRamp(m.ink, m.even, m.cell[1], [])), m.free, `${name(m)}: the free choice`);
+  }
+
+  // More engines than can be drawn here, by bending each real measurement: ink that grows faster or slower with coverage (lighter or bolder
+  // antialiasing), every glyph a few percent off on its own, and each glyph of the row lost in turn.
+  let seed = 20261224;
+  const random = (): number => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let bent = 0;
+  let kept = 0;
+  let widest = 0;
+  for (const m of [...chromium, ...webkit]) {
+    const row = rowOf(m.cell[1]);
+    const top = Math.max(...m.ink);
+    const engines: [string, number[]][] = [];
+    for (const power of [0.75, 0.85, 1.2, 1.4]) engines.push([`ink to the power ${power}`, m.ink.map((weight) => Math.round(top * (weight / top) ** power))]);
+    for (const share of [0.03, 0.06]) for (let i = 0; i < 25; i++) engines.push([`ink ${share * 100} % off`, m.ink.map((weight) => Math.round(weight * (1 + share * (2 * random() - 1))))]);
+    for (const glyph of row) engines.push([`no ${glyph}`, m.ink.map((weight, g) => (GLYPHS[g] === glyph ? 0 : weight))]);
+    for (const [how, ink] of engines) {
+      const got = text(pickRamp(ink, m.even, m.cell[1]));
+      const what = `${name(m)}, ${how}`;
+      widest = Math.max(widest, sane(ink, got, what));
+      assert.ok(shared(got, row) >= 10 && shared(got, alphabet) >= 11 && !got.includes("?"), `${what}: ${got} keeps to ${row}`);
+      if (how.startsWith("no ")) assert.equal(shared(got, row), LEVELS - 1, `${what}: ${got} keeps the other eleven`);
+      bent++;
+      kept += shared(got, row);
+    }
+  }
+  assert.ok(bent === (chromium.length + webkit.length) * 66 && kept / bent > 11.5 && widest <= 3, `${bent} bent engines keep ${(kept / bent).toFixed(2)} of the row's twelve glyphs, steps up to ${widest.toFixed(2)} levels`);
+  ok(`ramp: ${bent} bent measurements (lighter and bolder ink, every glyph up to 6 % off, each house glyph lost in turn) keep ${(kept / bent).toFixed(1)} of 12 house glyphs`);
+
+  // A cell height with no row of its own starts from the nearest, the lower of two as near; the measure's own height is not asked for.
+  const at2 = chromium.find((m) => m.cell[1] === 24);
+  assert.ok(at2);
+  assert.equal(text(pickRamp(at2.ink, at2.even, 27)), rowOf(24));
+  assert.equal(text(pickRamp(at2.ink, at2.even, 23)), rowOf(24));
+  for (const [height, nearest] of [[4, 12], [13, 12], [14, 15], [48, 36]]) {
+    const m = chromium.find((c) => c.cell[1] === nearest);
+    assert.ok(m);
+    assert.equal(text(pickRamp(m.ink, m.even, height)), rowOf(nearest), `a cell ${height} px tall starts from the row for ${nearest}`);
+  }
+  // Nothing to pick from gives nothing, and a font with five weights gives five, still rising.
+  assert.deepEqual(pickRamp(new Array<number>(94).fill(0), new Array<number>(94).fill(0), 12), []);
+  const few = flat.ink.map((_, g) => (g < 40 ? [0, 100, 200, 300, 400, 500][g % 6] : 0));
+  const five = pickRamp(few, flat.even, 12);
+  assert.deepEqual(five.map((g) => few[g]), [100, 200, 300, 400, 500]);
+  assert.equal(text(pickRamp(flat.ink.map((weight) => (weight > 0 ? 700 : 0)), flat.even, 12)).length, 1, "one weight, one glyph");
+  ok("ramp: any cell height starts from the nearest house ramp, and a font with too few weights gets a shorter ramp, never a flat step");
 }
 
 console.log("check:charts OK");

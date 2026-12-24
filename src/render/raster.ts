@@ -3,11 +3,8 @@
 import { type Camera, sees, type View, viewOf } from "./camera";
 import { BUSH, type Mesh, PALETTE, SOLID, SPECK, TONES, WIND_STEPS } from "./garden";
 import { DROP, type Drop } from "./rain";
+import { GLYPHS, LEVELS, pickRamp } from "./ramp";
 
-/** How much the ramp prefers a glyph whose ink is spread over the whole cell, against one a little closer in weight. */
-const EVEN_PULL = 0.2;
-/** Steps in the glyph ramp, lightest ink to heaviest. */
-const LEVELS = 12;
 /** Shades per colour. Colour is quantised to this many steps per tone. */
 const SHADES = 16;
 /** Light above 1 is kept up to this much, for rims and fresh growth. */
@@ -217,7 +214,7 @@ export class Raster {
     this.pixels = new Uint32Array(this.image.data.buffer);
 
     // The ramp is picked from the real font by weighing each glyph's ink, so a step up in light is always a step up in ink.
-    const all = Array.from({ length: 94 }, (_, i) => String.fromCharCode(33 + i));
+    const all = GLYPHS;
     const scratch = document.createElement("canvas");
     scratch.width = cw * all.length;
     scratch.height = ch;
@@ -260,24 +257,18 @@ export class Raster {
       ink.push(sliver ? 0 : sum);
       even.push(sum ? spread(rowInk, sum) * spread(colInk, sum) : 0);
     });
-    const lo = Math.min(...ink.filter((weight) => weight > 0));
-    const hi = Math.max(...ink);
-    const picked: number[] = [];
-    for (let level = 0; level < LEVELS; level++) {
-      const want = lo + ((hi - lo) * level) / (LEVELS - 1);
-      // A glyph serves one level only, or the evenness pull would fold neighbouring levels into one mark.
-      const cost = (g: number): number => (ink[g] && !picked.includes(g) ? Math.abs(ink[g] - want) / (hi - lo) - EVEN_PULL * even[g] : Infinity);
-      picked.push(ink.reduce((best, _, g) => (cost(g) < cost(best) ? g : best), 0));
-    }
-    picked.sort((a, b) => ink[a] - ink[b]);
+    // Which glyphs is ramp.ts's choice: Chromium's own, wherever this engine's ink lets them serve, so every engine draws the garden in the same glyphs.
+    const picked = pickRamp(ink, even, ch);
     this.glyphs = picked.map((g) => all[g]).join("");
     // Only the alpha is kept. Colour is applied at blit time, so a dozen masks serve every colour on screen.
     this.masks = new Uint8Array(LEVELS * cw * ch);
-    picked.forEach((g, level) => {
+    // A font with fewer than twelve weights to give (never the bundled one) ends on its heaviest glyph.
+    for (let level = 0; level < LEVELS && picked.length > 0; level++) {
+      const g = picked[Math.min(level, picked.length - 1)];
       for (let y = 0; y < ch; y++) {
         for (let x = 0; x < cw; x++) this.masks[(level * ch + y) * cw + x] = Math.min(255, alpha(g, x, y) * GAIN);
       }
-    });
+    }
   }
 
   /** Cells a label's text takes. */
