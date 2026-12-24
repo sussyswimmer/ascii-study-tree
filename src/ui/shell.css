@@ -1958,8 +1958,12 @@ select.field,
   --beside: 0px;
 }
 
-/* No room left of a card in a narrow window: the line keeps its own strip above the card, a note to its left. */
+/* No room left of a card in a narrow window: the line keeps its own strip above the card, a note to its left, low enough to end above the card. */
 @media (max-width: 860px) {
+  .topline.beside:not(.stats) .goal-note {
+    padding-block: 3px;
+  }
+
   .topline.beside:not(.stats) {
     --beside: 0px;
     flex-direction: row-reverse;
@@ -2445,6 +2449,8 @@ select.field,
 
 .idle-row .set-ctl {
   max-width: 170px;
+  /* On a line of its own it stays at the right, under the switches. */
+  margin-left: auto;
 }
 
 .try-row {
@@ -2748,6 +2754,8 @@ select.field,
   z-index: 40;
   inset: 0;
   display: grid;
+  /* One row as tall as the window lets it be, so the card's own max-height holds and its list gives way, not its buttons. */
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   padding: 24px;
   background: rgba(3, 8, 3, 0.55);
@@ -2808,7 +2816,7 @@ select.field,
   gap: 8px;
 }
 
-.ob-entry input {
+.onboard .ob-entry input {
   flex: 1 1 auto;
   height: 40px;
 }
@@ -2916,7 +2924,7 @@ select.field,
     margin-top: -4px;
     font-size: var(--t-body);
   }
-  .ob-entry :is(input, select, .btn) {
+  .onboard .ob-entry :is(input, select, .btn) {
     height: 36px;
   }
   .onboard-wrap {
@@ -2924,9 +2932,9 @@ select.field,
   }
 }
 
-/* The second step: which apps count. */
+/* The second step: which apps count. The list has all the room the card has left. */
 .ob-apps {
-  max-height: 46vh;
+  max-height: none;
 }
 
 .ob-checks {
@@ -3346,6 +3354,10 @@ select.field,
 
 /* No room beside the panel: the top line keeps its own strip above it, a note to its left. */
 @media (max-width: 1200px) {
+  .topline.beside.stats .goal-note {
+    padding-block: 3px;
+  }
+
   .topline.beside.stats {
     right: 14px;
     flex-direction: row-reverse;
@@ -3366,6 +3378,10 @@ select.field,
 
 /* The pinned sidebar takes the top line's room beside the panel sooner. */
 @media (max-width: 1360px) {
+  :root[data-side-pinned] .topline.beside.stats .goal-note {
+    padding-block: 3px;
+  }
+
   :root[data-side-pinned] .topline.beside.stats {
     right: 14px;
     flex-direction: row-reverse;
