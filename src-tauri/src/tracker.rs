@@ -19,6 +19,8 @@
 //!   moment of an Alt+Tab, an X11 desktop with nothing active) is a NEUTRAL sample with no app and
 //!   no title, but only while the user is giving input (idle under 5 s). Otherwise it is no
 //!   sample, so a locked screen ends the run after 30 s and counts nothing (3.5).
+//! - **The lock screen** (`is_lock_screen`): Windows puts it in front as a window of its own, and
+//!   it counts as no window.
 //! - **Availability**: the tracker is available from the first look that could be a sample: a
 //!   window found and the idle seconds read. Until then samples are not sent and a manual
 //!   session keeps P2's clock. A system that has given no such look after 12 looks (a minute) is
@@ -48,13 +50,13 @@
 //!   active-win-pos-rs's window rectangle is in points there, not pixels.
 
 use std::sync::Mutex;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::classify::Sample;
+use crate::classify::{Sample, normalize_app};
 use crate::commands::{AppState, now_ms};
 use crate::lockin;
 
@@ -180,6 +182,7 @@ impl Sampler {
         let Some(idle) = idle_s else {
             return Stepped::Skipped;
         };
+        let locked = idle >= ACTIVE_IDLE_S;
         // Asleep is not idle: after a wake, idle counts from the wake at most.
         let idle = match self.woke_at {
             Some(woke) => idle.min(((now - woke) / 1000).max(0)),
@@ -187,6 +190,10 @@ impl Sampler {
         }
         .max(0);
         let sample = match window {
+            // Locked: nobody is studying, so nothing is counted and the engine's gap rule ends
+            // the run (CLAUDE.md 3.5). Input under 5 s ago still counts, because Windows has been
+            // seen to keep this window in front for a while after an unlock.
+            Some(window) if locked && is_lock_screen(&window.app) => return Stepped::Skipped,
             Some(window) => {
                 if window.own && matches!(state.lockin_showing(now), Ok(Some(_))) {
                     return Stepped::Skipped;
@@ -224,6 +231,22 @@ impl Sampler {
             }
         }
     }
+}
+
+/// Whether an app is Windows' lock screen, which is a window in front like any other.
+fn is_lock_screen(app: &str) -> bool {
+    normalize_app(app) == "lockapp"
+}
+
+/// user-idle's seconds as the tracker counts them. On Windows it subtracts two 32-bit
+/// millisecond ticks in an order that lets input between them wrap the answer to 49.7 days, so
+/// an answer within a minute of that is input made just now.
+fn idle_seconds(read: u64) -> i64 {
+    const WRAP_S: u64 = u32::MAX as u64 / 1000;
+    if cfg!(windows) && (WRAP_S - 60..=WRAP_S).contains(&read) {
+        return 0;
+    }
+    i64::try_from(read).unwrap_or(i64::MAX)
 }
 
 /// Reads the foreground window and the idle seconds.
@@ -267,7 +290,7 @@ fn read_system_unguarded() -> Look {
     let idle_s = if idle_readable(window.is_some()) {
         user_idle::UserIdle::get_time()
             .ok()
-            .map(|t| i64::try_from(t.as_seconds()).unwrap_or(i64::MAX))
+            .map(|t| idle_seconds(t.as_seconds()))
     } else {
         None
     };
@@ -340,6 +363,9 @@ fn idle_readable(_window_read: bool) -> bool {
 /// The tracker thread and the way to stop it.
 pub struct Tracker(Mutex<Option<(Sender<()>, JoinHandle<()>)>>);
 
+/// How long a quit waits for a look under way.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+
 /// Starts the tracker thread. It sleeps on a channel, so `stop` ends it at once.
 pub fn spawn(app: AppHandle) -> Tracker {
     let (stop, wait) = mpsc::channel::<()>();
@@ -364,19 +390,29 @@ pub fn spawn(app: AppHandle) -> Tracker {
                 }
             }
             let look = read_system();
+            // Told to stop during the look: a quit may have given up waiting and saved the last
+            // tick already.
+            if !matches!(wait.try_recv(), Err(TryRecvError::Empty)) {
+                return;
+            }
             sampler.step(look, now_ms(), &state);
         }
     });
     Tracker(Mutex::new(Some((stop, handle))))
 }
 
-/// Stops the tracker thread and waits for it, so no sample lands after the last tick.
+/// Stops the tracker thread and waits for it, so no sample lands after the last tick. The wait
+/// has an end: this is the main thread, and on Windows a look at one of Tilth's own windows asks
+/// the main thread for its title, so waiting for good could be for ever.
 pub fn stop(app: &AppHandle) {
     if let Some(tracker) = app.try_state::<Tracker>()
         && let Some((stop, handle)) = tracker.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     {
         let _ = stop.send(());
-        let _ = handle.join();
+        let end = Instant::now() + STOP_WAIT;
+        while !handle.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -565,6 +601,50 @@ mod tests {
         let heard = samples(&heard);
         assert_eq!(heard[..12], ["neutral"; 12]);
         assert_eq!(heard[12..], ["idle", "idle"]);
+    }
+
+    #[test]
+    fn a_locked_screen_counts_nothing_and_ends_the_run() {
+        let (state, heard, subject) = setup();
+        let lock = r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe";
+        let mut sampler = Sampler::new();
+        sampler.step(look(window("notes", "x"), 0), T0, &state);
+        state.start(&subject, T0, Instant::now()).unwrap();
+        for n in 1..=12 {
+            sampler.step(look(window("notes", "x"), 0), T0 + n * 5_000, &state);
+        }
+        // Locked for ten minutes with the computer awake, then a minute more of study.
+        for n in 13..=132 {
+            let stepped =
+                sampler.step(look(window(lock, ""), (n - 12) * 5), T0 + n * 5_000, &state);
+            assert_eq!(stepped, Stepped::Skipped);
+        }
+        for n in 133..=145 {
+            sampler.step(look(window("notes", "x"), 0), T0 + n * 5_000, &state);
+        }
+        assert_eq!(samples(&heard), ["neutral"; 25]);
+        let open = state
+            .open_now(T0 + 145 * 5_000, Instant::now())
+            .unwrap()
+            .unwrap();
+        assert_eq!((open.focused_s, open.idle_s), (115, 0));
+        // In front but being typed at: Windows can leave it there after an unlock.
+        let at = T0 + 146 * 5_000;
+        let stepped = sampler.step(look(window(lock, ""), 1), at, &state);
+        assert_eq!(stepped, Stepped::Sampled);
+        // Waking onto it counts nothing either.
+        let woke = at + 3_600_000;
+        let stepped = sampler.step(look(window(lock, ""), 3_600), woke, &state);
+        assert_eq!(stepped, Stepped::Skipped);
+    }
+
+    #[test]
+    fn a_wrapped_idle_time_is_input_just_now() {
+        assert_eq!((idle_seconds(0), idle_seconds(3_600)), (0, 3_600));
+        let wrapped = u64::from(u32::MAX) / 1000;
+        let read = if cfg!(windows) { 0 } else { wrapped as i64 };
+        assert_eq!(idle_seconds(wrapped), read);
+        assert_eq!(idle_seconds(u64::MAX), i64::MAX);
     }
 
     #[test]
