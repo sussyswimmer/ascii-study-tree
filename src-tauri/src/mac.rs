@@ -207,13 +207,14 @@ pub fn allowed(trusted: bool, refused: u8, by_app: bool) -> bool {
 }
 
 /// The browsers whose windows Chromium names for screen readers: how the app's key begins, and what
-/// they put after the page's title, in every language. Edge's own string was not read on a Mac, so
-/// there is none and what stands after its page is kept.
-const CHROMIUMS: [(&str, &str); 4] = [
+/// they put after the page's title, in every language. Edge's and Comet's own strings were not read
+/// on a Mac, so there is none and what stands after their pages is kept.
+const CHROMIUMS: [(&str, &str); 5] = [
     ("google chrome", " - Google Chrome"),
     ("chromium", " - Chromium"),
     ("brave browser", " - Brave"),
     ("microsoft edge", ""),
+    ("comet", ""),
 ];
 /// What Chromium puts before the name of the tab's group. In English: another language's words are
 /// not known here, and the group's name then stays.
@@ -1001,6 +1002,11 @@ mod tests {
             (
                 EDGE,
                 "YouTube - Part of group Economics - Microsoft Edge - Sam",
+                "YouTube",
+            ),
+            (
+                "/Applications/Comet.app",
+                "YouTube - Part of group Economics - Pinned - Comet",
                 "YouTube",
             ),
             (
