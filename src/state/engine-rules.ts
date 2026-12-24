@@ -20,9 +20,10 @@
 //   gives it from minute 26, as in P3.
 // - Auto: the subject is the mapped subject with the most STUDY ms; one seen in a STUDY sample counts even at 0 ms; a tie goes to the one seen first;
 //   none: null. It is due to close once 300 000 ms have passed since its last STUDY sample, and ends there.
-// - Lock-in shows only in a tracked manual session with lockin.on. Once an appearance shows, nothing new starts until it is hidden. A sample that is not
-//   DISTRACT, or lockin.on turned off, or the session ending, hides it as 'ignored'. A rule answered 'back' cannot start one before 10 s have passed
-//   (at < answered + 10 000 ms), 'allow5' before 300 s.
+// - Lock-in shows only in a tracked manual session with lockin.on. Once an appearance shows, nothing new starts until it is hidden. A STUDY or NEUTRAL
+//   sample, or lockin.on turned off, or the session ending, hides it as 'ignored'. An IDLE sample stands for the last DISTRACT one if only IDLE ones came
+//   between (the blocked app is still in front, and nobody touches the keyboard): it leaves the overlay up, and brings it back once the rule is no longer
+//   quiet. A rule answered 'back' cannot start one before 10 s have passed (at < answered + 10 000 ms), 'allow5' before 300 s, or before the next Start.
 
 import { cmpText, patternMatches, titleMatches, type RuleFlag, type RuleKind, type MatchOn, type Classed, type SampleState } from "./classify.ts";
 import type { RuleInput, Titles } from "./types.ts";
@@ -191,7 +192,6 @@ export function seedRules(seeds: { allowlist: readonly SeedEntry[]; blocklist: r
   return out;
 }
 
-// ---- the open session's engine ----
 /**
  * The seeds of a garden whose rules.seeded is "1": what came into the file after it was made (db_p5.rs second_seeding, the same rule).
  * - `patterns`: a Reddit rule that is on and still exactly as it was seeded gets the seed's pattern now.
@@ -215,6 +215,7 @@ export function secondSeeding<R extends CleanRule & { deletedAt: number | null }
   };
 }
 
+// ---- the open session's engine ----
 
 export type RunEnd = "idle" | "distract" | "neutral" | "sleep" | "stop" | "restart" | "close" | "manual" | "split";
 
@@ -585,11 +586,14 @@ export interface Lockin {
   showing: { blockId: string; ruleId: string } | null;
   /** ruleId -> the first sample time it may start an appearance again. */
   quietUntil: Map<string, number>;
+  /** The rule of the last DISTRACT sample, while only IDLE ones came after it: the app the user went idle in front of. */
+  front: string | null;
 }
 
-export const newLockin = (): Lockin => ({ showing: null, quietUntil: new Map() });
-/** Nothing showing, for the next session or with the tracker let go: the quiet times stand, since "Allow 5 min" holds for its 5 minutes whatever session is open (Rust keeps Db.quiet). */
-export const freshLockin = (l: Lockin): Lockin => ({ showing: null, quietUntil: l.quietUntil });
+/** For a manual session at its Start: "Allow 5 min" was for the session it was pressed in. */
+export const newLockin = (): Lockin => ({ showing: null, quietUntil: new Map(), front: null });
+/** Nothing showing and nothing in front, with the session or the tracker let go: the quiet times stand until the next Start (Rust's Db.quiet). */
+export const freshLockin = (l: Lockin): Lockin => ({ showing: null, quietUntil: l.quietUntil, front: null });
 
 /** What lock-in does on a sample: start an appearance (the caller writes its blocks row and sends show), hide the one showing as 'ignored', or nothing. */
 export type LockinStep = { show: { ruleId: string } } | { hide: { blockId: string; ruleId: string } } | null;
@@ -597,19 +601,21 @@ export type LockinStep = { show: { ruleId: string } } | { hide: { blockId: strin
 /**
  * Lock-in on one classed sample at `at` (spec 2.7 "Lock-in"). `active`: a tracked manual session is open and lockin.on. A DISTRACT sample by a rule that
  * is not quiet starts an appearance when none shows (the caller names it with `blockId` and records it here with `shown`); while one shows nothing new
- * starts; a sample that is not DISTRACT, or lock-in no longer active, hides the one showing as 'ignored'.
+ * starts; a STUDY or NEUTRAL sample, or lock-in no longer active, hides the one showing as 'ignored'. An IDLE sample does not say what is in front, so the
+ * rule of the DISTRACT sample before it stands.
  */
 export function lockinOnSample(l: Lockin, c: Classed, at: number, active: boolean): LockinStep {
+  if (c.state !== "idle") l.front = c.state === "distract" ? c.ruleId : null;
   if (l.showing) {
-    if (active && c.state === "distract") return null;
+    if (active && l.front !== null) return null;
     const hide = l.showing;
     l.showing = null;
     return { hide };
   }
-  if (!active || c.state !== "distract" || c.ruleId === null) return null;
-  const quiet = l.quietUntil.get(c.ruleId);
+  if (!active || l.front === null) return null;
+  const quiet = l.quietUntil.get(l.front);
   if (quiet !== undefined && at < quiet) return null;
-  return { show: { ruleId: c.ruleId } };
+  return { show: { ruleId: l.front } };
 }
 
 /** Records the appearance just started. */

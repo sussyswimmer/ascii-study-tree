@@ -1490,8 +1490,11 @@ fn lock_in_shows_once_per_appearance_and_listens_to_its_answers() {
         ("YouTube", 7200),
         "today's goal is 2 hours and nothing is counted yet"
     );
-    // A sample that is not DISTRACT (here IDLE) closes it, ignored, as the dev twin does.
+    // An IDLE sample leaves it up; a NEUTRAL one closes it, ignored, as the dev twin does.
     at = feed(&mut db, &of(State::Idle), at, 1);
+    assert_eq!(blocks(&db), [(yt.clone(), None)]);
+    assert_eq!(lockins(&db.take_events()), []);
+    at = feed(&mut db, &of(State::Neutral), at, 1);
     assert_eq!(blocks(&db), [(yt.clone(), Some("ignored".to_string()))]);
     assert_eq!(lockins(&db.take_events()), [(false, "YouTube".to_string())]);
     assert!(db.lockin_showing(at).unwrap().is_none());
@@ -1568,6 +1571,64 @@ fn lock_in_shows_once_per_appearance_and_listens_to_its_answers() {
         .query_row("SELECT DISTINCT session_id FROM blocks", [], |r| r.get(0))
         .unwrap();
     assert_eq!(session, Some(stop.session.id));
+}
+
+#[test]
+fn sitting_still_in_front_of_a_blocked_app_counts_as_being_there() {
+    let mut db = db();
+    let econ = subject(&mut db, "Econ");
+    let yt = rule_id(&db, "YouTube");
+    let on_yt = class(State::Distract, None, Some(&yt));
+    let idle = of(State::Idle);
+    let answers =
+        |db: &Db| -> Vec<Option<String>> { blocks(db).into_iter().map(|b| b.1).collect() };
+    let said = |s: &str| Some(s.to_string());
+    db.start_session(&econ, T0).unwrap();
+    db.apply_sample(&of(State::Study), T0).unwrap();
+    let mut at = feed(&mut db, &on_yt, T0, 1);
+    at = feed(&mut db, &idle, at, 30);
+    assert_eq!(answers(&db), [None], "still up after minutes of nothing");
+    // Allow 5 min, and a video watched with no hand on the mouse: it is back when they are over.
+    db.lockin_respond("allow5", at).unwrap();
+    at = feed(&mut db, &on_yt, at, 24);
+    at = feed(&mut db, &idle, at, 35);
+    assert_eq!(answers(&db), [said("allow5")]);
+    at = feed(&mut db, &idle, at, 1);
+    assert_eq!(answers(&db), [said("allow5"), None]);
+    at = feed(&mut db, &of(State::Neutral), at, 1);
+    at = feed(&mut db, &idle, at, 3);
+    assert_eq!(answers(&db), [said("allow5"), said("ignored")]);
+    // With the tracker let go, what was in front before is not known any more.
+    at = feed(&mut db, &on_yt, at, 1);
+    db.to_clock(at).unwrap();
+    db.to_samples(at);
+    at = feed(&mut db, &idle, at, 3);
+    let ended = [said("allow5"), said("ignored"), said("ignored")];
+    assert_eq!(answers(&db), ended);
+    // Idle time is counted as before.
+    let (stop, ..) = db.stop_session(0, at).unwrap();
+    assert_eq!(stop.session.distracted_s, (1 + 24 + 1) * 5);
+    assert_eq!(stop.session.idle_s, (30 + 35 + 1 + 3 + 2) * 5);
+}
+
+#[test]
+fn allow_5_min_is_over_at_the_next_start() {
+    let mut db = db();
+    let econ = subject(&mut db, "Econ");
+    let yt = rule_id(&db, "YouTube");
+    let on_yt = class(State::Distract, None, Some(&yt));
+    db.start_session(&econ, T0).unwrap();
+    let mut at = feed(&mut db, &on_yt, T0, 1);
+    db.lockin_respond("allow5", at).unwrap();
+    at = feed(&mut db, &on_yt, at, 3);
+    db.to_clock(at).unwrap();
+    db.to_samples(at);
+    at = feed(&mut db, &on_yt, at, 3);
+    assert_eq!(blocks(&db).len(), 1, "it holds with the tracker off and on");
+    db.stop_session(0, at).unwrap();
+    db.start_session(&econ, at).unwrap();
+    feed(&mut db, &on_yt, at, 1);
+    assert_eq!(blocks(&db).len(), 2);
 }
 
 // ---- P8: window titles on a Mac ----

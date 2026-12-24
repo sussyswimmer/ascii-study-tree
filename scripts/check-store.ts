@@ -3089,8 +3089,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   feed(store, 5, YOUTUBE);
   assert.equal((await store.getGarden()).openSession?.source, "auto");
   assert.equal(p5(disk).blocks.length, 5);
-  // The quiet times outlive the session and the tracker, as Rust's do: Allow 5 min still holds after Stop and Start, Tracking off and on, and a session
-  // the tracker opened in between.
+  // Allow 5 min holds for the session it was pressed in, through Tracking off and on, and is over at the next Start, as in Rust.
   {
     const quiet = await p5Garden(at(2027, 1, 4, 9));
     const maths = await quiet.store.createSubject("Maths", null);
@@ -3098,21 +3097,42 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
     await quiet.store.startSession(maths.id);
     feed(quiet.store, 1, YOUTUBE);
     await quiet.store.lockinRespond("allow5");
-    await quiet.store.stopSession();
-    await quiet.store.startSession(maths.id);
     feed(quiet.store, 3, YOUTUBE);
-    assert.equal(appearances(), 1, "still allowed after Stop and Start");
     await quiet.store.setSetting("tracker.on", "0");
     await quiet.store.setSetting("tracker.on", "1");
     feed(quiet.store, 3, YOUTUBE);
-    assert.equal(appearances(), 1, "and after Tracking off and on");
+    assert.equal(appearances(), 1, "still allowed after Tracking off and on");
     await quiet.store.stopSession();
-    feed(quiet.store, 3, DOCS); // opens an auto session
     await quiet.store.startSession(maths.id);
-    feed(quiet.store, 3, YOUTUBE);
-    assert.equal(appearances(), 1, "and after an auto session");
-    feed(quiet.store, 60, YOUTUBE);
-    assert.equal(appearances(), 2, "until the 5 minutes are up");
+    feed(quiet.store, 1, YOUTUBE);
+    assert.equal(appearances(), 2, "a new session starts with nothing allowed");
+  }
+  // Somebody sits still: an IDLE sample leaves the overlay up, and brings it back when the 5 minutes are up; its time is still idle.
+  {
+    const still = await p5Garden(at(2027, 1, 4, 9));
+    const maths = await still.store.createSubject("Maths", null);
+    const responses = (): (string | null)[] => p5(still.disk).blocks.map((b) => b.response);
+    await still.store.startSession(maths.id);
+    feed(still.store, 1, YOUTUBE);
+    feed(still.store, 30, AWAY);
+    assert.deepEqual(responses(), [null], "still up after minutes of nothing");
+    assert.equal((await still.store.getGarden()).openSession?.idleS, 150);
+    await still.store.lockinRespond("allow5");
+    feed(still.store, 24, YOUTUBE);
+    feed(still.store, 36, AWAY); // up to +295 s
+    assert.deepEqual(responses(), ["allow5"]);
+    feed(still.store, 1, AWAY);
+    assert.deepEqual(responses(), ["allow5", null], "back at 300 s, with nobody at the keyboard");
+    feed(still.store, 1, NOTEPAD);
+    assert.deepEqual(responses(), ["allow5", "ignored"], "the app has left the front");
+    feed(still.store, 3, AWAY);
+    assert.equal(responses().length, 2, "idle in front of nothing blocked");
+    // Tracking off and on: what was in front before is not known any more.
+    feed(still.store, 1, YOUTUBE);
+    await still.store.setSetting("tracker.on", "0");
+    await still.store.setSetting("tracker.on", "1");
+    feed(still.store, 3, AWAY);
+    assert.deepEqual(responses(), ["allow5", "ignored", "ignored"]);
   }
   // The pure rule.
   const l = newLockin();
@@ -3126,6 +3146,13 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   shown(l, "b2", "a");
   assert.deepEqual(lockinOnSample(l, { state: "study", subjectId: null, ruleId: "x" }, 17_000, true), { hide: { blockId: "b2", ruleId: "a" } }, "hidden when it leaves the front");
   assert.equal(lockinRespond(l, "back", 17_500), null, "nothing showing: no answer");
+  const idle: Classed = { state: "idle", subjectId: null, ruleId: null };
+  assert.equal(lockinOnSample(l, idle, 18_000, true), null, "idle after study: nothing in front");
+  assert.deepEqual(lockinOnSample(l, distract("a"), 18_500, true), { show: { ruleId: "a" } });
+  assert.deepEqual(lockinOnSample(l, idle, 19_000, true), { show: { ruleId: "a" } }, "idle in front of a: as a's sample");
+  shown(l, "b2b", "a");
+  assert.equal(lockinOnSample(l, idle, 19_500, true), null, "idle leaves it up");
+  assert.deepEqual(lockinOnSample(l, idle, 19_600, false), { hide: { blockId: "b2b", ruleId: "a" } }, "lock-in turned off");
   shown(l, "b3", "a");
   assert.deepEqual(lockinRespond(l, "allow5", 20_000), { blockId: "b3", ruleId: "a" });
   assert.deepEqual([lockinOnSample(l, distract("a"), 319_999, true), lockinOnSample(l, distract("a"), 320_000, true)], [null, { show: { ruleId: "a" } }]);
@@ -3284,7 +3311,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
     await store.stopSession();
     void econ;
   }
-  // Lock-in: any sample that is not DISTRACT (IDLE too) hides the appearance; while it shows, another rule's DISTRACT sample starts nothing.
+  // Lock-in: a sample that is not DISTRACT or IDLE hides the appearance; while it shows, another rule's DISTRACT sample starts nothing.
   {
     const { store, disk, heard } = await p5Garden(at(2027, 1, 4, 9));
     const subject = await store.createSubject("Econ", null);
@@ -3297,8 +3324,14 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
     feed(store, 1, AWAY);
     assert.deepEqual(
       p5(disk).blocks.map((b) => b.response),
+      [null],
+      "an IDLE sample leaves it up",
+    );
+    feed(store, 1, NOTEPAD);
+    assert.deepEqual(
+      p5(disk).blocks.map((b) => b.response),
       ["ignored"],
-      "an IDLE sample hides it",
+      "a NEUTRAL one hides it",
     );
     const lockins = kinds(heard, "lockin") as { show: boolean; label: string }[];
     assert.deepEqual(
@@ -3973,6 +4006,24 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     await fresh.importJson(JSON.stringify(file));
     assert.equal((await fresh.getSettings())[key], importRules.isDeviceSetting(key) ? undefined : value, `${key} ${value}`);
   }
+  // An export from before the web's Discord and Reddit's posts were seeds gets the two as it is taken; one made since says it has had them.
+  {
+    const file = structuredClone(vectors.export);
+    const first = { ...file.tables.rules[2], flag: null };
+    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a0", match_on: "app", pattern: "discord", label: "Discord", sort: 4 });
+    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a1", pattern: "reddit", label: "Reddit", sort: 5 });
+    let sent = "";
+    const here = openWith(new Fake(), { saveFile: (name, body) => ((sent = body), name) });
+    await here.importJson(JSON.stringify(file));
+    const kept = async (s: Store): Promise<string[][]> => (await s.listRules()).filter((r) => r.sort > 3).map((r) => [r.label, r.pattern]);
+    const want = [["Discord", "discord"], ["Reddit", "reddit|: r/"], ["Discord website", "- Discord|\u2022 Discord"]];
+    assert.deepEqual(await kept(here), want);
+    await here.deleteRule(((await here.listRules()).at(-1) as Rule).id);
+    await here.exportJson();
+    const there = open(new Fake());
+    await there.importJson(sent);
+    assert.deepEqual(await kept(there), want.slice(0, 2));
+  }
   for (const none of ["", "[]", "null", "tilth", "{", '{"app":"tilth"}', "[".repeat(100_000)]) await saying(store.checkImport(none), importRules.NOT_EXPORT, none.slice(0, 20));
   await saying(store.checkImport(JSON.stringify(vectors.export) + " ".repeat(importRules.IMPORT_MAX_BYTES)), importRules.TOO_BIG, "too much text");
   assert.equal(disk.getItem(DB_KEY), before, "a refused file changes nothing");
@@ -4006,24 +4057,6 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   await saying(store.importJson(text), "Stop the session first.", "a manual session");
   await store.checkImport(text);
   await store.stopSession();
-  // An export from before the web's Discord and Reddit's posts were seeds gets the two as it is taken; one made since says it has had them.
-  {
-    const file = structuredClone(vectors.export);
-    const first = { ...file.tables.rules[2], flag: null };
-    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a0", match_on: "app", pattern: "discord", label: "Discord", sort: 4 });
-    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a1", pattern: "reddit", label: "Reddit", sort: 5 });
-    let sent = "";
-    const here = openWith(new Fake(), { saveFile: (name, body) => ((sent = body), name) });
-    await here.importJson(JSON.stringify(file));
-    const kept = async (s: Store): Promise<string[][]> => (await s.listRules()).filter((r) => r.sort > 3).map((r) => [r.label, r.pattern]);
-    const want = [["Discord", "discord"], ["Reddit", "reddit|: r/"], ["Discord website", "- Discord|\u2022 Discord"]];
-    assert.deepEqual(await kept(here), want);
-    await here.deleteRule(((await here.listRules()).at(-1) as Rule).id);
-    await here.exportJson();
-    const there = open(new Fake());
-    await there.importJson(sent);
-    assert.deepEqual(await kept(there), want.slice(0, 2));
-  }
   store.sample(DOCS);
   await saying(store.importJson(text), "Wait for the tracked session to end.", "an auto session");
   t += 6 * MIN;

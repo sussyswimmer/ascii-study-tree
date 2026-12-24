@@ -28,12 +28,14 @@
 //!   and writes no `session_days` or `daily` until it is planted.
 //! - Lock-in (manual sessions driven by samples, `lockin.on`): a DISTRACT sample whose rule is
 //!   not quiet starts an appearance when none shows: a `blocks` row (response NULL) and a show
-//!   event. While one shows nothing new starts, whatever the rule of a DISTRACT sample. Any
-//!   sample that is not DISTRACT (STUDY, NEUTRAL or IDLE), `lockin.on` turned off, the session
-//!   ending (Stop or the launch close) or the clock taking over closes it as 'ignored' (if no
-//!   answer yet) with a hide event. `back` quiets that rule for 10 s, `allow5` for 5 minutes,
-//!   from the answer's time, which its row keeps (`responded_at`, P6). Quiet times outlive the
-//!   session.
+//!   event. While one shows nothing new starts, whatever the rule of a DISTRACT sample. A STUDY
+//!   or NEUTRAL sample, `lockin.on` turned off, the session ending (Stop or the launch close) or
+//!   the clock taking over closes it as 'ignored' (if no answer yet) with a hide event. An IDLE
+//!   sample stands for the last DISTRACT one if only IDLE ones came between (the blocked app is
+//!   still in front, and nobody touches the keyboard): it leaves the overlay up, and brings it
+//!   back once the rule is no longer quiet. `back` quiets that rule for 10 s, `allow5` for 5
+//!   minutes, from the answer's time, which its row keeps (`responded_at`, P6). Quiet times go
+//!   at the next Start.
 //! - The inbox (`resolve_inbox`): see `plant_inbox_tx` and `split_tx`.
 
 use std::collections::{BTreeMap, HashSet};
@@ -467,8 +469,6 @@ fn insert_rule(
     Ok(id)
 }
 
-/// Inserts the rule seeds once (see the module notes).
-pub(super) fn seed_rules(conn: &mut Connection, device: &str, now: i64) -> Result<()> {
 /// The seeds of a garden whose `rules.seeded` is "1": what came into the file after it was made.
 /// - A Reddit rule that is on and still exactly as it was seeded gets the seed's pattern now.
 /// - The web's Discord is added, last, if a rule that is on blocks the Discord app and no block
@@ -507,6 +507,8 @@ fn second_seeding(tx: &Connection, device: &str, seeds: &Seeds, now: i64) -> Res
     Ok(())
 }
 
+/// Inserts the rule seeds once (see the module notes).
+pub(super) fn seed_rules(conn: &mut Connection, device: &str, now: i64) -> Result<()> {
     let seeded: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -1246,6 +1248,7 @@ impl Db {
         let hidden = hide_lock_tx(&tx, &mut live, "ignored", None)?;
         tx.commit()?;
         live.sampled = false;
+        live.front = None;
         // Without samples there is no last sample's class (types.ts: null without the tracker).
         live.engine.state = None;
         self.live = Some(live);
@@ -1315,22 +1318,26 @@ impl Db {
         }
         let lockin_on = self.lockin_on()?;
         let changes = live.engine.apply(class, at);
-        let distract = class.state == classify::State::Distract;
+        // What is in front as far as lock-in goes: an IDLE sample does not say, so the rule of the
+        // DISTRACT sample before it stands.
+        match class.state {
+            classify::State::Distract => live.front = class.rule_id.clone(),
+            classify::State::Idle => {}
+            _ => live.front = None,
+        }
         let tx = self.conn.transaction()?;
         write_runs(&tx, &mut live, &changes)?;
-        // The blocked app left the front: any sample that is not DISTRACT (IDLE included) hides
-        // the appearance. While one shows, a DISTRACT sample starts nothing new, whatever its
-        // rule (the contract's "while showing, nothing new"; the twin does the same).
-        let left = !distract;
+        // The blocked app left the front (a STUDY or NEUTRAL sample): the appearance goes. While
+        // one shows, a DISTRACT sample starts nothing new, whatever its rule (the contract's
+        // "while showing, nothing new"; the twin does the same).
         let mut hidden = None;
-        if live.lock.is_some() && (left || !lockin_on) {
+        if live.lock.is_some() && (live.front.is_none() || !lockin_on) {
             hidden = hide_lock_tx(&tx, &mut live, "ignored", None)?;
         }
         let mut shown = None;
         if live.lock.is_none()
             && lockin_on
-            && distract
-            && let Some(rule) = &class.rule_id
+            && let Some(rule) = &live.front
             && self.quiet.get(rule).is_none_or(|until| at >= *until)
         {
             let label: String = tx

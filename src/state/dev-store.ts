@@ -887,7 +887,7 @@ export class DevStore implements Store {
     this.shares = new Map();
     this.engine = newEngine("manual", now);
     this.mode = this.tracking() ? "samples" : "clock";
-    this.lockin = freshLockin(this.lockin);
+    this.lockin = newLockin();
     this.save();
     this.own(row.id);
     this.emit(this.changedListeners, {}, "changed");

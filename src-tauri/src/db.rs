@@ -634,6 +634,9 @@ struct LiveSession {
     run_ids: Vec<Option<String>>,
     /// The lock-in overlay showing, if any.
     lock: Option<Showing>,
+    /// The rule of the last DISTRACT sample, while only IDLE ones came after it: the app the
+    /// user went idle in front of.
+    front: Option<String>,
 }
 
 impl LiveSession {
@@ -644,6 +647,7 @@ impl LiveSession {
             sampled,
             run_ids: Vec::new(),
             lock: None,
+            front: None,
         }
     }
 
@@ -662,6 +666,7 @@ impl LiveSession {
             engine,
             sampled: false,
             lock: None,
+            front: None,
         }
     }
 }
@@ -1994,6 +1999,8 @@ impl Db {
         };
         self.credit = Some(Credit::fresh(&session));
         self.live = Some(LiveSession::new(&session.id, Source::Manual, now, sampled));
+        // Allow 5 min was for the session it was pressed in.
+        self.quiet.clear();
         self.inbox_changed(inbox_before)?;
         Ok(session)
     }
