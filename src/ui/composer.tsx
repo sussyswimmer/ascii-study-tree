@@ -42,7 +42,8 @@ import {
 /** At most this many subjects are listed while typing. */
 const SHOWN = 7;
 
-export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
+/** `settled`: the garden's opening is over, so what is said here can be heard. */
+export function Composer({ garden, settled, onStopped }: { garden: Garden; settled: boolean; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
   const manual = open?.source === "manual";
@@ -76,7 +77,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} onStopped={onStopped} />;
+    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} settled={settled} hotkey={hotkey} onStopped={onStopped} />;
   }
   return (
     <Picker
@@ -85,6 +86,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
       last={startSubject(garden)}
       tracking={open ? trackingText(subject?.name, open.focusedS) : undefined}
       blocking={blocking}
+      settled={settled}
       hotkey={hotkey}
     />
   );
@@ -101,6 +103,7 @@ function Picker({
   last,
   tracking,
   blocking,
+  settled,
   hotkey,
 }: {
   subjects: Subject[];
@@ -110,6 +113,7 @@ function Picker({
   last?: Subject;
   tracking?: string;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
 }) {
   const [text, setText] = useState("");
@@ -342,7 +346,7 @@ function Picker({
         </button>
       </div>
       {/* Quiet: only while nothing else speaks over the composer. */}
-      <BlockCue blocking={blocking} busy={showList || fresh || error !== "" || tracking !== undefined} />
+      <BlockCue blocking={blocking} settled={settled} busy={showList || fresh || error !== "" || tracking !== undefined} />
       {error && (
         <p class="composer-error" id="composer-error" role="alert">
           {error}
@@ -382,6 +386,7 @@ function Running({
   subject,
   tracking,
   blocking,
+  settled,
   hotkey,
   onStopped,
 }: {
@@ -389,6 +394,7 @@ function Running({
   subject: Subject | undefined;
   tracking: boolean;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
   onStopped(text: string, stopped: Stopped): void;
 }) {
@@ -503,7 +509,7 @@ function Running({
           Stop
         </button>
       </div>
-      <BlockCue blocking={blocking} busy={error !== ""} />
+      <BlockCue blocking={blocking} settled={settled} busy={error !== ""} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}
       {error && (
         <p class="composer-error" role="alert">
