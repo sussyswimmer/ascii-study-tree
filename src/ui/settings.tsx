@@ -741,7 +741,7 @@ function DesktopRows({ desktop, set }: { desktop: Desktop; set(desktop: Desktop)
 // ---- Notifications ----
 
 const NOTICES: readonly { key: "plant" | "goal" | "streak"; label: string; note: string }[] = [
-  { key: "plant", label: "A plant is planted", note: "Sent when Tilth is not in front of you." },
+  { key: "plant", label: "A plant is planted", note: "Or a lucky visitor comes. Sent when Tilth is not in front of you." },
   { key: "goal", label: "Today's goal is met", note: "Sent when Tilth is not in front of you." },
   { key: "streak", label: "Streak at risk", note: STREAK_NOTE },
 ];
