@@ -2775,6 +2775,8 @@ import * as B from "../src/ui/blocking-rules.ts";
     assert.match(B.lockinOffAppsOnly(titles), /Only apps pause focus/);
     assert.match(B.lockinOffNoTitles(titles), /do not pause focus/);
     assert.equal(B.blockingStatus({ ...unlocked, rules: appsOf }).text, B.BLOCKING_LOCKIN_OFF, "rules on apps do pause focus");
+    // With no rule turned on nothing pauses focus, whatever the titles.
+    for (const t of ["on", titles] as const) for (const none of [[], seeds.map(off)]) assert.deepEqual(B.blockingStatus({ ...unlocked, titles: t, rules: none }), { works: false, why: "lockin-off", text: B.BLOCKING_LOCKIN_OFF_NO_RULE, toTitles: false, cue: false });
     for (const text of [both.text, sites.text, apps.text]) assert.match(text, titles === "lost" ? /macOS no longer allows\.$/ : /macOS has not allowed yet\.$/);
   }
   // What the status says is what the classifier does: with no title to read, a seed that names a site is not a distraction and one that names an app is.
@@ -2821,6 +2823,7 @@ import * as B from "../src/ui/blocking-rules.ts";
     B.BLOCKING_WORKS,
     B.BLOCKING_PICKED,
     B.BLOCKING_LOCKIN_OFF_PICKED,
+    B.BLOCKING_LOCKIN_OFF_NO_RULE,
     B.BLOCKING_TRACKER_OFF,
     B.BLOCKING_UNAVAILABLE,
     B.BLOCKING_LOCKIN_OFF,

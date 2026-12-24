@@ -64,7 +64,9 @@ export const BLOCKING_PICKED = "Blocking works in sessions you start. Sites are 
 export const BLOCKING_TRACKER_OFF = "Nothing is blocked while Tracking is off.";
 export const BLOCKING_UNAVAILABLE = "Nothing is blocked: tracking is not available on this computer.";
 export const BLOCKING_LOCKIN_OFF = "Lock-in is off, so nothing comes up over these. They still pause focus.";
-/** The same where the user picks the apps. */
+/** With no rule, or none turned on, nothing pauses focus either. */
+export const BLOCKING_LOCKIN_OFF_NO_RULE = "Lock-in is off, and no rule here is turned on.";
+/** BLOCKING_LOCKIN_OFF where the user picks the apps. */
 export const BLOCKING_LOCKIN_OFF_PICKED = "Lock-in is off. These still pause focus, sites only in browsers macOS lets Tilth read.";
 export const BLOCKING_EMPTY = "Nothing is blocked until you add a rule.";
 export const BLOCKING_ALL_OFF = "Every rule here is turned off, so nothing is blocked.";
@@ -98,6 +100,7 @@ export function blockingStatus(input: BlockingInput): Blocking {
   const apps = on.filter((r) => r.matchOn === "app").length;
   const waiting = on.length - apps;
   if (!input.lockin) {
+    if (on.length === 0) return none("lockin-off", BLOCKING_LOCKIN_OFF_NO_RULE);
     if (waiting === 0) return none("lockin-off", BLOCKING_LOCKIN_OFF);
     if (input.titles === "on") return none("lockin-off", input.picked ? BLOCKING_LOCKIN_OFF_PICKED : BLOCKING_LOCKIN_OFF);
     return { ...none("lockin-off", apps > 0 ? lockinOffAppsOnly(input.titles) : lockinOffNoTitles(input.titles)), toTitles: true };
