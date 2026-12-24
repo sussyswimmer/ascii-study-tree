@@ -1415,6 +1415,8 @@ await step("A session locked to a link", async () => {
 
     await press(KEY.T, "cmd");
     await until("a new tab is left again", 8, async () => (await reads(/Brought back once\.$/)) && onLink());
+    // Two returns within 2 s of each other are counted as one.
+    await sleep(2500);
     run("/usr/bin/open", "-a", join(desks, "Essay.app"));
     await until("another app comes to the front", 5, async () => (await front())?.bundle === "test.essay");
     const left = Date.now();
