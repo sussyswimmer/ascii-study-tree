@@ -49,6 +49,7 @@ import { treeShape } from "../src/render/tree.ts";
 import { DECOR_CATALOG } from "../src/state/plant-rules.ts";
 import { CELL } from "../src/theme.ts";
 import { groundAt, outlineAt, type Plot, plotsInRect, REACH_MAX } from "../src/world/world.ts";
+import { slowness, yardstick } from "./yardstick.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const TAU = Math.PI * 2;
@@ -331,7 +332,9 @@ const SEEN_ALONE = new Set(["bench", "birdbath", "beehive"]);
   /** The least any decoration past the rim shows above the composer, in px, by form; and gardens where one the camera must see alone has another before it. */
   const shows = new Map<string, number>();
   let overlapped = 0;
+  const yards: number[] = [];
   for (const seed of WALKED) {
+    if (seed % 6 === 1) yards.push(yardstick());
     const t0 = performance.now();
     const places = placesFor(seed);
     slowest = Math.max(slowest, performance.now() - t0);
@@ -478,7 +481,8 @@ const SEEN_ALONE = new Set(["bench", "birdbath", "beehive"]);
   assert.ok(closest >= LANTERN_APART - 1e-9, `no two lanterns stand nearer than ${LANTERN_APART} (${closest.toFixed(3)})`);
   const share = brushed / (SEEDS * IDS.length);
   assert.ok(share < 0.05, `few decorations stand among soft growth (${brushed} of ${SEEDS * IDS.length})`);
-  assert.ok(slowest < 400, `a garden is laid out in ${slowest.toFixed(0)} ms at worst`);
+  const limit = 400 * slowness(yards);
+  assert.ok(slowest < limit, `a garden is laid out in ${slowest.toFixed(0)} ms at worst, over ${limit.toFixed(0)}`);
   ok(
     `clear in ${SEEDS} gardens, all ${IDS.length} placed in each: trunk ${trunkGap.toFixed(2)} (${TRUNK_KEEP}), plant slots ${slotGap.toFixed(3)}, trees and solid scenery ${hardGap.toFixed(3)}, ` +
       `each other ${ownGap.toFixed(3)} (${DECOR_GAP}), the island's turf ${rimGap.toFixed(3)}, none past ${furthest.toFixed(2)} (${OUT_MAX}); ${brushed} of ${SEEDS * IDS.length} among soft growth, off its roots`,

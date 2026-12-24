@@ -56,6 +56,7 @@ import {
 } from "../src/state/stats-rules.ts";
 import { DECOR_CATALOG } from "../src/state/plant-rules.ts";
 import type { Garden, StatsData, StatsSession } from "../src/state/types.ts";
+import { slowness, yardstick } from "./yardstick.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -845,6 +846,7 @@ const pick = <T, K extends keyof T>(row: T, ...keys: K[]): Pick<T, K> => Object.
   const report: string[] = [];
   for (const [name, view] of views) {
     let worst = 0;
+    const yards = Array.from({ length: 5 }, yardstick);
     for (const q of [ALL, filtered]) {
       const times = Array.from({ length: 7 }, () => {
         const from = performance.now();
@@ -853,7 +855,7 @@ const pick = <T, K extends keyof T>(row: T, ...keys: K[]): Pick<T, K> => Object.
       }).sort((a, b) => a - b);
       worst = Math.max(worst, times[3]);
     }
-    assert.ok(worst < 50, `${name} takes ${worst.toFixed(1)} ms on 5 years of data`);
+    assert.ok(worst < 50 * slowness(yards), `${name} takes ${worst.toFixed(1)} ms on 5 years of data`);
     report.push(`${name} ${worst.toFixed(1)}`);
   }
   pinZone("UTC");

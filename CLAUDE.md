@@ -470,6 +470,7 @@ tilth/
   scripts/
     gen-banners.py          # pyfiglet -> assets/banners/*.txt
     check-sprites.ts        # width, charset and colour-mask validator (CI gate)
+    yardstick.ts            # how much slower this machine is, which the checks' tight speed limits are multiplied by
     check-world.ts          # seeded world contract: determinism, append-only, pinned land, culling, growth curve, speed (CI gate)
     check-camera.ts         # camera contract: pan, glide, travel limit, the island, pond and plants above the composer (CI gate)
     check-tree.ts           # study tree contract: growth curve, continuity, independence, layout, leaves, pinned shapes, labels, the tree in parts, speed (CI gate)

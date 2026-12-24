@@ -32,6 +32,7 @@ import {
   worldReach,
   type Plot,
 } from "../src/world/world.ts";
+import { median, slowness, yardstick } from "./yardstick.ts";
 
 const SEEDS = [0, 1, 12345, 0xdeadbeef, 0x7fffffff, 0xffffffff];
 const ids = (ps: Plot[]): number[] => ps.map((p) => p.index);
@@ -157,19 +158,6 @@ ok("worldRadius and plotCount strictly grow, finite at 1e9");
 // piece of arithmetic that owes nothing to the code under test, and it never shrinks: GitHub's shared Macs run the same code at 6.4 ms one hour and
 // under 5 the next. The yardstick runs beside each measurement, so both meet the same load.
 const S = 0xc0ffee;
-/** Milliseconds the yardstick takes where the limit was set (the same one as in check:tree). */
-const YARD = 9;
-const yardstick = (): number => {
-  const t = performance.now();
-  const cells = new Float32Array(4096);
-  let x = 0;
-  for (let i = 0; i < 1_000_000; i++) {
-    x += Math.sqrt(i) * Math.sin(i * 0.001);
-    cells[i & 4095] = x;
-  }
-  assert.ok(Number.isFinite(x + cells[7]));
-  return performance.now() - t;
-};
 const runs: number[] = [];
 const yards: number[] = [];
 const cx = worldRadius(1e6) * 0.5;
@@ -183,11 +171,10 @@ for (let n = 0; n < 25; n++) {
   runs.push(dt);
   yards.push(yard);
 }
-const middle = (xs: number[]): number => [...xs].sort((p, q) => p - q)[xs.length >> 1];
-const median = middle(runs);
-const limit = 5 * Math.max(1, middle(yards) / YARD);
-assert.ok(median < limit, `median ${median.toFixed(2)} ms, over ${limit.toFixed(2)} (yardstick ${middle(yards).toFixed(1)} ms)`);
-ok(`plotsInRect 60 x 40 at 1e6 points: median ${median.toFixed(2)} ms over 20 runs; limit ${limit.toFixed(2)} ms (yardstick ${middle(yards).toFixed(1)} ms)`);
+const took = median(runs);
+const limit = 5 * slowness(yards);
+assert.ok(took < limit, `median ${took.toFixed(2)} ms, over ${limit.toFixed(2)} (yardstick ${median(yards).toFixed(1)} ms)`);
+ok(`plotsInRect 60 x 40 at 1e6 points: median ${took.toFixed(2)} ms over 20 runs; limit ${limit.toFixed(2)} ms (yardstick ${median(yards).toFixed(1)} ms)`);
 
 // 7. Everything stands on its own plot's ground, off the island, and clear of its neighbours' things.
 for (const s of SEEDS) {
