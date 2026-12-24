@@ -41,6 +41,8 @@ const GARDEN: Thing[] = [{ kind: "island" }, { kind: "flowers" }, { kind: "speck
 const SEED_RGB = [1, 0.94, 0.72];
 /** While the opening is still dark, a frame may spend this long in all on building the land it is about to light, since it draws next to nothing. */
 const DARK_BUILD_MS = 16;
+/** An opening that is owed and has had no frame for this many seconds with the window in sight is given up. */
+const FRAMELESS_S = 4;
 /** Should no frame come to end the opening (the window was hidden under it), it is ended this long after its time. */
 const OPENING_SLACK_MS = 600;
 const FRAME_MS = 1000 / 30;
@@ -361,8 +363,8 @@ function showLand(): void {
 showLand();
 /** Boxes of cells the animals keep from resting over: the labels' plates as last placed, and the newest growth while it glints. Reused every frame. */
 const avoid: Box[] = [];
-/** With ?dev, every frame drawn: when, how long after the one before, and what it cost (ms), and the opening's second (-1 when none plays). */
-const frameLog: { at: number; gap: number; work: number; pick: number; opening: number }[] | undefined = query.has("dev") ? [] : undefined;
+/** With ?dev, every frame drawn: when, how long after the one before, and what it cost (ms), the opening's second (-1 when none plays), and its camera. */
+const frameLog: { at: number; gap: number; work: number; pick: number; opening: number; dist: number; yaw: number }[] | undefined = query.has("dev") ? [] : undefined;
 /** The meshes of one frame: the island first, then the plots in view. Reused so a frame allocates nothing for it. */
 const scene: Mesh[] = [];
 /** The cells of the opening's seed of light in one frame. */
@@ -474,7 +476,7 @@ interface Playing {
   size: OpeningIn;
   /** Where the seed lands and its light spreads from. */
   heart?: [x: number, y: number, z: number];
-  /** Ends it should no frame come to. */
+  /** Ends it should no frame come to: before it begins, a watch on the window; once begun, its own time and a little over. */
   timer?: ReturnType<typeof setTimeout>;
 }
 let opening: Playing | undefined;
@@ -525,8 +527,17 @@ function heartOf(o: Playing): [number, number, number] {
 /** Owes the garden an opening: all of it, or (`replay`) its growth and camera alone. None with motion paused, or over a still held with ?grow. */
 function play(replay: boolean): void {
   endOpening();
-  if ((paused && heldOpening === null) || heldGrow !== null || askedOpening === 0) return;
-  opening = { replay, from: undefined, size: treeSize() };
+  // ?opening=0 leaves out the launch's opening; Replay growth still replays.
+  if ((paused && heldOpening === null) || heldGrow !== null || (askedOpening === 0 && !replay)) return;
+  const owed: Playing = { replay, from: undefined, size: treeSize() };
+  opening = owed;
+  // The shell waits on the first frame. Should none come while the window is in sight (the garden cannot be drawn at all), it is not kept waiting.
+  let waited = 0;
+  owed.timer = setInterval(() => {
+    if (opening !== owed || owed.from !== undefined) return;
+    waited = drawable() ? waited + 1 : 0;
+    if (waited >= FRAMELESS_S) endOpening();
+  }, 1000);
   if (!replay) {
     // The words are set in the shell's own face, whatever it is.
     titleCard.style.fontFamily = getComputedStyle(shellRoot).fontFamily;
@@ -542,7 +553,8 @@ function openingFrame(now: number): OpeningFrame {
   if (!o) return REST;
   if (o.from === undefined) {
     o.from = now;
-    if (heldOpening === null) o.timer = setTimeout(endOpening, (o.replay ? REPLAY_END : END) * 1000 + OPENING_SLACK_MS);
+    clearInterval(o.timer);
+    o.timer = heldOpening === null ? setTimeout(endOpening, (o.replay ? REPLAY_END : END) * 1000 + OPENING_SLACK_MS) : undefined;
   }
   const f = openingAt(heldOpening ?? (now - o.from) / 1000, o.size, o);
   if (!f.done) return f;
@@ -566,6 +578,7 @@ function endOpening(): void {
   const o = opening;
   if (!o) return;
   opening = undefined;
+  // One call clears either kind of timer.
   clearTimeout(o.timer);
   for (const m of tree) delete m.grow;
   titleCard.hidden = true;
@@ -739,7 +752,7 @@ function draw(now: number, size: { w: number; h: number }): void {
 
   const work = performance.now() - began;
   // Dev only: each frame's time and cost, for checks that the opening does not stutter.
-  if (frameLog) frameLog.push({ at: now, gap, work, pick: picked - began, opening: opening ? (now - (opening.from ?? now)) / 1000 : -1 });
+  if (frameLog) frameLog.push({ at: now, gap, work, pick: picked - began, opening: opening ? (now - (opening.from ?? now)) / 1000 : -1, dist: cam.dist, yaw: cam.yaw });
   if (readout.hidden) return;
   workSum += work;
   workMax = Math.max(workMax, work);
@@ -1583,6 +1596,13 @@ if (query.has("dev")) {
       /** Whether frames are being drawn: the window is up, in the web view's eyes too, and the garden is open. */
       get drawing() {
         return drawable();
+      },
+      /** Where the view rests on the ground, and the camera the last frame was drawn through (the opening's, while it plays). */
+      get target() {
+        return [...rig.cam.target];
+      },
+      get eye() {
+        return { dist: eye.dist, yaw: eye.yaw, pitch: eye.pitch, home: eye.home };
       },
       /** Frames drawn so far. */
       get frames() {
