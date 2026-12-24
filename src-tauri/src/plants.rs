@@ -16,12 +16,16 @@
 //!   Sunday, by the local date of `planted_at`) becomes a rare.
 //! - The species is the first of that rarity's, in catalogue order, whose cumulative weight `c`
 //!   has `u2 * W < c * 2^32`, `W` being the rarity's total weight.
+//! - Luck `L` (`visitors.rs`; 1 with no visitor here) multiplies the rare and epic percents, and
+//!   the weight of a species never planted. The cuts are then shares of the new totals. `L` = 1
+//!   gives the plain roll to the bit, and more luck never gives a lower rarity.
 //! - A legendary owed takes the place of the roll: the first milestone, in catalogue order,
 //!   that is reached (streak: the best streak >= at; hours: total counted seconds >= at * 3600)
 //!   and whose species has never been planted (any plant of it, deleted or not).
 //!
 //! Animals and decorations unlock once the total counted seconds reach `hours * 3600`.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -349,13 +353,52 @@ pub fn odds_row(c: &SpeciesCatalog, longest_run_s: i64) -> &OddsRow {
         .unwrap_or(&c.odds[0])
 }
 
-/// The rarity `u1` lands on: the first whose cumulative percent `c` has `u1 * 100 < c * 2^32`.
-pub fn rarity_of(c: &SpeciesCatalog, u1: u32, row: &OddsRow) -> Rarity {
+/// The luck a roll has: what the visitor here multiplies its chances by (`visitors.rs`), and the
+/// species planted before.
+#[derive(Debug, Clone, Copy)]
+pub struct Luck<'a> {
+    pub times: u32,
+    /// None when `times` is 1 and it makes no difference.
+    pub found: Option<&'a HashSet<String>>,
+}
+
+impl Luck<'_> {
+    /// No visitor is here.
+    pub const NONE: Luck<'static> = Luck {
+        times: 1,
+        found: None,
+    };
+
+    /// How many times over a species counts among its rarity's.
+    fn of_species(&self, id: &str) -> u32 {
+        if self.found.is_some_and(|f| f.contains(id)) {
+            1
+        } else {
+            self.times
+        }
+    }
+}
+
+/// The rarity `u1` lands on: the first whose cumulative weight `c` has `u1 * W < c * 2^32`, a
+/// rarity's weight being its percent, `luck` times over for rare and epic, and `W` their total
+/// (100 with no luck).
+pub fn rarity_of(c: &SpeciesCatalog, u1: u32, row: &OddsRow, luck: u32) -> Rarity {
+    let weights = || {
+        c.odds_order.iter().enumerate().map(|(i, r)| {
+            let times = match r {
+                Rarity::Rare | Rarity::Epic => luck,
+                _ => 1,
+            };
+            let percent = row.percent.get(i).copied().unwrap_or(0);
+            (*r, u128::from(percent) * u128::from(times))
+        })
+    };
+    let total: u128 = weights().map(|(_, w)| w).sum();
     let mut cum: u128 = 0;
-    for (i, r) in c.odds_order.iter().enumerate() {
-        cum += u128::from(row.percent.get(i).copied().unwrap_or(0));
-        if u128::from(u1) * 100 < cum * TWO_32 {
-            return *r;
+    for (r, w) in weights() {
+        cum += w;
+        if u128::from(u1) * total < cum * TWO_32 {
+            return r;
         }
     }
     // Unreachable while the percents add to 100 (`check_species`).
@@ -373,14 +416,16 @@ pub fn cap_epic(c: &SpeciesCatalog, rarity: Rarity, epics_this_week: i64) -> Rar
 }
 
 /// The species `u2` lands on among a rarity's species in catalogue order: the first whose
-/// cumulative weight `c` has `u2 * W < c * 2^32`.
-pub fn species_of(c: &SpeciesCatalog, rarity: Rarity, u2: u32) -> &str {
+/// cumulative weight `c` has `u2 * W < c * 2^32`. Under luck, one never planted weighs that many
+/// times as much.
+pub fn species_of<'c>(c: &'c SpeciesCatalog, rarity: Rarity, u2: u32, luck: &Luck<'_>) -> &'c str {
     let pool = || c.species.iter().filter(|s| s.rarity == rarity);
-    let total: u128 = pool().map(|s| u128::from(s.weight)).sum();
+    let weigh = |s: &Species| u128::from(s.weight) * u128::from(luck.of_species(&s.id));
+    let total: u128 = pool().map(weigh).sum();
     let mut cum: u128 = 0;
     let mut last = "";
     for s in pool() {
-        cum += u128::from(s.weight);
+        cum += weigh(s);
         if u128::from(u2) * total < cum * TWO_32 {
             return &s.id;
         }
@@ -396,14 +441,15 @@ pub fn roll<'c>(
     session_id: &str,
     longest_run_s: i64,
     epics_this_week: i64,
+    luck: &Luck<'_>,
 ) -> (Rarity, &'c str) {
     let d = draws(session_id);
     let rarity = cap_epic(
         c,
-        rarity_of(c, d.u1, odds_row(c, longest_run_s)),
+        rarity_of(c, d.u1, odds_row(c, longest_run_s), luck.times),
         epics_this_week,
     );
-    (rarity, species_of(c, rarity, d.u2))
+    (rarity, species_of(c, rarity, d.u2, luck))
 }
 
 /// The legendaries owed, in milestone order: each milestone reached whose species has never
@@ -433,13 +479,14 @@ pub struct Choice<'c> {
 }
 
 /// The plant for a session: the first legendary owed (`owed`, from `owed_legendaries`; empty for
-/// the pre-P4 backfill), else its roll with the epic cap.
+/// the pre-P4 backfill), else its roll with the epic cap and the luck there is.
 pub fn choose<'c>(
     c: &'c SpeciesCatalog,
     session_id: &str,
     longest_run_s: i64,
     epics_this_week: i64,
     owed: &[&'c str],
+    luck: &Luck<'_>,
 ) -> Choice<'c> {
     if let Some(species) = owed.first() {
         return Choice {
@@ -447,7 +494,7 @@ pub fn choose<'c>(
             rarity: Rarity::Legendary,
         };
     }
-    let (rarity, species) = roll(c, session_id, longest_run_s, epics_this_week);
+    let (rarity, species) = roll(c, session_id, longest_run_s, epics_this_week, luck);
     Choice { species, rarity }
 }
 
@@ -516,6 +563,17 @@ mod tests {
 
     fn cat() -> &'static SpeciesCatalog {
         species_catalog()
+    }
+
+    // The plain roll, with no visitor here: what every test but the lucky ones checks.
+    fn roll<'c>(c: &'c SpeciesCatalog, id: &str, run_s: i64, epics: i64) -> (Rarity, &'c str) {
+        super::roll(c, id, run_s, epics, &Luck::NONE)
+    }
+    fn rarity_of(c: &SpeciesCatalog, u1: u32, row: &OddsRow) -> Rarity {
+        super::rarity_of(c, u1, row, 1)
+    }
+    fn species_of(c: &SpeciesCatalog, rarity: Rarity, u2: u32) -> &str {
+        super::species_of(c, rarity, u2, &Luck::NONE)
     }
 
     #[test]
@@ -663,6 +721,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lucky_rolls_match_the_shared_vectors() {
+        let v: Value =
+            serde_json::from_str(include_str!("../../scripts/fixtures/visitor-vectors.json"))
+                .unwrap();
+        let rolls = v["rolls"].as_array().unwrap();
+        assert!(rolls.len() > 50);
+        for r in rolls {
+            let found: HashSet<String> = serde_json::from_value(r["found"].clone()).unwrap();
+            let luck = Luck {
+                times: u(&r["luck"]),
+                found: Some(&found),
+            };
+            let (rarity, species) = super::roll(
+                cat(),
+                r["sessionId"].as_str().unwrap(),
+                r["longestRunS"].as_i64().unwrap(),
+                r["epicsThisWeek"].as_i64().unwrap(),
+                &luck,
+            );
+            assert_eq!(rarity.as_str(), r["rarity"].as_str().unwrap(), "{r}");
+            assert_eq!(species, r["species"].as_str().unwrap(), "{r}");
+        }
+    }
+
+    #[test]
+    fn luck_never_lowers_a_rarity_and_never_plants_a_legendary() {
+        let c = cat();
+        let found: HashSet<String> = ["daisy", "fern", "moonflower"].map(String::from).into();
+        for n in 0..20_000 {
+            let id = format!("luck-{n}");
+            for row in &c.odds {
+                let mut last = Rarity::Common;
+                for times in 1..=4 {
+                    let luck = Luck {
+                        times,
+                        found: Some(&found),
+                    };
+                    let (rarity, species) = super::roll(c, &id, row.min_run_s, 0, &luck);
+                    assert!(
+                        rarity >= last && rarity < Rarity::Legendary,
+                        "{id} x{times}"
+                    );
+                    if times == 1 {
+                        assert_eq!((rarity, species), roll(c, &id, row.min_run_s, 0));
+                    }
+                    last = rarity;
+                }
+            }
+            // The week's third epic is a rare, whatever the luck.
+            let luck = Luck {
+                times: 4,
+                found: None,
+            };
+            assert_ne!(super::roll(c, &id, 5400, 2, &luck).0, Rarity::Epic);
+        }
+    }
+
     /// The first id `p4-<n>` whose draws pass `ok`.
     fn find(ok: impl Fn(Draws) -> bool) -> String {
         (0..1_000_000)
@@ -797,12 +913,12 @@ mod tests {
         );
         // An owed legendary takes the place of the roll; the backfill passes none.
         let owed = owed_legendaries(c, 30, 0, none);
-        let pick = choose(c, "p4-0", 5400, 0, &owed);
+        let pick = choose(c, "p4-0", 5400, 0, &owed, &Luck::NONE);
         assert_eq!(
             (pick.species, pick.rarity),
             ("phoenix-lily", Rarity::Legendary)
         );
-        let pick = choose(c, "p4-0", 5400, 0, &[]);
+        let pick = choose(c, "p4-0", 5400, 0, &[], &Luck::NONE);
         assert_eq!((pick.rarity, pick.species), roll(c, "p4-0", 5400, 0));
     }
 

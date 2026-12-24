@@ -3,7 +3,7 @@
 //! tested in `plants.rs`.
 
 use super::*;
-use crate::plants::{HOUR_S, species_catalog};
+use crate::plants::{HOUR_S, Luck, species_catalog};
 
 const T0: i64 = 1_800_000_000_000;
 const MIN: i64 = 60;
@@ -27,7 +27,7 @@ fn find_id(prefix: &str, run_s: i64, ok: impl Fn(Rarity, &str) -> bool) -> Strin
     (0..1_000_000)
         .map(|n| format!("{prefix}-{n}"))
         .find(|id| {
-            let (r, s) = plants::roll(species_catalog(), id, run_s, 0);
+            let (r, s) = plants::roll(species_catalog(), id, run_s, 0, &Luck::NONE);
             ok(r, s)
         })
         .expect("an id")
@@ -43,7 +43,7 @@ fn find_ids(
     (0..1_000_000)
         .map(|n| format!("{prefix}-{n}"))
         .filter(|id| {
-            let (r, s) = plants::roll(species_catalog(), id, run_s, 0);
+            let (r, s) = plants::roll(species_catalog(), id, run_s, 0, &Luck::NONE);
             ok(r, s)
         })
         .take(count)
@@ -176,7 +176,7 @@ fn stop_plants_the_roll_and_reports_it() {
     let stop = study_as(&mut db, &s, "first", 30, T0);
     assert!(stop.counted);
     let planted = stop.planted.clone().unwrap();
-    let (rarity, species) = plants::roll(species_catalog(), "first", 30 * MIN, 0);
+    let (rarity, species) = plants::roll(species_catalog(), "first", 30 * MIN, 0, &Luck::NONE);
     assert_eq!(
         planted,
         Planted {
@@ -187,6 +187,7 @@ fn stop_plants_the_roll_and_reports_it() {
             slot: 0,
             planted_at: T0 + 30 * MIN_MS,
             is_new: true,
+            luck: 1,
         }
     );
     assert_eq!(
@@ -221,7 +222,7 @@ fn stop_plants_the_roll_and_reports_it() {
         json["planted"],
         serde_json::json!({
             "id": planted.id, "sessionId": "first", "species": species, "rarity": rarity.as_str(),
-            "slot": 0, "plantedAt": T0 + 30 * MIN_MS, "isNew": true
+            "slot": 0, "plantedAt": T0 + 30 * MIN_MS, "isNew": true, "luck": 1
         })
     );
     let json = serde_json::to_value(&garden).unwrap();
@@ -271,7 +272,7 @@ fn the_launch_close_plants_silently() {
     }
     // The app quits here; the next launch closes it at its credited time.
     assert_eq!(db.close_open_sessions(T0 + 5 * HOUR_MS).unwrap(), 1);
-    let (rarity, species) = plants::roll(species_catalog(), "left-open", 12 * MIN, 0);
+    let (rarity, species) = plants::roll(species_catalog(), "left-open", 12 * MIN, 0, &Luck::NONE);
     assert_eq!(
         all_plants(&db),
         [(
@@ -380,7 +381,12 @@ fn the_epic_cap_is_two_live_epics_a_local_week() {
     let third = &all_plants(&db)[2];
     assert_eq!(
         third.1,
-        plants::species_of(species_catalog(), Rarity::Rare, plants::draws(&epics[2]).u2)
+        plants::species_of(
+            species_catalog(),
+            Rarity::Rare,
+            plants::draws(&epics[2]).u2,
+            &Luck::NONE
+        )
     );
     // A Stop in the new week: one epic there so far, so a second stays epic; a third is rare.
     let stop = study_as(&mut db, &s, &epics[4], 90, mon + 2 * HOUR_MS);
@@ -448,7 +454,7 @@ fn legendaries_are_owed_in_order_and_planted_once() {
     let three = study_as(&mut db, &s, "three", 10, T0 + 2 * HOUR_MS)
         .planted
         .unwrap();
-    let (rarity, species) = plants::roll(species_catalog(), "three", 10 * MIN, 0);
+    let (rarity, species) = plants::roll(species_catalog(), "three", 10 * MIN, 0, &Luck::NONE);
     assert_eq!((three.species.as_str(), three.rarity), (species, rarity));
     // A deleted legendary is still planted: it is not owed again.
     soft_delete_plant(&db, 0);
@@ -569,7 +575,7 @@ fn the_backfill_plants_old_sessions_in_order_once() {
     assert_eq!(db.close_open_sessions(T0).unwrap(), 1);
     let cat = species_catalog();
     let expect = |id: &str, run: i64| {
-        let (r, s) = plants::roll(cat, id, run, 0);
+        let (r, s) = plants::roll(cat, id, run, 0, &Luck::NONE);
         (id.to_string(), s.to_string(), r.as_str().to_string())
     };
     let got: Vec<(String, String, String)> = all_plants(&db)
@@ -993,9 +999,46 @@ fn check_history(db: &Db, date_of: impl Fn(i64) -> NaiveDate) -> usize {
     for m in &species_catalog().milestones {
         assert!(plants.iter().filter(|p| p.1 == m.species).count() <= 1);
     }
-    // Non-legendary plants are their session's roll, the cap aside.
-    let mut capped = 0;
-    for p in plants.iter().filter(|p| p.2 != "legendary") {
+    // Non-legendary plants are their session's roll, the cap aside, with the luck of the visitor
+    // here then (spec 2.15): worked out again from the sessions that had ended and the plants
+    // that stood.
+    let runs: Vec<(i64, i64, i64, String)> = db
+        .conn()
+        .prepare(
+            "SELECT x.ended_at, r.started_at, r.ended_at, r.ended_by FROM runs r
+             JOIN sessions x ON x.id = r.session_id WHERE x.status = 'planted'
+             ORDER BY r.started_at, r.id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    let (mut capped, mut lucky) = (0, 0);
+    for (i, p) in plants
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.2 != "legendary")
+    {
+        let ended = runs.iter().filter(|r| r.0 <= p.4);
+        let walked = visitors::walk(
+            visitors::visitor_catalog(),
+            ended.map(|r| StretchRun {
+                started_at: r.1,
+                ended_at: r.2,
+                end: End::of(&r.3),
+            }),
+        );
+        let before: Vec<(Rarity, i64)> = plants[..i]
+            .iter()
+            .map(|b| (Rarity::parse(&b.2).unwrap(), b.4))
+            .collect();
+        let found: HashSet<String> = plants[..i].iter().map(|b| b.1.clone()).collect();
+        let luck = Luck {
+            times: visitors::visit_at(&walked.arrivals, &before, p.4).map_or(1, |v| v.luck),
+            found: Some(&found),
+        };
+        lucky += usize::from(luck.times > 1);
         let run: i64 = db
             .conn()
             .query_row(
@@ -1004,13 +1047,14 @@ fn check_history(db: &Db, date_of: impl Fn(i64) -> NaiveDate) -> usize {
                 |r| r.get(0),
             )
             .unwrap();
-        let (r, s) = plants::roll(species_catalog(), &p.0, run, 0);
+        let (r, s) = plants::roll(species_catalog(), &p.0, run, 0, &luck);
         if r == Rarity::Epic && p.2 == "rare" {
-            assert_eq!(p.1, plants::roll(species_catalog(), &p.0, run, 9).1);
+            assert_eq!(p.1, plants::roll(species_catalog(), &p.0, run, 9, &luck).1);
             capped += 1;
         } else {
             assert_eq!((p.2.as_str(), p.1.as_str()), (r.as_str(), s));
         }
     }
+    assert!(lucky > 10, "visitors came: {lucky}");
     capped
 }

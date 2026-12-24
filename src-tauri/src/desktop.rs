@@ -55,6 +55,7 @@ use crate::hotkeys::{self, Action, Row, Table};
 use crate::notify::{self, Kind, Prefs};
 use crate::streak;
 use crate::tray::{self, Glance, Toggle, Tray};
+use crate::visitors::{self, Visit};
 use crate::widget::{self, Widget};
 
 /// The payload is a `Desktop`, sent whenever any of it changes.
@@ -317,6 +318,8 @@ enum Note {
     Look,
     /// Look again and set every part of the tray: a click ticked its menu by itself.
     LookAgain,
+    /// A tick was saved: look again, and see whether a visitor has come.
+    Ticked,
     Planted(Planted),
     Goal,
     /// The main window was closed to the tray.
@@ -375,7 +378,8 @@ pub fn heard(app: &AppHandle, event: &Event) {
     match event {
         Event::Planted(planted) => tell(app, Note::Planted(planted.clone())),
         Event::Goal(_) => tell(app, Note::Goal),
-        Event::Sample(_) | Event::Tick(_) => poke(app),
+        Event::Tick(_) => tell(app, Note::Ticked),
+        Event::Sample(_) => poke(app),
         Event::Lockin(_) | Event::Inbox(_) | Event::TrackerSeen => {}
         // An import or a recovery: its hotkeys, widget and tray are another garden's.
         Event::Replaced => garden_opened(app),
@@ -388,7 +392,18 @@ fn to_next_minute() -> Duration {
     Duration::from_millis((60_000 - into) as u64 + 50)
 }
 
+/// How long after its coming a visitor is still told of. It can show up to 10 minutes late, since
+/// a session counts from its 10th minute; one older than this was here before Tilth looked.
+const VISIT_NEWS_MS: i64 = 15 * 60_000;
+
+/// The visitor to tell of now: one that came lately, and after the last one told of (`told`, when
+/// that one came).
+fn visit_news(visit: Option<Visit>, told: i64, now: i64) -> Option<Visit> {
+    visit.filter(|v| v.arrived_at > told && now - v.arrived_at < VISIT_NEWS_MS)
+}
+
 fn work(app: AppHandle, notes: Receiver<Note>) {
+    let mut told_visit = i64::MIN;
     loop {
         let mut again = false;
         let first = match notes.recv_timeout(to_next_minute()) {
@@ -401,6 +416,17 @@ fn work(app: AppHandle, notes: Receiver<Note>) {
             match note {
                 Note::Look => {}
                 Note::LookAgain => again = true,
+                Note::Ticked => {
+                    let now = now_ms();
+                    let visit = garden(&app, |db| db.visit(now)).unwrap_or_default();
+                    if let Some(v) = visit_news(visit, told_visit, now) {
+                        told_visit = v.arrived_at;
+                        if let Some(text) = visitors::arrival_text(visitors::visitor_catalog(), &v)
+                        {
+                            notify_if(&app, Kind::Visitor, &text);
+                        }
+                    }
+                }
                 Note::Planted(p) => {
                     let text = notify::plant_text(&p.species, p.rarity, p.is_new);
                     notify_if(&app, Kind::Plant, &text);
@@ -1578,6 +1604,30 @@ pub mod ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_visitor_is_told_of_once_and_only_as_it_comes() {
+        let visit = Visit {
+            visitor: "gold-hare".into(),
+            arrived_at: 1_000,
+            leaves_at: 86_401_000,
+            plants_left: 3,
+            luck: 2,
+        };
+        let here = |told, now| visit_news(Some(visit.clone()), told, now).is_some();
+        assert!(here(i64::MIN, 1_000));
+        assert!(
+            here(i64::MIN, 1_000 + 10 * 60_000),
+            "a session's 10th minute"
+        );
+        assert!(!here(1_000, 61_000), "told already");
+        assert!(here(500, 61_000), "another came after the last told of");
+        assert!(
+            !here(i64::MIN, 1_000 + VISIT_NEWS_MS),
+            "here before Tilth looked"
+        );
+        assert!(visit_news(None, i64::MIN, 0).is_none());
+    }
     use crate::commands::AppState;
 
     const T0: i64 = 1_800_000_000_000;

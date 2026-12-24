@@ -59,7 +59,7 @@ pub const TICK_EVENT: &str = "tilth://tick";
 pub const GOAL_EVENT: &str = "tilth://goal";
 
 /// Emitted by Stop when the session planted a plant (P4, spec 2.3), after its last tick and
-/// goal. Payload: `db::Planted` (`{ id, sessionId, species, rarity, slot, plantedAt, isNew }`),
+/// goal. Payload: `db::Planted` (`{ id, sessionId, species, rarity, slot, plantedAt, isNew, luck }`),
 /// the same object Stop returns as `planted`. A session closed at launch plants silently.
 pub const PLANTED_EVENT: &str = "tilth://planted";
 
@@ -431,7 +431,9 @@ impl AppState {
         if let (Some(open), Some(clock)) = (garden.open_session.as_mut(), inner.clock.as_ref())
             && open.id == clock.session_id
         {
-            open.focused_s += clock.gap(now, mono).0;
+            let gap = clock.gap(now, mono).0;
+            open.focused_s += gap;
+            garden.stretch_s += gap;
         }
         Ok(garden)
     }
@@ -1133,5 +1135,6 @@ mod tests {
         state.tick(T0 + 60_000, m0 + ms(60_000)).unwrap().unwrap();
         let g = state.garden(None, T0 + 90_500, m0 + ms(90_500)).unwrap();
         assert_eq!(g.open_session.unwrap().focused_s, 90);
+        assert_eq!(g.stretch_s, 90, "and so does the stretch");
     }
 }

@@ -2,8 +2,8 @@
 //! decisions are pure; `send` hands one to the system.
 //!
 //! Rules:
-//! - Plant and goal go out only while the main window is hidden or not in front, since otherwise
-//!   the garden says it itself.
+//! - Plant, goal and a lucky visitor's coming go out only while the main window is hidden or not in front, since otherwise
+//!   the garden says it itself. A visitor's goes by the plant switch: it is about plants.
 //! - Streak at risk goes out once a day, at the first look from 20:00 (local) that finds a
 //!   streak of at least 1 and a goal today that is not met. The day is then spent, sent or not:
 //!   in quiet hours nothing is sent, and nothing is saved up for later.
@@ -86,6 +86,8 @@ pub struct Prefs {
 pub enum Kind {
     Plant,
     Goal,
+    /// A lucky visitor has come (spec 2.15).
+    Visitor,
     /// The first time the main window is closed to the tray.
     Hidden,
 }
@@ -98,7 +100,7 @@ impl Prefs {
     /// Whether a notification goes out at `minute` of the local day.
     pub fn allows(&self, kind: Kind, minute: u32, in_front: bool) -> bool {
         let wanted = match kind {
-            Kind::Plant => self.plant && !in_front,
+            Kind::Plant | Kind::Visitor => self.plant && !in_front,
             Kind::Goal => self.goal && !in_front,
             Kind::Hidden => true,
         };
@@ -264,7 +266,7 @@ mod tests {
 
     #[test]
     fn plant_and_goal_wait_for_the_garden_to_be_out_of_sight() {
-        for kind in [Kind::Plant, Kind::Goal] {
+        for kind in [Kind::Plant, Kind::Goal, Kind::Visitor] {
             assert!(ALL.allows(kind, 600, false));
             assert!(!ALL.allows(kind, 600, true));
             assert!(!quiet("09:00-11:00").allows(kind, 600, false));

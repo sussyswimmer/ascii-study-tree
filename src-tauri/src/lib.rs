@@ -19,6 +19,7 @@ pub mod stats;
 pub mod streak;
 pub mod tracker;
 pub mod tray;
+pub mod visitors;
 pub mod widget;
 
 use tauri::{Manager, RunEvent};

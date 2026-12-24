@@ -125,9 +125,10 @@ use crate::classify::State;
 use crate::desktop;
 use crate::engine::{self, Live, Source};
 use crate::growth::{self, DayShare};
-use crate::plants::{self, Rarity};
+use crate::plants::{self, Luck, Rarity};
 use crate::stats;
 use crate::streak::{self, Day, Streak};
+use crate::visitors::{self, End, StretchRun, Visit};
 
 #[path = "db_p5.rs"]
 mod p5;
@@ -280,6 +281,11 @@ pub struct Garden {
     pub unlocks: Vec<Unlock>,
     /// The on-screen animal cap: the `animals.max` setting, else 3.
     pub animals_max: i64,
+    /// The lucky visitor here now (spec 2.15).
+    pub visit: Option<Visit>,
+    /// The focused seconds of the stretch going on, the open manual session's included, whether
+    /// or not that counts yet (`Db::stretch_s`).
+    pub stretch_s: i64,
     /// Sessions waiting in the Review inbox (P5).
     pub inbox_count: i64,
     /// Whether the tracker is on and available (P5).
@@ -312,6 +318,8 @@ pub struct Planted {
     pub planted_at: i64,
     /// The first plant of its species: it was just found.
     pub is_new: bool,
+    /// What a lucky visitor multiplied its chances by: 1 with none here, and for a legendary.
+    pub luck: u32,
 }
 
 /// An `unlocks` row: a species found, an animal unlocked or a decoration earned.
@@ -979,6 +987,54 @@ fn unlock_by_hours(tx: &Connection, device: &str, at: i64) -> Result<()> {
     Ok(())
 }
 
+/// The runs a stretch is made of (spec 2.15), in time order: those of the counted sessions the
+/// user started, but for ones that ended too long before `at` to matter to a visit then. The
+/// open session's are left out unless `open`; only its last run can still be going.
+fn stretch_runs(conn: &Connection, at: i64, open: bool) -> Result<Vec<StretchRun>> {
+    let sql = format!(
+        "SELECT r.started_at, r.ended_at, r.ended_by, x.status = 'open'
+         FROM sessions x JOIN runs r ON r.session_id = x.id
+         WHERE {COUNTED_SESSION} AND x.source = 'manual' AND COALESCE(x.ended_at, ?1) > ?2
+           AND (?3 OR x.status = 'planted')
+         ORDER BY r.started_at, r.id"
+    );
+    let from = at - visitors::look_back_ms(visitors::visitor_catalog());
+    let mut st = conn.prepare(&sql)?;
+    let runs = st
+        .query_map(params![at, from, open], |r| {
+            let by: Option<String> = r.get(2)?;
+            let end = match by {
+                Some(by) => End::of(&by),
+                None if r.get(3)? => End::Going,
+                None => End::Break,
+            };
+            Ok(StretchRun {
+                started_at: r.get(0)?,
+                ended_at: r.get(1)?,
+                end,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(runs)
+}
+
+/// The lucky visitor here at `at` (spec 2.15), worked out from the runs and plants as saved.
+fn visit_tx(conn: &Connection, at: i64) -> Result<Option<Visit>> {
+    let walked = visitors::walk(visitors::visitor_catalog(), stretch_runs(conn, at, true)?);
+    let Some(first) = walked.arrivals.iter().map(|a| a.at).min() else {
+        return Ok(None);
+    };
+    let mut st = conn.prepare("SELECT rarity, planted_at FROM plants WHERE planted_at >= ?1")?;
+    let plants: Vec<(String, i64)> = st
+        .query_map([first], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let plants: Vec<(Rarity, i64)> = plants
+        .iter()
+        .filter_map(|(rarity, at)| Some((Rarity::parse(rarity)?, *at)))
+        .collect();
+    Ok(visitors::visit_at(&walked.arrivals, &plants, at))
+}
+
 /// A planted session, as planting reads it.
 struct Sown<'a> {
     id: &'a str,
@@ -992,8 +1048,9 @@ struct Sown<'a> {
 /// Plants a planted session's one plant (spec 2.3): the first legendary owed, if `owing` gives
 /// the local date the best streak is worked out to (None for the pre-P4 backfill, which owes
 /// none), else its roll with the epic cap. Its slot is the number of plants the garden has ever
-/// had; the first plant of a species writes its `unlocks` row, at `planted_at`. None, and
-/// nothing written, if the session already has a plant.
+/// had; the first plant of a species writes its `unlocks` row, at `planted_at`. A lucky visitor
+/// here at `planted_at` lends its luck (spec 2.15), but not to the backfill, which plants what
+/// P4 would have. None, and nothing written, if the session already has a plant.
 fn plant_tx(
     tx: &Connection,
     device: &str,
@@ -1011,17 +1068,21 @@ fn plant_tx(
         return Ok(None);
     }
     let catalog = plants::species_catalog();
-    let owed = match owing {
+    let mut st = tx.prepare("SELECT DISTINCT species FROM plants")?;
+    let found: HashSet<String> = st
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (owed, visit) = match owing {
         Some(today) => {
-            let mut st = tx.prepare("SELECT DISTINCT species FROM plants")?;
-            let planted: HashSet<String> = st
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            plants::owed_legendaries(catalog, best_streak(tx, today)?, total_s(tx)?, |species| {
-                planted.contains(species)
-            })
+            let (best, total) = (best_streak(tx, today)?, total_s(tx)?);
+            let owed = plants::owed_legendaries(catalog, best, total, |s| found.contains(s));
+            (owed, visit_tx(tx, sown.ended_at)?)
         }
-        None => Vec::new(),
+        None => (Vec::new(), None),
+    };
+    let luck = Luck {
+        times: visit.map_or(1, |v| v.luck),
+        found: Some(&found),
     };
     // Live epics planted in the local week (Monday to Sunday) of this plant's planted_at.
     let week = date_of(sown.ended_at).iso_week();
@@ -1033,7 +1094,7 @@ fn plant_tx(
         .into_iter()
         .filter(|at| date_of(*at).iso_week() == week)
         .count() as i64;
-    let choice = plants::choose(catalog, sown.id, sown.longest_run_s, epics, &owed);
+    let choice = plants::choose(catalog, sown.id, sown.longest_run_s, epics, &owed, &luck);
     let id = new_id();
     tx.execute(
         "INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, deleted_at, device_id)
@@ -1062,6 +1123,10 @@ fn plant_tx(
         slot,
         planted_at: sown.ended_at,
         is_new,
+        luck: match choice.rarity {
+            Rarity::Legendary => 1,
+            _ => luck.times,
+        },
     }))
 }
 
@@ -1422,6 +1487,8 @@ impl Db {
             plants: self.plants()?,
             unlocks: self.unlocks()?,
             animals_max,
+            visit: self.visit(now)?,
+            stretch_s: self.stretch_s(now)?,
             inbox_count: self.inbox_count()?,
             tracker: Tracker {
                 on: self.tracker_on()?,
@@ -1439,6 +1506,33 @@ impl Db {
         let planted = catch_up_tx(&tx, &self.device_id, &*self.date_of, now)?;
         tx.commit()?;
         Ok(planted)
+    }
+
+    /// The lucky visitor here at `now` (spec 2.15). Reads only.
+    pub fn visit(&self, now: i64) -> Result<Option<Visit>> {
+        visit_tx(&self.conn, now)
+    }
+
+    /// The focused seconds of the stretch going on at `now` (spec 2.15): the planted sessions'
+    /// runs as saved, then the open manual session's as its engine has them.
+    pub fn stretch_s(&self, now: i64) -> Result<i64> {
+        let open = open_session_tx(&self.conn)?;
+        let live = self.live.as_ref().filter(|l| {
+            l.engine.source == Source::Manual && open.as_ref().is_some_and(|o| o.id == l.id)
+        });
+        let mut runs = stretch_runs(&self.conn, now, false)?;
+        runs.extend(
+            live.iter()
+                .flat_map(|l| &l.engine.runs)
+                .map(|r| StretchRun {
+                    started_at: r.started_at,
+                    ended_at: r.ended_at(),
+                    end: r.ended_by.map_or(End::Going, End::of),
+                }),
+        );
+        let catalog = visitors::visitor_catalog();
+        let walked = visitors::walk(catalog, runs);
+        Ok(visitors::stretch_ms(catalog, &walked, now) / 1000)
     }
 
     /// Live plants in slot order.
@@ -4358,3 +4452,7 @@ mod p4_tests;
 #[cfg(test)]
 #[path = "db_p5_tests.rs"]
 mod p5_tests;
+
+#[cfg(test)]
+#[path = "db_visitor_tests.rs"]
+mod visitor_tests;

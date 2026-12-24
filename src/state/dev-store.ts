@@ -2031,7 +2031,7 @@ export class DevStore implements Store {
 
   /** The stretch going on, in whole focused seconds: the open session's as its engine has them now (sessionNow), whatever it counts. */
   private stretchS(now: number): number {
-    const before = this.stretchRuns(now, (s) => s.status === "planted").map((r) => ({ startedAt: r.startedAt, endedAt: r.endedAt, endedBy: r.endedBy }));
+    const before = this.stretchRuns(now, (s) => s.status === "planted").map((r) => ({ startedAt: r.startedAt, endedAt: r.endedAt, endedBy: r.endedBy ?? "stop" }));
     const open = this.openRow();
     const e = open && open.id === this.ownId && open.source === "manual" ? this.engine : null;
     const live = (e?.runs ?? []).map((r) => ({ startedAt: r.startedAt, endedAt: runEndedAt(r), endedBy: r.endedBy }));
