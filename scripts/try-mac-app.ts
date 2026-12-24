@@ -185,7 +185,7 @@ const tilth = async (): Promise<App> => {
 const own = async (): Promise<Win[]> => windowsOf((await tilth()).pid);
 /** Tilth's garden window, if it is on screen. The others are told by their size, because a window's title takes the permission this tests without. */
 const garden = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer === 0 && w.w >= 700);
-const overlay = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer > 0 && w.w >= 800 && w.h >= 400);
+const overlay = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.alpha > 0.5 && w.layer > 0 && w.w >= 800 && w.h >= 400);
 const widget = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer > 0 && w.w === 240 && w.h >= 150 && w.h <= 260);
 
 let woken = 0;
@@ -1131,6 +1131,7 @@ await step("A blocked site in every browser", async () => {
       const early = shot(`first-look-${slug}-${page.replaceAll(" ", "-")}`, middlePart);
       const looked = since(at);
       const first = early && (await ask<{ mean: number }>({ do: "ink", path: early })).mean > 40 ? "drawn" : "black";
+      if (first === "black") wrong.push(`${name}: the overlay came up black over ${page}`);
       const reason = await thing(/^YouTube is on the blocklist$/, /./, 8, cover);
       // The window is there before its page: a picture taken now may be black, and so may be what the user sees.
       await until(`${page}: the overlay is drawn`, 6, async () => {

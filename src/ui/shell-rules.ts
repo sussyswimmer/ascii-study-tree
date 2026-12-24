@@ -234,11 +234,15 @@ export interface Intent {
   at: number;
   /** Shut at once with the pointer on it: until the pointer moves away from that spot, it does not open again. */
   still?: boolean;
+  /** A button went down on the rail and is not up yet: the sidebar waits, or it would slide in between and the click would be lost. */
+  pressed?: boolean;
 }
 
 export type IntentEvent =
   | { type: "enter" | "move"; t: number; x: number; y: number }
   | { type: "leave"; t: number }
+  /** A button went down on the rail, and came up again, wherever that was. */
+  | { type: "press" | "lift"; t: number }
   /** Opened at once: the keyboard, a pull from the edge. */
   | { type: "open"; t: number }
   /** Shut at once: Escape, the close button. */
@@ -252,6 +256,8 @@ export const CLOSED: Intent = { phase: "closed", since: 0, inside: false, x: 0, 
 
 /** The next state of the sidebar's hover intent. */
 export function intentStep(s: Intent, e: IntentEvent): Intent {
+  // The press is for the rail's button, so nothing opens under it; a pull to the right still does ("open").
+  if (s.pressed && (e.type === "enter" || e.type === "move")) return { ...s, inside: true, x: e.x, y: e.y, at: e.t };
   // The rail comes back under a pointer that never moved, and the browser says it entered: the user who pressed Escape has not asked for the sidebar.
   if (s.still && (e.type === "enter" || e.type === "move")) {
     if (Math.hypot(e.x - s.x, e.y - s.y) <= THROUGH_PX) return { ...s, inside: true };
@@ -275,8 +281,13 @@ export function intentStep(s: Intent, e: IntentEvent): Intent {
       if (s.phase === "arming") return { ...s, phase: "closed", inside: false };
       if (s.phase === "open") return { ...s, phase: "closing", since: e.t, inside: false };
       return { ...s, inside: false };
+    case "press":
+      return s.phase === "closed" || s.phase === "arming" ? { ...s, phase: "closed", since: e.t, pressed: true } : s;
+    case "lift":
+      // What was pressed has opened: the sidebar stays in until the pointer moves on.
+      return s.pressed ? { ...s, pressed: false, still: s.inside } : s;
     case "open":
-      return { ...s, phase: "open", since: e.t, still: false };
+      return { ...s, phase: "open", since: e.t, still: false, pressed: false };
     case "close":
       return { ...s, phase: "closed", since: e.t, still: s.inside };
     case "release":

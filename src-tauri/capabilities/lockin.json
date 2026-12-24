@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "lockin",
-  "description": "The lock-in overlay (lockin.rs): it hears tilth://lockin and nothing else needs a permission. Its commands, lockin_state and lockin_respond, are the app's own.",
+  "description": "The lock-in overlay (lockin.rs): it hears tilth://lockin and nothing else needs a permission. Its commands, lockin_state, lockin_drawn and lockin_respond, are the app's own.",
   "windows": ["lockin-*"],
   "permissions": [
     "core:event:allow-listen",

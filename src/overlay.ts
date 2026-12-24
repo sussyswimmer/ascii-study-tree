@@ -1,7 +1,8 @@
 /**
  * The lock-in overlay's page (CLAUDE.md 2.7 "Lock-in", src-tauri/src/lockin.rs). Rust opens one window per appearance over the blocked app, unfocused,
  * and destroys it when the appearance ends. This page reads the appearance on load (`lockin_state`, since the show event went out before it listened),
- * follows `tilth://lockin` after that, and answers with `lockin_respond`.
+ * follows `tilth://lockin` after that, and answers with `lockin_respond`. Once its words are on the screen it says so (`lockin_drawn`), and a Mac
+ * brings the window into sight then.
  */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -69,6 +70,13 @@ async function respond(action: "back" | "allow5"): Promise<void> {
 back.addEventListener("click", () => void respond("back"));
 allow.addEventListener("click", () => void respond("allow5"));
 
+/** When what the page shows now has been drawn: a frame with it, and the start of the next. Or a second later, for a web view that draws none unseen. */
+async function drawn(): Promise<void> {
+  const frame = (): Promise<unknown> => new Promise(requestAnimationFrame);
+  const late = new Promise((done) => setTimeout(done, 1000));
+  await Promise.race([document.fonts.ready.then(frame).then(frame), late]);
+}
+
 async function start(): Promise<void> {
   await listen<LockinEvent>(LOCKIN_EVENT, (event) => show(event.payload));
   const now = await invoke<LockinEvent | null>("lockin_state");
@@ -81,6 +89,10 @@ async function start(): Promise<void> {
   });
 }
 
-start().catch(() => {
-  note.textContent = "Tilth could not be reached.";
-});
+start()
+  .catch(() => {
+    note.textContent = "Tilth could not be reached.";
+  })
+  .then(drawn)
+  .then(() => invoke("lockin_drawn"))
+  .catch((e: unknown) => console.error("Tilth: the overlay could not say that it is drawn.", e));

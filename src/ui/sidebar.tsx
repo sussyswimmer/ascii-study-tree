@@ -220,14 +220,26 @@ export function Side(p: SideProps) {
   const pull = useRef<{ x: number; id: number } | undefined>(undefined);
   useEffect(() => {
     const move = (e: PointerEvent): void => {
+      gone(e);
+      // Let go where the page could not hear it, outside the window for one.
+      if (intentRef.current.pressed && e.buttons === 0) feed({ type: "lift", t: performance.now() });
       if (!pull.current || e.pointerId !== pull.current.id) return;
       if (e.clientX - pull.current.x >= PULL_PX) {
         pull.current = undefined;
         feed({ type: "open", t: performance.now() });
       }
     };
+    // A sidebar that slid in under a pressed button may never hear the pointer come or go, and would then stay out for good. So the window's own moves
+    // tell it too: a pointer past its box, and on nothing of its own, has left.
+    const gone = (e: PointerEvent): void => {
+      const box = side.current;
+      if (!box || !intentRef.current.inside || !intentOpen(intentRef.current) || e.clientX < box.offsetLeft + box.offsetWidth) return;
+      if (e.target instanceof Node && (box.contains(e.target) || rail.current?.contains(e.target))) return;
+      feed({ type: "leave", t: performance.now() });
+    };
     const up = (): void => {
       pull.current = undefined;
+      feed({ type: "lift", t: performance.now() });
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -718,6 +730,7 @@ export function Side(p: SideProps) {
     <>
       <nav ref={rail} class="rail" aria-label="Tilth" inert={open} {...hover} onPointerOver={placeTip} onFocusIn={placeTip} onPointerDown={(e) => {
           pull.current = { x: e.clientX, id: e.pointerId };
+          if (e.button === 0) feed({ type: "press", t: performance.now() });
         }}>
         <button
           ref={opener}

@@ -389,7 +389,21 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(s.phase, "arming", "shut with the pointer elsewhere: nothing is held against it");
   s = run(CLOSED, { type: "enter", t: 0, x: 5, y: 5 }, { type: "close", t: 6 }, { type: "open", t: 7 }, { type: "close", t: 8 }, { type: "open", t: 9 });
   assert.equal(s.phase, "open", "the keyboard opens it whatever the pointer does");
-  ok("hover intent: crossing stays shut, rest opens at 120 ms, 300 ms grace, held, release, open and close");
+
+  // A press on the rail is for its button: the sidebar does not slide in before the button comes up, or the click would be lost.
+  s = run(CLOSED, { type: "enter", t: 0, x: 26, y: 180 }, { type: "press", t: 100 }, { type: "move", t: 110, x: 27, y: 180 });
+  assert.equal(intentDue(s), undefined, "nothing is due while the button is down");
+  s = run(s, { type: "time", t: 5000, held: false }, { type: "lift", t: 5001 }, { type: "move", t: 5002, x: 27, y: 181 }, { type: "time", t: 9000, held: false });
+  assert.equal(s.phase, "closed", "nor after it came up, until the pointer moves on");
+  assert.equal(run(s, { type: "move", t: 9010, x: 27, y: 181 + THROUGH_PX + 1 }).phase, "arming", "then the hover works as before");
+  s = run(CLOSED, { type: "enter", t: 0, x: 2, y: 300 }, { type: "press", t: 20 }, { type: "open", t: 90 });
+  assert.equal(s.phase, "open", "a pull to the right still opens it");
+  assert.equal(run(s, { type: "lift", t: 95 }).phase, "open", "and letting go leaves it out");
+  s = run(CLOSED, { type: "enter", t: 0, x: 2, y: 300 }, { type: "press", t: 20 }, { type: "leave", t: 40 }, { type: "lift", t: 60 }, { type: "enter", t: 90, x: 2, y: 300 });
+  assert.equal(s.phase, "arming", "let go away from the rail: nothing is held against it");
+  assert.equal(run(CLOSED, { type: "open", t: 0 }, { type: "press", t: 5 }).phase, "open", "a press on an open one changes nothing");
+  assert.equal(run(CLOSED, { type: "lift", t: 5 }), CLOSED, "a press elsewhere, let go, is nothing to it");
+  ok("hover intent: crossing stays shut, rest opens at 120 ms, 300 ms grace, held, release, open and close, never during a press");
 
   // The sidebar slid out under a resting pointer: a click soon after, with the pointer still there, means the rail button beneath.
   const opened = { x: 26, y: 180, t: 1000 };
