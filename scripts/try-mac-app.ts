@@ -772,7 +772,7 @@ await step("The permission", async () => {
   console.log(`macOS shows a window of ${shown.map((w) => w.owner).join(", ")}`);
   const given = allowTitles();
   for (const name of [...ASKERS.slice(0, 2), "System Settings"]) attempt("/usr/bin/killall", name);
-  await openGarden();
+  const was = await openGarden();
   const { pid } = await tilth();
   const at = Date.now();
   await clickOn(/^Restart Tilth$/);
@@ -783,6 +783,10 @@ await step("The permission", async () => {
   restarted = Date.now();
   await until("with its window", 20, garden);
   console.log(`the restart from Rules shows its window ${since(at)} after the click`);
+  await sleep(1000);
+  const now = await garden();
+  assert.ok(now, "the window stays");
+  assert.deepEqual([now.x, now.y, now.w, now.h].map(Math.round), [was.x, was.y, was.w, was.h].map(Math.round), "the window comes back where it was, and as large");
   ok("the Rules panel asks macOS for the permission and restarts Tilth");
   if (!given) return skip("this Mac does not let a script give the permission, so window titles are tested only without it");
   await openPanel("Rules");
@@ -852,6 +856,26 @@ await step("The tracker", async () => {
   ok("the tracker reads the title of the window in front and opens a session by itself");
 });
 
+await step("The widget with the garden closed", async () => {
+  await openGarden();
+  await studying();
+  if (!(await widget())) await choose(/^Show widget$/);
+  const small = await until("the widget shows", 12, widget);
+  remember("The widget's Stop", await thing(/^Stop$/, BUTTON, 10, small), small);
+  await press(KEY.W, "cmd");
+  await until("Cmd+W closes the garden", 8, async () => !(await garden()) && (await tilth()).policy === "accessory");
+  await essay.use();
+  assert.ok(await widget(), "the widget stays");
+  try {
+    await thing(/^Stop$/, BUTTON, 10, small);
+  } catch (e) {
+    console.log(`Tilth answers VoiceOver: ${JSON.stringify(await ask({ do: "answers", pid: (await tilth()).pid }))}`);
+    throw e;
+  }
+  await essay.keeps("beside the widget");
+  ok("with the garden closed to the menu bar, VoiceOver still reads the widget");
+});
+
 await step("Over a full-screen app", async () => {
   // Without titles only the app whose name is blocked can bring the overlay.
   const desk = titles ? essay : discord;
@@ -862,10 +886,6 @@ await step("Over a full-screen app", async () => {
   await desk.use();
   await studying();
   if (!(await widget())) await choose(/^Show widget$/);
-  if (titles) {
-    const small = await until("the widget shows", 12, widget);
-    remember("The widget's Stop", await thing(/^Stop$/, BUTTON, 10, small), small);
-  }
   await desk.set({ full: true });
   await sleep(1500);
   if (titles) {

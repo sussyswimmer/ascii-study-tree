@@ -279,6 +279,28 @@ func tree(_ pid: pid_t, _ of: String) throws -> [[String: Any]] {
   return out
 }
 
+/// What an app itself answers VoiceOver, and with which error: for a log, when its windows are not there.
+func answers(_ pid: pid_t) -> [String: Any] {
+  let app = AXUIElementCreateApplication(pid)
+  _ = AXUIElementSetMessagingTimeout(app, 3)
+  var out: [String: Any] = [:]
+  for name in ["AXHidden", "AXFrontmost", "AXWindows", "AXChildren", "AXMainWindow", "AXFocusedWindow"] {
+    var got: CFTypeRef?
+    let error = AXUIElementCopyAttributeValue(app, name as CFString, &got)
+    if error != .success {
+      out[name] = "error \(error.rawValue)"
+    } else if let list = got as? [AXUIElement] {
+      out[name] = list.map { "\(value($0, "AXRole") as? String ?? "?") \(value($0, "AXSubrole") as? String ?? "?")" }
+    } else if let got = got, CFGetTypeID(got) == AXUIElementGetTypeID() {
+      let one = got as! AXUIElement
+      out[name] = "\(value(one, "AXRole") as? String ?? "?") \(value(one, "AXSubrole") as? String ?? "?")"
+    } else {
+      out[name] = plain(got) ?? "nothing"
+    }
+  }
+  return out
+}
+
 func element(_ order: [String: Any]) throws -> AXUIElement {
   guard let i = (order["i"] as? NSNumber)?.intValue, elements.indices.contains(i) else { throw Refused(why: "No such element.") }
   return elements[i]
@@ -434,6 +456,7 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     return true
   case "wake": return wake(pid_t(try number(order, "pid")), try words(order, "how"))
   case "tree": return try tree(pid_t(try number(order, "pid")), order["of"] as? String ?? "windows")
+  case "answers": return answers(pid_t(try number(order, "pid")))
   case "at": return try stack(try number(order, "x"), try number(order, "y"), (order["pid"] as? NSNumber)?.int32Value)
   case "act":
     let action = try words(order, "action")
