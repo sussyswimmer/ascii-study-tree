@@ -8,23 +8,27 @@
 
 // ---- the look ----
 
-/** Every look choice of the charts. Colours are CSS colours on the black ground. */
+/**
+ * Every look choice of the charts. Colours are CSS colours on the sheet the Stats panel lays its charts on (tokens.css --paper-raise): ink and
+ * pigment on pale paper, as a page of a notebook, where the garden beside it is light on black. The painter leaves the ground clear, so the
+ * sheet itself shows under the glyphs; `ground` is what the colours are mixed toward and measured against (check:charts).
+ */
 export const LOOK = {
   /** One cell in CSS pixels. */
   cell: { w: 8, h: 16 },
   family: "JetBrains Mono",
-  ground: "#000000",
-  /** Text: values, names, axis and legend text, and what is barely there. The first three are the shell's inks. */
-  ink: "#eceee9",
-  ink2: "#b1b6ae",
-  ink3: "#8e958c",
+  ground: "#f8fbf2",
+  /** Text: values, names, axis and legend text, and what is barely there. The shell's three inks on paper. */
+  ink: "#1c3421",
+  ink2: "#38533c",
+  ink3: "#456048",
   /** Hairlines at the axis ticks, and the line the marks stand on. */
-  grid: "#1f231f",
-  base: "#4a4f49",
-  /** Marks that belong to no subject: a leaf green. */
-  accent: "#8fd694",
-  /** The goal line, and the name beside it. */
-  goal: "#d9c27a",
+  grid: "#dde6d3",
+  base: "#8aa386",
+  /** Marks that belong to no subject: a leaf green, deep enough that a quiet column of it still shows and a lit one stands well off it. */
+  accent: "#205d29",
+  /** The goal line, and the name beside it: straw, as ink. */
+  goal: "#8c6200",
   /** Its dashes and the gaps between them, in 2 px squares. */
   goalDash: [3, 2],
   /** Shades, lightest first, and the order touching marks take them in: heavy and light by turns, so neighbours are told apart without colour. */
@@ -38,17 +42,17 @@ export const LOOK = {
   /** How bright each of the four heatmap steps is, on top of its shade. */
   heat: [0.75, 0.82, 0.9, 1],
   /** A heatmap cell with nothing in it. */
-  none: "#5b615a",
-  /** How bright a line chart's columns and the ground behind its line are: quiet, so the line in front leads, and still 3 to 1 on black, as marks must be. */
-  quiet: 0.5,
-  /** Columns that stand out among the quiet ones (a day that reached its goal): brighter, and still behind the line. */
-  lit: 0.84,
-  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on black. */
-  faint: 0.62,
+  none: "#80927b",
+  /** How much of their colour a line chart's columns and the ground behind its line keep: quiet, so the line in front leads, and still 3 to 1 on the sheet, as marks must be. */
+  quiet: 0.62,
+  /** Columns that stand out among the quiet ones (a day that reached its goal): deeper, and still behind the line. */
+  lit: 0.95,
+  /** The short bins of a histogram with a threshold: fainter, and never under 4 to 1 on the sheet. */
+  faint: 0.75,
   /** A row's track from its value to what it is out of. */
   track: 0.34,
   /** A donut's slice of everything too small to name: it stands back behind the named ones. */
-  rest: "#6c726b",
+  rest: "#7d8f79",
   /** Lines are one square thick. Each series' dashes and gaps, in squares, so lines that cross differ in more than colour. */
   lineDash: [
     [1, 0],
@@ -81,7 +85,7 @@ export const LOOK = {
   /** Up to this many days along the bottom are each named by weekday; more, and only the Mondays are, by their number. */
   fewDays: 10,
   /** Around the picked mark. */
-  pick: "#eceee9",
+  pick: "#1c3421",
   empty: "Nothing in this range yet.",
   /** Stat tile digits, five squares tall; two squares share a cell, one above the other. */
   digits: {
@@ -403,11 +407,13 @@ function stepFor(max: number, unit: Unit, n: number, steps: readonly number[] = 
 
 // ---- colour ----
 
-/** A colour dimmed toward black: k is how much of it stays. Reads #rrggbb and rgb(); any other colour is left as it is. */
+const GROUND_RGB = [1, 3, 5].map((i) => parseInt(LOOK.ground.slice(i, i + 2), 16));
+
+/** A colour let back into the ground it is drawn on: k is how much of it stays. Reads #rrggbb and rgb(); any other colour is left as it is. */
 export function dim(color: string, k: number): string {
   const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
   const rgb = hex ? hex.slice(1).map((h) => parseInt(h, 16)) : /^rgb\(/.test(color) ? (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number) : [];
-  return rgb.length === 3 ? `rgb(${rgb.map((v) => Math.round(v * k)).join(" ")})` : color;
+  return rgb.length === 3 ? `rgb(${rgb.map((v, i) => Math.round(GROUND_RGB[i] + (v - GROUND_RGB[i]) * k)).join(" ")})` : color;
 }
 
 /** The shade of the i-th of n marks that touch in a row, or in a ring, where the last touches the first too: no two neighbours share one or come close. */
@@ -1508,8 +1514,7 @@ export function drawChart(canvas: ChartCanvas, chart: Chart, dpr: number, select
   canvas.style.setProperty("height", `${size.height}px`);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2D canvas is not available");
-  ctx.fillStyle = LOOK.ground;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  // Sizing a canvas clears it, and it is left clear: the sheet it lies on is its ground.
   const px = (cw / FONT.advance) * 1000;
   ctx.font = `${px}px "${LOOK.family}", monospace`;
   ctx.textBaseline = "alphabetic";

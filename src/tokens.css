@@ -1,7 +1,7 @@
 /* What every page shares (the garden's window, the lock-in overlay, the mini widget): the two typefaces and the tokens.
    The garden is night: black, drawn in glyphs. The interface around it is daylight: pale green paper with deep green ink, lit against the dark like
    a window, so each token has two values. "Paper" is the default; "dusk" is for the few things that lie on the garden itself (the rail, the top
-   line, a hint in the sky, a chart's well), which keep light ink on dark. A part picks its side by a selector in the lists below and everything
+   line, a hint in the sky, the widget's picture), which keep light ink on dark. A part picks its side by a selector in the lists below and everything
    inside it follows, since custom properties inherit. */
 
 /* Nunito (OFL, assets/fonts/Nunito-OFL.txt): the interface's words. Variable in weight; its figures are all one width, so times line up as they
@@ -129,7 +129,6 @@
 .rail,
 .topline,
 .composer-hint,
-.stats-body,
 .w-picture,
 .dusk {
   --ink: var(--dusk-ink);
