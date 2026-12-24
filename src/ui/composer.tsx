@@ -43,7 +43,8 @@ import {
 /** At most this many subjects are listed while typing. */
 const SHOWN = 7;
 
-export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text: string, stopped: Stopped): void }) {
+/** `settled`: the garden's opening is over, so what is said here can be heard. */
+export function Composer({ garden, settled, onStopped }: { garden: Garden; settled: boolean; onStopped(text: string, stopped: Stopped): void }) {
   const open = garden.openSession;
   const subject = open ? garden.subjects.find((s) => s.id === open.subjectId) : undefined;
   const manual = open?.source === "manual";
@@ -77,7 +78,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running garden={garden} session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} onStopped={onStopped} />;
+    return <Running garden={garden} session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} settled={settled} hotkey={hotkey} onStopped={onStopped} />;
   }
   return (
     <Picker
@@ -87,6 +88,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
       last={startSubject(garden)}
       tracking={open ? trackingText(subject?.name, open.focusedS) : undefined}
       blocking={blocking}
+      settled={settled}
       hotkey={hotkey}
     />
   );
@@ -104,6 +106,7 @@ function Picker({
   last,
   tracking,
   blocking,
+  settled,
   hotkey,
 }: {
   /** For the line about a lucky visitor that is here. */
@@ -115,6 +118,7 @@ function Picker({
   last?: Subject;
   tracking?: string;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
 }) {
   const [text, setText] = useState("");
@@ -347,7 +351,7 @@ function Picker({
         </button>
       </div>
       {/* Quiet: only while nothing else speaks over the composer. */}
-      <BlockCue blocking={blocking} busy={showList || fresh || error !== "" || tracking !== undefined} />
+      <BlockCue blocking={blocking} settled={settled} busy={showList || fresh || error !== "" || tracking !== undefined} />
       {/* A lucky visitor that is here (spec 2.15), as quiet: with none here this adds nothing. */}
       <LuckySlip garden={garden} secs={null} busy={showList || fresh || error !== "" || tracking !== undefined} />
       {error && (
@@ -390,6 +394,7 @@ function Running({
   subject,
   tracking,
   blocking,
+  settled,
   hotkey,
   onStopped,
 }: {
@@ -399,6 +404,7 @@ function Running({
   subject: Subject | undefined;
   tracking: boolean;
   blocking: Blocks;
+  settled: boolean;
   hotkey: string;
   onStopped(text: string, stopped: Stopped): void;
 }) {
@@ -513,7 +519,7 @@ function Running({
           Stop
         </button>
       </div>
-      <BlockCue blocking={blocking} busy={error !== ""} />
+      <BlockCue blocking={blocking} settled={settled} busy={error !== ""} />
       {/* How far the next lucky visitor is, or that one is here (spec 2.15): only in a session the user started. */}
       <LuckySlip garden={garden} secs={secs} busy={error !== ""} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}

@@ -535,7 +535,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
         say={setSaid}
       />
       {(garden.subjects.length > 0 || head) && <TopLine garden={garden} beside={besideOf(panel)} note={head} />}
-      <Composer garden={garden} onStopped={onStopped} />
+      <Composer garden={garden} settled={settled} onStopped={onStopped} />
       {result && (
         <p class="result" key={result.n}>
           {result.text}
