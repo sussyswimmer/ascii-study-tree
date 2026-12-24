@@ -901,22 +901,35 @@ await step("The permission while Tilth runs", async () => {
   assert.ok(await titlesRow(false), "nothing is given yet");
   assert.ok(permit("Accessibility", true), NOT_GIVEN);
   const at = Date.now();
-  if (await on(20)) {
+  // On in Rules is macOS's word for it. The user gives the permission for the titles, so this Tilth must also get one out of another app.
+  const titled = (): Promise<boolean> => tracked().then(() => true).catch(() => false);
+  const said = (await on(20)) && since(at);
+  shot("rules");
+  if (said && (await titled())) {
     assert.equal((await tilth()).pid, pid, "it is the same Tilth");
     titles = true;
-    shot("rules");
-    return ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart, though Tilth was told of it before it was so`);
+    await essay.set({ title: "Notes" });
+    await noSession();
+    return ok(`Accessibility given while Tilth runs shows in Rules ${said} later, and titles are read, with no restart, though Tilth was told of it before it was so`);
   }
   // Not seen. What does bring it is worth knowing, and the steps after this need it.
+  const wrong = said ? `Rules said On after ${said}, but the running Tilth got no title out of another app` : "a running Tilth did not see the permission in 20 s";
   await ask({ do: "announce" });
-  const told = await on(12);
-  if (!told) {
-    await restartFromRules();
+  await openPanel("Rules");
+  let what = "It did once it was told again, after the permission was written";
+  if (!((await on(12)) && (await titled()))) {
+    await noSession();
     await openPanel("Rules");
-    await until("Rules says window titles are on after Restart Tilth", 12, () => titlesRow(true));
+    // The button is there only while Rules says Off.
+    const button = await titlesRow(false);
+    await (button ? restartFromRules() : quitTilth());
+    await openPanel("Rules");
+    await until("Rules says window titles are on after a restart", 12, () => titlesRow(true));
+    await tracked();
+    what = `Told again it did not either, and ${button ? "Restart Tilth in Rules" : "quitting and opening it"} brought it`;
   }
   titles = true;
-  throw new Error(`a running Tilth did not see the permission in 20 s. ${told ? "It did once it was told again, after the permission was written" : "Told again it did not either, and Restart Tilth in Rules brought it"}`);
+  throw new Error(`${wrong}. ${what}`);
 });
 
 await step("A second start", async () => {
