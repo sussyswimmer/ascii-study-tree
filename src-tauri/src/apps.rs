@@ -179,7 +179,7 @@ pub fn find(folders: &[PathBuf], ext: &str, deep: usize) -> Vec<PathBuf> {
 // ---- Windows: a Start menu shortcut ----
 
 /// Programs that run something else, so a shortcut to one does not say which app comes up.
-const HOSTS: [&str; 19] = [
+const HOSTS: [&str; 20] = [
     "chrome_proxy",
     "cmd",
     "conhost",
@@ -193,6 +193,7 @@ const HOSTS: [&str; 19] = [
     "msedge_proxy",
     "msiexec",
     "powershell",
+    "private_browsing",
     "pwsh",
     "python",
     "pythonw",
@@ -1048,6 +1049,7 @@ mod tests {
             None,
             Some("--app-id=1"),
         ));
+        none(&lnk(Some(r"C:\x\private_browsing.exe"), true, None, None));
         none(&lnk(Some(r"C:\x\readme.txt"), true, None, None));
         none(&lnk(Some(r"C:\x\.exe"), true, None, None));
         none(&lnk(None, true, None, None));
