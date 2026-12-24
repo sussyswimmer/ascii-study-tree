@@ -88,7 +88,7 @@ const ALLOW_FIRST: &str = "Allow Tilth in System Settings, General, Login Items.
 
 /// The parts of the main window that are kept. Whether it was hidden is not. A Mac has no maximized
 /// windows: one that fills its screen says it is one, and put back as one it comes back a little
-/// smaller each time. Its size and place say it all there.
+/// smaller each time. `keep_frame` keeps its size and place there.
 pub fn window_parts() -> StateFlags {
     let place = StateFlags::SIZE | StateFlags::POSITION;
     if cfg!(target_os = "macos") {
@@ -776,7 +776,7 @@ fn entering_full_screen(app: &AppHandle) {
         eprintln!("tilth: the window's place was not kept: {e}");
         return;
     }
-    keep_scale(app);
+    keep_frame(app);
     *locked(&desk.windowed) = place_file(app).and_then(|file| std::fs::read(file).ok());
 }
 
@@ -886,15 +886,31 @@ fn keep_maximized(app: &AppHandle) {
     mark_place(app, marked_maximized);
 }
 
-/// The window-state plugin has just saved the main window, in pixels: by which scale is kept beside
-/// it, since the next launch may make the window on a screen of another one (`put_back`). The plugin
-/// passes the mark by, and drops it each time it saves.
+/// The window-state plugin has just saved the main window. On a Mac this writes the window's real
+/// frame over that. The plugin keeps no size for a window that fills its screen, which macOS calls
+/// zoomed, but does keep its corner; and it keeps pixels without saying by which scale, while the
+/// next launch may make the window on a screen of another one (`put_back`). The plugin passes the
+/// scale by, and drops it each time it saves.
 #[cfg(target_os = "macos")]
-fn keep_scale(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN)
-        && let Ok(scale) = window.scale_factor()
-    {
-        mark_place(app, |file| marked_scale(file, scale));
+fn keep_frame(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    let frame = || -> tauri::Result<Frame> {
+        let (at, size) = (window.outer_position()?, window.outer_size()?);
+        // Not `inner_size`, which is the web view's.
+        let bar = u32::try_from(window.inner_position()?.y - at.y).unwrap_or(0);
+        Ok(Frame {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height.saturating_sub(bar),
+            scale: window.scale_factor()?,
+        })
+    };
+    match frame() {
+        Ok(frame) => mark_place(app, |file| marked_frame(file, frame)),
+        Err(e) => eprintln!("tilth: the window's place was not kept: {e}"),
     }
 }
 
@@ -916,13 +932,33 @@ fn marked_maximized(file: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec_pretty(&all).ok()
 }
 
-/// The window-state file with the scale the main window's place is by. A file that has one was not
-/// saved again since, so its own stands.
+/// The main window on a Mac: its frame's corner and the size inside the frame, in pixels, and the
+/// scale they are by.
 #[cfg(any(target_os = "macos", test))]
-fn marked_scale(file: &[u8], scale: f64) -> Option<Vec<u8>> {
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+/// The window-state file with the main window at `frame`. All five numbers belong together, so all
+/// are written.
+#[cfg(any(target_os = "macos", test))]
+fn marked_frame(file: &[u8], frame: Frame) -> Option<Vec<u8>> {
+    if frame.width == 0 || frame.height == 0 {
+        return None;
+    }
     let mut all: serde_json::Value = serde_json::from_slice(file).ok()?;
     let main = all.get_mut(MAIN)?.as_object_mut()?;
-    main.entry("scale").or_insert_with(|| scale.into());
+    main.insert("x".into(), frame.x.into());
+    main.insert("y".into(), frame.y.into());
+    main.insert("width".into(), frame.width.into());
+    main.insert("height".into(), frame.height.into());
+    main.insert("scale".into(), frame.scale.into());
+    main.insert("maximized".into(), false.into());
     serde_json::to_vec_pretty(&all).ok()
 }
 
@@ -977,7 +1013,7 @@ fn resized(window: &Window) {
 pub fn quitting(app: &AppHandle) {
     keep_maximized(app);
     #[cfg(target_os = "macos")]
-    keep_scale(app);
+    keep_frame(app);
     let kept = app.try_state::<Desk>().and_then(|desk| {
         // The second is a quit in full screen, on a Mac.
         let hidden = locked(&desk.place).take();
@@ -1197,7 +1233,7 @@ fn hide_main(window: &Window) {
     }
     keep_maximized(app);
     #[cfg(target_os = "macos")]
-    keep_scale(app);
+    keep_frame(app);
     // A window that never said it left full screen: the place it had before.
     let windowed = app
         .try_state::<Desk>()
@@ -1603,16 +1639,41 @@ mod tests {
     }
 
     #[test]
-    fn a_macs_window_place_is_kept_with_its_scale() {
-        let file = br#"{"main":{"width":2200,"x":80,"maximized":false}}"#;
-        let once = marked_scale(file, 2.0).unwrap();
-        let read = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
-        let main = serde_json::json!({"width":2200,"x":80,"maximized":false,"scale":2.0});
-        assert_eq!(read(&once), serde_json::json!({ "main": main }));
-        // Not saved again since: these numbers are still by the first scale.
-        assert_eq!(read(&marked_scale(&once, 1.0).unwrap()), read(&once));
+    fn a_macs_window_that_fills_its_screen_comes_back_as_large() {
+        // What the plugin leaves of one: the corner it has now, and the size it had before.
+        let stale = saved_at([0, 25, 1100, 692], true, None);
+        let screens = [mac_screen(0.0, 1440.0, 900.0)];
+        let room = screens[0].work;
+        let frame = Frame {
+            x: 0,
+            y: (room.y * 2.0) as i32,
+            width: (room.width * 2.0) as u32,
+            height: ((room.height - 28.0) * 2.0) as u32,
+            scale: 2.0,
+        };
+        let kept = marked_frame(&stale, frame).unwrap();
+        let back = place_in_points(&kept, 28.0, &screens).unwrap();
+        assert_eq!(
+            (back.x, back.y, back.width, back.height + 28.0),
+            (room.x, room.y, room.width, room.height)
+        );
+        // Saved again on a screen of another scale: that one stands, with its own numbers.
+        let small = Frame {
+            x: 10,
+            y: 40,
+            width: 900,
+            height: 600,
+            scale: 1.0,
+        };
+        let again = marked_frame(&kept, small).unwrap();
+        let back = place_in_points(&again, 28.0, &screens).unwrap();
+        assert_eq!(
+            (back.x, back.y, back.width, back.height),
+            (10.0, 40.0, 900.0, 600.0)
+        );
+        assert_eq!(marked_frame(&kept, Frame { width: 0, ..small }), None);
         for broken in ["", "{}", r#"{"main":4}"#] {
-            assert_eq!(marked_scale(broken.as_bytes(), 1.0), None, "{broken}");
+            assert_eq!(marked_frame(broken.as_bytes(), small), None, "{broken}");
         }
     }
 
