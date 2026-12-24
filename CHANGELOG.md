@@ -10,12 +10,13 @@ A review and GitHub's Mac then found more, now fixed:
 - A browser that is busy for a moment keeps the overlay on a blocked site.
 - The overlay comes up with its words drawn, not as a black screen first.
 - A page about 1 / x is no longer taken for X.
+- A quick click on an icon in the rail did nothing if the button was still down when the sidebar slid out, a tenth of a second after the pointer got there. This was so on every system, and the sidebar could then stay out. The sidebar now waits for the click.
 - Rules says what is true: which browsers can be covered on macOS 27.3, what still pauses focus with Lock-in off, that Try a title's answer does not hold while titles cannot be read, and which other apps a picked app's word also matches.
 
-On GitHub's Apple silicon Mac a YouTube video and YouTube's home page were covered in Safari, Chrome, Firefox and Edge, 0.1 to 4.4 s after the page's title showed.
+On GitHub's Macs, one with Apple silicon and one with Intel, a YouTube video and YouTube's home page were covered in Safari, Chrome, Firefox and Edge, 0.1 to 5.2 s after the page's title showed.
 
 Known limits:
-- macOS 27.3 renamed and split that permission's list. Tilth's text covers it, but nobody has tried it on such a Mac yet, and GitHub's Mac is macOS 26.
+- macOS 27.3 renamed and split that permission's list. Tilth's text covers it, but nobody has tried it on such a Mac yet, and GitHub's Macs are macOS 26 and 15.
 - An unsigned Tilth can lose the permission when it is updated. Take Tilth out of the list with the minus button and add it again.
 - Blocking goes by the page's title: a page that names a site in the same way (an article titled "Discord - Wikipedia") is blocked too, and a page with a title of its own may not be.
 
