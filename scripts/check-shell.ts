@@ -2828,7 +2828,13 @@ import * as B from "../src/ui/blocking-rules.ts";
   // The row the status and the composer's line point at is the one titles.tsx draws, and the slip is the one every card leaves room for.
   assert.ok(readFileSync(new URL("../src/ui/titles.tsx", import.meta.url), "utf8").includes("titles-row"));
   assert.ok(readFileSync(new URL("../src/ui/rules.tsx", import.meta.url), "utf8").includes('".rules-panel .titles-row"'));
-  assert.ok(readFileSync(new URL("../src/ui/blocking.tsx", import.meta.url), "utf8").includes('class="tracking block-cue"'));
+  const page = (file: string): string => readFileSync(new URL(`../src/ui/${file}`, import.meta.url), "utf8");
+  assert.ok(page("blocking.tsx").includes('class="tracking block-cue"'));
+  // The permission takes buttons away that may have focus: each place keeps it, and the row is no longer lit. WebKit sends no focusout for either.
+  assert.match(page("titles.tsx"), /useFocusKept\(ctl, given, /, "the row's buttons");
+  assert.match(page("titles.tsx"), /if \(given\) onLeave\?\.\(\);/, "the row's light");
+  assert.match(page("blocking.tsx"), /useFocusKept\(slip, !shown, toComposer\)/, "the composer's slip");
+  assert.match(page("blocking.tsx"), /useFocusKept\(box, !status\.toTitles, /, "the Blocklist's button");
   assert.ok(readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8").includes("#shell:has(.tracking) .panel"), "cards leave room for a slip over the composer");
   ok("blocking's words are plain and short");
 }
