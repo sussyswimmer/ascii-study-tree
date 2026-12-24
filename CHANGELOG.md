@@ -1,5 +1,19 @@
 # Changelog
 
+## The shell joins the garden's night (2026-12-24)
+
+The owner found that light green panels on a black garden looked machine-made. The shell is now one near-black world with it (decision 53, spec 2.9).
+- Every panel, the sidebar, composer, widget, lock-in overlay and recovery page are the same near-black, with bone ink, square corners and one hairline round them. No shadows, glow, blur or gradients.
+- A subject's own colour is the only strong colour: Start and Plant take the colour of the subject they are about to start.
+- JetBrains Mono names things and carries figures; IBM Plex Sans (OFL, bundled) takes Nunito's place for running words.
+- Charts are drawn on the panel's own ground, with subjects in the colours of their leaves.
+
+Demo: open the garden, hover the rail, then open Stats and Subjects.
+
+Known limits:
+- Run in Chromium only so far, not in the web views of a Windows PC or a Mac.
+- With the sidebar open but not pinned, it covers the left 28 px of the Stats panel, as before.
+
 ## Letters in their own shape (2026-12-24)
 
 The owner found the garden stretched upward. The shapes were true, but every letter was squeezed to two thirds of its width to fit a 6 x 12 cell.
