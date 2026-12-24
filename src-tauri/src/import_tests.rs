@@ -120,6 +120,51 @@ fn good_settings_are_taken() {
     }
 }
 
+/// An export from before the web's Discord and Reddit's posts were seeds gets the two as it is
+/// taken; one made since says it has had them.
+#[test]
+fn an_export_with_the_first_seeds_gets_the_later_ones() {
+    let mut file = fixture()["export"].clone();
+    let rules = file["tables"]["rules"].as_array_mut().unwrap();
+    for (n, match_on, pattern, label) in [
+        (0, "app", "discord", "Discord"),
+        (1, "title", "reddit", "Reddit"),
+    ] {
+        let mut rule = rules[2].clone();
+        rule["id"] = json!(format!("019b4a00-0000-7000-8000-0000000000a{n}"));
+        rule["match_on"] = json!(match_on);
+        rule["pattern"] = json!(pattern);
+        rule["label"] = json!(label);
+        rule["flag"] = Json::Null;
+        rule["sort"] = json!(4 + n);
+        rules.push(rule);
+    }
+    let labels = |state: &AppState| -> Vec<(String, String)> {
+        let rules = state.with_db(|db| db.list_rules()).unwrap();
+        let kept = rules.into_iter().filter(|r| r.sort > 3);
+        kept.map(|r| (r.label, r.pattern)).collect()
+    };
+    let (one, two) = (Folder::new(), Folder::new());
+    let here = AppState::open(&one.0, T0).unwrap();
+    here.import(&file.to_string(), T0).unwrap();
+    let web = "- Discord|\u{2022} Discord";
+    let want = [
+        ("Discord", "discord"),
+        ("Reddit", "reddit|: r/"),
+        ("Discord website", web),
+    ]
+    .map(|(l, p)| (l.to_string(), p.to_string()));
+    assert_eq!(labels(&here), want);
+    here.with_db(|db| {
+        let rules = db.list_rules()?;
+        db.delete_rule(&rules.last().unwrap().id, T0)
+    })
+    .unwrap();
+    let there = AppState::open(&two.0, T0).unwrap();
+    there.import(&exported(&here, T0), T0).unwrap();
+    assert_eq!(labels(&there), want[..2]);
+}
+
 #[test]
 fn what_is_no_export_at_all_is_said_to_be_none() {
     let export = fixture()["export"].to_string();

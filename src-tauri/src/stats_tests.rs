@@ -383,8 +383,8 @@ fn deleted_sections_subjects_and_rules_are_read_and_marked() {
     };
     assert_eq!(label(&yt), ("YouTube", true));
     assert_eq!(label(&discord), ("Discord", false));
-    // No other allow rule: the six block seeds, changed or deleted, are all there is.
-    assert_eq!(data.rules.len(), 6);
+    // No other allow rule: the seven block seeds, changed or deleted, are all there is.
+    assert_eq!(data.rules.len(), 7);
     assert_eq!(data.sessions[2].blocks[0].rule_id, discord);
 }
 

@@ -2441,7 +2441,7 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
     "every seed, allowlist then blocklist, sort 0..n-1, enabled",
   );
   assert.ok(rules.every((x) => UUID7.test(x.id)));
-  assert.equal(p5(disk).settings["rules.seeded"], "1");
+  assert.equal(p5(disk).settings["rules.seeded"], "2");
   const youtube = rules.find((x) => x.label === "YouTube") as Rule;
   await store.deleteRule(youtube.id);
   // Opened again (the next launch): nothing is inserted again, and the deleted seed stays deleted, in the trash.
@@ -2453,7 +2453,51 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   const old = new Fake();
   craft(old, { sessions: [] });
   assert.equal((await open(old).listRules()).length, want.length);
-  ok("p5 seeds: inserted once (rules.seeded), allowlist then blocklist in file order; a deleted seed never comes back");
+  // A garden seeded before the web's Discord and Reddit's posts were in the file ("1") gets the two once, and nothing the user changed is undone.
+  type Kept = { label: string; pattern: string; enabled: boolean; deletedAt: number | null; sort: number; updatedAt: number };
+  const WEB = "Discord website";
+  /** The rules after a launch of such a garden, `edit`ed first by its user; launched twice, the second time after `then`. */
+  const upgraded = async (edit: (of: (label: string) => Kept, rows: Kept[]) => void, then?: (s: Store) => Promise<unknown>): Promise<Rule[]> => {
+    const { disk: d } = await p5Garden(at(2027, 1, 4, 9));
+    const saved = p5(d);
+    saved.settings["rules.seeded"] = "1";
+    saved.rules = saved.rules.filter((x) => x.label !== WEB);
+    saved.rules.forEach((x, i) => Object.assign(x, { sort: i }));
+    const rows = saved.rules as unknown as Kept[];
+    const of = (label: string): Kept => rows.find((x) => x.label === label) as Kept;
+    of("Reddit").pattern = "reddit";
+    edit(of, rows);
+    d.setItem(DB_KEY, JSON.stringify(saved));
+    const first = open(d);
+    assert.equal(p5(d).settings["rules.seeded"], "2");
+    await then?.(first);
+    const now = await first.listRules();
+    assert.deepEqual(await open(d).listRules(), now, "the next launch changes nothing");
+    return now;
+  };
+  const pattern = (list: Rule[], label: string): string | undefined => list.find((x) => x.label === label)?.pattern;
+  const seed = (label: string): string => (seeds.blocklist.find((e) => e.label === label) as { pattern: string }).pattern;
+  const plain = await upgraded(() => {});
+  assert.deepEqual([pattern(plain, "Reddit"), pattern(plain, WEB)], [seed("Reddit"), seed(WEB)]);
+  assert.deepEqual([plain.at(-1)?.label, plain.at(-1)?.sort, plain.length], [WEB, want.length - 1, want.length], "the new rule goes last");
+  assert.equal(pattern(await upgraded((of) => void (of("Reddit").pattern = "reddit|imgur")), "Reddit"), "reddit|imgur", "an edited rule stays");
+  assert.equal(pattern(await upgraded((of) => void (of("Reddit").enabled = false)), "Reddit"), "reddit", "a disabled rule stays");
+  assert.equal(pattern(await upgraded((of) => void (of("Reddit").label = "Time sink")), "Time sink"), "reddit", "a renamed rule stays");
+  assert.equal(pattern(await upgraded((of) => void (of("Reddit").deletedAt = 5)), "Reddit"), undefined, "a deleted rule stays deleted");
+  assert.equal(pattern(await upgraded((of) => void (of("Discord").enabled = false)), WEB), undefined, "Discord let through: its page too");
+  assert.equal(pattern(await upgraded((of) => void (of("Discord").deletedAt = 5)), WEB), undefined, "Discord deleted: its page too");
+  assert.equal(pattern(await upgraded((of) => void (of("Discord").pattern = "discord|slack")), WEB), seed(WEB), "Discord still blocked by an edited rule");
+  const own = (over: Partial<Kept>) => (of: (label: string) => Kept, rows: Kept[]): void =>
+    void rows.push({ ...of("Reddit"), ...{ id: "own" }, label: "Chat", pattern: "discord", sort: 90, ...over });
+  assert.equal(pattern(await upgraded(own({})), WEB), undefined, "the user has a title rule for it");
+  assert.equal(pattern(await upgraded(own({ enabled: false })), WEB), undefined, "or had one, and turned it off");
+  assert.equal(pattern(await upgraded(own({ deletedAt: 5 })), WEB), undefined, "or deleted it");
+  const gone = await upgraded(
+    () => {},
+    async (s) => s.deleteRule(((await s.listRules()).find((x) => x.label === WEB) as Rule).id),
+  );
+  assert.equal(pattern(gone, WEB), undefined, "deleted later, it never returns");
+  ok("p5 seeds: inserted once (rules.seeded), allowlist then blocklist in file order; a deleted seed never comes back; a garden with the first seeds gets Reddit's posts and the web's Discord once, and keeps what its user changed");
 }
 
 // ---- P5.3 Rules: create, update, delete, restore, reorder, and how they fail ----
@@ -2462,7 +2506,7 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   const subject = await store.createSubject("Chinese B", null);
   const other = await store.createSubject("Maths", null);
   const map = await store.createRule({ kind: "map", matchOn: "title", pattern: "  Mandarin|HSK ", label: " Chinese ", subjectId: subject.id });
-  assert.deepEqual([map.pattern, map.label, map.subjectId, map.enabled, map.flag, map.sort], ["Mandarin|HSK", "Chinese", subject.id, true, null, 12], "trimmed, last in rule order");
+  assert.deepEqual([map.pattern, map.label, map.subjectId, map.enabled, map.flag, map.sort], ["Mandarin|HSK", "Chinese", subject.id, true, null, 13], "trimmed, last in rule order");
   const allow = await store.createRule({ kind: "allow", matchOn: "app", pattern: "anki", label: "Anki", subjectId: subject.id, flag: "manual", enabled: false });
   assert.deepEqual([allow.subjectId, allow.flag, allow.enabled], [null, "manual", false], "an allow rule keeps no subject");
   // The order things are checked in, and the words.
@@ -2485,7 +2529,7 @@ const kinds = (heard: { kind: string; payload: unknown }[], kind: string): unkno
   assert.equal((await store.createRule({ kind: "allow", matchOn: "title", pattern: "x".repeat(80), label: "\u{1F600}".repeat(80) })).label.length, 160, "80 scalar values");
   // Update: the patch laid over the rule, then checked whole.
   const updated = await store.updateRule(map.id, { subjectId: other.id, pattern: "calculus" });
-  assert.deepEqual([updated.subjectId, updated.pattern, updated.label, updated.sort], [other.id, "calculus", "Chinese", 12]);
+  assert.deepEqual([updated.subjectId, updated.pattern, updated.label, updated.sort], [other.id, "calculus", "Chinese", 13]);
   const toAllow = await store.updateRule(map.id, { kind: "allow" });
   assert.equal(toAllow.subjectId, null, "an allow rule drops its subject");
   await rejects(store.updateRule(map.id, { kind: "map" }), /^Pick a subject for this rule\.$/, "back to map needs a subject");
@@ -3432,7 +3476,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   const yt = (rules.find((r) => r.label === "YouTube") as Rule).id;
   let stats = await store.getStats();
   assert.deepEqual([stats.now, stats.today, stats.sessions, stats.daily], [t, "2027-01-04", [], [{ date: "2027-01-04", focusedS: 0, goalS: 7200, streakDay: false, freezeUsed: false }]]);
-  assert.deepEqual(stats.rules.map((r) => r.label), ["YouTube", "Instagram", "Discord", "Reddit", "X", "Steam"], "block rules only, in rule order");
+  assert.deepEqual(stats.rules.map((r) => r.label), ["YouTube", "Instagram", "Discord", "Discord website", "Reddit", "X", "Steam"], "block rules only, in rule order");
   assert.deepEqual(stats.subjects.map((s) => s.id), [econ.id, math.id], "in tree order: those in no section last");
   assert.deepEqual(stats.subjects[1], { id: math.id, sectionId: null, name: "Math", color: math.color, sort: 0, archived: false, deleted: false, points: 0 });
 
@@ -3493,7 +3537,7 @@ function rollPlantOf(planted: Planted, sessionId: string, longestRunS: number): 
   await store.deleteSubject(math.id);
   await store.deleteSection(ib.id);
   stats = await store.getStats();
-  assert.deepEqual(stats.rules.map((r) => [r.label, r.deleted]), [["YouTube", false], ["Instagram", false], ["Reddit", false], ["X", false], ["Steam", false], ["Discord", true]]);
+  assert.deepEqual(stats.rules.map((r) => [r.label, r.deleted]), [["YouTube", false], ["Instagram", false], ["Discord website", false], ["Reddit", false], ["X", false], ["Steam", false], ["Discord", true]]);
   assert.deepEqual([stats.sections.map((s) => s.deleted), stats.subjects.map((s) => [s.name, s.deleted, s.points > 0])], [[true], [["Econ", false, true], ["Math", true, true]]]);
   const chem = await store.createSubject("Chem", null);
   await store.mergeSubjects(econ.id, chem.id);
@@ -3962,6 +4006,24 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   await saying(store.importJson(text), "Stop the session first.", "a manual session");
   await store.checkImport(text);
   await store.stopSession();
+  // An export from before the web's Discord and Reddit's posts were seeds gets the two as it is taken; one made since says it has had them.
+  {
+    const file = structuredClone(vectors.export);
+    const first = { ...file.tables.rules[2], flag: null };
+    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a0", match_on: "app", pattern: "discord", label: "Discord", sort: 4 });
+    file.tables.rules.push({ ...first, id: "019b4a00-0000-7000-8000-0000000000a1", pattern: "reddit", label: "Reddit", sort: 5 });
+    let sent = "";
+    const here = openWith(new Fake(), { saveFile: (name, body) => ((sent = body), name) });
+    await here.importJson(JSON.stringify(file));
+    const kept = async (s: Store): Promise<string[][]> => (await s.listRules()).filter((r) => r.sort > 3).map((r) => [r.label, r.pattern]);
+    const want = [["Discord", "discord"], ["Reddit", "reddit|: r/"], ["Discord website", "- Discord|\u2022 Discord"]];
+    assert.deepEqual(await kept(here), want);
+    await here.deleteRule(((await here.listRules()).at(-1) as Rule).id);
+    await here.exportJson();
+    const there = open(new Fake());
+    await there.importJson(sent);
+    assert.deepEqual(await kept(there), want.slice(0, 2));
+  }
   store.sample(DOCS);
   await saying(store.importJson(text), "Wait for the tracked session to end.", "an auto session");
   t += 6 * MIN;

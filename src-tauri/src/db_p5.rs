@@ -9,8 +9,11 @@
 //!   that is not deleted (an allow or block rule keeps none). Order is `sort`, then `id`; a new
 //!   or restored rule goes last. Deleting is soft and shows in the trash as kind "rules".
 //! - Seeds: `assets/seeds.json`'s allowlist, then its blocklist, in file order (sort 0..n),
-//!   enabled, once: when the setting `rules.seeded` is absent, which is then set to "1" and can
-//!   no longer be changed, so a seed the user deletes never comes back.
+//!   enabled, once: when the setting `rules.seeded` is absent, which is then set to "2" and can
+//!   no longer be changed, so a seed the user deletes never comes back. A garden seeded before
+//!   the web's Discord and Reddit's posts were in the file has "1" there: it gets those two once
+//!   (`second_seeding`), a rule the user changed is left as it is, and then it has "2" as well.
+//!   An import of an older export goes the same way.
 //! - Settings: `tracker.on` and `lockin.on` are "1" or "0" (default "1"); `idle.s` is 30 to 1800
 //!   whole seconds (default 120), kept as plain digits.
 //! - Samples (`apply_sample`) count only while the tracker is on and available. They go to the
@@ -466,6 +469,44 @@ fn insert_rule(
 
 /// Inserts the rule seeds once (see the module notes).
 pub(super) fn seed_rules(conn: &mut Connection, device: &str, now: i64) -> Result<()> {
+/// The seeds of a garden whose `rules.seeded` is "1": what came into the file after it was made.
+/// - A Reddit rule that is on and still exactly as it was seeded gets the seed's pattern now.
+/// - The web's Discord is added, last, if a rule that is on blocks the Discord app and no block
+///   rule on titles, deleted and disabled ones too, blocks Discord's page already.
+fn second_seeding(tx: &Connection, device: &str, seeds: &Seeds, now: i64) -> Result<()> {
+    let seed = |label: &str| seeds.blocklist.iter().find(|s| s.label == label);
+    if let Some(reddit) = seed("Reddit") {
+        tx.execute(
+            "UPDATE rules SET pattern = ?1, updated_at = ?2, device_id = ?3
+             WHERE kind = 'block' AND match_on = 'title' AND label = 'Reddit' AND pattern = 'reddit'
+               AND flag IS NULL AND enabled = 1 AND deleted_at IS NULL",
+            params![reddit.pattern, now, device],
+        )?;
+    }
+    let Some(web) = seed("Discord website") else {
+        return Ok(());
+    };
+    let (mut app, mut page) = (false, false);
+    let mut st = tx.prepare(
+        "SELECT match_on, pattern, enabled = 1 AND deleted_at IS NULL FROM rules WHERE kind = 'block'",
+    )?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (on, pattern, in_force): (String, String, bool) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let alternatives = classify::alternatives(&pattern);
+        if on == MatchOn::App.as_str() {
+            app |= in_force && classify::matches(&alternatives, "discord");
+        } else {
+            page |= classify::title_matches(&alternatives, "discord | friends");
+        }
+    }
+    if app && !page {
+        let cleaned = clean_rule("block", &web.match_on, &web.pattern, &web.label, None)?;
+        insert_rule(tx, device, &cleaned, None, true, next_rule_sort(tx)?, now)?;
+    }
+    Ok(())
+}
+
     let seeded: Option<String> = conn
         .query_row(
             "SELECT value FROM settings WHERE key = ?1",
@@ -473,30 +514,35 @@ pub(super) fn seed_rules(conn: &mut Connection, device: &str, now: i64) -> Resul
             |r| r.get(0),
         )
         .optional()?;
-    if seeded.is_some() {
+    if seeded.as_deref().is_some_and(|v| v != "1") {
         return Ok(());
     }
     let seeds: Seeds = serde_json::from_str(SEEDS_JSON)
         .map_err(|e| DbError(format!("The rule seeds could not be read ({e}).")))?;
     let tx = conn.transaction()?;
-    let start = next_rule_sort(&tx)?;
-    let all = seeds
-        .allowlist
-        .iter()
-        .map(|s| ("allow", s))
-        .chain(seeds.blocklist.iter().map(|s| ("block", s)));
-    for (i, (kind, seed)) in all.enumerate() {
-        let cleaned = clean_rule(
-            kind,
-            &seed.match_on,
-            &seed.pattern,
-            &seed.label,
-            seed.flag.as_deref(),
-        )?;
-        insert_rule(&tx, device, &cleaned, None, true, start + i as i64, now)?;
+    if seeded.is_some() {
+        second_seeding(&tx, device, &seeds, now)?;
+    } else {
+        let start = next_rule_sort(&tx)?;
+        let all = seeds
+            .allowlist
+            .iter()
+            .map(|s| ("allow", s))
+            .chain(seeds.blocklist.iter().map(|s| ("block", s)));
+        for (i, (kind, seed)) in all.enumerate() {
+            let cleaned = clean_rule(
+                kind,
+                &seed.match_on,
+                &seed.pattern,
+                &seed.label,
+                seed.flag.as_deref(),
+            )?;
+            insert_rule(&tx, device, &cleaned, None, true, start + i as i64, now)?;
+        }
     }
     tx.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?1, '1', ?2)",
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, '2', ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
         params![SEEDED_KEY, now],
     )?;
     tx.commit()?;

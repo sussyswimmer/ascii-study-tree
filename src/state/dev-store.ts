@@ -46,8 +46,9 @@
 //   seen. A tab whose open session another tab closed (by the restart rule, or a stop) lets it go quietly at its next read and stops its timer.
 //
 // P5 (spec 2.7 "How P5 detects"; the pure rules are in classify.ts and engine-rules.ts, which the Rust half follows too):
-// - Rules: the seeds of assets/seeds.json are inserted once, at open, when the setting rules.seeded is absent (then "1"). Rules are soft-deleted, so a
-//   deleted seed never comes back on its own; the trash holds them (kind "rules").
+// - Rules: the seeds of assets/seeds.json are inserted once, at open, when the setting rules.seeded is absent (then "2"); a garden with
+//   "1" gets the two that came later, once (secondSeeding). Rules are soft-deleted, so a deleted seed never comes back on its own; the trash holds them
+//   (kind "rules").
 // - The simulated tracker: sample({app, title, idleS}) classes one sample at the dev clock and applies it, as the Rust tracker thread does every 5 s;
 //   track(minutes, sample) moves the dev clock on in 5 s samples, ticking every 60 s of it. The tracker is available once the first sample comes (with
 //   tracker.on), in memory only, as engine.rs's set_tracker_available.
@@ -155,6 +156,7 @@ import {
   runOrder,
   SAMPLE_MS,
   secondsByDay,
+  secondSeeding,
   SEEDED_KEY,
   seedRules,
   shown,
@@ -1932,11 +1934,20 @@ export class DevStore implements Store {
     return own;
   }
 
-  /** The seed rules (assets/seeds.json), inserted once: when the setting rules.seeded is absent, which they then set. */
+  /** The seed rules (assets/seeds.json), inserted once: when the setting rules.seeded is absent, which they then set. A garden
+   * seeded before the web's Discord and Reddit's posts were in the file ("1") gets those two, once. */
   private seedOnce(now: number): void {
-    if (Object.prototype.hasOwnProperty.call(this.db.settings, SEEDED_KEY)) return;
-    for (const seed of seedRules(seedsFile as Parameters<typeof seedRules>[0])) this.db.rules.push({ ...this.row(), ...seed, updatedAt: now });
-    this.db.settings[SEEDED_KEY] = "1";
+    const seeds = seedsFile as Parameters<typeof seedRules>[0];
+    const seeded = Object.prototype.hasOwnProperty.call(this.db.settings, SEEDED_KEY);
+    if (seeded && this.db.settings[SEEDED_KEY] !== "1") return;
+    if (seeded) {
+      const { patterns, add } = secondSeeding(this.db.rules, seeds);
+      for (const { rule, pattern } of patterns) Object.assign(rule, { pattern, updatedAt: now, deviceId: this.db.settings.device_id });
+      if (add) this.db.rules.push({ ...this.row(), ...add, sort: this.nextSort(this.live(this.db.rules)), updatedAt: now });
+    } else {
+      for (const seed of seedRules(seeds)) this.db.rules.push({ ...this.row(), ...seed, updatedAt: now });
+    }
+    this.db.settings[SEEDED_KEY] = "2";
   }
 
   /** Live subjects' ids: not deleted, and with `unarchived`, not archived either (the subjects whose map rules are in force). */

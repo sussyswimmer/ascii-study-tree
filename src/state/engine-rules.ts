@@ -24,7 +24,7 @@
 //   DISTRACT, or lockin.on turned off, or the session ending, hides it as 'ignored'. A rule answered 'back' cannot start one before 10 s have passed
 //   (at < answered + 10 000 ms), 'allow5' before 300 s.
 
-import { cmpText, type RuleFlag, type RuleKind, type MatchOn, type Classed, type SampleState } from "./classify.ts";
+import { cmpText, patternMatches, titleMatches, type RuleFlag, type RuleKind, type MatchOn, type Classed, type SampleState } from "./classify.ts";
 import type { RuleInput, Titles } from "./types.ts";
 import { COUNT_FROM_S, countedMinutes, countedSeconds, type Day, dayNumber, type DayShare, splitByDay, WEIGHT_CAP } from "./garden-rules.ts";
 
@@ -52,7 +52,7 @@ export const TRACKER_KEY = "tracker.on";
 export const TITLES_KEY = "titles.had";
 export const LOCKIN_KEY = "lockin.on";
 export const IDLE_KEY = "idle.s";
-/** The setting that marks the seed rules as inserted, once. */
+/** The setting that marks the seed rules as inserted, once: "2", or "1" in a garden seeded before secondSeeding's two were in the file. */
 export const SEEDED_KEY = "rules.seeded";
 export const IDLE_DEFAULT_S = 120;
 export const IDLE_MIN_S = 30;
@@ -192,6 +192,29 @@ export function seedRules(seeds: { allowlist: readonly SeedEntry[]; blocklist: r
 }
 
 // ---- the open session's engine ----
+/**
+ * The seeds of a garden whose rules.seeded is "1": what came into the file after it was made (db_p5.rs second_seeding, the same rule).
+ * - `patterns`: a Reddit rule that is on and still exactly as it was seeded gets the seed's pattern now.
+ * - `add`: the web's Discord, if a rule that is on blocks the Discord app and no block rule on titles, deleted and disabled ones too, blocks its page already.
+ */
+export function secondSeeding<R extends CleanRule & { deletedAt: number | null }>(
+  rules: readonly R[],
+  seeds: { blocklist: readonly SeedEntry[] },
+): { patterns: { rule: R; pattern: string }[]; add: CleanRule | null } {
+  const seed = (label: string): SeedEntry | undefined => seeds.blocklist.find((e) => e.label === label);
+  const blocks = rules.filter((r) => r.kind === "block");
+  const on = blocks.filter((r) => r.enabled && r.deletedAt === null);
+  const reddit = seed("Reddit");
+  const old = on.filter((r) => r.matchOn === "title" && r.label === "Reddit" && r.pattern === "reddit" && r.flag === null);
+  const web = seed("Discord website");
+  const app = on.some((r) => r.matchOn === "app" && patternMatches(r.pattern, "discord"));
+  const page = blocks.some((r) => r.matchOn === "title" && titleMatches(r.pattern, "discord | friends"));
+  return {
+    patterns: reddit ? old.map((rule) => ({ rule, pattern: reddit.pattern })) : [],
+    add: web && app && !page ? { kind: "block", matchOn: web.match, pattern: web.pattern, label: web.label, subjectId: null, enabled: true, flag: null } : null,
+  };
+}
+
 
 export type RunEnd = "idle" | "distract" | "neutral" | "sleep" | "stop" | "restart" | "close" | "manual" | "split";
 

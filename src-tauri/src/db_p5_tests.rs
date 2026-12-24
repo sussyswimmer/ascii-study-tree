@@ -223,6 +223,82 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 
 // ---- seeds and settings ----
 
+/// Patterns of the live rules of a garden with the first seeds, after `edit` by its user and a
+/// launch, by label; the next launch changes nothing.
+fn upgraded(name: &str, edit: &str, then: &str) -> Vec<(String, String)> {
+    let dir = temp_dir(name);
+    let path = dir.join("tilth.db");
+    let launch = |sql: &str, at: i64| {
+        let db = Db::open(&path, at).unwrap();
+        let rules = db.list_rules().unwrap();
+        assert_eq!(db.settings().unwrap()[p5::SEEDED_KEY], "2");
+        db.conn().execute_batch(sql).unwrap();
+        rules
+    };
+    launch(
+        &format!(
+            "UPDATE settings SET value = '1' WHERE key = 'rules.seeded';
+             DELETE FROM rules WHERE label = 'Discord website';
+             UPDATE rules SET pattern = 'reddit' WHERE label = 'Reddit'; {edit};"
+        ),
+        T0,
+    );
+    let first = launch(then, T0 + 1);
+    if then.is_empty() {
+        assert_eq!(launch("", T0 + 2), first);
+    }
+    let last = launch("", T0 + 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+    last.into_iter().map(|r| (r.label, r.pattern)).collect()
+}
+
+#[test]
+fn a_garden_with_the_first_seeds_gets_the_later_ones_once() {
+    const WEB: &str = "Discord website";
+    const PAGE: &str = "- Discord|\u{2022} Discord";
+    let of = |rules: &[(String, String)], label: &str| {
+        let found = rules.iter().find(|r| r.0 == label);
+        found.map(|r| r.1.clone())
+    };
+    let after = |edit: &str, label: &str| of(&upgraded("later", edit, ""), label);
+    let some = |s: &str| Some(s.to_string());
+
+    let plain = upgraded("later", "", "");
+    assert_eq!(of(&plain, "Reddit"), some("reddit|: r/"));
+    assert_eq!(plain.len(), 13);
+    assert_eq!(plain[12], (WEB.to_string(), PAGE.to_string()), "last");
+
+    // A Reddit rule the user has touched stays.
+    let edited = "UPDATE rules SET pattern = 'reddit|imgur' WHERE label = 'Reddit'";
+    assert_eq!(after(edited, "Reddit"), some("reddit|imgur"));
+    let off = "UPDATE rules SET enabled = 0 WHERE label = 'Reddit'";
+    assert_eq!(after(off, "Reddit"), some("reddit"));
+    let named = "UPDATE rules SET label = 'Time sink' WHERE label = 'Reddit'";
+    assert_eq!(after(named, "Time sink"), some("reddit"));
+    let gone = "UPDATE rules SET deleted_at = 5 WHERE label = 'Reddit'";
+    assert_eq!(after(gone, "Reddit"), None);
+
+    // Discord's page goes with the Discord rule.
+    let off = "UPDATE rules SET enabled = 0 WHERE label = 'Discord'";
+    assert_eq!(after(off, WEB), None);
+    let gone = "UPDATE rules SET deleted_at = 5 WHERE label = 'Discord'";
+    assert_eq!(after(gone, WEB), None);
+    let edited = "UPDATE rules SET pattern = 'discord|slack' WHERE label = 'Discord'";
+    assert_eq!(after(edited, WEB), some(PAGE));
+    // The user has a title rule for it, or had one and turned it off or deleted it.
+    for state in ["1, NULL", "0, NULL", "1, 5"] {
+        let own = format!(
+            "INSERT INTO rules (id, kind, match_on, pattern, label, enabled, deleted_at, updated_at,
+               device_id, sort)
+             VALUES ('own', 'block', 'title', 'Discord', 'Chat', {state}, {T0}, 'd', 90)"
+        );
+        assert_eq!(after(&own, WEB), None, "{state}");
+    }
+    // Deleted later, it never returns.
+    let later = "UPDATE rules SET deleted_at = 5 WHERE label = 'Discord website'";
+    assert_eq!(of(&upgraded("later", "", later), WEB), None);
+}
+
 #[test]
 fn the_seeds_go_in_once_and_a_deleted_seed_stays_gone() {
     let dir = temp_dir("seeds");
@@ -243,6 +319,7 @@ fn the_seeds_go_in_once_and_a_deleted_seed_stays_gone() {
                 "YouTube",
                 "Instagram",
                 "Discord",
+                "Discord website",
                 "Reddit",
                 "X",
                 "Steam"
@@ -279,7 +356,7 @@ fn the_seeds_go_in_once_and_a_deleted_seed_stays_gone() {
                 .unwrap()
                 .get(p5::SEEDED_KEY)
                 .map(String::as_str),
-            Some("1")
+            Some("2")
         );
         let yt = rule_id(&db, "YouTube");
         db.delete_rule(&yt, T0).unwrap();
@@ -287,7 +364,7 @@ fn the_seeds_go_in_once_and_a_deleted_seed_stays_gone() {
     {
         let db = Db::open(&path, T0 + 1).unwrap();
         let rules = db.list_rules().unwrap();
-        assert_eq!(rules.len(), 11);
+        assert_eq!(rules.len(), 12);
         assert!(rules.iter().all(|r| r.label != "YouTube"));
         let trash = db.list_trash(T0 + 1).unwrap();
         let trashed: Vec<&str> = trash.rules.iter().map(|r| r.label.as_str()).collect();
@@ -409,7 +486,7 @@ fn rules_are_checked_and_kept() {
             None,
             true,
             None,
-            12
+            13
         ),
         "trimmed, after the seeds, an allow rule keeps no subject"
     );

@@ -52,9 +52,14 @@
       "pattern": "discord"
     },
     {
+      "label": "Discord website",
+      "match": "title",
+      "pattern": "- Discord|• Discord"
+    },
+    {
       "label": "Reddit",
       "match": "title",
-      "pattern": "reddit"
+      "pattern": "reddit|: r/"
     },
     {
       "label": "X",
