@@ -1,0 +1,888 @@
+// Uses the installed Tilth on GitHub's Mac the way a person would, and checks what only a Mac can show: the Dock and the menu bar, the hotkeys, launch
+// at login, the Screen Recording permission, the tracker, the lock-in overlay and the widget over other apps and over a full-screen one, quitting in the
+// middle of a session, and what the app costs. Called by try-mac.sh:
+//   node scripts/try-mac-app.ts <Tilth.app> <mac-hand> <folder with Essay.app and Discord.app> <folder for screenshots>
+// WKWebView has no debugging port, so Tilth's pages are read as VoiceOver reads them and used with a real mouse and keyboard, through mac-hand.swift.
+// What came of it is read from the garden's database, which this never writes, and from macOS.
+//
+// Each step sets up what it needs, so one that fails is reported with a screenshot and the page as VoiceOver sees it, and the rest still run.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+
+if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
+  throw new Error("This drives the mouse and keyboard and changes this Mac's privacy settings. It runs on GitHub's Macs only.");
+}
+const [appArg, handArg, desksArg, shotsArg] = process.argv.slice(2);
+if (!appArg || !handArg || !desksArg || !shotsArg) throw new Error("Usage: node scripts/try-mac-app.ts <Tilth.app> <mac-hand> <apps folder> <screenshots folder>");
+const [appPath, handPath, desks, shots] = [resolve(appArg), resolve(handArg), resolve(desksArg), resolve(shotsArg)];
+const BUNDLE = "com.tilth.app";
+const DATA = join(homedir(), "Library", "Application Support", BUNDLE);
+const AGENT = join(homedir(), "Library", "LaunchAgents", "Tilth.plist");
+/** Steps not begun by then are not begun at all. */
+const ENOUGH_MS = 9 * 60_000;
+const began = Date.now();
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const ok = (what: string): void => console.log(`ok  ${what}`);
+const skip = (what: string): void => console.log(`::warning::skipped: ${what}`);
+const words = (e: unknown): string => (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ");
+const run = (file: string, ...args: string[]): string => execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 }).trim();
+/** Runs a program whose failure does not matter. */
+const attempt = (file: string, ...args: string[]): string | null => {
+  try {
+    return run(file, ...args);
+  } catch {
+    return null;
+  }
+};
+
+/** Waits for `test` to give something truthy, and gives that. */
+async function until<T>(what: string, seconds: number, test: () => Promise<T | null | undefined | false> | T | null | undefined | false): Promise<T> {
+  const end = Date.now() + seconds * 1000;
+  let last = "";
+  do {
+    try {
+      const got = await test();
+      if (got) return got;
+      last = "";
+    } catch (e) {
+      last = words(e);
+    }
+    await sleep(250);
+  } while (Date.now() < end);
+  throw new Error(`Not within ${seconds} s: ${what}${last ? ` (${last})` : ""}`);
+}
+
+// ---- the hand ----
+
+interface Win {
+  id: number;
+  pid: number;
+  owner: string;
+  title: string | null;
+  layer: number;
+  shown: boolean;
+  alpha: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+interface App {
+  pid: number;
+  name: string;
+  bundle: string;
+  policy: "regular" | "accessory" | "prohibited" | "unknown";
+  active: boolean;
+  intel: boolean;
+}
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+interface Node extends Partial<Box> {
+  i: number;
+  depth: number;
+  role?: string;
+  subrole?: string;
+  title?: string | number;
+  about?: string;
+  value?: string | number;
+  help?: string;
+  enabled?: number | boolean;
+  mark?: string;
+}
+type Placed = Node & Box;
+
+const hand = spawn(handPath, [], { stdio: ["pipe", "pipe", "inherit"] });
+let handGone = false;
+const answers: { done(line: string): void; fail(e: Error): void }[] = [];
+createInterface({ input: hand.stdout }).on("line", (line) => answers.shift()?.done(line));
+hand.on("exit", (code) => {
+  handGone = true;
+  for (const a of answers.splice(0)) a.fail(new Error(`mac-hand ended with ${code}`));
+});
+hand.stdin.on("error", () => {});
+
+async function ask<T>(order: Record<string, unknown>): Promise<T> {
+  if (handGone) throw new Error("mac-hand is gone");
+  const line = await new Promise<string>((done, fail) => {
+    const late = setTimeout(() => fail(new Error(`No answer to ${JSON.stringify(order)}`)), 40_000);
+    answers.push({ done: (l) => (clearTimeout(late), done(l)), fail: (e) => (clearTimeout(late), fail(e)) });
+    hand.stdin.write(`${JSON.stringify(order)}\n`);
+  });
+  const answer = JSON.parse(line) as { ok: boolean; value: T; error?: string };
+  if (!answer.ok) throw new Error(`${String(order.do)}: ${answer.error}`);
+  return answer.value;
+}
+
+const KEY = { G: 5, W: 13, Q: 12, comma: 43, enter: 36, escape: 53 };
+const press = (key: number, ...held: ("cmd" | "opt" | "ctrl" | "shift")[]): Promise<boolean> => ask({ do: "keys", key, held });
+const typeText = (text: string): Promise<boolean> => ask({ do: "type", text });
+const click = (x: number, y: number): Promise<boolean> => ask({ do: "click", x, y });
+const nudge = (): Promise<unknown> => ask({ do: "nudge" });
+const front = (): Promise<App | null> => ask({ do: "front" });
+const windowsOf = (pid?: number): Promise<Win[]> => ask({ do: "windows", pid });
+const middle = (b: Box): [number, number] => [b.x + b.w / 2, b.y + b.h / 2];
+const inside = (n: Node, b: Box): n is Placed =>
+  n.x !== undefined && n.y !== undefined && n.w !== undefined && n.h !== undefined && n.x + n.w / 2 >= b.x && n.x + n.w / 2 <= b.x + b.w && n.y + n.h / 2 >= b.y && n.y + n.h / 2 <= b.y + b.h;
+/** Waits as a person at the keyboard would, so the time is not idle. */
+const awake = <T>(what: string, seconds: number, test: () => Promise<T | null | undefined | false> | T | null | undefined | false): Promise<T> =>
+  until(what, seconds, async () => (await nudge(), test()));
+
+function shot(name: string, box?: Box): string | null {
+  const path = join(shots, `${name}.png`);
+  const area = box ? ["-R", [box.x, box.y, box.w, box.h].map(Math.round).join(",")] : [];
+  attempt("/usr/sbin/screencapture", "-x", ...area, path);
+  if (!existsSync(path)) console.log(`No screenshot (${name})`);
+  return existsSync(path) ? path : null;
+}
+
+// ---- Tilth ----
+
+/** What `sql` finds in the garden, opened for reading only. */
+function rows<T>(sql: string): T[] {
+  const out = run("/usr/bin/sqlite3", "-readonly", "-json", "-cmd", ".timeout 3000", join(DATA, "tilth.db"), sql);
+  return out === "" ? [] : (JSON.parse(out) as T[]);
+}
+
+interface Session {
+  id: string;
+  subject: string | null;
+  source: "manual" | "auto";
+  status: string;
+  started_at: number;
+  ended_at: number | null;
+  longest_run_s: number;
+  distracted_s: number;
+}
+const SESSIONS = `SELECT s.id, u.name AS subject, s.source, s.status, s.started_at, s.ended_at, s.longest_run_s, s.distracted_s
+  FROM sessions s LEFT JOIN subjects u ON u.id = s.subject_id`;
+const openSession = (): Session | undefined => rows<Session>(`${SESSIONS} WHERE s.status = 'open'`)[0];
+const session = (id: string): Session => {
+  const found = rows<Session>(`${SESSIONS} WHERE s.id = '${id}'`)[0];
+  assert.ok(found, `session ${id} is in the database`);
+  return found;
+};
+const setting = (key: string): string | undefined => rows<{ value: string }>(`SELECT value FROM settings WHERE key = '${key}'`)[0]?.value;
+const lastBlock = (): { id: string; label: string; response: string | null } | undefined =>
+  rows<{ id: string; label: string; response: string | null }>("SELECT b.id, r.label, b.response FROM blocks b JOIN rules r ON r.id = b.rule_id ORDER BY b.at DESC LIMIT 1")[0];
+
+const copies = (): Promise<App[]> => ask({ do: "apps", bundle: BUNDLE });
+const tilth = async (): Promise<App> => {
+  const [one] = await copies();
+  assert.ok(one, "Tilth is running");
+  return one;
+};
+const own = async (): Promise<Win[]> => windowsOf((await tilth()).pid);
+/** Tilth's garden window, if it is on screen. The others are told by their size, because a window's title takes the permission this tests without. */
+const garden = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer === 0 && w.w >= 700);
+const overlay = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer > 0 && w.w >= 800 && w.h >= 400);
+const widget = async (): Promise<Win | undefined> => (await own()).find((w) => w.shown && w.layer > 0 && w.w === 240 && w.h >= 150 && w.h <= 260);
+
+let woken = 0;
+/** What VoiceOver sees of an app: its windows, its menus, or its icon in the menu bar. */
+async function seen(of: "windows" | "menubar" | "extras" = "windows", pid?: number): Promise<Node[]> {
+  const id = pid ?? (await tilth()).pid;
+  if (pid === undefined && woken !== id) {
+    await ask({ do: "wake", pid: id, how: "manual" });
+    woken = id;
+  }
+  const nodes = await ask<Node[]>({ do: "tree", pid: id, of });
+  // A page that shows nothing at all has not been asked in the way it knows.
+  if (pid === undefined && of === "windows" && nodes.some((n) => n.role === "AXWindow") && !nodes.some((n) => n.role === "AXWebArea")) {
+    await ask({ do: "wake", pid: id, how: "voiceover" });
+  }
+  return nodes;
+}
+const called = (n: Node): string[] => [n.title, n.about, n.value].filter((s): s is string => typeof s === "string" && s.trim() !== "").map((s) => s.trim());
+const is = (n: Node, name: RegExp, role?: RegExp): boolean => (!role || role.test(n.role ?? "")) && called(n).some((s) => name.test(s));
+const reads = async (name: RegExp): Promise<boolean> => (await seen()).some((n) => is(n, name));
+const BUTTON = /^AX(Button|MenuButton|PopUpButton)$/;
+const FIELD = /^AX(TextField|ComboBox|TextArea)$/;
+
+/** A thing on Tilth's pages, once it is there, and brought into sight when it is further down a list. */
+async function thing(name: RegExp, role: RegExp, seconds = 10, within?: Box): Promise<Placed> {
+  const look = async (): Promise<Placed | undefined> => {
+    const room = within ?? { x: -1e6, y: -1e6, w: 2e6, h: 2e6 };
+    return (await seen()).find((n): n is Placed => is(n, name, role) && inside(n, room) && (n.w ?? 0) > 0 && (n.h ?? 0) > 0);
+  };
+  const found = await until(`${name} is on the page`, seconds, look);
+  await ask({ do: "act", i: found.i, action: "AXScrollToVisible" }).catch(() => null);
+  await sleep(150);
+  return (await look()) ?? found;
+}
+async function clickOn(name: RegExp, role: RegExp = BUTTON, seconds = 10, within?: Box): Promise<void> {
+  const at = await thing(name, role, seconds, within);
+  await click(...middle(at));
+}
+
+const lit = async (picture: string): Promise<number> => (await ask<{ lit: number }>({ do: "ink", path: picture })).lit;
+
+/** Tilth in front with its garden open, started or brought back as a click on it in Finder or Launchpad does. */
+async function openGarden(): Promise<Win> {
+  run("/usr/bin/open", appPath);
+  const w = await until("the garden's window is on screen", 30, garden);
+  await until("Tilth is in front", 10, async () => (await front())?.bundle === BUNDLE);
+  return w;
+}
+
+/** Opens a panel from the rail, and takes the pointer off the rail, so that the sidebar it slides out goes again. */
+async function openPanel(name: string): Promise<void> {
+  const w = await openGarden();
+  if (await reads(new RegExp(`^Close ${name}$`))) return;
+  await clickOn(new RegExp(`^${name}$`), BUTTON, 10, { x: w.x, y: w.y, w: 80, h: w.h });
+  await ask({ do: "move", x: w.x + w.w - 40, y: w.y + w.h / 2 });
+  await until(`${name} opens`, 8, () => reads(new RegExp(`^Close ${name}$`)));
+  await sleep(700);
+}
+
+// ---- the other apps ----
+
+interface DeskState {
+  title: string;
+  active: boolean;
+  key: boolean;
+  full: boolean;
+  text: string;
+}
+/** One of the two other apps: a window to type in whose title this sets. */
+class Desk {
+  readonly name: string;
+  private readonly folder: string;
+  private order: { title: string; full: boolean } = { title: "Notes", full: false };
+  constructor(name: string) {
+    this.name = name;
+    this.folder = join(desks, name);
+    mkdirSync(this.folder, { recursive: true });
+    this.write();
+  }
+  private write(): void {
+    writeFileSync(join(this.folder, "order.json"), JSON.stringify(this.order));
+  }
+  get running(): boolean {
+    return existsSync(join(this.folder, "state.json"));
+  }
+  state(): DeskState {
+    return JSON.parse(readFileSync(join(this.folder, "state.json"), "utf8")) as DeskState;
+  }
+  async set(order: Partial<{ title: string; full: boolean }>): Promise<void> {
+    this.order = { ...this.order, ...order };
+    this.write();
+    await until(`${this.name} is as asked: ${JSON.stringify(this.order)}`, 12, () => {
+      const s = this.state();
+      return s.title === this.order.title && s.full === this.order.full;
+    });
+  }
+  /** Brings it to the front, starting it the first time. */
+  async use(): Promise<void> {
+    run("/usr/bin/open", "-a", join(desks, `${this.name}.app`), "--args", "--desk", this.folder);
+    await until(`${this.name} is in front with the keyboard`, 15, async () => (await front())?.bundle === `test.${this.name.toLowerCase()}` && this.state().key);
+  }
+  /** Fails unless this app is in front and what is typed lands in it. */
+  async keeps(what: string): Promise<void> {
+    assert.equal((await front())?.bundle, `test.${this.name.toLowerCase()}`, `${what}: ${this.name} is still the app in front`);
+    const mark = `k${Math.floor(Math.random() * 1e6)}`;
+    await typeText(mark);
+    await until(`${what}: what is typed goes to ${this.name}`, 4, () => this.state().text.endsWith(mark));
+  }
+}
+const essay = new Desk("Essay");
+const discord = new Desk("Discord");
+
+const hotkey = (): Promise<boolean> => press(KEY.G, "cmd", "opt");
+/** Ends whatever session is open. The hotkey takes over from a tracked one first. */
+async function noSession(): Promise<void> {
+  for (let i = 0; i < 3 && openSession(); i++) {
+    const was = openSession()?.id;
+    await hotkey();
+    await until("the hotkey changes the session", 8, () => openSession()?.id !== was);
+  }
+  assert.equal(openSession(), undefined, "no session is open");
+}
+async function studying(): Promise<Session> {
+  const now = openSession();
+  if (now?.source === "manual") return now;
+  await hotkey();
+  return until("a session is started", 8, () => {
+    const s = openSession();
+    return s?.source === "manual" && s;
+  });
+}
+
+// ---- the menu bar ----
+
+/** Opens Tilth's menu in the menu bar with the mouse, and gives its entries. */
+async function openMenu(): Promise<Placed[]> {
+  const icon = await until("Tilth's icon is in the menu bar", 10, async () => (await seen("extras")).find((n): n is Placed => n.depth > 0 && (n.w ?? 0) > 0 && n.x !== undefined));
+  await click(...middle(icon));
+  return until("the menu opens", 6, async () => {
+    const all = [...(await seen("extras")), ...(await seen())];
+    const items = all.filter((n): n is Placed => n.role === "AXMenuItem" && n.x !== undefined && (n.w ?? 0) > 0 && called(n).length > 0);
+    return items.some((n) => is(n, /^Open garden$/)) && items;
+  });
+}
+async function choose(name: RegExp): Promise<void> {
+  const item = (await openMenu()).find((n) => is(n, name));
+  assert.ok(item, `the menu has ${name}`);
+  await sleep(200);
+  await click(...middle(item));
+}
+
+// ---- what it costs ----
+
+/** Tilth's own process and the web view's, which the system starts for it. */
+async function family(): Promise<number[]> {
+  const { pid } = await tilth();
+  const web = run("/bin/ps", "-axo", "pid=,comm=")
+    .split("\n")
+    .filter((l) => l.includes("com.apple.WebKit"))
+    .map((l) => Number.parseInt(l, 10));
+  const whose = web.length > 0 ? await ask<number[]>({ do: "responsible", pids: web }) : [];
+  return [pid, ...web.filter((_, i) => whose[i] === pid)];
+}
+/** Seconds of processor time and MB of memory used by these processes. */
+function used(pids: number[]): { cpu: number; mb: number; count: number } {
+  const lines = (attempt("/bin/ps", "-o", "cputime=,rss=", "-p", pids.join(",")) ?? "").split("\n").filter(Boolean);
+  let [cpu, mb] = [0, 0];
+  for (const line of lines) {
+    const [time = "0", kb = "0"] = line.trim().split(/\s+/);
+    cpu += time.split(/[:-]/).reduce((sum, part) => sum * 60 + Number(part), 0);
+    mb += Number(kb) / 1024;
+  }
+  return { cpu, mb, count: lines.length };
+}
+/** The share of one processor core used while `work` runs, in percent. */
+async function cost(work: () => Promise<void>): Promise<{ percent: number; mb: number; count: number }> {
+  const pids = await family();
+  const [from, at] = [used(pids), Date.now()];
+  await work();
+  const to = used(pids);
+  return { percent: (100 * (to.cpu - from.cpu)) / ((Date.now() - at) / 1000), mb: to.mb, count: to.count };
+}
+
+// ---- macOS's privacy settings ----
+
+const TCC = "/Library/Application Support/com.apple.TCC/TCC.db";
+const SCREEN = `service = 'kTCCServiceScreenCapture' AND client = '${BUNDLE}'`;
+/** Allows Tilth to record the screen, as its switch in System Settings does. GitHub's Macs run without the lock Apple puts on this file. */
+function allowTitles(): boolean {
+  const now = Math.floor(Date.now() / 1000);
+  const sql = `UPDATE access SET auth_value = 2, auth_reason = 4 WHERE ${SCREEN};
+    INSERT INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified)
+      SELECT 'kTCCServiceScreenCapture', '${BUNDLE}', 0, 2, 4, 1, 'UNUSED', 0, ${now} WHERE NOT EXISTS (SELECT 1 FROM access WHERE ${SCREEN});`;
+  try {
+    run("sudo", "-n", "/usr/bin/sqlite3", TCC, sql);
+    const kept = run("sudo", "-n", "/usr/bin/sqlite3", TCC, `SELECT auth_value FROM access WHERE ${SCREEN}`);
+    attempt("sudo", "-n", "/usr/bin/killall", "tccd");
+    return kept === "2";
+  } catch (e) {
+    console.log(`The permission could not be given: ${words(e)}`);
+    return false;
+  }
+}
+
+/** The programs that show macOS's own questions. */
+const ASKERS = ["UserNotificationCenter", "universalAccessAuthWarn", "CoreServicesUIAgent", "SecurityAgent"];
+const questions = async (): Promise<Win[]> => (await windowsOf()).filter((w) => w.shown && ASKERS.includes(w.owner) && w.w > 100 && w.h > 60);
+
+// ---- the steps ----
+
+const failed: string[] = [];
+let picture = 0;
+
+async function evidence(name: string): Promise<void> {
+  shot(`failed-${++picture}-${name.toLowerCase().replace(/[^a-z]+/g, "-").slice(0, 40)}`);
+  const tell = async (what: string, get: () => unknown): Promise<void> => {
+    try {
+      console.log(`  ${what}: ${JSON.stringify(await get())}`);
+    } catch (e) {
+      console.log(`  ${what}: ${words(e)}`);
+    }
+  };
+  await tell("in front", front);
+  await tell("Tilth", copies);
+  await tell("its windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
+  await tell("macOS asks", questions);
+  await tell("session", openSession);
+  await tell("idle", () => ask({ do: "idle" }));
+  try {
+    const nodes = await seen();
+    console.log(`::group::What VoiceOver sees (${nodes.length})`);
+    for (const n of nodes.slice(0, 250)) {
+      const at = n.x === undefined ? "" : ` @${Math.round(n.x)},${Math.round(n.y ?? 0)} ${Math.round(n.w ?? 0)}x${Math.round(n.h ?? 0)}`;
+      console.log(`${"  ".repeat(Math.min(n.depth, 20))}${n.role ?? "?"}${n.subrole ? `/${n.subrole}` : ""} ${called(n).map((s) => JSON.stringify(s.slice(0, 80))).join(" ")}${at}`);
+    }
+    console.log("::endgroup::");
+  } catch (e) {
+    console.log(`  VoiceOver: ${words(e)}`);
+  }
+}
+
+async function step(name: string, work: () => Promise<void>): Promise<boolean> {
+  const from = Date.now();
+  if (handGone || from - began > ENOUGH_MS) {
+    failed.push(name);
+    console.log(`::error::${name}: not tried, ${handGone ? "mac-hand is gone" : "out of time"}`);
+    return false;
+  }
+  try {
+    await work();
+    console.log(`--  ${name} (${((Date.now() - from) / 1000).toFixed(1)} s)`);
+    return true;
+  } catch (e) {
+    failed.push(name);
+    console.log(`::error::${name}: ${words(e)}`);
+    await evidence(name);
+    // Nothing of this step stays in the next one's way.
+    await press(KEY.escape).catch(() => null);
+    for (const desk of [essay, discord]) if (desk.running) await desk.set({ title: "Notes", full: false }).catch(() => null);
+    return false;
+  }
+}
+
+/** Whether Tilth may read window titles, once that has been given. */
+let titles = false;
+
+await step("The hand works", async () => {
+  const may = await ask<{ control: boolean; screen: boolean }>({ do: "allowed" });
+  console.log(`mac-hand may use the mouse and keyboard: ${may.control}, see window titles: ${may.screen}; screen ${JSON.stringify(await ask({ do: "screen" }))}`);
+  assert.ok(may.control, "macOS lets this script use the mouse, the keyboard and the accessibility tree");
+  // Which of the system's idle clocks this script's input counts for: the tracker is idle, and nothing works, if its clock is not one of them.
+  for (const how of ["mouse", "active", "driver"]) {
+    const before = await ask({ do: "idle" });
+    const after = await ask({ do: "nudge", how });
+    console.log(`idle seconds before and after "${how}": ${JSON.stringify(before)} ${JSON.stringify(after)}`);
+    await sleep(1200);
+  }
+});
+
+const started = await step("The first start", async () => {
+  run("/usr/bin/open", appPath);
+  await until("Tilth runs", 30, async () => (await copies()).length > 0);
+  const w = await until("the window shows", 30, garden);
+  await until("Tilth is in front", 10, async () => (await front())?.bundle === BUNDLE);
+  assert.equal((await tilth()).policy, "regular", "it has a Dock icon");
+  const room = (await ask<{ free: Box }>({ do: "screen" })).free;
+  assert.ok(w.y >= room.y - 1 && w.y + w.h <= room.y + room.h + 1, `the window ${JSON.stringify(w)} is inside the screen's free part ${JSON.stringify(room)}`);
+  ok(`the first start shows the window in front, ${w.w} x ${w.h}, with a Dock icon`);
+  await until("VoiceOver reads the page", 25, () => reads(/^What are you studying for\?$/));
+  shot("first-start");
+  ok("onboarding asks for subjects, and VoiceOver reads it");
+});
+
+if (started) {
+  await step("Onboarding", async () => {
+    await clickOn(/^Add a subject$/, FIELD);
+    for (const name of ["Economics", "Chinese B"]) {
+      await typeText(name);
+      await press(KEY.enter);
+    }
+    await until("two subjects are in the list", 8, async () => (await seen()).filter((n) => is(n, /^Subject name$/, FIELD)).length === 2);
+    const steps = { apps: /^Which apps count as study\?$/, titles: /^Open System Settings$/, login: /^Launch Tilth at login\?$/, tour: /^Your tree$/ };
+    const passed: string[] = [];
+    await clickOn(/^Next$/);
+    while (!passed.includes("tour") && passed.length < 6) {
+      const at = await until(`the step after ${passed.at(-1) ?? "subjects"}`, 20, async () => {
+        const nodes = await seen();
+        return (Object.keys(steps) as (keyof typeof steps)[]).find((k) => !passed.includes(k) && nodes.some((n) => is(n, steps[k])));
+      });
+      passed.push(at);
+      shot(`onboarding-${passed.length}-${at}`);
+      if (at === "titles") {
+        assert.ok(await reads(/Screen Recording/), "the step says what macOS calls the permission");
+        await clickOn(/^Not now$/);
+      } else if (at === "login") {
+        assert.ok(!existsSync(AGENT), "nothing is set to start at login before the step is confirmed");
+        await clickOn(/^(Next|Done)$/);
+      } else if (at === "apps") await clickOn(/^Next$/);
+    }
+    assert.deepEqual(passed, ["apps", "login", "titles", "tour"], "the steps come in their order");
+    await clickOn(/^Next$/);
+    await until("the tour goes on", 6, () => reads(/^Start here$/));
+    await press(KEY.escape);
+    await until("Escape ends the tour", 6, async () => !(await reads(/^Start here$/)));
+    assert.deepEqual(rows<{ name: string }>("SELECT name FROM subjects WHERE deleted_at IS NULL ORDER BY sort").map((r) => r.name), ["Economics", "Chinese B"]);
+    assert.equal(setting("onboarded"), "1");
+    ok("onboarding makes two subjects by keyboard and mouse, asks about login and window titles, and the tour follows");
+  });
+}
+
+await step("Launch at login", async () => {
+  await until("the login entry is there", 5, () => existsSync(AGENT));
+  const entry = JSON.parse(run("/usr/bin/plutil", "-convert", "json", "-o", "-", AGENT)) as { ProgramArguments?: string[]; RunAtLoad?: boolean };
+  const line = entry.ProgramArguments ?? [];
+  assert.ok(line[0]?.startsWith(`${appPath}/`) && line.includes("--hidden"), `it runs this Tilth, hidden: ${line.join(" ")}`);
+  assert.equal(entry.RunAtLoad, true);
+  ok("onboarding sets launch at login, as an entry of this user's");
+});
+
+await step("The garden", async () => {
+  const w = await openGarden();
+  await sleep(7500); // It grows in over 7 s.
+  const path = shot("garden", w);
+  assert.ok(path, "the window can be pictured");
+  const share = await lit(path);
+  assert.ok(share > 4, `the island is drawn: ${share.toFixed(1)} % of the window is lit`);
+  const menus = (await seen("menubar")).flatMap(called);
+  for (const entry of [/^About Tilth/, /^Settings/, /^Hide Tilth/, /^Quit Tilth/, /^Edit$/, /^Window$/]) {
+    assert.ok(menus.some((m) => entry.test(m)), `the app's menus have ${entry}: ${menus.join(" | ")}`);
+  }
+  ok(`the island is drawn (${share.toFixed(1)} % of the window is lit), and the app has its menus`);
+});
+
+await step("A second start", async () => {
+  const { pid } = await tilth();
+  run("/usr/bin/open", "-n", appPath);
+  await sleep(4000);
+  assert.deepEqual((await copies()).map((c) => c.pid), [pid], "the first copy runs alone");
+  ok("a second start leaves one copy running");
+});
+
+await step("Without the permission", async () => {
+  await essay.use();
+  await essay.set({ title: "Essay - Google Docs" });
+  for (let i = 0; i < 6; i++) {
+    await nudge();
+    await sleep(2000);
+  }
+  assert.equal(openSession(), undefined, "a title that cannot be read starts nothing");
+  ok("with no Screen Recording permission a study title is not seen, and nothing breaks");
+});
+
+await step("Start and the hotkey", async () => {
+  await openGarden();
+  await noSession();
+  await clickOn(/^What are you studying\?$/, FIELD);
+  await typeText("Economics");
+  await clickOn(/^Start$/);
+  const mine = await until("Start starts a session", 8, openSession);
+  assert.deepEqual([mine.source, mine.subject], ["manual", "Economics"]);
+  await until("the bar has a Stop", 6, async () => (await seen()).some((n) => is(n, /^Stop$/, BUTTON)));
+  await essay.use();
+  const typed = essay.state().text;
+  await hotkey();
+  await until("Cmd+Opt+G stops it", 8, () => openSession() === undefined);
+  await hotkey();
+  const again = await until("Cmd+Opt+G starts one", 8, openSession);
+  assert.equal(again.subject, "Economics", "it starts the subject studied last");
+  assert.equal(essay.state().text, typed, "the hotkey types nothing into the other app");
+  await essay.keeps("after the hotkey");
+  ok("Start works, and Cmd+Opt+G stops and starts a session from another app");
+});
+
+/** Waits for the overlay over `desk`, checks that the keyboard stays there, and answers it with one click. */
+async function blocked(desk: Desk, label: string, answer: { button: RegExp; response: string }, name: string): Promise<void> {
+  const before = lastBlock()?.id;
+  const cover = await awake("the overlay comes up", 25, overlay);
+  await until("the overlay says what is blocked", 8, () => reads(new RegExp(`^${label} is on the blocklist$`)));
+  await desk.keeps("under the overlay");
+  shot(name);
+  const free = (await ask<{ free: Box }>({ do: "screen" })).free;
+  assert.ok(cover.w >= free.w - 2 && cover.h >= free.h - 2, `the overlay ${JSON.stringify(cover)} covers the free part of the screen ${JSON.stringify(free)}`);
+  await clickOn(answer.button, BUTTON, 6, cover);
+  await until("one click answers the overlay", 5, async () => !(await overlay()));
+  const row = lastBlock();
+  assert.ok(row && row.id !== before, "the blocked attempt is in the log");
+  assert.deepEqual([row.label, row.response], [label, answer.response]);
+  await desk.keeps("after the overlay");
+}
+
+await step("Lock-in over a window", async () => {
+  await studying();
+  await discord.use();
+  await blocked(discord, "Discord", { button: /^Back to work$/, response: "back" }, "overlay");
+  await essay.use();
+  ok("a rule on an app's name brings the overlay without the permission, the keyboard stays where it was, and Back to work answers the first click");
+});
+
+await step("Hidden for a minute", async () => {
+  const w = await openGarden();
+  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
+  assert.ok(root, "VoiceOver sees the window");
+  const red = await ask<Partial<Box> | null>({ do: "attribute", i: root.i, name: "AXCloseButton" });
+  assert.ok(red?.x !== undefined && red.y !== undefined && red.w !== undefined && red.h !== undefined, "the window has a red button");
+  await click(red.x + red.w / 2, red.y + red.h / 2);
+  await until("the red button closes the window", 8, async () => !(await garden()));
+  await until("the Dock icon goes", 5, async () => (await tilth()).policy === "accessory");
+  ok(`the red button (window ${w.w} x ${w.h}) hides Tilth to the menu bar, and its Dock icon goes`);
+  await essay.set({ title: "Notes" });
+  await essay.use();
+  await noSession();
+  const mine = await studying();
+  const spent = await cost(async () => {
+    for (let i = 0; i < 13; i++) {
+      await nudge();
+      await sleep(5000);
+    }
+  });
+  await noSession();
+  const done = session(mine.id);
+  const wall = Math.round(((done.ended_at ?? 0) - done.started_at) / 1000);
+  // The first look is up to 5 s in, and the last one up to 5 s before the end.
+  assert.ok(done.longest_run_s >= wall - 13, `${done.longest_run_s} s of the ${wall} s were counted in one run`);
+  ok(`hidden behind another app, ${done.longest_run_s} of ${wall} s were counted in one unbroken run, so macOS did not slow the tracker down`);
+  ok(`hidden, Tilth uses ${spent.percent.toFixed(1)} % of a core and ${spent.mb.toFixed(0)} MB in ${spent.count} processes`);
+  assert.ok(spent.percent < 10, "a hidden garden is not drawn");
+});
+
+await step("The menu bar", async () => {
+  await essay.use();
+  await noSession();
+  const items = await openMenu();
+  const names = items.flatMap((n) => called(n).slice(0, 1));
+  shot("menu");
+  assert.match(names[0] ?? "", /^Tilth: \d+:\d\d of \d+:\d\d today$/, names.join(" | "));
+  for (const entry of [/^Start Economics$/, /^Open garden$/, /^Show widget$/, /^Quit/]) assert.ok(names.some((n) => entry.test(n)), `${entry} is in ${names.join(" | ")}`);
+  const start = items.find((n) => is(n, /^Start Economics$/));
+  await click(...middle(start!));
+  await until("Start in the menu starts a session", 8, () => openSession()?.source === "manual");
+  await choose(/^Show widget$/);
+  const small = await until("the widget shows", 12, widget);
+  await sleep(2500);
+  await essay.keeps("beside the widget");
+  shot("widget");
+  const again = await openMenu();
+  assert.ok(again.some((n) => is(n, /^Tilth: Economics 0:0\d$/)) && again.some((n) => is(n, /^Stop$/)), "in a session the menu says so");
+  assert.ok(again.find((n) => is(n, /^Show widget$/))?.mark, "Show widget is ticked");
+  await click(...middle(again.find((n) => is(n, /^Open garden$/))!));
+  await until("Open garden brings the window back in front", 10, async () => (await garden()) && (await front())?.bundle === BUNDLE);
+  assert.equal((await tilth()).policy, "regular", "the Dock icon is back");
+  await press(KEY.W, "cmd");
+  await until("Cmd+W closes it again", 8, async () => !(await garden()) && (await tilth()).policy === "accessory");
+  assert.ok(await widget(), `the widget stays, at layer ${small.layer}`);
+  ok("the menu bar's menu has its entries, starts a session, shows the widget, which never takes the keyboard, and opens the garden");
+});
+
+await step("The permission", async () => {
+  await noSession();
+  await openPanel("Rules");
+  await until("Rules says window titles are off", 10, async () => {
+    const nodes = await seen();
+    return nodes.some((n) => is(n, /^Window titles/)) && nodes.some((n) => is(n, /^Open System Settings$/, BUTTON));
+  });
+  const { pid: asking } = await tilth();
+  const others = async (): Promise<Win[]> => (await windowsOf()).filter((w) => w.shown && w.pid !== asking && w.owner !== "Window Server" && w.w >= 200 && w.h >= 100);
+  const before = new Set((await others()).map((w) => w.id));
+  await clickOn(/^Open System Settings$/);
+  const shown = await until("macOS asks, or opens System Settings", 20, async () => {
+    const news = (await others()).filter((w) => !before.has(w.id));
+    return news.length > 0 && news;
+  });
+  await sleep(2500);
+  shot("permission");
+  console.log(`macOS shows a window of ${shown.map((w) => w.owner).join(", ")}`);
+  const given = allowTitles();
+  for (const name of [...ASKERS.slice(0, 2), "System Settings"]) attempt("/usr/bin/killall", name);
+  await openGarden();
+  const { pid } = await tilth();
+  await clickOn(/^Restart Tilth$/);
+  await until("Tilth starts again by itself", 25, async () => {
+    const all = await copies();
+    return all.length === 1 && all[0]!.pid !== pid;
+  });
+  await until("with its window", 20, garden);
+  ok("the Rules panel asks macOS for the permission and restarts Tilth");
+  if (!given) return skip("this Mac does not let a script give the permission, so window titles are tested only without it");
+  await openPanel("Rules");
+  await until("Rules says window titles are on", 12, async () => {
+    const nodes = await seen();
+    return nodes.some((n) => is(n, /^Window titles/)) && !nodes.some((n) => is(n, /^(Open System Settings|Restart Tilth)$/, BUTTON));
+  });
+  shot("rules");
+  titles = true;
+  ok("with the permission given, Tilth reads window titles after its restart");
+});
+
+await step("The tracker", async () => {
+  if (!titles) return skip("a session from a window title needs the permission");
+  await noSession();
+  await essay.use();
+  await essay.set({ title: "Essay - Google Docs" });
+  const auto = await awake("the tracker opens a session for a study title", 20, () => {
+    const s = openSession();
+    return s?.source === "auto" && s;
+  });
+  assert.equal(auto.subject, null, "nothing sorts it, so it is Unsorted");
+  ok("the tracker reads the title of the window in front and opens a session by itself");
+});
+
+await step("Over a full-screen app", async () => {
+  // Without titles only the app whose name is blocked can bring the overlay.
+  const desk = titles ? essay : discord;
+  await openGarden();
+  await press(KEY.W, "cmd");
+  await desk.set({ title: "Notes" });
+  await desk.use();
+  await studying();
+  if (!(await widget())) await choose(/^Show widget$/);
+  await desk.set({ full: true });
+  await sleep(1500);
+  if (titles) {
+    const small = await until("the widget stands over the full-screen app", 6, widget);
+    await desk.keeps("full screen, beside the widget");
+    shot("widget-over-full-screen");
+    await clickOn(/^Stop$/, BUTTON, 8, small);
+    await until("the widget's Stop answers the first click", 6, () => openSession() === undefined);
+    await desk.keeps("after the widget's Stop");
+    ok("the widget stands over a full-screen app and answers the first click, and the keyboard stays there");
+    await studying();
+    await desk.set({ title: "Lo-fi beats - YouTube" });
+  }
+  await blocked(desk, titles ? "YouTube" : "Discord", { button: /^Allow 5 min$/, response: "allow5" }, "overlay-over-full-screen");
+  assert.equal(desk.state().full, true, "the app is still in full screen");
+  for (let i = 0; i < 12; i++) {
+    await nudge();
+    await sleep(1000);
+    assert.ok(!(await overlay()), "Allow 5 min keeps the overlay away");
+  }
+  await noSession();
+  await desk.set({ title: "Notes", full: false });
+  ok("the overlay covers a full-screen app without taking the keyboard, and Allow 5 min keeps it away");
+});
+
+await step("Closing in full screen", async () => {
+  await essay.use();
+  const other = (await windowsOf((await front())!.pid)).find((w) => w.shown && w.layer === 0);
+  assert.ok(other, "the other app has a window");
+  await openGarden();
+  const full = (await ask<{ full: Box }>({ do: "screen" })).full;
+  const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
+  assert.ok(root, "VoiceOver sees the window");
+  await ask({ do: "full", i: root.i, on: true });
+  await until("the garden fills the screen", 10, async () => (await garden())?.w === full.w);
+  await sleep(2000);
+  shot("garden-full-screen");
+  await press(KEY.W, "cmd");
+  await until("Cmd+W closes it", 12, async () => !(await garden()));
+  await until("the desktop is back, with the other app's window", 8, async () => (await windowsOf(other.pid)).some((w) => w.id === other.id && w.shown));
+  await until("the Dock icon goes", 5, async () => (await tilth()).policy === "accessory");
+  await sleep(1000);
+  const left = (await own()).filter((w) => w.shown && w.w >= 700);
+  assert.deepEqual(left, [], "nothing of Tilth's covers the screen");
+  shot("after-full-screen");
+  const back = await openGarden();
+  assert.ok(back.w < full.w || back.h < full.h, `it comes back as a window: ${back.w} x ${back.h}`);
+  ok("closing a garden in full screen leaves full screen, and it comes back as a window");
+});
+
+await step("Settings and the export", async () => {
+  await openGarden();
+  await press(KEY.comma, "cmd");
+  await until("Cmd+, opens Settings", 8, () => reads(/^Export everything$/));
+  const downloads = join(homedir(), "Downloads");
+  const exports = (): string[] => (existsSync(downloads) ? readdirSync(downloads) : []).filter((f) => /^tilth-export-.*\.json$/.test(f));
+  const before = exports();
+  await clickOn(/^Export( everything)?$/);
+  let asked = false;
+  const name = await until("the export is in Downloads", 25, async () => {
+    for (const q of await questions()) {
+      if (!asked) shot("downloads-question");
+      asked = true;
+      const allow = (await seen("windows", q.pid)).find((n): n is Placed => is(n, /^(Allow|OK)$/, BUTTON) && n.x !== undefined && (n.w ?? 0) > 0);
+      if (allow) await click(...middle(allow));
+    }
+    return exports().find((f) => !before.includes(f));
+  });
+  const path = join(downloads, name);
+  const text = readFileSync(path, "utf8");
+  assert.ok(text.includes("Economics"), "the garden is in the export");
+  for (const word of ["Essay", "Lo-fi"]) {
+    assert.ok(!text.includes(word), `no window title is in the export (${word})`);
+    for (const file of readdirSync(DATA).filter((f) => f.startsWith("tilth.db"))) assert.ok(!readFileSync(join(DATA, file)).includes(word), `no window title is in ${file} (${word})`);
+  }
+  rmSync(path);
+  ok(`everything is exported to Downloads, macOS ${asked ? "asking first" : "asking nothing"}, and no window title is in it or in the database`);
+});
+
+await step("What it costs", async () => {
+  const w = await openGarden();
+  await press(KEY.escape);
+  await sleep(1000);
+  const one = shot("garden-again", w);
+  const spent = await cost(() => sleep(8000));
+  const two = shot("garden-later", w);
+  const changed = one && two ? (await ask<{ changed: number }>({ do: "ink", path: two, than: one })).changed : 0;
+  const still = attempt("/usr/bin/defaults", "read", "com.apple.universalaccess", "reduceMotion") === "1";
+  ok(`in front, Tilth uses ${spent.percent.toFixed(0)} % of a core and ${spent.mb.toFixed(0)} MB in ${spent.count} processes (reduced motion ${still ? "on, so it holds still" : "off"})`);
+  assert.ok(spent.mb < 1500, "it does not eat memory");
+  if (!still) assert.ok(changed > 0.3, `the garden moves: ${changed.toFixed(1)} % of the window changed in 8 s`);
+});
+
+await step("Quitting in a session", async () => {
+  await openGarden();
+  await noSession();
+  const mine = await studying();
+  for (let i = 0; i < 8; i++) {
+    await nudge();
+    await sleep(3000);
+  }
+  await openGarden();
+  const { pid } = await tilth();
+  const pids = await family();
+  const quit = Date.now();
+  await press(KEY.Q, "cmd");
+  await until("Cmd+Q ends Tilth", 12, async () => (await copies()).length === 0);
+  await until("and its web view", 10, () => used(pids).count === 0);
+  const kept = rows<{ ended_at: number }>(`SELECT ended_at FROM runs WHERE session_id = '${mine.id}' ORDER BY ended_at DESC LIMIT 1`)[0];
+  // Under a minute in, only the save a quit makes can have written this.
+  assert.ok(kept && quit - kept.ended_at < 9000, `the time is kept up to the quit: ${kept ? quit - kept.ended_at : "no run"} ms short`);
+  assert.equal(session(mine.id).status, "open");
+  ok(`Cmd+Q ends process ${pid} and keeps the time up to the last look`);
+});
+
+await step("The start that login makes", async () => {
+  if ((await copies()).length > 0) {
+    attempt("/usr/bin/pkill", "-TERM", "-x", "tilth");
+    await until("Tilth ends", 12, async () => (await copies()).length === 0);
+  }
+  await essay.use();
+  const user = `gui/${run("/usr/bin/id", "-u")}`;
+  run("/bin/launchctl", "bootstrap", user, AGENT);
+  await until("macOS starts Tilth from its login entry", 20, async () => (await copies()).length === 1);
+  await until("the session left open is closed", 15, () => openSession() === undefined);
+  await sleep(5000);
+  assert.equal(await garden(), undefined, "no window shows");
+  assert.equal((await tilth()).policy, "accessory", "no Dock icon shows");
+  await essay.keeps("after a hidden start");
+  assert.equal(rows<{ n: number }>("SELECT count(*) AS n FROM subjects WHERE deleted_at IS NULL")[0]?.n, 2);
+  ok("the login entry starts Tilth with no window and no Dock icon, and it closes the session left open");
+  await openGarden();
+  assert.equal((await tilth()).policy, "regular");
+  ok("opening it again shows the garden and the Dock icon");
+  await choose(/^Quit/);
+  await until("Quit in the menu bar ends Tilth", 12, async () => (await copies()).length === 0);
+  attempt("/bin/launchctl", "bootout", user, AGENT);
+  ok("Quit in the menu bar ends it");
+});
+
+await step("The Intel half", async () => {
+  if (attempt("/usr/bin/arch", "-x86_64", "/usr/bin/true") === null) return skip("this Mac has no Rosetta, so the Intel half was built and not started");
+  if ((await copies()).length > 0) {
+    attempt("/usr/bin/pkill", "-TERM", "-x", "tilth");
+    await until("Tilth ends", 12, async () => (await copies()).length === 0);
+  }
+  run("/usr/bin/open", "--arch", "x86_64", appPath);
+  // Rosetta translates the whole app the first time.
+  await until("it starts", 60, async () => (await copies()).length === 1);
+  await until("its window shows", 60, garden);
+  assert.ok((await tilth()).intel, "it runs as an Intel app");
+  await until("the page is up", 30, () => reads(/^What are you studying\?$/));
+  shot("intel");
+  attempt("/usr/bin/pkill", "-TERM", "-x", "tilth");
+  await until("it quits", 15, async () => (await copies()).length === 0);
+  ok("the Intel half starts, opens the same garden and quits");
+});
+
+for (const name of ["Essay", "Discord"]) attempt("/usr/bin/pkill", "-f", join(desks, `${name}.app`));
+await ask({ do: "end" }).catch(() => null);
+console.log(`${((Date.now() - began) / 1000).toFixed(0)} s in all`);
+if (failed.length > 0) console.log(`::error::${failed.length} went wrong: ${failed.join(", ")}`);
+else console.log("try-mac-app passed");
+process.exit(failed.length > 0 ? 1 : 0);
