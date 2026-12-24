@@ -266,7 +266,8 @@ export class Raster {
     scratch.height = ch;
     const sctx = scratch.getContext("2d", { willReadFrequently: true });
     if (!sctx) throw new Error("2D canvas is not available");
-    // Capitals fill the cell and the advance is squeezed to fit: at its natural size the font leaves half of every row empty.
+    // Capitals fill the cell, whose shape is the letter's own (theme.ts CELL), so the advance is hardly squeezed: at its natural size the font leaves a
+    // good part of every row empty.
     sctx.font = `${ch * FILL}px "${family}", monospace`;
     sctx.fillStyle = "#ffffff";
     const m = sctx.measureText("H");
@@ -303,8 +304,8 @@ export class Raster {
       ink.push(sliver ? 0 : sum);
       even.push(sum ? spread(rowInk, sum) * spread(colInk, sum) : 0);
     });
-    // Which glyphs is ramp.ts's choice: Chromium's own, wherever this engine's ink lets them serve, so every engine draws the garden in the same glyphs.
-    const picked = pickRamp(ink, even, ch);
+    // Which glyphs is ramp.ts's choice: the house's own, wherever this engine's ink lets them serve, so every engine draws the garden in the same glyphs.
+    const picked = pickRamp(ink, even);
     this.glyphs = picked.map((g) => all[g]).join("");
     // Only the alpha is kept. Colour is applied at blit time, so a dozen masks serve every colour on screen.
     this.masks = new Uint8Array(LEVELS * cw * ch);

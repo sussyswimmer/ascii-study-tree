@@ -1,5 +1,13 @@
 # Changelog
 
+## Letters in their own shape (2026-12-24)
+
+The owner found the garden stretched upward. The shapes were true, but every letter was squeezed to two thirds of its width to fit a 6 x 12 cell.
+- The cell is now 7 x 10, which is the shape of the letter that fills it. A window holds as many cells as before, with more rows, so crowns, flowers and animals come out finer.
+- One set of twelve letters now draws the garden on every screen and in every engine. Before, each display scale had a set of its own.
+
+Demo: open the garden. `?cell=8` tries another size.
+
 ## Lucky visitors (2026-12-24)
 
 At the owner's request, a long stretch of study now brings a lucky animal that boosts Collection luck (spec 2.15, decision 51).

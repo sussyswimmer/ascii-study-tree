@@ -2,8 +2,12 @@
 
 export const FONT_FAMILY = "JetBrains Mono";
 
-/** Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. Large enough that each glyph can be read as a character: the owner wants to see what the picture is made of. */
-export const CELL = { w: 6, h: 12 } as const;
+/**
+ * Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. Large enough that each glyph can be read
+ * as a character, because the owner wants to see what the picture is made of, and shaped as a letter that fills it is: the 6 x 12 cell before this one
+ * squeezed every letter to two thirds of its width, and the whole garden looked stretched upward.
+ */
+export const CELL = { w: 7, h: 10 } as const;
 
 /** Share of the blurred glow layer that is drawn, 0 to 1. A full glow fills the gaps between glyphs and hides them. */
 export const GLOW = 0.35;

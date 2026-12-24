@@ -49,6 +49,7 @@ import { DECOR, DecorBed } from "../src/render/decorations.ts";
 import { BUSH, islandGround, type Mesh, SOLID } from "../src/render/garden.ts";
 import { demoPlants, placeFor, PLANT_REACH } from "../src/render/plants.ts";
 import { type TreeShape, treeShape } from "../src/render/tree.ts";
+import { CELL } from "../src/theme.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const IDS = ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"];
@@ -428,7 +429,7 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
 // that already, near the camera, is its own size. Only the drawing grows: the herd's places do not depend on the camera, and the parts are drawn cut
 // out (a halo) so they read against a busy ground.
 {
-  const rowPx = 12;
+  const rowPx = CELL.h;
   const camAt = (dist: number) => ({ yaw: 0, pitch: 0.35, dist, target: [0, 0, 0] as [number, number, number], focal: 1500, halfW: 1280, halfH: 800, home: 26, hazeFrom: 0, hazeDepth: 10, farFrom: 60, farDepth: 10 });
   for (const id of IDS) assert.ok(sizeOf(id) >= tallOf(id) - 1e-9 && sizeOf(id) < 2, `${id}: its size across (${sizeOf(id).toFixed(2)}) is at least its height`);
   assert.ok(sizeOf("butterfly") > 3 * tallOf("butterfly"), "a butterfly's size is its wingspan, not its height");
@@ -498,11 +499,11 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
 // 9. The composer's band: a box across the bottom rows of a real camera's screen, as main.ts passes it. No animal comes to rest in it, at the size it
 // is drawn there (the boost from the same camera, given as `sight`), and some rest just above it.
 {
-  const rowPx = 12;
+  const rowPx = CELL.h;
   const cam = { yaw: 0.3, pitch: 0.45, dist: 9, target: [0, 0.3, 0] as [number, number, number], focal: 1100, halfW: 640, halfH: 400, home: 13, hazeFrom: 0, hazeDepth: 10, farFrom: 60, farDepth: 10 };
   const view = viewOf(cam);
   const rows = (2 * cam.halfH) / rowPx;
-  /** The window's cells: 6 x 12 device px, the target in the middle. */
+  /** The window's cells, a device px to a CSS px, the target in the middle. */
   const seen: Project = (x, y, z) => {
     const dx = x - cam.target[0];
     const dy = y - cam.target[1];
@@ -510,10 +511,10 @@ function checkPose(p: Pose, l: Land, limbs: Map<number, TreeShape["limbs"][numbe
     const depth = cam.dist - (dx * view.bx + dy * view.by + dz * view.bz);
     if (depth <= 0.05) return undefined;
     const k = cam.focal / depth;
-    return [(cam.halfW + (dx * view.rx + dz * view.rz) * k) / 6, (cam.halfH - (dx * view.ux + dy * view.uy + dz * view.uz) * k) / rowPx, depth];
+    return [(cam.halfW + (dx * view.rx + dz * view.rz) * k) / CELL.w, (cam.halfH - (dx * view.ux + dy * view.uy + dz * view.uz) * k) / rowPx, depth];
   };
   // The composer: 640 px wide in the middle, the bottom 90 px.
-  const band: Box = { c0: Math.floor((cam.halfW - 320) / 6), r0: Math.floor(rows - 90 / rowPx), c1: Math.ceil((cam.halfW + 320) / 6), r1: Math.ceil(rows) };
+  const band: Box = { c0: Math.floor((cam.halfW - 320) / CELL.w), r0: Math.floor(rows - 90 / rowPx), c1: Math.ceil((cam.halfW + 320) / CELL.w), r1: Math.ceil(rows) };
   // The band is in sight of the island here: the island's near edge is drawn in it.
   const nearEdge = seen(view.bx * ROAM * 0.9, 0, view.bz * ROAM * 0.9);
   assert.ok(nearEdge && nearEdge[1] >= band.r0 && nearEdge[1] <= band.r1 && nearEdge[0] >= band.c0 && nearEdge[0] <= band.c1, "the island's near edge lies under the composer in this view");
@@ -743,6 +744,24 @@ const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.s
       b.update(t, live);
     }
     assert.equal(snap(a), snap(b), "the same seed and times give the same coming");
+    // Motion paused just after: it is there, whole and in its ordinary light, at once and for as long as the pause lasts.
+    for (const after of [0, 0.2, 0.6]) {
+      const q = ready(true);
+      for (let t = 40; t <= 40 + after + 1e-9; t += 0.1) q.update(t, live);
+      q.settle();
+      for (const later of [0, 30]) {
+        q.update(40 + after + later, { ...live, paused: true });
+        for (const m of drawn(q).slice(0, partsOf(id).length)) {
+          assert.equal(m.grow, undefined, `${id}, paused ${after} s after it came, is whole`);
+          assert.ok((m.glint ?? 0) < 0.45, `${id}, paused ${after} s after it came, is in its ordinary light (${m.glint})`);
+        }
+      }
+    }
+    // The composer's box over the whole near half: the way in may be from there, and once at rest under it the visitor moves off.
+    const front = ready(true);
+    const box: Box = { c0: 0, r0: 24, c1: 80, r1: 48 };
+    front.update(40, { ...live, avoid: [box] });
+    if (fromEdge) assert.equal(Math.hypot(front.poses[0].x, front.poses[0].z) > l.radius - 0.05, true, `${id} comes in from the edge whatever stands over it on screen`);
     // Paused: no coming is made of it. It is where an animal that was simply there would be, and stays.
     const p = ready(true);
     p.update(40, { ...live, paused: true });
@@ -821,7 +840,7 @@ const turnBetween = (a: number, b: number): number => Math.abs(Math.atan2(Math.s
 // 14. Seen from afar a visitor is drawn larger than the animals that live here (its look's rows), by the same rule and limit; close up it is its own
 // size. A frame with a visitor costs what a frame of animals may.
 {
-  const rowPx = 12;
+  const rowPx = CELL.h;
   const camAt = (dist: number) => ({ yaw: 0, pitch: 0.35, dist, target: [0, 0, 0] as [number, number, number], focal: 1500, halfW: 1280, halfH: 800, home: 26, hazeFrom: 0, hazeDepth: 10, farFrom: 60, farDepth: 10 });
   for (const dist of [1, 2, 4, 8, 16, 26, 40, 80, 400]) {
     const cam = camAt(dist);
