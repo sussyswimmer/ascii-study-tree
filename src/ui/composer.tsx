@@ -7,11 +7,15 @@
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
 // P7: the Start/Stop hotkey shows between the question and Start, and while a session runs before Stop, while it is set and works (spec 2.8), and
 // "tilth://compose" (the tray, a hotkey or the widget asking for the composer) puts the caret in the question, whatever else is open.
+// Where no site can be blocked (a Mac that does not let Tilth read window titles, with Lock-in and Tracking on), one quiet slip over the composer
+// says so, before Start and while a session the user started runs (blocking.tsx).
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
+import { BlockCue } from "./blocking";
+import { type BlockingInput, blockingOf } from "./blocking-rules";
 import "./settings.css";
 import { useDesktop } from "./settings-desktop";
 import { ariaShortcut, composerHotkey, runKeyFits } from "./settings-rules";
@@ -70,15 +74,44 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
       off?.();
     };
   }, []);
+  const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} hotkey={hotkey} onStopped={onStopped} />;
+    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} onStopped={onStopped} />;
   }
-  return <Picker subjects={garden.subjects} grown={garden.totalPoints > 0} last={startSubject(garden)} tracking={open ? trackingText(subject?.name, open.focusedS) : undefined} hotkey={hotkey} />;
+  return (
+    <Picker
+      subjects={garden.subjects}
+      grown={garden.totalPoints > 0}
+      last={startSubject(garden)}
+      tracking={open ? trackingText(subject?.name, open.focusedS) : undefined}
+      blocking={blocking}
+      hotkey={hotkey}
+    />
+  );
 }
+
+/** What the composer needs to know of blocking: the garden's side of it. */
+type Blocks = Omit<BlockingInput, "rules">;
 
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
-function Picker({ subjects, grown, last, tracking, hotkey }: { subjects: Subject[]; /** Whether any study has grown the tree, in a subject since archived or removed too. */ grown: boolean; /** What Start starts with nothing picked. */ last?: Subject; tracking?: string; hotkey: string }) {
+function Picker({
+  subjects,
+  grown,
+  last,
+  tracking,
+  blocking,
+  hotkey,
+}: {
+  subjects: Subject[];
+  /** Whether any study has grown the tree, in a subject since archived or removed too. */
+  grown: boolean;
+  /** What Start starts with nothing picked. */
+  last?: Subject;
+  tracking?: string;
+  blocking: Blocks;
+  hotkey: string;
+}) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -308,6 +341,8 @@ function Picker({ subjects, grown, last, tracking, hotkey }: { subjects: Subject
           Start
         </button>
       </div>
+      {/* Quiet: only while nothing else speaks over the composer. */}
+      <BlockCue blocking={blocking} busy={showList || fresh || error !== "" || tracking !== undefined} />
       {error && (
         <p class="composer-error" id="composer-error" role="alert">
           {error}
@@ -346,12 +381,14 @@ function Running({
   session,
   subject,
   tracking,
+  blocking,
   hotkey,
   onStopped,
 }: {
   session: Session;
   subject: Subject | undefined;
   tracking: boolean;
+  blocking: Blocks;
   hotkey: string;
   onStopped(text: string, stopped: Stopped): void;
 }) {
@@ -466,6 +503,7 @@ function Running({
           Stop
         </button>
       </div>
+      <BlockCue blocking={blocking} busy={error !== ""} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}
       {error && (
         <p class="composer-error" role="alert">

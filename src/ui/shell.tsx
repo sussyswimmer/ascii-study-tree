@@ -10,6 +10,7 @@ import { render } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type Garden, type Planted, type Stopped, store, type Unlock, type WhatsNew } from "../state/store";
 import { useEscape } from "./bits";
+import { onTitlesRowAsked } from "./blocking";
 import { Composer } from "./composer";
 import type { GardenHost, OpeningState, ShellApi } from "./host";
 import { Onboarding } from "./onboarding";
@@ -401,6 +402,8 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     setTour(false);
   }, []);
 
+  // Blocking says it needs the window titles (the composer's line, blocking.tsx): Rules opens, and points at their row itself.
+  useEffect(() => onTitlesRowAsked(() => setPanel({ kind: "rules" })), [setPanel]);
   // What is new since the garden was last seen (main.ts asks as it comes back into sight).
   useEffect(() => host.onNews(setNews), [host]);
   const closeNews = useCallback(() => setNews(null), []);
