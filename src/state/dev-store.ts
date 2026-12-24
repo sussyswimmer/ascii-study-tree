@@ -173,6 +173,7 @@ import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, MO
 import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
 import { cleanSetting } from "./settings-rules.ts";
 import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
+import { lookBackMs, stretchMs, type Visit, visitAt, walkRuns } from "./visitor-rules.ts";
 import templatesFile from "../../assets/templates.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
 import seedsFile from "../../assets/seeds.json" with { type: "json" };
@@ -706,6 +707,8 @@ export class DevStore implements Store {
         .map(plantOut),
       unlocks: unlockOrderOut(this.db.unlocks),
       animalsMax: animalsMaxFrom(this.db.settings),
+      visit: this.visitNow(now),
+      stretchS: this.stretchS(now),
       inboxCount: this.inboxRows().length,
       tracker: { on: switchOn(this.db.settings, TRACKER_KEY), available: this.trackerAvailable, titles },
     };
@@ -2012,6 +2015,30 @@ export class DevStore implements Store {
     };
   }
 
+  /** The runs a stretch is made of (spec 2.15), in time order: those of the sessions the user started and `counted`, but for ones that ended too long
+   * before `at` to matter to a visit then. */
+  private stretchRuns(at: number, counted: (s: SessionRow) => boolean): RunRow[] {
+    const from = at - lookBackMs();
+    const ids = new Set(this.db.sessions.filter((s) => s.source === "manual" && s.deletedAt === null && (s.endedAt ?? at) > from && counted(s)).map((s) => s.id));
+    return runOrder(this.db.runs.filter((r) => ids.has(r.sessionId)));
+  }
+
+  /** The lucky visitor here at `at` (spec 2.15): the open session counts once it has 10 focused minutes, as last saved. */
+  private visitNow(at: number): Visit | null {
+    const runs = this.stretchRuns(at, (s) => s.status === "planted" || (s.status === "open" && counts(s.focusedS)));
+    return visitAt(walkRuns(runs).arrivals, this.db.plants, at);
+  }
+
+  /** The stretch going on, in whole focused seconds: the open session's as its engine has them now (sessionNow), whatever it counts. */
+  private stretchS(now: number): number {
+    const before = this.stretchRuns(now, (s) => s.status === "planted").map((r) => ({ startedAt: r.startedAt, endedAt: r.endedAt, endedBy: r.endedBy }));
+    const open = this.openRow();
+    const e = open && open.id === this.ownId && open.source === "manual" ? this.engine : null;
+    const live = (e?.runs ?? []).map((r) => ({ startedAt: r.startedAt, endedAt: runEndedAt(r), endedBy: r.endedBy }));
+    const s = Math.floor(stretchMs(walkRuns([...before, ...live]), now) / 1000);
+    return s + (e && this.mode === "clock" ? this.peekClockSecs(now) : 0);
+  }
+
   /** Writes the engine's counters to the open session's row, and the open run's end so far (the 60 s save). An auto session's focused time and subject too. */
   private persist(row: SessionRow): void {
     const e = this.engine;
@@ -2476,6 +2503,8 @@ export class DevStore implements Store {
     const plantedAt = at ?? row.endedAt ?? row.startedAt + row.focusedS * 1000;
     const now = this.now();
     const today = this.localDate(now);
+    // The visitor here as it is planted (spec 2.15). A plant from before P4 is rolled as it was then.
+    const luck = legendaries ? (this.visitNow(plantedAt)?.luck ?? 1) : 1;
     const choice = choosePlant({
       sessionId: row.id,
       // Rows closed before P3 never had a longest run written (the Rust half's column holds its default 0 for them), so they roll on the first odds row.
@@ -2486,12 +2515,13 @@ export class DevStore implements Store {
       bestStreak: legendaries ? streakOf(today, Object.values(this.db.daily), goalsFrom(this.db.settings)).best : 0,
       totalS: this.totalCountedS(),
       localDate: this.localDate,
+      luck,
     });
     const plant: PlantRow = { ...this.row(), sessionId: row.id, species: choice.species, rarity: choice.rarity, slot: choice.slot, plantedAt };
     this.db.plants.push(plant);
     const isNew = !this.db.unlocks.some((u) => u.kind === "species" && u.ref === choice.species);
     if (isNew) this.db.unlocks.push({ id: this.newId(), kind: "species", ref: choice.species, at: plantedAt, deviceId: this.db.settings.device_id });
-    return { ...plantOut(plant), isNew };
+    return { ...plantOut(plant), isNew, luck: choice.rarity === "legendary" ? 1 : luck };
   }
 
   /**

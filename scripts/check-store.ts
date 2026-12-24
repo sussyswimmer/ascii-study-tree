@@ -123,6 +123,7 @@ import {
   titlesOf,
   weighRuns,
 } from "../src/state/engine-rules.ts";
+import { type StretchRun, visitAt, walkRuns } from "../src/state/visitor-rules.ts";
 import { splitPreview } from "../src/ui/shell-rules.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -2179,7 +2180,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     seed ^= seed << 5;
     return (seed >>> 0) / 2 ** 32;
   };
-  const seen = { planted: 0, legendary: 0, epic: 0, capped: 0, launch: 0, animals: 0, decor: 0 };
+  const seen = { planted: 0, legendary: 0, epic: 0, capped: 0, launch: 0, animals: 0, decor: 0, lucky: 0 };
   for (const [offset, gapHours] of [[0, 14], [-7 * HOUR, 30], [9.5 * HOUR, 20]]) {
     t = at(2027, 1, 4, 7);
     const localDate = zone(offset);
@@ -2248,7 +2249,9 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     }
     // Slots 0..n-1, distinct, in planting order.
     assert.deepEqual(db.plants.map((p) => p.slot), db.plants.map((_, i) => i), "slots 0..n-1, never reused");
-    // Every plant is its roll with the epic cap over the plants before it, or a legendary owed: each once, in milestone order.
+    // Every plant is its roll with the epic cap over the plants before it and the luck of the visitor here then (spec 2.15, worked out again from the
+    // rows that stood), or a legendary owed: each once, in milestone order.
+    const runs = runOrder(p3(disk).runs) as unknown as (StretchRun & { sessionId: string })[];
     const legendaries = db.plants.filter((p) => p.rarity === "legendary").map((p) => p.species);
     for (const x of legendaries) assert.ok(SPECIES_CATALOG.milestones.some((m) => m.species === x), "a legendary only from a milestone");
     assert.equal(new Set(legendaries).size, legendaries.length, "each legendary once");
@@ -2256,9 +2259,16 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
       if (p.rarity === "legendary") return;
       const s = db.sessions.find((x) => x.id === p.sessionId) as RawSession;
       const epicsBefore = epicsInWeek(db.plants.slice(0, i), p.plantedAt, localDate);
-      assert.deepEqual([p.species, p.rarity], [rollPlant(p.sessionId, s.longestRunS ?? 0, epicsBefore).species, rollPlant(p.sessionId, s.longestRunS ?? 0, epicsBefore).rarity], "the roll with the cap");
+      const then = new Set(plantedSessions.filter((x) => (x.endedAt ?? 0) <= p.plantedAt).map((x) => x.id));
+      const luck = visitAt(walkRuns(runs.filter((r) => then.has(r.sessionId))).arrivals, db.plants.slice(0, i), p.plantedAt)?.luck ?? 1;
+      const found = new Set(db.plants.slice(0, i).map((x) => x.species));
+      const roll = (epics: number): { species: string; rarity: Rarity } => rollPlant(p.sessionId, s.longestRunS ?? 0, epics, SPECIES_CATALOG, luck, found);
+      assert.deepEqual({ species: p.species, rarity: p.rarity }, roll(epicsBefore), "the roll with the cap and the luck");
+      const stop = stops.find((x) => x.id === p.id);
+      if (stop) assert.equal(stop.luck, luck, "Stop says the luck");
+      if (luck > 1) seen.lucky++;
       if (p.rarity === "epic") seen.epic++;
-      if (p.rarity === "rare" && rollPlant(p.sessionId, s.longestRunS ?? 0, 0).rarity === "epic") seen.capped++;
+      if (p.rarity === "rare" && roll(0).rarity === "epic") seen.capped++;
     });
     // No week holds more than two epics.
     const weeks = new Map<string, number>();
@@ -2284,7 +2294,7 @@ const metDay = (date: Day, focusedS: number): RawDaily => ({ date, focusedS, goa
     seen.animals += crossed.size;
     seen.decor += earned.size;
   }
-  assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14 && seen.decor >= 14, `the history reaches what it checks: ${JSON.stringify(seen)}`);
+  assert.ok(seen.planted > 300 && seen.legendary >= 5 && seen.epic > 10 && seen.capped > 2 && seen.launch > 10 && seen.animals >= 14 && seen.decor >= 14 && seen.lucky > 50, `the history reaches what it checks: ${JSON.stringify(seen)}`);
   ok("p4 random history (three zones): one plant per planted session; slots 0..n-1; each plant its roll and cap or a legendary owed; unlocks match first plants and marks");
 }
 

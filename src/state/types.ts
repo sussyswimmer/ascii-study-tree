@@ -2,6 +2,9 @@
 // input and output; the dev store (dev-store.ts) keeps the same contract in the browser. Times are Unix ms in UTC.
 
 import type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
+import type { Visit } from "./visitor-rules.ts";
+
+export type { Visit } from "./visitor-rules.ts";
 export type { MatchOn, RuleFlag, RuleKind, SampleState } from "./classify.ts";
 
 export interface Section {
@@ -80,6 +83,11 @@ export interface Garden {
   unlocks: Unlock[];
   /** P4: how many animals may be on screen at once, 0 to 5: the setting animals.max, 3 when unset. */
   animalsMax: number;
+  /** The lucky visitor here now, or null (spec 2.15). */
+  visit: Visit | null;
+  /** The focused seconds of the stretch going on (spec 2.15): the open manual session's and those before it with only short pauses between. It has the same
+   * seconds of the open session in it as `openSession.focusedS`. 0 once a pause has been too long. */
+  stretchS: number;
   /** P5: auto sessions waiting in the Review inbox. */
   inboxCount: number;
   /** P5: whether the tracker is switched on (setting tracker.on, default on) and whether this system gives it a window to read. */
@@ -200,6 +208,8 @@ export interface Plant {
 export interface Planted extends Plant {
   /** The first plant of its species: it was just found, and can be announced. */
   isNew: boolean;
+  /** What a lucky visitor multiplied its chances by (spec 2.15): 1 when none was here, and for a legendary. */
+  luck: number;
 }
 
 /** Something found or unlocked: a species (its first plant, at its planted_at), an animal or a decoration (when the total hours reached its mark). */

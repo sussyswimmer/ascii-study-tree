@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "breakMinutes": 10,
+  "slipMinutes": 1,
+  "visitors": [
+    { "id": "gold-hare", "name": "Gold hare", "afterMinutes": 120, "luck": 2, "plants": 3, "hours": 24 },
+    { "id": "silver-fox", "name": "Silver fox", "afterMinutes": 180, "luck": 3, "plants": 3, "hours": 24 },
+    { "id": "white-stag", "name": "White stag", "afterMinutes": 240, "luck": 4, "plants": 3, "hours": 24 }
+  ]
+}

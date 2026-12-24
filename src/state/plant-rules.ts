@@ -10,6 +10,8 @@
 // - An epic with 2 live epics already planted in its local week (Monday to Sunday, by the local date of planted_at) becomes a rare.
 // - The species is the first of that rarity's, in catalogue order, whose cumulative weight c has u2 * W < c * 2^32 (W the rarity's total weight).
 // - A legendary owed (a milestone reached whose species has never been planted) takes the place of the roll, the first owed in milestone order.
+// - Luck L (spec 2.15, 1 with no visitor here) multiplies the rare and epic percents, and the weight of a species not found yet. A cut is then a share of
+//   the new total instead of 100. L = 1 gives the plain roll to the bit, and more luck never gives a lower rarity.
 
 import speciesFile from "../../assets/catalog/species.json" with { type: "json" };
 import animalsFile from "../../assets/catalog/animals.json" with { type: "json" };
@@ -115,12 +117,21 @@ export function oddsRowFor(longestRunS: number, catalog: SpeciesCatalog = SPECIE
   return row;
 }
 
-/** The rarity u1 lands on in a row of percents: the first whose cumulative percent c has u1 * 100 < c * 2^32. All products are exact in a double. */
-export function rarityOf(u1: number, row: OddsRow, catalog: SpeciesCatalog = SPECIES_CATALOG): RolledRarity {
+/** A row's percents as weights under `luck`: rare and epic count that many times. */
+export const luckyWeights = (row: OddsRow, luck: number, catalog: SpeciesCatalog = SPECIES_CATALOG): number[] =>
+  catalog.oddsOrder.map((rarity, i) => (row.percent[i] ?? 0) * (rarity === "rare" || rarity === "epic" ? luck : 1));
+
+/**
+ * The rarity u1 lands on in a row of percents: the first whose cumulative weight c has u1 * W < c * 2^32, W their total (100 with no luck). All products
+ * are exact in a double.
+ */
+export function rarityOf(u1: number, row: OddsRow, catalog: SpeciesCatalog = SPECIES_CATALOG, luck = 1): RolledRarity {
+  const weights = luckyWeights(row, luck, catalog);
+  const total = weights.reduce((sum, w) => sum + w, 0);
   let c = 0;
   for (let i = 0; i < catalog.oddsOrder.length; i++) {
-    c += row.percent[i] ?? 0;
-    if (u1 * 100 < c * TWO_32) return catalog.oddsOrder[i];
+    c += weights[i];
+    if (u1 * total < c * TWO_32) return catalog.oddsOrder[i];
   }
   // Unreachable while the percents add to 100 (check:store asserts it): the last rarity with any chance.
   for (let i = catalog.oddsOrder.length - 1; i >= 0; i--) if ((row.percent[i] ?? 0) > 0) return catalog.oddsOrder[i];
@@ -132,14 +143,20 @@ export function capEpic(rarity: RolledRarity, epicsThisWeek: number, catalog: Sp
   return rarity === "epic" && epicsThisWeek >= catalog.epicPerWeek ? "rare" : rarity;
 }
 
-/** The species u2 lands on among a rarity's species in catalogue order: the first whose cumulative weight c has u2 * W < c * 2^32, W their total weight. */
-export function speciesOf(rarity: Rarity, u2: number, catalog: SpeciesCatalog = SPECIES_CATALOG): string {
+const NONE_FOUND: ReadonlySet<string> = new Set();
+
+/**
+ * The species u2 lands on among a rarity's species in catalogue order: the first whose cumulative weight c has u2 * W < c * 2^32, W their total weight.
+ * Under `luck` a species not in `found` weighs that many times as much.
+ */
+export function speciesOf(rarity: Rarity, u2: number, catalog: SpeciesCatalog = SPECIES_CATALOG, luck = 1, found: ReadonlySet<string> = NONE_FOUND): string {
   const pool = catalog.species.filter((s) => s.rarity === rarity);
   if (pool.length === 0) throw new Error(`No species of rarity ${rarity}`);
-  const total = pool.reduce((sum, s) => sum + s.weight, 0);
+  const weigh = (s: SpeciesEntry): number => s.weight * (found.has(s.id) ? 1 : luck);
+  const total = pool.reduce((sum, s) => sum + weigh(s), 0);
   let c = 0;
   for (const s of pool) {
-    c += s.weight;
+    c += weigh(s);
     if (u2 * total < c * TWO_32) return s.id;
   }
   return pool[pool.length - 1].id;
@@ -171,11 +188,21 @@ export function owedLegendaries(bestStreak: number, totalS: number, plantedSpeci
     .map((m) => m.species);
 }
 
-/** A session's roll with the epic cap, no legendaries: what the pre-P4 backfill plants, and what any planting plants when nothing is owed. */
-export function rollPlant(sessionId: string, longestRunS: number, epicsThisWeek: number, catalog: SpeciesCatalog = SPECIES_CATALOG): { species: string; rarity: Rarity } {
+/**
+ * A session's roll with the epic cap, no legendaries: what the pre-P4 backfill plants, and what any planting plants when nothing is owed. `luck` is the
+ * visitor's (1 with none here), and `found` the species planted before.
+ */
+export function rollPlant(
+  sessionId: string,
+  longestRunS: number,
+  epicsThisWeek: number,
+  catalog: SpeciesCatalog = SPECIES_CATALOG,
+  luck = 1,
+  found: ReadonlySet<string> = NONE_FOUND,
+): { species: string; rarity: Rarity } {
   const { u1, u2 } = drawsFor(sessionId);
-  const rarity = capEpic(rarityOf(u1, oddsRowFor(longestRunS, catalog), catalog), epicsThisWeek, catalog);
-  return { species: speciesOf(rarity, u2, catalog), rarity };
+  const rarity = capEpic(rarityOf(u1, oddsRowFor(longestRunS, catalog), catalog, luck), epicsThisWeek, catalog);
+  return { species: speciesOf(rarity, u2, catalog, luck, found), rarity };
 }
 
 /** What planting a session needs to know about it and the garden. */
@@ -193,16 +220,22 @@ export interface PlantInput {
   bestStreak: number;
   totalS: number;
   localDate: (ms: number) => Day;
+  /** The luck of the visitor here (spec 2.15); left out, none is. */
+  luck?: number;
 }
 
-/** The plant a planted session plants (spec 2.3): the first legendary owed, else its roll with the epic cap. Its slot is the plants ever had. */
+/**
+ * The plant a planted session plants (spec 2.3): the first legendary owed, else its roll with the epic cap and the luck there is. Its slot is the plants
+ * ever had.
+ */
 export function choosePlant(input: PlantInput, catalog: SpeciesCatalog = SPECIES_CATALOG): { species: string; rarity: Rarity; slot: number } {
   const slot = input.plants.length;
+  const found = new Set(input.plants.map((p) => p.species));
   if (input.legendaries) {
-    const owed = owedLegendaries(input.bestStreak, input.totalS, new Set(input.plants.map((p) => p.species)), catalog);
+    const owed = owedLegendaries(input.bestStreak, input.totalS, found, catalog);
     if (owed.length > 0) return { species: owed[0], rarity: "legendary", slot };
   }
-  return { ...rollPlant(input.sessionId, input.longestRunS, epicsInWeek(input.plants, input.plantedAt, input.localDate), catalog), slot };
+  return { ...rollPlant(input.sessionId, input.longestRunS, epicsInWeek(input.plants, input.plantedAt, input.localDate), catalog, input.luck ?? 1, found), slot };
 }
 
 /** A session awaiting its plant in the backfill. */
