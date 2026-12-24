@@ -32,6 +32,10 @@ export const LINK_LABEL = "Lock to a link";
 export const LINK_FIELD = "Paste a link";
 export const WHOLE_LABEL = "Whole site";
 export const NOT_A_LINK = "That is not a link.";
+/** Beside the set-up steps, while a link waits for a browser: the way to a session with no lock. */
+export const REMOVE_LINK = "Remove the link";
+/** Over the timer bar, when a hotkey, the tray or the widget started a session while a link waited at the composer. */
+export const NOT_LOCKED = "Not locked. Stop, then press Start here to lock it.";
 
 /** The button beside the question, for screen readers and on hover. */
 export function linkButton(text: string): string {

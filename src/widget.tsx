@@ -261,25 +261,34 @@ function Widget() {
     setBusy(false);
     reload();
   };
-  const stopFocus = async (): Promise<void> => {
+  /** The lock's buttons go with what they did: focus stays on the picture, where a held Enter presses nothing. */
+  const box = useRef<HTMLDivElement>(null);
+  const stay = (had: boolean): void => {
+    if (had) box.current?.focus({ preventScroll: true });
+  };
+  const stopFocus = async (button: HTMLElement): Promise<void> => {
     if (busy) return;
+    const had = document.activeElement === button;
     setBusy(true);
     setNote(null);
     try {
       await store.stopSession();
       setSaid("Session stopped.");
+      stay(had);
     } catch (e) {
       fail(e);
     }
     setBusy(false);
     reload();
   };
-  const turnLock = async (): Promise<void> => {
+  const turnLock = async (button: HTMLElement): Promise<void> => {
     if (busy || !lock?.button) return;
+    const had = document.activeElement === button;
     setBusy(true);
     setNote(null);
     try {
       await store.linkDo(lock.button.action);
+      stay(had);
     } catch (e) {
       fail(e);
     }
@@ -294,7 +303,7 @@ function Widget() {
 
   return (
     <>
-      <div class="w-picture">
+      <div class="w-picture" ref={box} tabIndex={-1}>
         <canvas class="w-glow" ref={glow} aria-hidden="true" />
         <canvas class="w-view" ref={view} role="img" aria-label={face.picture} data-tauri-drag-region="" onMouseDown={oneClickOnly} />
         {read && !garden && (
@@ -304,7 +313,7 @@ function Widget() {
         )}
         {lock ? (
           <>
-            <button type="button" class="w-stop" aria-disabled={busy} onClick={() => void stopFocus()}>
+            <button type="button" class="w-stop" aria-disabled={busy} onClick={(e) => void stopFocus(e.currentTarget)}>
               <span class="w-stop-mark" aria-hidden="true">
                 {STOP_MARK}
               </span>
@@ -361,7 +370,7 @@ function Widget() {
           )}
         </div>
         {lock?.button && (
-          <button type="button" class="w-go stop" aria-label={lock.button.text} title={lock.button.text} aria-disabled={busy} onClick={() => void turnLock()}>
+          <button type="button" class="w-go stop" aria-label={lock.button.text} title={lock.button.text} aria-disabled={busy} onClick={(e) => void turnLock(e.currentTarget)}>
             {lock.button.short}
           </button>
         )}

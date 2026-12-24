@@ -65,6 +65,9 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   const hotkeys = useDesktop().desktop?.hotkeys;
   const hotkey = composerHotkey(hotkeys);
   const link = useLink();
+  /** The link to lock the next session to, as typed, and whether any page of its site counts. In this page's memory, until a Start here takes it. */
+  const [address, setAddress] = useState("");
+  const [whole, setWhole] = useState(false);
   // Asked for from outside the page: the caret goes to the question, or with a session running to the bar itself (not to Stop: the keys of the hotkey
   // that asked may still be down). A card or the sidebar may be open; neither holds focus back.
   useEffect(() => {
@@ -83,7 +86,7 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} link={link} onStopped={onStopped} />;
+    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} link={link} missed={readLink(address) !== null} onStopped={onStopped} />;
   }
   return (
     <Picker
@@ -95,6 +98,10 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
       hotkey={hotkey}
       link={link}
       unlocks={hotkeys?.find((h) => h.action === "link")?.keys ?? ""}
+      address={address}
+      setAddress={setAddress}
+      whole={whole}
+      setWhole={setWhole}
     />
   );
 }
@@ -113,6 +120,10 @@ function Picker({
   hotkey,
   link,
   unlocks,
+  address,
+  setAddress,
+  whole,
+  setWhole,
 }: {
   subjects: Subject[];
   /** Whether any study has grown the tree, in a subject since archived or removed too. */
@@ -125,6 +136,10 @@ function Picker({
   link: LinkState | undefined;
   /** The hotkey that lets go of a link. */
   unlocks: string;
+  address: string;
+  setAddress(address: string): void;
+  whole: boolean;
+  setWhole(whole: boolean): void;
 }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
@@ -134,9 +149,6 @@ function Picker({
   const [busy, setBusy] = useState(false);
   /** A pick said aloud: it shows on the chip and leaves the box empty, so nothing else would tell a screen reader it was taken. */
   const [said, setSaid] = useState("");
-  /** The link to lock the next session to, as typed, and whether any page of its site counts. Here until Start and nowhere else. */
-  const [address, setAddress] = useState("");
-  const [whole, setWhole] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const linkBtn = useRef<HTMLButtonElement>(null);
   const toLock = readLink(address);
@@ -380,13 +392,13 @@ function Picker({
         >
           <Icon name="link" />
         </button>
-        {hotkey && (
-          // For the eye; Start carries it for screen readers (aria-keyshortcuts).
+        {hotkey && address === "" && (
+          // Not beside a link: the hotkey starts without it. For the eye; Start carries it for screen readers (aria-keyshortcuts).
           <kbd class="composer-key" aria-hidden="true" title={`${hotkey} starts or stops a session from anywhere on this computer.`}>
             {hotkey}
           </kbd>
         )}
-        <button type="submit" class="btn-start" disabled={busy} aria-keyshortcuts={ariaShortcut(hotkey)}>
+        <button type="submit" class="btn-start" disabled={busy} aria-keyshortcuts={address === "" ? ariaShortcut(hotkey) : undefined}>
           Start
         </button>
       </div>
@@ -406,6 +418,10 @@ function Picker({
             setLinkOpen(false);
             setError("");
             linkBtn.current?.focus({ preventScroll: true });
+          }}
+          onLeave={() => {
+            setLinkOpen(false);
+            setError("");
           }}
         />
       )}
@@ -452,6 +468,7 @@ function Running({
   blocking,
   hotkey,
   link,
+  missed,
   onStopped,
 }: {
   session: Session;
@@ -460,6 +477,8 @@ function Running({
   blocking: Blocks;
   hotkey: string;
   link: LinkState | undefined;
+  /** Whether a link still waits at the composer: this session was started from elsewhere, without it. */
+  missed: boolean;
   onStopped(text: string, stopped: Stopped): void;
 }) {
   const [now, setNow] = useState(() => store.now());
@@ -573,7 +592,7 @@ function Running({
           Stop
         </button>
       </div>
-      <LinkCue link={error === "" ? link : undefined} />
+      <LinkCue link={error === "" ? link : undefined} missed={missed} />
       <BlockCue blocking={blocking} busy={error !== "" || isLocked(link)} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}
       {error && (
