@@ -17,6 +17,8 @@
 //!   between keyboard layouts.
 //! - It is registered before it is saved. One that another action has, or that the system
 //!   refuses, is not saved, and the old one keeps working.
+//! - On Windows a Ctrl+Alt combination that types a character on one of the user's keyboard
+//!   layouts is refused, because AltGr is Ctrl+Alt there.
 //! - One refused at launch stays saved with its problem beside it.
 //! - The system keeps a held combination from every window, Tilth's own page included, so all of
 //!   them are let go while Settings records one (`Table::pause`) and taken back after
@@ -411,6 +413,9 @@ pub struct Plugin<'a> {
 
 impl System for Plugin<'_> {
     fn register(&self, action: Action, keys: Keys) -> Result<(), String> {
+        if let Some(typed) = typed_by(keys) {
+            return Err(types(&typed));
+        }
         let press = self.press;
         self.app
             .global_shortcut()
@@ -445,6 +450,77 @@ impl System for Plugin<'_> {
             eprintln!("tilth: a hotkey was not let go: {e}");
         }
     }
+}
+
+/// What the row says for a combination that types something.
+fn types(text: &str) -> String {
+    format!("On this keyboard it types {text}.")
+}
+
+/// Windows: what the keys type on any keyboard layout the user has installed. There AltGr is Ctrl
+/// and Alt together, so a hotkey on Ctrl+Alt+G would take AltGr+G from every app, and that is how
+/// a Hungarian or Czech keyboard types "]".
+#[cfg(windows)]
+fn typed_by(keys: Keys) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayoutList, HKL};
+    let Key::Char(c) = keys.key else {
+        return None;
+    };
+    if !(keys.ctrl && keys.alt) || keys.cmd {
+        return None;
+    }
+    let mut layouts: [HKL; 32] = [std::ptr::null_mut(); 32];
+    // SAFETY: the count is the array's own.
+    let n = unsafe { GetKeyboardLayoutList(layouts.len() as i32, layouts.as_mut_ptr()) };
+    layouts
+        .iter()
+        .take(usize::try_from(n).unwrap_or(0))
+        .find_map(|&layout| altgr_types(layout, c, keys.shift))
+}
+
+#[cfg(not(windows))]
+fn typed_by(_keys: Keys) -> Option<String> {
+    None
+}
+
+/// What AltGr (with Shift) and the letter or digit key `c` type on one layout.
+#[cfg(windows)]
+fn altgr_types(
+    layout: windows_sys::Win32::UI::Input::KeyboardAndMouse::HKL,
+    c: char,
+    shift: bool,
+) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        ToUnicodeEx, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    const DOWN: u8 = 0x80;
+    // Leaves the keyboard's own state alone, so a half-typed accent is not lost.
+    const LOOK_ONLY: u32 = 1 << 2;
+    let mut state = [0u8; 256];
+    state[usize::from(VK_CONTROL)] = DOWN;
+    state[usize::from(VK_MENU)] = DOWN;
+    if shift {
+        state[usize::from(VK_SHIFT)] = DOWN;
+    }
+    let mut out = [0u16; 8];
+    // SAFETY: the state is the 256 bytes the call reads and the length is the buffer's own.
+    // A letter's or digit's virtual key is its ASCII code.
+    let n = unsafe {
+        ToUnicodeEx(
+            u32::from(c),
+            0,
+            state.as_ptr(),
+            out.as_mut_ptr(),
+            out.len() as i32,
+            LOOK_ONLY,
+            layout,
+        )
+    };
+    // Below 0 is an accent waiting for its letter, with the accent itself in the buffer.
+    let n = if n < 0 { 1 } else { n as usize };
+    let text = String::from_utf16_lossy(&out[..n.min(out.len())]);
+    let text = text.trim_matches(|c: char| c.is_control() || c.is_whitespace());
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// What the row says for the plugin's error. The plugin passes on only the text of
@@ -544,6 +620,32 @@ mod tests {
         ] {
             assert_eq!(text(typed), None, "{typed:?}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_character_the_keyboard_types_is_left_to_it() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            KLF_NOTELLSHELL, LoadKeyboardLayoutW,
+        };
+        let on = |id: &str, c: char| {
+            let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+            // SAFETY: a layout's id as text, with its closing zero.
+            let layout = unsafe { LoadKeyboardLayoutW(wide.as_ptr(), KLF_NOTELLSHELL) };
+            assert!(!layout.is_null(), "{id}");
+            altgr_types(layout, c, false)
+        };
+        // Hungarian and Czech, German's "@", then US English, which types nothing with AltGr.
+        assert_eq!(on("0000040e", 'G').as_deref(), Some("]"));
+        assert_eq!(on("00000405", 'G').as_deref(), Some("]"));
+        assert_eq!(on("00000407", 'Q').as_deref(), Some("@"));
+        assert_eq!(on("00000407", 'G'), None);
+        assert_eq!(on("00000409", 'G'), None);
+        // Hungarian is among this thread's layouts now, so the default is refused, and one that
+        // is not on Ctrl+Alt is not.
+        assert_eq!(typed_by(parse("Ctrl+Alt+G").unwrap()).as_deref(), Some("]"));
+        assert_eq!(typed_by(parse("Ctrl+Shift+G").unwrap()), None);
+        assert_eq!(typed_by(parse("Ctrl+Alt+F9").unwrap()), None);
     }
 
     #[test]

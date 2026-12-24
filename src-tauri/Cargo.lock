@@ -4331,6 +4331,7 @@ name = "tilth"
 version = "0.1.0"
 dependencies = [
  "active-win-pos-rs",
+ "auto-launch",
  "chrono",
  "rusqlite",
  "serde",
@@ -4345,6 +4346,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "user-idle",
  "uuid",
+ "windows-sys 0.61.2",
  "xcb",
 ]
 

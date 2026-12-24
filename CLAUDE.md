@@ -40,7 +40,7 @@ Ignore the skill's advice about `toilet` and ANSI colour. In Tilth, colour comes
 | Font | JetBrains Mono (OFL, bundled) | Full box-drawing and block coverage |
 | Storage | SQLite via `rusqlite` (feature `bundled`) in the app data dir, sync-ready schema | Local-first, works offline, and sync can be added later |
 | OS tracking | `active-win-pos-rs` (active window app and title), `user-idle` (idle seconds); on Linux, `xcb` (already in the build through `active-win-pos-rs`) reads an X11 window's `WM_NAME` when the crate gives no title | Works on both platforms |
-| Plugins | `tauri-plugin-autostart`, `-notification`, `-global-shortcut`, `-window-state`, `-single-instance` (added in P2); tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop; one copy runs at a time, so two can't share the database (on Linux the plugin needs D-Bus, so an OS lock on `tilth.lock` in the app data folder backs it up) |
+| Plugins | `tauri-plugin-autostart` (on Windows its own crate `auto-launch` is called directly, for this user only), `-notification`, `-global-shortcut`, `-window-state`, `-single-instance` (added in P2); tray via Tauri's `tray-icon` feature | Lets the app live in the tray and on the desktop; one copy runs at a time, so two can't share the database (on Linux the plugin needs D-Bus, so an OS lock on `tilth.lock` in the app data folder backs it up) |
 
 Check current crate and plugin versions before adding them. Do not add any other dependency without saying why in the commit message. Do not add a chart library: charts are drawn in ASCII by `render/charts.ts`.
 
@@ -262,6 +262,11 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Where the system cannot**: launch at login needs an installed Tilth (a debug build cannot), close to tray needs a tray icon, and each switch is then off with a note that says so. Onboarding leaves out its login step.
   - **Quiet hours** are a switch and two times, typed as 22, 8:30 or 10pm. Off saves an empty setting, so the times come back only while Tilth stays open. The note at the first close waits for a close outside quiet hours.
   - **The widget** shows the watched subject's branch tip (4.2 units of the tree at most) with the other branches at 0.4 of their light, and under it a 36-cell bar, the name, the time and Start or Stop. Leaves sway only while study goes on, so at rest it draws nothing. It reads the garden on every event, `tilth://edited` included, and once a minute. A read that fails is tried again; a shut garden says so and offers Open garden.
+  - **On Windows** (2026-12-24):
+    - AltGr is Ctrl and Alt together there, so a Ctrl+Alt hotkey that types a character on one of the user's keyboard layouts is refused, the default included: on a Hungarian or Czech keyboard the row says "On this keyboard it types ]." and Start/Stop focus has no hotkey until the user picks one.
+    - Launch at login is written for this user only, run as administrator or not, and an upgrade keeps it.
+    - A minimized window tells its page it is out of sight, so nothing is drawn and the garden does not count as seen. One closed or quit while minimized is still remembered as maximized.
+    - A click on a notification opens the garden only while the notification is on screen, not later from Notification Center: the plugin hears no more of it.
   - **A start with `--hidden`** sends no event until the window is first shown, so the page asks the window itself, and draws nothing and marks nothing seen until it is up. When the garden cannot be opened, the window shows in spite of `--hidden`, because nothing is tracked until its recovery page is answered.
 
 ### 2.9 Look `[LOCKED: dense 3D ASCII on black, changed 2026-12-12]`
@@ -575,7 +580,8 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - **Sprite files**: `assets/sprites/` is not drawn by the garden. Base plants and animals are meshes (decision 41). `npm run check:sprites` still validates those files and the banner (single-width charset, equal line widths, colour masks against `catalog/palettes.json`); the plant and animal sprites can be deleted once the owner agrees.
 
 ### 3.5 Tracker edge cases
-- Screen locked or system asleep: end the current run and count nothing.
+- Screen locked or system asleep: end the current run and count nothing. Windows shows its lock screen as an app in front (LockApp); it counts as no window once the last input is 5 s old.
+- Windows cuts a window title at 254 characters, so a rule that looks for words past that does not match.
 - Laptop lid reopened: reset idle and do not backfill.
 - Manual session with a distracting app in front: focus pauses, the lock-in overlay shows, and the session stays open.
 - Two monitors: only the foreground window counts.

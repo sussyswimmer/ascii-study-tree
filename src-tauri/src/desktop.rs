@@ -22,6 +22,7 @@
 //! registered and the widget stays away. `garden_opened` brings them in once it is open.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -30,7 +31,8 @@ use chrono::{Local, NaiveDate, Timelike};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window, WindowEvent};
-use tauri_plugin_autostart::ManagerExt;
+#[cfg(not(windows))]
+use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 use crate::commands::{self, AppState, now_ms};
@@ -299,6 +301,10 @@ pub struct Desk {
     has_tray: OnceLock<bool>,
     /// The window-state file as it was when the main window was last seen, while it is hidden.
     place: Mutex<Option<Vec<u8>>>,
+    /// Windows only: whether the main window is minimized, and whether it was maximized when it
+    /// last was not.
+    minimized: AtomicBool,
+    maximized: AtomicBool,
     widget: Widget,
 }
 
@@ -455,6 +461,8 @@ pub fn setup(app: &AppHandle) {
         tray: Mutex::new(None),
         has_tray: OnceLock::new(),
         place: Mutex::new(None),
+        minimized: AtomicBool::new(false),
+        maximized: AtomicBool::new(false),
         widget: Widget::new(app.clone(), dir, |app| {
             // The widget could not open: off again, rather than a tick with no window.
             if let Err(e) = keep_widget(app, false) {
@@ -553,10 +561,57 @@ fn remember_place(app: &AppHandle) {
     }
 }
 
+/// The window-state plugin has just saved the main window. On Windows a minimized window says it
+/// is not maximized, whatever it was before, and the plugin believes it: the next launch would
+/// put a normal window at the maximized one's corner. This puts the mark back.
+fn keep_maximized(app: &AppHandle) {
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
+    if !desk.minimized.load(Ordering::Relaxed) || !desk.maximized.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(file) = place_file(app)
+        && let Some(saved) = std::fs::read(&file).ok().and_then(|b| marked_maximized(&b))
+        && let Err(e) = std::fs::write(file, saved)
+    {
+        eprintln!("tilth: the window's place was not kept: {e}");
+    }
+}
+
+/// The window-state file with the main window marked as maximized. The plugin then restores it
+/// from the place it had before that, which it keeps beside the corner.
+fn marked_maximized(file: &[u8]) -> Option<Vec<u8>> {
+    let mut all: serde_json::Value = serde_json::from_slice(file).ok()?;
+    *all.get_mut(MAIN)?.get_mut("maximized")? = true.into();
+    serde_json::to_vec_pretty(&all).ok()
+}
+
+/// The main window was resized, which on Windows is also how it is minimized and restored. The
+/// web view is told of neither there, so the page is: it draws nothing while minimized, and the
+/// garden does not count as seen.
+fn resized(window: &Window) {
+    let app = window.app_handle();
+    let Some(desk) = app.try_state::<Desk>() else {
+        return;
+    };
+    let minimized = window.is_minimized().unwrap_or(false);
+    if !minimized {
+        let maximized = window.is_maximized().unwrap_or(false);
+        desk.maximized.store(maximized, Ordering::Relaxed);
+    }
+    let changed = desk.minimized.swap(minimized, Ordering::Relaxed) != minimized;
+    let hidden = locked(&desk.place).is_some();
+    if changed && !hidden {
+        emit(app, SHOWN_EVENT, Shown { shown: !minimized });
+    }
+}
+
 /// The app is ending, and the window-state plugin has just saved the main window. A hidden
 /// window can say it is where it is not (one never shown on Linux gives its default size), so a
 /// quit from the tray puts the last seen place back.
 pub fn quitting(app: &AppHandle) {
+    keep_maximized(app);
     if let Some(desk) = app.try_state::<Desk>()
         && let Some(place) = locked(&desk.place).take()
         && let Some(file) = place_file(app)
@@ -605,6 +660,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
             if let Err(e) = app.save_window_state(window_parts()) {
                 eprintln!("tilth: the window's place was not kept: {e}");
             }
+            keep_maximized(app);
             if let Err(e) = window.hide() {
                 eprintln!("tilth: the window was not hidden: {e}");
                 return;
@@ -616,6 +672,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         }
         // Keys are recorded in this window only, so leaving it ends that, whatever the page does.
         (MAIN, WindowEvent::Focused(false)) => record(app, false),
+        (MAIN, WindowEvent::Resized(_)) if cfg!(windows) => resized(window),
         (widget::LABEL, WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
             if let Err(e) = turn_widget(app, false) {
@@ -731,12 +788,33 @@ fn desktop(app: &AppHandle) -> Desktop {
     }
 }
 
+/// The system's launch-at-login entry.
+#[cfg(not(windows))]
+fn login_entry(app: &AppHandle) -> Result<tauri::State<'_, AutoLaunchManager>, String> {
+    Ok(app.autolaunch())
+}
+
+/// The system's launch-at-login entry, for this user only. The plugin does not offer that choice:
+/// run as administrator, it would register Tilth for everyone on the computer, where neither
+/// Tilth run normally nor its uninstaller can take it out again.
+#[cfg(windows)]
+fn login_entry(app: &AppHandle) -> Result<auto_launch::AutoLaunch, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    auto_launch::AutoLaunchBuilder::new()
+        .set_app_name(&app.package_info().name)
+        .set_app_path(&exe.display().to_string())
+        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+        .set_args(&[HIDDEN_ARG])
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// The system's own entry is the truth. A debug build neither registers itself nor reports on an
 /// installed copy's entry.
 fn autostart(app: &AppHandle) -> Autostart {
     let available = !cfg!(debug_assertions);
     Autostart {
-        on: available && app.autolaunch().is_enabled().unwrap_or(false),
+        on: available && login_entry(app).is_ok_and(|e| e.is_enabled().unwrap_or(false)),
         available,
     }
 }
@@ -803,9 +881,10 @@ pub mod ipc {
         if cfg!(debug_assertions) {
             return Err(NO_AUTOSTART.to_string());
         }
-        let entry = app.autolaunch();
+        let failed = |e: String| format!("Launch at login was not changed: {e}");
+        let entry = login_entry(&app).map_err(failed)?;
         let done = if on { entry.enable() } else { entry.disable() };
-        done.map_err(|e| format!("Launch at login was not changed: {e}"))?;
+        done.map_err(|e| failed(e.to_string()))?;
         changed(&app);
         Ok(desktop(&app))
     }
@@ -882,6 +961,18 @@ mod tests {
         // Other keys are none of this file's business.
         assert_eq!(check_setting("tour.done", "1"), None);
         db.set_setting("tour.done", "1", T0).unwrap();
+    }
+
+    #[test]
+    fn a_minimized_window_is_kept_as_maximized() {
+        let file = br#"{"main":{"width":900,"x":-8,"prev_x":60,"maximized":false}}"#;
+        let kept: serde_json::Value =
+            serde_json::from_slice(&marked_maximized(file).unwrap()).unwrap();
+        let main = serde_json::json!({"width":900,"x":-8,"prev_x":60,"maximized":true});
+        assert_eq!(kept, serde_json::json!({ "main": main }));
+        for broken in ["", "{}", r#"{"main":{}}"#] {
+            assert_eq!(marked_maximized(broken.as_bytes()), None, "{broken}");
+        }
     }
 
     #[test]

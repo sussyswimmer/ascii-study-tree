@@ -51,6 +51,14 @@ user-idle = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = { version = "1.7", features = ["randr"] }
 
+# Windows only, both already in the build at these versions. auto-launch is what the autostart plugin
+# runs, called directly so that launch at login is always for this user alone (desktop.rs
+# login_entry): the plugin has no way to say so. windows-sys asks the keyboard layouts whether a
+# Ctrl+Alt hotkey types a character there (hotkeys.rs typed_by).
+[target.'cfg(windows)'.dependencies]
+auto-launch = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
 # Unix only: turns SIGTERM and SIGINT into a normal quit, so the last tick is counted
 # (lib.rs quit_on_signals). On Linux it is already built for the single-instance plugin.
 [target.'cfg(unix)'.dependencies]
