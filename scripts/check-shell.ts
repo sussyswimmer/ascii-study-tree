@@ -2795,4 +2795,226 @@ import * as B from "../src/ui/blocking-rules.ts";
   ok("blocking's words are plain and short");
 }
 
+// ---- lucky visitors (spec 2.15): the composer's line, the notes and the Collection's part (lucky-rules.ts) ----
+
+import * as L from "../src/ui/lucky-rules.ts";
+import { type Visit, VISITOR_CATALOG } from "../src/state/visitor-rules.ts";
+import { COUNT_FROM_S } from "../src/state/garden-rules.ts";
+import { NOTE_MAX as LUCKY_NOTE_MAX, plantNote as plainPlantNote, queueNote as queueLucky } from "../src/ui/shell-rules.ts";
+import type { Rarity as LuckyRarity } from "../src/state/types.ts";
+{
+  const MIN = 60;
+  const visit = (visitor: string, luck: number, plantsLeft = 3, arrivedAt = 1_000): Visit => ({ visitor, arrivedAt, leavesAt: arrivedAt + 24 * 3_600_000, plantsLeft, luck });
+  const hare = visit("gold-hare", 2);
+  const fox = visit("silver-fox", 3);
+  const stag = visit("white-stag", 4);
+  /** A session the user started, `mins` minutes in, that began with `prior` minutes of stretch behind it; the garden was read `stale` seconds ago. */
+  const running = (mins: number, prior = 0, v: Visit | null = null, stale = 0): L.LuckyInput => {
+    const secs = Math.round(mins * MIN);
+    const focusedS = Math.max(0, secs - stale);
+    return { visit: v, stretchS: prior * MIN + focusedS, session: { focusedS, secs } };
+  };
+  const text = (i: L.LuckyInput): string | null => L.luckyLine(i)?.text ?? null;
+
+  // The catalogue this copy is written for: the three, at 2, 3 and 4 hours, each for the same plants and hours (the "how" sentence says them once).
+  assert.deepEqual(VISITOR_CATALOG.visitors.map((v) => [v.id, v.afterMinutes, v.luck]), [["gold-hare", 120, 2], ["silver-fox", 180, 3], ["white-stag", 240, 4]]);
+  assert.ok(VISITOR_CATALOG.visitors.every((v) => v.plants === 3 && v.hours === 24), "every visitor stays for the same plants and hours");
+
+  // Words.
+  assert.equal(L.visitorName("gold-hare"), "Gold hare");
+  assert.equal(L.visitorName("moon_moth"), "Moon moth", "an id the catalogue does not know reads as its own words");
+  assert.equal(L.luckText(2), "luck x2");
+  assert.deepEqual([3, 2, 1, 0].map(L.plantsLeftText), ["3 plants left", "2 plants left", "1 plant left", "0 plants left"]);
+  assert.deepEqual([1, 59, 60, 61, 48 * MIN, 59 * MIN + 1, 60 * MIN, 72 * MIN, 120 * MIN].map(L.inText), ["1 min", "1 min", "1 min", "2 min", "48 min", "1h 00m", "1h 00m", "1h 12m", "2h 00m"], "time to go is told to the minute above");
+  assert.deepEqual([120, 180, 240, 150, 45].map(L.afterText), ["2 h in a row", "3 h in a row", "4 h in a row", "2 h 30 min in a row", "45 min in a row"]);
+  ok("lucky visitors: names, luck, plants left and times in words");
+
+  // The line. Nothing to say where no visitor is here and none is on its way: no session, a tracked one (no `session`), or past the last mark.
+  assert.equal(L.luckyLine({ visit: null, stretchS: 0, session: null }), null, "no session, no visitor: no line");
+  assert.equal(L.luckyLine({ visit: null, stretchS: 100 * MIN, session: null }), null, "a stretch that waits between sessions counts down to nothing");
+  assert.equal(L.luckyLine(running(250)), null, "past the last visitor's mark with none here: no line");
+  assert.equal(L.luckyLine(running(30, 230)), null, "the same when the stretch began before this session");
+  // On its way.
+  assert.deepEqual(L.luckyLine(running(0)), { text: "Gold hare in 2h 00m", more: "", here: false, on: 0, label: "Gold hare in 2h 00m. About lucky visitors" });
+  assert.deepEqual(L.luckyLine(running(72)), { text: "Gold hare in 48 min", more: "", here: false, on: 4, label: "Gold hare in 48 min. About lucky visitors" });
+  assert.equal(text(running(72, 0, null, 45)), "Gold hare in 48 min", "between two reads of the garden the timer's own seconds carry the stretch on");
+  assert.equal(text(running(72.5, 0, null, 59)), "Gold hare in 48 min", "to the minute above");
+  assert.equal(text(running(119)), "Gold hare in 1 min");
+  assert.equal(text(running(119.99)), "Gold hare in 1 min");
+  assert.equal(text(running(20, 52)), "Gold hare in 48 min", "a stretch goes on across a Stop and a new Start");
+  assert.equal(text(running(150)), "Silver fox in 30 min", "after the hare has come and gone, the fox is next");
+  assert.equal(text(running(200)), "White stag in 40 min");
+  // A session counts from its 10th minute, and a visitor waits for that.
+  assert.equal(text(running(1, 118)), "Gold hare in 9 min", "a mark passed before the session counts is kept until it does");
+  assert.equal(text(running(5, 119)), "Gold hare in 5 min", "passed already, it still waits for the 10th minute");
+  assert.equal(text(running(9.99, 119)), "Gold hare in 1 min");
+  assert.equal(text(running(5, 100)), "Gold hare in 15 min", "a mark further off than the 10th minute is counted down to as ever");
+  assert.equal(text(running(5, 178, hare)), "Gold hare here: luck x2, 3 plants left");
+  assert.equal(L.luckyLine(running(5, 178, hare))?.more, "Silver fox in 5 min");
+  // Due: the mark is passed and the garden has not been read since. The next read brings it.
+  assert.deepEqual(L.luckyLine(running(120, 0, null, 30)), { text: "Gold hare is on its way", more: "", here: false, on: L.LUCKY_CELLS, label: "Gold hare is on its way. About lucky visitors" });
+  assert.equal(text(running(121, 0, null, 60)), "Gold hare is on its way");
+  assert.equal(text(running(120 + L.ON_ITS_WAY_S / 60, 0)), "Silver fox in 59 min", "one that has come and gone is not said to be coming");
+  assert.equal(text(running(10, 115, null, 0)), "Gold hare is on its way", "at the 10th minute of a session that passed the mark");
+  // Here.
+  assert.deepEqual(L.luckyLine(running(120.1, 0, hare)), {
+    text: "Gold hare here: luck x2, 3 plants left",
+    more: "Silver fox in 1h 00m",
+    here: true,
+    on: 0,
+    label: "Gold hare here: luck x2, 3 plants left. Silver fox in 1h 00m. About lucky visitors",
+  });
+  assert.equal(L.luckyLine(running(180, 0, hare, 20))?.more, "Silver fox is on its way");
+  assert.deepEqual(L.luckyLine({ visit: visit("silver-fox", 3, 1), stretchS: 0, session: null }), {
+    text: "Silver fox here: luck x3, 1 plant left",
+    more: "",
+    here: true,
+    on: null,
+    label: "Silver fox here: luck x3, 1 plant left. About lucky visitors",
+  });
+  assert.equal(L.luckyLine(running(245, 0, stag))?.more, "", "past the last mark nothing more is on its way");
+  // A weaker one than the one here would change nothing: it is not counted down to. One as strong would stay as long again, so it is.
+  assert.equal(L.luckyLine(running(15, 0, stag))?.more, "White stag in 3h 45m");
+  assert.equal(L.luckyLine(running(15, 0, fox))?.more, "Silver fox in 2h 45m");
+  assert.equal(L.luckyLine(running(15, 0, hare))?.more, "Gold hare in 1h 45m");
+  assert.equal(L.luckyLine(running(121, 0, stag, 60))?.more, "White stag in 1h 59m", "nor is a weaker one said to be on its way");
+  // Through a whole stretch, second by second where it matters: always one short plain line, the meter in step, never backwards within a mark.
+  let lastOn = -1;
+  let lastMark = "";
+  for (let secs = 0; secs < 240 * MIN; secs += 7) {
+    const line = L.luckyLine({ visit: null, stretchS: secs - (secs % 60), session: { focusedS: secs - (secs % 60), secs } });
+    assert.ok(line, `a line ${secs} s into a stretch`);
+    assert.match(line.text, /^(Gold hare|Silver fox|White stag) (in (\d+ min|\dh \d\dm)|is on its way)$/);
+    assert.ok(line.text.length <= 28 && line.on !== null && line.on >= 0 && line.on <= L.LUCKY_CELLS);
+    const who = line.text.slice(0, 9);
+    if (who === lastMark && !line.text.endsWith("way")) assert.ok(line.on >= lastOn, "the meter only fills toward a visitor");
+    if (line.text.endsWith("way")) assert.equal(line.on, L.LUCKY_CELLS, "full when it is due");
+    else assert.ok(line.on < L.LUCKY_CELLS, "never full before it is due");
+    lastOn = line.on;
+    lastMark = who;
+  }
+  for (const v of [hare, fox, stag]) for (const left of [1, 2, 3]) for (const mins of [0, 30, 150, 239, 300]) {
+    const line = L.luckyLine(running(mins, 0, { ...v, plantsLeft: left }));
+    assert.ok(line && line.here && line.text.length <= 44, `"${line?.text}" fits a slip`);
+    for (const t of [line.text, line.more, line.label]) assert.match(t, /^[\x20-\x7e]*$/, `"${t}" is plain`);
+    assert.ok(line.label.startsWith(line.text) && line.label.endsWith("About lucky visitors"), "the button says the line, then what it opens");
+  }
+  assert.equal(L.liveStretchS(running(72, 30, null, 45)), 102 * MIN, "the live stretch is the read one and the seconds since");
+  assert.equal(COUNT_FROM_S, 600);
+  ok("lucky visitors: the composer's line (on its way with a meter, due, here with what is next), the 10th minute, a stretch across sessions, nothing when there is nothing");
+
+  // Notes: one that came or went since the last read. Nothing on the first read.
+  assert.deepEqual(L.visitNotes(undefined, hare), [], "a visitor found on the first read is not news");
+  assert.deepEqual(L.visitNotes(undefined, null), []);
+  assert.deepEqual(L.visitNotes(null, null), []);
+  assert.deepEqual(L.visitNotes(null, hare), ["A gold hare has come. Luck x2 for 3 plants."]);
+  assert.deepEqual(L.visitNotes(hare, hare), [], "still here: no note");
+  assert.deepEqual(L.visitNotes(hare, { ...hare, plantsLeft: 2 }), [], "a plant planted is not a coming");
+  assert.deepEqual(L.visitNotes(hare, fox), ["A silver fox has come. Luck x3 for 3 plants."], "a stronger one in its place: one note, and none for the one that gave way");
+  assert.deepEqual(L.visitNotes(fox, stag), ["A white stag has come. Luck x4 for 3 plants."]);
+  assert.deepEqual(L.visitNotes(hare, visit("gold-hare", 2, 3, 9_000_000)), ["A gold hare has come. Luck x2 for 3 plants."], "the same one come again is a coming");
+  assert.deepEqual(L.visitNotes(null, { ...hare, plantsLeft: 2 }), ["A gold hare has come. Luck x2 for 2 plants."], "read after its first plant, it says what it still has");
+  assert.deepEqual(L.visitNotes(null, { ...stag, plantsLeft: 1 }), ["A white stag has come. Luck x4 for 1 plant."]);
+  assert.deepEqual(L.visitNotes(hare, null), ["The gold hare has gone."]);
+  assert.deepEqual(L.visitNotes(stag, null), ["The white stag has gone."]);
+  for (const v of VISITOR_CATALOG.visitors) {
+    for (const left of [1, 2, 3]) {
+      const came = L.visitorCameNote({ visitor: v.id, luck: v.luck, plantsLeft: left });
+      assert.ok(came.length <= LUCKY_NOTE_MAX, `"${came}" fits a note`);
+      assert.match(came, /^[\x20-\x7e]+$/);
+    }
+    assert.ok(L.visitorGoneNote(v.id).length <= LUCKY_NOTE_MAX);
+  }
+  // Its coming waits with the plants' notes, ahead of the others.
+  const waiting = queueLucky(queueLucky(queueLucky([], "A", 1), "A snail has come to the garden.", 2), L.visitNotes(null, hare)[0], 3, { first: true });
+  assert.deepEqual(waiting.map((n) => n.text), ["A", "A gold hare has come. Luck x2 for 3 plants.", "A snail has come to the garden."]);
+
+  // A plant that luck had a hand in: rare or better, or the first of its species. Any other plant, and any without luck, gets the plain note.
+  const plant = (species: string, rarity: LuckyRarity, isNew: boolean, luck: number) => ({ species, rarity, isNew, luck });
+  assert.equal(L.luckyPlantNote(plant("moonflower", "rare", false, 2)), "Lucky find: Moonflower. Rare.");
+  assert.equal(L.luckyPlantNote(plant("moonflower", "rare", true, 2)), "Lucky find: Moonflower. Rare. New species.");
+  assert.equal(L.luckyPlantNote(plant("starbloom", "epic", false, 4)), "Lucky find: Starbloom. Epic.");
+  assert.equal(L.luckyPlantNote(plant("clover", "common", true, 3)), "Lucky find: Clover. Common. New species.", "luck favours species not found yet");
+  assert.equal(L.luckyPlantNote(plant("clover", "common", false, 3)), null, "a common plant found before is not a find");
+  assert.equal(L.luckyPlantNote(plant("fern", "uncommon", false, 4)), null);
+  assert.equal(L.luckyPlantNote(plant("moonflower", "rare", true, 1)), null, "without luck the plain note stands");
+  assert.equal(L.luckyPlantNote(plant("phoenix-lily", "legendary", true, 1)), null, "a legendary comes from a milestone, never from luck");
+  assert.equal(plainPlantNote(plant("moonflower", "rare", true, 1)), "New species: Moonflower. Rare.");
+  for (const s of SPECIES_CATALOG.species) {
+    // A legendary is never planted with luck (Planted.luck is 1 for it).
+    if (s.rarity === "legendary") continue;
+    for (const isNew of [false, true]) {
+      const note = L.luckyPlantNote(plant(s.id, s.rarity as LuckyRarity, isNew, 2));
+      if (note === null) continue;
+      assert.ok(note.length <= LUCKY_NOTE_MAX, `"${note}" fits a note`);
+      assert.match(note, /^Lucky find: [A-Z][a-z ]+\. (Common|Uncommon|Rare|Epic|Legendary)\.( New species\.)?$/);
+      assert.equal(note.endsWith("New species."), isNew, "a first of its species says so");
+    }
+  }
+  // A name too long for both keeps the find and its rarity.
+  const long = { species: [{ id: "x", name: "Midsummer night orchid", rarity: "uncommon", weight: 1 }] } as unknown as Parameters<typeof L.luckyPlantNote>[1];
+  assert.equal(L.luckyPlantNote(plant("x", "uncommon", true, 2), long), "Lucky find: Midsummer night orchid. Uncommon.");
+  ok("lucky visitors: notes for a coming and a going (none on the first read, one when a stronger one takes over), and a lucky find, all within a note");
+
+  // The Collection's part.
+  const now = new Date(2026, 11, 24, 15, 0).getTime();
+  assert.deepEqual(L.luckyRows(null, now), [
+    { id: "gold-hare", name: "Gold hare", after: "2 h in a row", luck: "luck x2", here: "" },
+    { id: "silver-fox", name: "Silver fox", after: "3 h in a row", luck: "luck x3", here: "" },
+    { id: "white-stag", name: "White stag", after: "4 h in a row", luck: "luck x4", here: "" },
+  ]);
+  const until = (y: number, m: number, d: number, h: number, min: number): Visit => ({ ...visit("silver-fox", 3, 2), leavesAt: new Date(y, m, d, h, min).getTime() });
+  assert.deepEqual(L.luckyRows(until(2026, 11, 25, 14, 5), now).map((r) => r.here), ["", "2 plants left, goes tomorrow at 14:05", ""], "only the one that is here says what it has left");
+  assert.equal(L.goesText(new Date(2026, 11, 24, 23, 10).getTime(), now), "goes at 23:10");
+  assert.equal(L.goesText(new Date(2026, 11, 25, 0, 0).getTime(), now), "goes tomorrow at 00:00");
+  assert.equal(L.goesText(new Date(2026, 11, 26, 9, 0).getTime(), now), "goes 26 Dec at 09:00");
+  assert.equal(L.goesText(new Date(2027, 0, 1, 9, 0).getTime(), new Date(2026, 11, 31, 10, 0).getTime()), "goes tomorrow at 09:00", "over the year's end");
+  assert.deepEqual([0, 59, 60, 72 * MIN, 130 * MIN].map(L.stretchText), ["", "", "1m in a row now", "1h 12m in a row now", "2h 10m in a row now"]);
+  const how = L.luckyHow();
+  assert.equal(
+    how,
+    "Study that long in sessions you start, with no break over 10 minutes (1 minute after a blocked app), and one comes: rare, epic and new species are likelier for your next 3 plants, or 24 hours.",
+  );
+  assert.equal(how.split(". ").length, 1, "how it works is one sentence");
+  assert.match(how, /^[\x20-\x7e]+\.$/);
+  assert.ok(L.luckyHow({ ...VISITOR_CATALOG, breakMinutes: 5, slipMinutes: 2 }).includes("no break over 5 minutes (2 minutes after a blocked app)"), "its numbers are the catalogue's");
+  ok("lucky visitors: the Collection's part (the three, the one here with what it has left and when it goes, how it works in one sentence)");
+
+  // The page: the line is the slip every card leaves room for, a button and no live region; it gives way to the blocking cue, to what a session came
+  // to and to the tour; the composer shows it in both its states, and the Collection has the part.
+  const page = readFileSync(new URL("../src/ui/lucky.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/ui/lucky.css", import.meta.url), "utf8");
+  const composer = readFileSync(new URL("../src/ui/composer.tsx", import.meta.url), "utf8");
+  assert.ok(page.includes('"tracking lucky here" : "tracking lucky"'), "the line is the composer's slip");
+  assert.ok(page.includes("<button ref={el}") && page.includes("aria-label={line.label}"), "it is a button that says the whole line");
+  assert.doesNotMatch(page, /role="(status|alert|timer)"|aria-live/, "no live region: the minutes change in silence");
+  assert.doesNotMatch(page, /style=\{/, "no inline style");
+  assert.ok(css.includes(".composer:has(.block-cue) .lucky") && css.includes("#shell:has(.result, .tour) .lucky"), "it gives way to the blocking cue, a result and the tour");
+  assert.doesNotMatch(css, /color-mix|@container/, "nothing Safari 16.0 lacks");
+  assert.equal(composer.split("<LuckySlip ").length - 1, 2, "the composer shows it in the timer bar and at the picker");
+  assert.match(composer, /<LuckySlip garden=\{garden\} secs=\{secs\} busy=\{error !== ""\} \/>/, "in the timer bar it gives way to an error");
+  assert.match(composer, /<LuckySlip garden=\{garden\} secs=\{null\} busy=\{showList \|\| fresh \|\| error !== "" \|\| tracking !== undefined\} \/>/, "at the picker it is quiet while anything else speaks there");
+  assert.ok(readFileSync(new URL("../src/ui/panels.tsx", import.meta.url), "utf8").includes("<LuckyPart garden={garden} head={luckyHead} />"), "the Collection has the part");
+  const shellPage = readFileSync(new URL("../src/ui/shell.tsx", import.meta.url), "utf8");
+  assert.ok(shellPage.includes("visitNotes(before, garden.visit)") && shellPage.includes("luckyPlantNote(p) ?? plantNote(p)"), "the shell queues the notes");
+  ok("lucky visitors: the line is a quiet button over the composer, with no live region, and gives way");
+}
+
+// A visitor's note takes the place of one still waiting; the note showing stays, and other notes keep their turn.
+{
+  const hare = "A gold hare has come. Luck x2 for 3 plants.";
+  const fox = "A silver fox has come. Luck x3 for 3 plants.";
+  let q = queueNote([], "Planted a clover.", 1, { first: true });
+  q = queueNote(q, hare, 2, { first: true, visit: true });
+  q = queueNote(q, GOAL_MET_TEXT, 3);
+  q = queueNote(q, fox, 4, { first: true, visit: true });
+  assert.deepEqual(q.map((x) => x.text), ["Planted a clover.", fox, GOAL_MET_TEXT], "a waiting visitor's note gives way to the next one");
+  let showing = queueNote([], hare, 1, { first: true, visit: true });
+  showing = queueNote(showing, fox, 2, { first: true, visit: true });
+  assert.deepEqual(showing.map((x) => x.text), [hare, fox], "the note showing is never dropped");
+  showing = queueNote(showing, "The silver fox has gone.", 3, { visit: true });
+  assert.deepEqual(showing.map((x) => x.text), [hare, "The silver fox has gone."], "nor does a coming wait behind once it has gone");
+  console.log("  ok  lucky visitors: a visitor's note still waiting gives way to the next; the one showing stays");
+}
+
 console.log("check:shell passed");

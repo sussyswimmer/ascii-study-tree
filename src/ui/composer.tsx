@@ -15,6 +15,7 @@ import type { Garden, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
 import { BlockCue } from "./blocking";
+import { LuckySlip } from "./lucky";
 import { type BlockingInput, blockingOf } from "./blocking-rules";
 import "./settings.css";
 import { useDesktop } from "./settings-desktop";
@@ -76,10 +77,11 @@ export function Composer({ garden, onStopped }: { garden: Garden; onStopped(text
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} onStopped={onStopped} />;
+    return <Running garden={garden} session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} hotkey={hotkey} onStopped={onStopped} />;
   }
   return (
     <Picker
+      garden={garden}
       subjects={garden.subjects}
       grown={garden.totalPoints > 0}
       last={startSubject(garden)}
@@ -96,6 +98,7 @@ type Blocks = Omit<BlockingInput, "rules">;
 type Option = { kind: "subject"; subject: Subject } | { kind: "add"; name: string };
 
 function Picker({
+  garden,
   subjects,
   grown,
   last,
@@ -103,6 +106,8 @@ function Picker({
   blocking,
   hotkey,
 }: {
+  /** For the line about a lucky visitor that is here. */
+  garden: Garden;
   subjects: Subject[];
   /** Whether any study has grown the tree, in a subject since archived or removed too. */
   grown: boolean;
@@ -343,6 +348,8 @@ function Picker({
       </div>
       {/* Quiet: only while nothing else speaks over the composer. */}
       <BlockCue blocking={blocking} busy={showList || fresh || error !== "" || tracking !== undefined} />
+      {/* A lucky visitor that is here (spec 2.15), as quiet: with none here this adds nothing. */}
+      <LuckySlip garden={garden} secs={null} busy={showList || fresh || error !== "" || tracking !== undefined} />
       {error && (
         <p class="composer-error" id="composer-error" role="alert">
           {error}
@@ -378,6 +385,7 @@ const BAR_LEAST = 8;
 const BAR_GLYPH = { focused: "\u2501", idle: "\u2504", distracted: "\u2573" } as const;
 
 function Running({
+  garden,
   session,
   subject,
   tracking,
@@ -385,6 +393,8 @@ function Running({
   hotkey,
   onStopped,
 }: {
+  /** For the line about lucky visitors. */
+  garden: Garden;
   session: Session;
   subject: Subject | undefined;
   tracking: boolean;
@@ -504,6 +514,8 @@ function Running({
         </button>
       </div>
       <BlockCue blocking={blocking} busy={error !== ""} />
+      {/* How far the next lucky visitor is, or that one is here (spec 2.15): only in a session the user started. */}
+      <LuckySlip garden={garden} secs={secs} busy={error !== ""} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}
       {error && (
         <p class="composer-error" role="alert">

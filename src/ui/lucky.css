@@ -1,0 +1,78 @@
+/* Lucky visitors in the shell (lucky.tsx, spec 2.15): the composer's one line, and their part of the Collection. */
+
+/* ---------- The composer's line ---------- */
+
+/* It is the shell's slip over the composer (.tracking, whose place, paper and room under every card it keeps), made a button: it opens the
+   Collection's part. One line however narrow the window: the next visitor is left out whole (.cut) before anything is cut short. */
+#shell .lucky {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 40px);
+  overflow: hidden;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--t-small);
+  font-weight: 600;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#shell .lucky:hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+
+#shell .lucky.here {
+  color: var(--ink);
+}
+
+.lucky-mark {
+  flex: none;
+  color: var(--leaf);
+  font: 9px/1 var(--mono);
+}
+
+.lucky-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lucky-more {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 10px;
+  box-shadow: inset 1.5px 0 0 var(--line-2);
+  color: var(--ink-2);
+}
+
+.lucky.cut .lucky-more {
+  display: none;
+}
+
+/* The blocking cue has the place while it shows; so do what a session came to and the tour's own words about the composer. Out of sight it is out
+   of the Tab order too. */
+.composer:has(.block-cue) .lucky {
+  display: none;
+}
+
+#shell:has(.result, .tour) .lucky {
+  visibility: hidden;
+}
+
+/* ---------- The Collection's part ---------- */
+
+/* A found species' mark, in the visitor's own light: hollow, and filled while it is here. */
+.lucky-row .herb-mark {
+  font-size: 10px;
+}
+
+.lucky-here {
+  display: block;
+  color: var(--leaf);
+  font-weight: 700;
+}
