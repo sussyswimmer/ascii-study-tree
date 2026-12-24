@@ -440,6 +440,14 @@ The owner chose the shell on 2026-12-21 (decision 40): the sketch's dock is repl
 - **Cost follows the view**, not the size of the garden: `npm run check:world` asserts that finding the plots in a 60 x 40 area at a million points takes under 5 ms (median).
 - The point total is the garden's `tree.total_points` (P2), so the tree and the land grow together from real study. A new garden is the island and the sprout. The dev flags `?points=`, `?subjects=` and `?live=` still draw the placeholder subjects of `catalog/demo.json` instead, and `?live` grows the land too.
 
+### 2.14 Garden cards (P8b)
+Not built yet. A way to show a friend a garden before there are accounts (P10): a small file, sent by whatever the user likes. `[DEFAULT, 2026-12-24]`, to be worked out when P8b opens:
+- **What a card holds**: what the garden is drawn from (its seed, total points, each branch's place, colour, points and leaf density, the plants with their slots, the animals and the decorations), a name the user types for the card, the day it was made and a version.
+- **What it never holds**: sessions, times of day, rules, blocked sites, or anything about which apps were used. Subject names go in only if the user leaves "Show subject names" on, and total hours and the streak only if they turn them on.
+- **Making one**: Settings, Your data, "Save a garden card". It shows what a friend will see first, then writes a new file in Downloads.
+- **Opening one**: a friend chooses the file in Tilth and sees that garden, read only, in place of their own, with its name, its day and "Back to my garden". Their own session, timer and tracker go on meanwhile, and nothing of the card is kept unless they ask. The same garden is drawn as on the sender's screen.
+- A card is a still of one day and does not follow the garden. It comes from another person, so a bad, huge or newer one is refused in plain words and changes nothing.
+
 ---
 
 ## 3. Architecture
@@ -660,6 +668,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
 | P7b | Decorations | A decoration or an animal for every 10 total hours from 10 to 250 (2.5): earned in both stores, drawn in the garden in places fixed by the seed, announced, listed in Stats; `check:decor` passes |
 | P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization (needs an Apple Developer account) |
+| P8b | Garden cards | A garden can be saved as a small file and sent to a friend, who opens it in Tilth and walks through it, read only (2.14). Needs no server and no account; the same card made from the same garden always shows the same garden; a card holds nothing 2.14 leaves out, which a test asserts |
 | P9 | Sync (later) | Owner chooses the backend. Schema is already ready: UUIDs, `updated_at`, soft deletes, `device_id`. Merge rule: last write wins per row; points are re-added up from the sessions |
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
 | P11 | Public release (later) | Code signing (Windows certificate, Apple notarization), auto-updater, every UI string kept in one file so it can be translated, a crash-report opt-in |
@@ -751,6 +760,7 @@ py -3 scripts/gen-icon.py   # the app icon, after a change to the mark
 | 45 | The outer land's wild flowers nearest the island are made shorter and dimmer, so earned base plants stand out; base plants and their slots stay as they are (2026-12-21, closes 7.F; amends decision 42) |
 | 46 | The island keeps 48 base plants at their readable size; later plants stand in beds on the land (2026-12-21, closes 7.G) |
 | 47 | Decorations get a short phase of their own, P7b, before the macOS port (2026-12-24; see 2.5) |
+| 48 | Garden cards, a garden saved as a file that a friend can open and walk through, get a phase of their own, P8b, right after the macOS port and before sync (2026-12-24; see 2.14). Live friends stay P10 |
 
 ## 7. Still open
 - A. Closed 2026-12-21 (decision 43): Google Search counts only during a manual session; Classroom, Docs, Slides and Sheets always count.
