@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P7b (decorations)**, opened by the owner on 2026-12-24, before P8 (the macOS port). The rules are in `CLAUDE.md` 2.5. Built and tested the same day (CHANGELOG, "P7b: decorations"); it waits for the owner to close it.
+- Current phase: none open. **P8 (the macOS port)** is next and waits for the owner to start it. It needs a Mac to test on, and an Apple Developer account for notarization.
+- Earlier phase: **P7b (decorations), opened and closed 2026-12-24.** The rules are in `CLAUDE.md` 2.5. Built, tested on Linux and passed on GitHub's Windows machine (CHANGELOG, "P7b: decorations"). Still owed: decorations seen drawn on Windows.
 - Earlier phase: **P7 (desktop presence and release), closed 2026-12-24.** Built and tested on Linux on 2026-12-23 (CHANGELOG, "P7: desktop presence and release"), after Fable's design pass (decision 41). On 2026-12-24 it ran on GitHub's Windows machine, installer included, with a real mouse and keyboard. Still owed on a real PC: display scaling, several monitors, the lock screen, notifications as they pop up, a real login.
 - Earlier phase: **P6 (Stats), closed 2026-12-22** (CHANGELOG, "P6: stats"). Still owed: a run on the Windows PC.
 - Earlier phase: **P5 (detection and lock-in), closed 2026-12-22** (CHANGELOG, "P5: detection and lock-in"). Still owed: the tracker and the overlay on the Windows PC, and the overlay on a second monitor.

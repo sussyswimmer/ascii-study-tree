@@ -1,5 +1,9 @@
 # Changelog
 
+## P7b closed (2026-12-24)
+
+The owner closed P7b after it passed on GitHub's Windows machine. P8 (the macOS port) comes next and waits for the owner to start it. A try on a real Windows PC is still owed.
+
 ## P7b: decorations (2026-12-24)
 
 Every 10 total hours from 10 to 250 now bring something: four of the marks are animals, the other 21 a decoration (spec 2.5). In order: a bench at 30 hours, a lantern, a fence, a pond, a birdbath, a beehive, then a lantern every 10 hours until 16 stand round the garden.
@@ -15,6 +19,7 @@ Checked:
 - `npm run check` in its two halves: every check script, clippy and 282 Rust tests. The three built pages have no inline style or script.
 - Exports with decorations moved between both stores agreed exactly.
 - The real window (WebKitGTK under Xvfb): a session planted from the inbox took a garden from 29 h 55 min past 30 hours, the bench came and the note said so. A garden of 131 hours with no decorations was given its nine on opening, at night.
+- GitHub's Windows machine: every check script, clippy, 281 Rust tests, and the installer built, installed, used and uninstalled. Its picture shows the whole island above the composer. That garden was new, so no decoration was in it.
 - Three reviews of the look in Chromium. The first two sent it back: lanterns stood like tombstones before the plants, and the bench was a block.
 
 Known limits:
@@ -22,7 +27,7 @@ Known limits:
 - As the view drifts, a lantern at the back may pass behind the bench, the birdbath or the beehive.
 - Laying out a garden's decorations takes up to about 0.1 s, once, on opening.
 - The "Tracking" line of a detected session covers a short stretch of the island's front edge, but no plant.
-- Not seen on a real Windows PC or a Mac.
+- Decorations have not been seen drawn on Windows or on a Mac.
 
 ## P7 closed (2026-12-24)
 

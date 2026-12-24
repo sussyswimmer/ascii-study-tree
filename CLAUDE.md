@@ -635,7 +635,7 @@ GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull requ
 
 Do not start a phase until the one before it meets its "done when".
 
-One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24. P7b (decorations, which no phase listed) opened the same day at the owner's word; it is built and waits for the owner to close it.
+One exception, made at the owner's request on 2026-12-19: the renderer half of P3 (`tree.ts`, the tree's mesh, the glint on new growth, branch labels and `check:tree`, and on 2026-12-20 the goal rain and `check:rain`) was built before P2, because it needs no database. It runs on placeholder subjects and the `?points=` and `?live=` flags. P2 closed on 2026-12-21, and the rest of P3 was built on real data: leaf density from real days, multipliers, streaks, goals per weekday, and the rain when a goal is hit. P3 closed the same day, and P4 the same day too. P5 and P6 closed on 2026-12-22, and P7 on 2026-12-24. P7b (decorations, which no phase listed) opened the same day at the owner's word; it closed the same day. P8 has not started: it waits for the owner.
 
 ---
 
