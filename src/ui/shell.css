@@ -853,45 +853,51 @@ select.field,
   height: var(--none-h);
 }
 
-/* A subject on the rail: its dot on the icons' line, as in the sidebar, and a short name beside it, so colour is not the only cue. */
+/* A subject on the rail: a disc in its own colour, centred on the icons' line where the sidebar has its dot, with its short name written on it
+   (an ink 4.5:1 or more off the disc: bits.tsx Disc), so colour is not the only cue and no letter reaches the rail's edge. */
 .dot-btn {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 3px;
-  /* A little wider than an icon's button, so the letters stand clear of its edge and its focus ring. */
-  width: 48px;
+  width: 44px;
   height: var(--row-h);
-  padding-left: 19px;
-  border-radius: 12px;
+  border-radius: 17px;
 }
 
-.dot-name {
-  font-size: 12.5px;
-  font-weight: 700;
+.disc {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--c, var(--ink-3));
+  color: var(--ci, #0c1a0e);
+  font-size: 11.5px;
+  font-weight: 800;
   line-height: 1;
+  letter-spacing: -0.1px;
   white-space: nowrap;
+  transition: transform 120ms;
 }
 
-/* The subject being studied: a soft ring of its own colour, and brighter letters. */
-.dot-btn.now .dot {
-  /* Where there is no color-mix (macOS 13.0's web view): a thin ring of the colour itself, a hair off the dot. A plain fallback line would not do,
-     since a value with var() in it is only found wanting once it is used, and then gives no ring at all. */
-  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3px var(--c);
+.dot-btn:hover .disc {
+  transform: scale(1.07);
+}
+
+/* A subject's own panel is open: lit as the other buttons are, by a rim of paper round its disc, with the mark at the rail's edge. */
+.dot-btn.current {
+  background: none;
+  box-shadow: none;
+}
+
+.dot-btn.current .disc {
+  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--paper);
+}
+
+/* The subject being studied: a ring of its own colour, a hair off the disc. */
+.dot-btn.now .disc {
+  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--c);
 }
 
 .srow.now .dot {
   box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px var(--cp, var(--c));
-}
-
-@supports (color: color-mix(in srgb, red 50%, blue)) {
-  .dot-btn.now .dot {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 36%, transparent);
-  }
-}
-
-.dot-btn.now {
-  color: var(--ink);
 }
 
 /* A name beside a rail button, on hover and focus: a slip of paper. Fixed, so the dots' scrolling list does not clip it; its height comes in as

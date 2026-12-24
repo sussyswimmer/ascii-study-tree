@@ -9,7 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { Garden, Section, Subject } from "../state/store";
 import { store } from "../state/store";
 import { PIGMENT_NAMES, PIGMENTS } from "../theme";
-import { attempt, Dot, Icon, InlineInput, Menu, Meter, useEscape } from "./bits";
+import { attempt, Disc, Dot, Icon, InlineInput, Menu, Meter, useEscape } from "./bits";
 import { altWord } from "./mac-rules";
 import { onMac } from "./settings-desktop";
 import type { Panel } from "./shell";
@@ -815,10 +815,7 @@ export function Side(p: SideProps) {
                         data-rail={`subject:${s.id}`}
                         onClick={() => p.openSubject(s.id)}
                       >
-                        <Dot color={s.color} />
-                        <span class="dot-name" aria-hidden="true">
-                          {shortName(s.name)}
-                        </span>
+                        <Disc color={s.color} text={shortName(s.name)} />
                         <span class="tip" aria-hidden="true">
                           {s.name}
                         </span>
