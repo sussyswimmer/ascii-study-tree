@@ -1231,7 +1231,7 @@ function footBox(): Spot | undefined {
 
 /**
  * World units one glyph cell spans at the opening camera (the home distance, at the tree), for counting a branch's growth in cells (spec 2.11). A
- * branch runs aslant and a cell is twice as tall as it is wide, so a cell counts for the side of a square of its area. 0 before the window has a size.
+ * branch runs aslant and a cell is taller than it is wide, so a cell counts for the side of a square of its area. 0 before the window has a size.
  */
 const cellUnits = (): number => (cell ? (Math.sqrt(cell.w * cell.h) * rig.cam.home) / rig.cam.focal : 0);
 

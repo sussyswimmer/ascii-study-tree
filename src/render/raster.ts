@@ -328,9 +328,9 @@ export class Raster {
 
   /**
    * A text as one alpha mask, drawn the way the ramp's glyphs are: capitals fill the cell and the advance is squeezed to the cell's width.
-   * A name (more than one letter) is drawn shorter, so its tails and brackets are whole.
+   * A name (more than one letter) is drawn smaller, so its tails and brackets are whole and its letters keep their shape, each in the middle of its cell.
    * The text is cut into pieces, each on whole cells, so a label in any script keeps to the grid:
-   * - a run of plain ASCII is drawn in one go, a letter a cell, so the bundled font's ligatures and overhangs come out as they always have;
+   * - plain ASCII is drawn a letter a cell;
    * - a run in a joining, right-to-left or headline script is drawn whole, so the browser orders, joins and shapes it, fitted to the cell's height and
    *   given the cells it then needs;
    * - any other letter (a grapheme, so an accented letter or an emoji sequence stays whole) gets a cell, or two when it is wide, as CJK letters are. A wide
@@ -360,7 +360,7 @@ export class Raster {
     const pieces = textPieces(text).map(({ kind, segment }) => {
       const size = probe.measureText(segment);
       const up = size.actualBoundingBoxAscent, down = size.actualBoundingBoxDescent;
-      if (kind === "ascii") return { kind, segment, cells: segment.length, sx: squeeze, sy: short, y: baseline, width: segment.length * cw };
+      if (kind === "ascii") return { kind, segment, cells: segment.length, sx: squeeze * short, sy: short, y: baseline, width: cw * short };
       // A pixel of margin top to bottom, since measured heights are rounded.
       const fit = Math.min(1, ch / (up + down + 1));
       const centre = (k: number): number => (ch - (up + down) * k) / 2 + up * k;
@@ -377,7 +377,7 @@ export class Raster {
       }
       const k = width > room ? room / width : 1;
       const press = up * short > baseline + 1 ? baseline / up : short;
-      return { kind, segment, cells, sx: squeeze * k, sy: press, y: baseline, width: width * k };
+      return { kind, segment, cells, sx: squeeze * k * short, sy: press, y: baseline, width: width * k * short };
     });
     const cells = Math.max(1, pieces.reduce((n, piece) => n + piece.cells, 0));
     scratch.width = cells * cw;
@@ -386,8 +386,8 @@ export class Raster {
     probe.font = font;
     probe.fillStyle = "#ffffff";
     let at = 0;
-    for (const piece of pieces) {
-      const room = piece.cells * cw;
+    const draw = (piece: { sx: number; sy: number; y: number; width: number }, segment: string, cells: number): void => {
+      const room = cells * cw;
       probe.save();
       probe.beginPath();
       probe.rect(at * cw, 0, room, ch);
@@ -395,9 +395,13 @@ export class Raster {
       // Centred in its cells when narrower than them.
       probe.translate(at * cw + (room - piece.width) / 2, piece.y);
       probe.scale(piece.sx, piece.sy);
-      probe.fillText(piece.segment, 0, 0);
+      probe.fillText(segment, 0, 0);
       probe.restore();
-      at += piece.cells;
+      at += cells;
+    };
+    for (const piece of pieces) {
+      if (piece.kind === "ascii") for (const letter of piece.segment) draw(piece, letter, 1);
+      else draw(piece, piece.segment, piece.cells);
     }
     const rgba = probe.getImageData(0, 0, scratch.width, ch).data;
     const alpha = new Uint8Array(scratch.width * ch);
