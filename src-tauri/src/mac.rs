@@ -201,23 +201,33 @@ pub fn allowed(trusted: bool, refused: u8, by_app: bool) -> bool {
     trusted && (by_app || refused < 2)
 }
 
-/// The browsers built on Chromium whose own strings were read: how the app's key begins, and what
-/// they put after the page's title, in every language.
-const CHROMIUMS: [(&str, &str); 3] = [
+/// The browsers whose windows Chromium names for screen readers: how the app's key begins, and what
+/// they put after the page's title, in every language. Edge's own string was not read on a Mac, so
+/// there is none and what stands after its page is kept.
+const CHROMIUMS: [(&str, &str); 4] = [
     ("google chrome", " - Google Chrome"),
     ("chromium", " - Chromium"),
     ("brave browser", " - Brave"),
+    ("microsoft edge", ""),
 ];
+/// What Chromium puts before the name of the tab's group. In English: another language's words are
+/// not known here, and the group's name then stays.
+const GROUP: &str = " - Part of group ";
 
 /// A title as `app` shows it. Chromium gives its window a longer one for screen readers, with the
-/// name of the user's profile at the end ("Essay - Google Docs - Google Chrome - Sam"), which is no
-/// part of the page and must not match a rule.
+/// name of the tab's group after the page's title, and that of the user's profile at the end
+/// ("Essay - Google Docs - Part of group Work - Pinned - Google Chrome - Sam"). Both are the user's
+/// own words and no part of the page, so they must not match a rule. What stands between the group
+/// and the browser's name is Chromium's too (pinned, playing, memory) and goes with it.
 pub fn shown_title(app: &str, mut title: String) -> String {
     let key = normalize_app(app);
-    if let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app))
-        && let Some(at) = title.rfind(tail)
-    {
-        title.truncate(at + tail.len());
+    let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app)) else {
+        return title;
+    };
+    let end = title.rfind(tail).unwrap_or(title.len());
+    title.truncate(end + tail.len());
+    if let Some(group) = title[..end].rfind(GROUP) {
+        title.replace_range(group..end, "");
     }
     title
 }
@@ -912,9 +922,132 @@ mod tests {
         ] {
             assert_eq!(shown(app, title), is);
         }
+        // A browser whose own strings were not read keeps what it says.
+        let page = "Cats - YouTube - Microsoft Edge - Sam";
+        assert_eq!(shown("/Applications/Microsoft Edge.app", page), page);
         // Another browser's page that is about Chrome keeps all of its title.
         let page = "Tips - Google Chrome - YouTube";
         assert_eq!(shown("/Applications/Safari.app", page), page);
+    }
+
+    #[test]
+    fn the_name_of_a_tab_group_is_no_part_of_a_title() {
+        const CHROME: &str = "/Applications/Google Chrome.app";
+        const EDGE: &str = "/Applications/Microsoft Edge.app";
+        const VIDEO: &str = "Lo-fi beats - YouTube - Google Chrome";
+        for (app, title, is) in [
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Google Chrome",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Pinned - Google Chrome",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group IB - Economics - Audio playing - Google Chrome - Economics",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Pinned - Audio playing - High memory usage - 800 MB - Google Chrome (Incognito)",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "YouTube - Left view - Part of group Economics - Google Chrome",
+                "YouTube - Left view - Google Chrome",
+            ),
+            // The browser's name as some languages write it, after an en dash.
+            (
+                CHROME,
+                "YouTube - Part of group Economics \u{2013} Google Chrome Beta",
+                "YouTube",
+            ),
+            // A group with no name says nothing of the user's.
+            (
+                CHROME,
+                "YouTube - Part of unnamed group - Google Chrome",
+                "YouTube - Part of unnamed group - Google Chrome",
+            ),
+            (
+                "/Applications/Brave Browser.app",
+                "YouTube - Part of group Economics - Brave",
+                "YouTube - Brave",
+            ),
+            (
+                EDGE,
+                "YouTube - Part of group Economics - Microsoft Edge - Sam",
+                "YouTube",
+            ),
+            (
+                "/Applications/Safari.app",
+                "Z4 - Part of group theory",
+                "Z4 - Part of group theory",
+            ),
+        ] {
+            assert_eq!(shown_title(app, title.to_string()), is, "{title}");
+        }
+    }
+
+    /// What the tracker makes of a tab in a group: the group's name chooses nothing.
+    #[test]
+    fn a_tab_group_named_after_a_subject_or_a_site_counts_for_neither() {
+        use crate::classify::{Flag, MatchOn, RuleKind, RuleRow, Sample, State, classify, usable};
+        let rule = |id: &str, kind, pattern: &str, flag| RuleRow {
+            id: id.into(),
+            kind,
+            match_on: MatchOn::Title,
+            pattern: pattern.into(),
+            subject_id: (kind == RuleKind::Map).then(|| "econ".to_string()),
+            enabled: true,
+            flag,
+            sort: 0,
+            deleted: false,
+        };
+        let rules = usable(
+            &[
+                rule("yt", RuleKind::Block, "- YouTube", Some(Flag::Mapped)),
+                rule("reddit", RuleKind::Block, "reddit", None),
+                rule("docs", RuleKind::Allow, "- Google Docs", None),
+                rule("dojo", RuleKind::Allow, "RevisionDojo", None),
+                rule("econ", RuleKind::Map, "Economics", None),
+            ],
+            &["econ".to_string()].into(),
+        );
+        for (title, state) in [
+            (
+                "Lo-fi beats - YouTube - Part of group Economics - Audio playing - Google Chrome",
+                State::Distract,
+            ),
+            (
+                "YouTube - Part of group Economics - Google Chrome - Sam",
+                State::Distract,
+            ),
+            (
+                "Economics 101 - YouTube - Part of group Fun - Google Chrome",
+                State::Study,
+            ),
+            (
+                "Nike shoes - Part of group RevisionDojo - Google Chrome",
+                State::Neutral,
+            ),
+            (
+                "Essay - Google Docs - Part of group Reddit - Google Chrome",
+                State::Study,
+            ),
+        ] {
+            let app = "/Applications/Google Chrome.app".to_string();
+            let sample = Sample {
+                title: shown_title(&app, title.to_string()),
+                app,
+                idle_s: 0,
+            };
+            assert_eq!(classify(&sample, &rules, 120, true).state, state, "{title}");
+        }
     }
 
     #[test]
