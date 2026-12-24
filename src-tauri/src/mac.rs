@@ -156,15 +156,23 @@ pub fn allowed(trusted: bool, refused: u8, by_app: bool) -> bool {
     trusted && (by_app || refused < 2)
 }
 
-/// A title as `app` shows it. Chrome gives its window a longer one for screen readers, with the name
-/// of the user's profile at the end ("Essay - Google Docs - Google Chrome - Sam"), which is no part
-/// of the page and must not match a rule.
+/// The browsers built on Chromium whose own strings were read: how the app's key begins, and what
+/// they put after the page's title, in every language.
+const CHROMIUMS: [(&str, &str); 3] = [
+    ("google chrome", " - Google Chrome"),
+    ("chromium", " - Chromium"),
+    ("brave browser", " - Brave"),
+];
+
+/// A title as `app` shows it. Chromium gives its window a longer one for screen readers, with the
+/// name of the user's profile at the end ("Essay - Google Docs - Google Chrome - Sam"), which is no
+/// part of the page and must not match a rule.
 pub fn shown_title(app: &str, mut title: String) -> String {
-    const TAIL: &str = " - Google Chrome";
-    if normalize_app(app).starts_with("google chrome")
-        && let Some(at) = title.rfind(TAIL)
+    let key = normalize_app(app);
+    if let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app))
+        && let Some(at) = title.rfind(tail)
     {
-        title.truncate(at + TAIL.len());
+        title.truncate(at + tail.len());
     }
     title
 }
@@ -786,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_of_a_chrome_profile_is_no_part_of_a_title() {
+    fn the_name_of_a_browser_profile_is_no_part_of_a_title() {
         let shown = |app: &str, title: &str| shown_title(app, title.to_string());
         const CHROME: &str = "/Applications/Google Chrome.app";
         for (title, is) in [
@@ -810,6 +818,21 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(shown(CHROME, title), is);
+        }
+        // A profile named after a subject would make every page count for it.
+        for (app, title, is) in [
+            (
+                "/Applications/Brave Browser.app",
+                "Cats - YouTube - Brave - Economics",
+                "Cats - YouTube - Brave",
+            ),
+            (
+                "/Applications/Chromium.app",
+                "Cats - YouTube - Chromium - Economics",
+                "Cats - YouTube - Chromium",
+            ),
+        ] {
+            assert_eq!(shown(app, title), is);
         }
         // Another browser's page that is about Chrome keeps all of its title.
         let page = "Tips - Google Chrome - YouTube";
