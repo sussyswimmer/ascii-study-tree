@@ -77,7 +77,7 @@ fn another_app_in_front_brings_the_browser_then_the_overlay() {
     lock.heard(1, said(Phase::On, false), "1", T0);
     assert_eq!(elsewhere(&mut lock, T0), []);
     assert_eq!(elsewhere(&mut lock, T0 + GRACE_MS - 1), []);
-    assert_eq!(lock.where_is(), None, "a blink is not a distraction");
+    assert_eq!(lock.where_is(), Some(true), "a blink is not a distraction");
     let at = T0 + GRACE_MS;
     assert_eq!(elsewhere(&mut lock, at), [Do::Raise(70), tell("back")]);
     assert_eq!(lock.where_is(), Some(false));
@@ -122,7 +122,7 @@ fn a_look_past_the_window_is_forgiven() {
     lock.heard(1, said(Phase::On, false), "1", T0 + 600);
     // The clock of being away started over.
     assert_eq!(elsewhere(&mut lock, T0 + 800), []);
-    assert_eq!(elsewhere(&mut lock, T0 + 1_400), []);
+    assert_eq!(elsewhere(&mut lock, T0 + 600 + GRACE_MS - 1), []);
     assert_eq!(lock.returns, 0);
 }
 
@@ -158,6 +158,21 @@ fn the_browser_without_the_link_is_sent_back_and_not_covered() {
     }
     let todo = elsewhere(&mut lock, T0 + 60_000);
     assert_eq!(todo, [Do::Cover(true)], "already told to come back");
+}
+
+#[test]
+fn from_another_app_into_a_window_the_extension_cannot_see_is_no_way_out() {
+    let mut lock = on();
+    lock.heard(1, said(Phase::On, false), "1", T0);
+    // Windows does not let the browser come forward.
+    let raised = T0 + GRACE_MS;
+    assert_eq!(elsewhere(&mut lock, raised), [Do::Raise(70), tell("back")]);
+    let mut brought = Vec::new();
+    for at in 1..240 {
+        brought.extend(lock.look(Place::Browser, raised + at * 250));
+    }
+    assert_eq!(brought, [Do::Raise(70), tell("back")], "once more");
+    assert_eq!(lock.where_is(), Some(false));
 }
 
 #[test]

@@ -28,14 +28,14 @@
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::commands::{AppState, now_ms};
+use crate::commands::AppState;
 use crate::tracker::{self, Front};
 use crate::{desktop, linkpipe, linksetup, lockin};
 
@@ -147,6 +147,8 @@ struct Lock {
     /// Since when another app has been in front, and when the browser was brought back from it.
     away_since: Option<i64>,
     raised_at: Option<i64>,
+    /// Brought back while the browser itself was in front, without the link.
+    from_browser: bool,
     covered: bool,
     returns: u32,
     returned_at: Option<i64>,
@@ -240,6 +242,7 @@ impl Lock {
     fn settle(&mut self) -> Vec<Do> {
         self.away_since = None;
         self.raised_at = None;
+        self.from_browser = false;
         if std::mem::take(&mut self.covered) {
             vec![Do::Cover(false)]
         } else {
@@ -364,6 +367,7 @@ impl Lock {
                 if phase == Phase::Waiting {
                     return self.settle();
                 }
+                self.away_since.get_or_insert(now);
             }
             Said::State { .. } => {}
         }
@@ -400,9 +404,17 @@ impl Lock {
             Place::Browser | Place::Overlay | Place::Elsewhere => {}
         }
         let since = *self.away_since.get_or_insert(now);
+        let in_browser = front == Place::Browser;
+        let bring = match self.raised_at {
+            None => now - since >= GRACE_MS,
+            // Out of another app into a window of the browser without the link, such as an
+            // incognito one, which the extension cannot see: once more, from there.
+            Some(at) => in_browser && !self.from_browser && now - at >= GIVE_UP_MS,
+        };
         match self.raised_at {
-            None if now - since >= GRACE_MS => {
+            _ if bring => {
                 self.raised_at = Some(now);
+                self.from_browser = in_browser;
                 let mut out = vec![Do::Raise(self.pid())];
                 out.extend(self.tell("back"));
                 out
@@ -416,14 +428,15 @@ impl Lock {
     }
 
     /// Whether the user is on the link, as far as the tracker counts: None when the lock has no
-    /// say.
+    /// say. A look past it that Tilth has not had to end yet is still time on it, so that no rule
+    /// covers an app the user is about to be brought back from.
     fn where_is(&self) -> Option<bool> {
         if self.phase != Phase::On {
             None
         } else if self.here {
             Some(true)
         } else {
-            (self.raised_at.is_some() || self.covered).then_some(false)
+            self.away_since.map(|_| self.raised_at.is_none())
         }
     }
 }
@@ -468,7 +481,12 @@ fn program(browser: &str) -> Option<&'static str> {
 /// The lock as the app runs it.
 pub struct LinkLock {
     app: AppHandle,
+    /// Held from a change to the end of what follows from it, so that two changes at once cannot
+    /// have their actions the wrong way round. Nothing done under it waits for another thread.
+    order: Mutex<()>,
     lock: Mutex<Lock>,
+    /// What time is counted from: the system's clock may be set while the user is away.
+    began: Instant,
     says: Mutex<HashMap<u64, UnboundedSender<String>>>,
     wake: Mutex<Sender<()>>,
     version: String,
@@ -488,7 +506,9 @@ pub fn spawn(app: &AppHandle) -> Arc<LinkLock> {
     let (wake, waits) = mpsc::channel();
     let link = Arc::new(LinkLock {
         app: app.clone(),
+        order: Mutex::default(),
         lock: Mutex::default(),
+        began: Instant::now(),
         says: Mutex::default(),
         wake: Mutex::new(wake),
         version: linksetup::version(),
@@ -521,7 +541,7 @@ impl linkpipe::Ear for LinkLock {
             eprintln!("tilth: the browser's extension said something Tilth does not know.");
             return;
         };
-        self.change(|lock| lock.heard(id, said, &self.version, now_ms()));
+        self.change(|lock| lock.heard(id, said, &self.version, self.now()));
     }
 
     fn closed(&self, id: u64) {
@@ -531,8 +551,13 @@ impl linkpipe::Ear for LinkLock {
 }
 
 impl LinkLock {
+    fn now(&self) -> i64 {
+        self.began.elapsed().as_millis() as i64
+    }
+
     /// Changes the lock, then does what follows from it and tells the pages, once it is let go.
     fn change(&self, change: impl FnOnce(&mut Lock) -> Vec<Do>) {
+        let _order = held(&self.order);
         let (todo, before, after) = {
             let mut lock = held(&self.lock);
             let before = lock.state();
@@ -606,16 +631,17 @@ impl LinkLock {
                     (lock.pid(), lock.state().browser.unwrap_or_default())
                 };
                 let place = place(front, || lockin::in_front(&self.app), pid, &browser);
-                self.change(|lock| lock.look(place, now_ms()));
+                self.change(|lock| lock.look(place, self.now()));
             }
         }
     }
 
+    /// A database that cannot be read just now has ended nothing.
     fn is_open(&self, session: &str) -> bool {
         self.app
             .state::<AppState>()
             .with_db(|db| db.open_session())
-            .is_ok_and(|open| open.is_some_and(|s| s.id == session))
+            .map_or(true, |open| open.is_some_and(|s| s.id == session))
     }
 }
 
@@ -727,7 +753,7 @@ pub mod ipc {
         }
         match action.as_str() {
             "relock" if phase == Phase::Unlocked => link.change(Lock::turn),
-            "back" => link.change(|lock| lock.back(now_ms())),
+            "back" => link.change(|lock| lock.back(link.now())),
             "here" => link.change(Lock::take_page),
             _ => {}
         }
