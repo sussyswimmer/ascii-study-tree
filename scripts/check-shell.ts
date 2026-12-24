@@ -160,7 +160,9 @@ import {
   tryText,
   withKindOrder,
 } from "../src/ui/shell-rules.ts";
-import { alternatives } from "../src/state/classify.ts";
+import { alternatives, appKey, classify } from "../src/state/classify.ts";
+import { devApps } from "../src/state/dev-apps.ts";
+import { appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWords, slipsAllowed, slipsTo, swapWord, tryApp } from "../src/ui/app-rules.ts";
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
@@ -1014,6 +1016,81 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.match(sorted?.detail ?? "", /Sorted to Econ/);
   for (const t of [docs, yt, ytEcon, sorted]) assert.ok(t && !/\u2014/.test(t.detail + t.verdict), "no em dashes");
   ok("tryText: the pure classify on typed text, archived keywords left out, manual-only rules");
+
+  // The apps on this computer (app-rules.ts): found as they are typed, slips forgiven, and never "nothing happens".
+  const [win, mac] = [devApps(false), devApps(true)];
+  const names = (apps: typeof win, query: string): string[] => findApps(apps, query).map((a) => a.name);
+  for (const apps of [win, mac]) {
+    assert.deepEqual(findApps(apps, " "), apps, "nothing typed: all of them, as they came");
+    for (const typed of ["googl ehcorme", "Google Chrome", "googlechrome", "google-chrome", "chrome", "chorme", "crome", "goolge chr", "GOOGLE C"]) assert.equal(names(apps, typed)[0], "Google Chrome", typed);
+    for (const [typed, name] of [["discrod", "Discord"], ["dsicord", "Discord"], ["spotfiy", "Spotify"], ["whatsap", "WhatsApp"], ["visual studo", "Visual Studio Code"], ["studoi code", "Visual Studio Code"]]) assert.equal(names(apps, typed)[0], name, typed);
+    for (const typed of ["zzzz", "wq", "minecraft", "!!"]) assert.deepEqual(names(apps, typed), [], typed);
+  }
+  assert.deepEqual(names(win, "code"), ["Visual Studio Code"], "by its key");
+  assert.deepEqual(names(win, "winword"), ["Word"]);
+  assert.deepEqual(names(win, "s").slice(0, 4), ["Spotify", "Steam", "Visual Studio Code", "Discord"], "starts first, then words, then anywhere");
+  assert.deepEqual(names(win, "word"), ["Word"], "a slip is looked for only when nothing matches as typed");
+  const accents = [{ name: "Caf\u00e9 Notes", key: "cafe\u0301 notes" }];
+  for (const typed of ["cafe", "Cafe\u0301", "caf\u00e9 n"]) assert.equal(findApps(accents, typed).length, 1, typed);
+  assert.equal(findApps([{ name: "\u5fae\u4fe1", key: "wechat" }], "\u5fae").length, 1, "any script");
+  assert.deepEqual([3, 4, 7, 8, 11, 12, 40].map(slipsAllowed), [0, 1, 1, 2, 2, 3, 3]);
+  assert.deepEqual([slipsTo("abc", "abc"), slipsTo("ab", "abc"), slipsTo("abcx", "abc"), slipsTo("acb", "abc"), slipsTo("xbc", "abc"), slipsTo("", "abc"), slipsTo("abc", "")], [0, 0, 1, 1, 1, 0, 3]);
+  ok("findApps: name or key, any case, with small slips");
+
+  assert.equal(appMeant(win, "googl ehcorme")?.name, "Google Chrome");
+  for (const title of ["", "goo", "Google Chrome for beginners - YouTube", "Unit 3 notes - Google Docs"]) assert.equal(appMeant(win, title), undefined, title);
+  assert.equal(exactApp(win, " google chrome ")?.key, "chrome");
+  assert.equal(exactApp(win, "Chrome.exe")?.key, "chrome");
+  assert.equal(exactApp(win, "chrom"), undefined);
+  assert.equal(exactApp(win, ""), undefined);
+  const browsers = (JSON.parse(readFileSync(new URL("../assets/browsers.json", import.meta.url), "utf8")) as { keys: string[] }).keys;
+  assert.deepEqual(browsers, [...new Set(browsers.map(appKey))].sort(), "browser keys are as the tracker gives them, in order, once each");
+  for (const apps of [win, mac]) assert.ok(apps.some((a) => browsers.includes(a.key)));
+  const tryIt = (text: string, apps = win, by = rules, manual = true, picked?: (typeof win)[number]) => tryApp(text, picked, apps, browsers, by, subjects, manual);
+  assert.equal(tryIt("  "), undefined);
+  const slip = tryIt("googl ehcorme");
+  assert.equal(slip?.state, "neutral");
+  assert.equal(slip?.detail, 'No app called "googl ehcorme" was found here.');
+  assert.equal(slip?.meant?.name, "Google Chrome");
+  assert.equal(tryIt("zzzz")?.meant, undefined);
+  for (const apps of [win, mac]) {
+    const chrome = tryIt("Google Chrome", apps);
+    assert.match(chrome?.detail ?? "", /^No rule names Google Chrome\. /);
+    assert.equal(chrome?.more, BROWSER_NOTE);
+    assert.equal(chrome?.meant, undefined);
+    assert.equal(tryIt("Discord", apps)?.state, "distract");
+    assert.equal(tryIt("Discord", apps)?.more, undefined);
+    assert.equal(tryIt("Notion", apps)?.more, undefined, "no browser");
+  }
+  assert.equal(tryIt("Google Chrome", win, rules, true, { name: "Google Chrome", key: "discord" })?.state, "distract", "the app picked decides, not its name");
+  assert.equal(tryIt("discord canary")?.detail, 'Blocked by Discord. No app called "discord canary" was found here.', "a rule on part of a name still counts");
+  assert.match(tryIt("googl", [])?.detail ?? "", /^No rule names "googl"\. /, "with no list, nothing is said of it");
+  const discord = rules.find((r) => r.label === "Discord");
+  assert.ok(discord);
+  assert.match(tryIt("Discord", win, [{ ...discord, enabled: false }])?.detail ?? "", /^The rule Discord is turned off\./);
+  const onlyManual = [{ ...discord, kind: "allow" as const, flag: "manual" as const }];
+  assert.equal(tryIt("Discord", win, onlyManual)?.state, "study");
+  assert.match(tryIt("Discord", win, onlyManual, false)?.detail ?? "", /^The rule Discord counts only in a session you start\./);
+  assert.match(tryText("Some page", "title", rules, subjects, true)?.detail ?? "", /^No rule matches this title\./);
+  ok("tryApp: names the app, says when it is not here, and points a browser to titles");
+
+  assert.deepEqual(["", "a", "a|b c ", "a|"].map(lastWord), ["", "a", "b c", ""]);
+  assert.equal(putWord("disc", "discord"), "discord");
+  assert.equal(putWord("Steam | disc", "discord"), "Steam|discord");
+  assert.equal(putWord("Discord|slack|di", "discord"), "slack|discord", "once");
+  assert.equal(putWord(`${"x".repeat(75)}|`, "discord"), undefined, "no room");
+  assert.equal(swapWord("a | discrod|discord", "discrod", "discord"), "a|discord");
+  assert.deepEqual(settleWords("Google Chrome|Discord", win), { pattern: "chrome|Discord", unknown: undefined }, "a name becomes the key it would never match");
+  assert.deepEqual(settleWords("Google Chrome", mac), { pattern: "Google Chrome", unknown: undefined });
+  assert.deepEqual(settleWords("disc|discrod|zzzz", win), { pattern: "disc|discrod|zzzz", unknown: { word: "discrod", meant: win[0] } });
+  assert.equal(settleWords("steam|steamwebhelper", win, ["Steam", "SteamWebHelper"]).unknown, undefined, "what the rule had stays");
+  assert.deepEqual(settleWords("discrod", []), { pattern: "discrod" }, "no list to go by");
+  // A rule made by picking an app matches that app, on either system.
+  for (const app of [...win, ...mac]) {
+    const rule = { id: "r", kind: "block" as const, matchOn: "app" as const, pattern: putWord("", app.key) ?? "", enabled: true, flag: null, subjectId: null, sort: 0 };
+    assert.equal(classify({ app: app.key, title: "", idleS: 0 }, [rule], 120, true).state, "distract", app.name);
+  }
+  ok("an app as a word of a rule: its key, once, and a slip held back");
 }
 
 // ---- 14. The idle limit (P5) ----
