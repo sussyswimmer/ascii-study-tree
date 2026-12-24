@@ -7,6 +7,14 @@
 //!   which also trims U+FEFF), then lowercased; empty ones are dropped. A pattern with none never
 //!   matches. An alternative matches when it is a substring of the lowercased text. No regular
 //!   expressions.
+//! - Sites (title rules of every kind, `title_matches`): an alternative that begins with a dash and
+//!   a space names a site ("- YouTube"). A hyphen, an en dash and an em dash before a space are
+//!   then the same in it and in the title, so "Personal — YouTube" (a Safari profile's window)
+//!   holds "- YouTube". It also matches the site's own home page, whose title begins with the
+//!   name: the title's first part, which is what is left of it up to the first spaced dash or
+//!   spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages"
+//!   are taken off, is exactly the name ("(3) YouTube - Google Chrome", "Discord | Friends"). So
+//!   "YouTube essay plan - Google Docs" is no page of YouTube's.
 //! - Lowercasing is Rust's `str::to_lowercase` and JavaScript's `toLowerCase`: full Unicode case
 //!   mapping, Final_Sigma included, no locale.
 //! - The app name (`normalize_app`) is the part after the last `/` or `\`, lowercased, with a
@@ -237,9 +245,71 @@ pub fn normalize_app(app: &str) -> String {
     lower
 }
 
-/// Whether any alternative is a substring of `text` (already lowercased).
+/// Whether any alternative is a substring of `text` (already lowercased): an app name; a title goes
+/// through `title_matches`.
 pub fn matches(alternatives: &[String], text: &str) -> bool {
     alternatives.iter().any(|a| text.contains(a.as_str()))
+}
+
+/// En and em dashes that stand before a space, as hyphens.
+fn plain_dashes(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = chars.next() {
+        let dash = matches!(c, '\u{2013}' | '\u{2014}') && chars.peek() == Some(&' ');
+        out.push(if dash { '-' } else { c });
+    }
+    out
+}
+
+/// `text` without a leading "(3)" or "(99+)".
+fn without_counter(text: &str) -> &str {
+    let Some(inside) = text.strip_prefix('(') else {
+        return text;
+    };
+    let rest = inside.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == inside.len() {
+        return text;
+    }
+    let rest = rest.strip_prefix('+').unwrap_or(rest);
+    rest.strip_prefix(')').unwrap_or(text)
+}
+
+/// `text` without Edge's trailing " and 3 more pages".
+fn without_pages(text: &str) -> &str {
+    let Some(head) = text
+        .strip_suffix(" more pages")
+        .or_else(|| text.strip_suffix(" more page"))
+    else {
+        return text;
+    };
+    let rest = head.trim_end_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == head.len() {
+        return text;
+    }
+    rest.strip_suffix(" and ").unwrap_or(text)
+}
+
+/// The first part of a lowercased title with plain dashes: where a home page has its site's name
+/// (see the module notes on sites).
+fn first_part(title: &str) -> &str {
+    let rest = trim(without_counter(trim(title)));
+    let cut = [" - ", " | "].iter().filter_map(|s| rest.find(s)).min();
+    trim(without_pages(trim(&rest[..cut.unwrap_or(rest.len())])))
+}
+
+/// Whether any alternative matches a window title already lowercased: as a substring, or as a
+/// site's name (see the module notes on sites).
+pub fn title_matches(alternatives: &[String], title: &str) -> bool {
+    if matches(alternatives, title) {
+        return true;
+    }
+    let title = plain_dashes(title);
+    alternatives.iter().any(|a| {
+        let site = plain_dashes(a);
+        site.strip_prefix("- ")
+            .is_some_and(|name| title.contains(&site) || first_part(&title) == trim(name))
+    })
 }
 
 /// Classes a sample (see the module notes). `rules` are `usable` rules, in rule order.
@@ -254,12 +324,9 @@ pub fn classify(
     }
     let app = normalize_app(&sample.app);
     let title = sample.title.to_lowercase();
-    let hit = |r: &ClassRule| {
-        let text = match r.match_on {
-            MatchOn::App => app.as_str(),
-            MatchOn::Title => title.as_str(),
-        };
-        matches(&r.alternatives, text)
+    let hit = |r: &ClassRule| match r.match_on {
+        MatchOn::App => matches(&r.alternatives, &app),
+        MatchOn::Title => title_matches(&r.alternatives, &title),
     };
     let map = rules.iter().find(|r| r.kind == RuleKind::Map && hit(r));
     let subject_id = map.and_then(|r| r.subject_id.clone());
