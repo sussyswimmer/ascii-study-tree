@@ -15,7 +15,7 @@ Present:
 - `scripts/check-world.ts` (`npm run check:world`, part of `npm run check`) asserts determinism, append-only growth, a pinned land per seed, seed variety, culling against brute force, the growth curve, lookup speed, flower bounds, unbroken ground, the land's edge and the ecosystem. `scripts/check-camera.ts` (`npm run check:camera`) asserts that a pan and its opposite cancel, a glide ends on its goal and the travel limit holds.
 - Dev flags in the address: `?fps`, `?grow`, `?yaw`, `?zoom`, `?hour`, `?points`, `?seed`, `?cell`, `?glow`.
 
-Verified on macOS in Chrome (2026-12-14): the full `npm run check` passes, clippy and cargo test included. At 1100x720 (183 x 60 cells) a frame's work averages 6 ms with `?points=0`, 10 ms at 600 and 12 to 13 ms at 15000 and 100000, all at 30 fps. A scripted pan across a 100000-point garden holds 30 fps at 13 to 16 ms (worst 20 ms), with the heap between 71 and 93 MB. 760x520 renders at DPR 1, 1.25 and 2. Not yet measured on the Windows PC or in the Tauri window.
+Verified on macOS in Chrome (2026-12-14): the full `npm run check` passes, clippy and cargo test included. At 1100x720 (183 x 60 cells) a frame's work averages 6 ms with `?points=0`, 10 ms at 600 and 12 to 13 ms at 15000 and 100000, all at 30 fps. A scripted pan across a 100000-point garden holds 30 fps at 13 to 16 ms (worst 20 ms), with the heap between 71 and 93 MB. 760x520 renders at DPR 1, 1.25 and 2. Every check and the build also pass on Linux (2026-12-24). The owner approved the flowers and the click behaviour on 2026-12-24. Not yet measured on the Windows PC or in the Tauri window.
 
 Notes for later phases:
 - The point total comes from the `?points=` flag (default 0, the island alone) until P2 and P3 supply real points.

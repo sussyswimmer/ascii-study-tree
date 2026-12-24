@@ -4,10 +4,10 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P1 (renderer), done on the Mac and waiting for the owner to close it.** What is left needs him: a look at the flower rework, the click decision and a run on the Windows PC. The Mac work is on `main` (commits `9e3600b` to `8142be3`, pushed 2026-12-14). P2 has not started. The spec says no phase starts before the one before it meets its done-when.
+- Current phase: **P1 (renderer), one step from closed.** The owner approved the flowers and the click behaviour on 2026-12-24. Only the run on the Windows PC is left (item 6 under "Open decisions for the owner"). The Mac work is on `main` (commits `9e3600b` to `8142be3`, pushed 2026-12-14). P2 has not started. The spec says no phase starts before the one before it meets its done-when.
 - Passing on `main`: `npm run typecheck`, `check:sprites`, `check:world`, `check:camera`, `npm run build`. `dist/index.html` has no inline style or script.
-- The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. Not yet rerun on the Windows PC.
-- The owner approved the look on 2026-12-13 in the running app: he picked 6x12 px glyph cells with the glow at 0.35 ("this level is the best"), then asked for more kinds of flower at about equal sizes. That rework (eleven species) is built and reviewed; he has not yet said whether it is what he wanted. He has not looked at the shell prototype. Most screenshots in `docs/shots/` are older than both changes; `p1-6x12-*` show the current look.
+- The full `npm run check`, with `cargo clippy` and `cargo test`, passes on the Mac at `8142be3` (2026-12-14), and so does `npm run build`. On 2026-12-24 every check and the build also passed on Linux (Node 22.24, Rust 1.97). Not yet rerun on the Windows PC.
+- The owner approved the look on 2026-12-13 in the running app: he picked 6x12 px glyph cells with the glow at 0.35 ("this level is the best"), then asked for more kinds of flower at about equal sizes. That rework (eleven species) is built and reviewed, and he approved it on 2026-12-24. He has not looked at the shell prototype. Most screenshots in `docs/shots/` are older than both changes; `p1-6x12-*` show the current look.
 
 ## P1 audit (code read only, nothing run)
 
@@ -22,7 +22,7 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 | 7 | One mesh builder (`buildMesh`), camera target and bounds in `camera.ts` | Done | |
 | 8 | World wired in: `plotsInRect`, lazy meshes, bounded cache, culling, detail levels | Done | |
 | 9 | `?seed=`, seed stored once, `?points=` | Done | |
-| 10 | Click vs drag, glide about 0.7 s, clamp to the world, Home, arrow keys | Done, owner to confirm | A click goes to the drawn thing under the pointer (flower head, tree crown). The spec now says so as a default (decision 38). The handoff had asked for the ground point, so the owner has the last word. Drag slack fixed (Mac session) |
+| 10 | Click vs drag, glide about 0.7 s, clamp to the world, Home, arrow keys | Done | A click goes to the drawn thing under the pointer (flower head, tree crown), decision 38. The handoff had asked for the ground point; the owner confirmed the drawn thing on 2026-12-24. Drag slack fixed (Mac session) |
 | 11 | Ripple 600 ms in the raster; reduced motion: no ripple, instant move | Done | |
 | 12 | Island rim gap; island bell and rose touching first-ring flowers | Done | Ground tucks under the rim; crowded flowers are dropped. No gap seen at three angles (Mac session) |
 | 13 | Strict TypeScript, no `Math.random`, no `any`, no inline style | Done | |
@@ -39,19 +39,19 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server; committed 
 2. **Fix what the audit found.**
    - Done: `src/render/terrain.ts`: a build starts only when its learned cost fits in what is left of the 4 ms budget; the first build of a frame always may, so one slow build cannot lock a detail out. Before this, a pan at 100000 points spent about 11 ms a frame building.
    - Done: `src/render/terrain.ts`: while the wanted detail waits, a mesh already built at another detail stands in (nearest first, coarser on a tie), and only then is bare ground built.
-   - Settled as a default: `src/main.ts` `travelTo` targets the drawn thing under the pointer, and the spec (2.9, 3.4, decision 38) and the CHANGELOG now say the same. The owner can still ask for the ground point instead.
+   - Settled as a default: `src/main.ts` `travelTo` targets the drawn thing under the pointer, and the spec (2.9, 3.4, decision 38) and the CHANGELOG now say the same. The owner confirmed it on 2026-12-24.
    - Done: `src/main.ts`: a drag turns by the whole way since the last turn, so the 5 px click slack is no longer lost.
    - Done: `src/styles.css`: `--edge` is `#5a5f6c` (3.3:1 on black). A pressed button uses the new `--press` (the old `#4a4f5c`) so its text keeps 4.9:1.
    - Found and fixed: `src/main.ts` `resize`: cell size came from `devicePixelRatio` while the canvas came from the device-pixel box. A window that reports 1 over a 2x backing store got four times the cells. The reported ratio now wins only while the canvas agrees with it within 5%.
    - Added: the `?fps` readout shows pick time (plot lookup and builds), average and worst.
-3. **Owner reviews the look**: done 2026-12-13 in the running app. He chose 6x12 px cells and a glow of 0.35 (`CELL` and `GLOW` in `src/theme.ts`) and called that level the best. He then asked for "more variety of flowers" at "more like equal sized flowers". Built the same evening: eleven species (poppy, cosmos, iris, cornflower, foxglove and allium added), each sized by how wide its head looks. Still to hear: whether the flower rework is what he wanted.
+3. **Owner reviews the look**: done 2026-12-13 in the running app. He chose 6x12 px cells and a glow of 0.35 (`CELL` and `GLOW` in `src/theme.ts`) and called that level the best. He then asked for "more variety of flowers" at "more like equal sized flowers". Built the same evening: eleven species (poppy, cosmos, iris, cornflower, foxglove and allium added), each sized by how wide its head looks. He approved the flower rework on 2026-12-24.
 4. **Apply the spec edits**: done 2026-12-14 (commit `50944d7`). `CLAUDE.md` and `CHANGELOG.md` now carry the drafts, which were first brought up to date with the code: 6x12 cells, eleven flower species, the ecosystem in 2.13, decision 3 amended for scenery trees, decision 38 with the click target as a default, `check:camera`, the `?cell` and `?glow` flags, and the 2026-12-14 numbers. They cover 2.2, 2.9, the new section 2.13, 3, 3.4, the P1 row in 4 and decisions 3, 18, 37 and 38. The copies in `docs/drafts/` matched the live files on 2026-12-14, are now out of date and can be deleted. Spec 7 question C asks about the paper theme at night; decision 18 retired that theme, so the question no longer applies.
 5. **Full `npm run check`**: passes on the Mac (Rust 1.95) on 2026-12-14 with every change in place, clippy and cargo test included. `npm run build` passes and `dist/index.html` has no inline style or script. The CHANGELOG note has the Mac numbers. Rerun on the Windows PC.
 6. **Independent review** of the whole P1 diff (`77206ba..HEAD` plus the Mac fixes): done on the Mac, 2026-12-13, by three Sonnet agents (render pipeline and input; `garden.ts`; world and terrain). None had written the code.
    - World and terrain: no defects. Plot lookup matched brute force at tile and ring edges for many seeds, up to 1e10 points.
    - Meshes: one defect, fixed. `raster.ts` rebuilt its whole colour table each time a new plot added a colour ramp (about 4 to 10 ms). It now builds only the new entries; checked bit-identical over 54,144 entries. The palette saturates near 530 ramps, far under the 5461 the 16-bit sample index allows.
    - Pipeline: no high or medium findings. Fixed: growth and ripple age clamp at 0, since the frame time can trail the click time by a few ms. Left as is: the 30 fps cap gives 25 fps on 50 Hz and 75 Hz displays (it is a cap, not a target), and the 7 s intro keeps counting while the window is hidden.
-   - Noted, not changed: `garden.ts` keeps a module-level `overhang` list that only `flowers()` writes but plot builds read; building plots before the island changed nothing in four seeds. The `check:world` speed test (median under 5 ms) depends on the machine.
+   - Noted, not changed: `garden.ts` keeps a module-level `overhang` list that only `flowers()` writes but plot builds read; building plots before the island changed nothing in four seeds. The `check:world` speed test (median under 5 ms) depends on the machine: on Linux, 2026-12-24, it gave 4.1 to 4.7 ms alone and failed at 5.2 ms with four other checks running. If only that line fails on Windows, close other programs and run it again alone.
    - Item 12 of the audit (island rim) was checked by eye at three angles on the Mac: no gap between the island and the first ring.
    - Flower rework, reviewed 2026-12-14 by one Sonnet agent that had not written it: no high or medium findings. Meshes are finite and deterministic, no species is missing from a table, and no new species costs more triangles than the old worst (lily 704 at full plot detail, cornflower 428). Against commit `26cb9d1`, over 32,000 plots and 8 seeds, plot places, ground, country, trees and small things are unchanged. Flowers are redrawn (kind, place and size), which costs nothing while no garden is stored. Acted on: `check:world` now pins the land of three seeds by hash, so a later change that moves an existing garden fails the check, and two comments in `world.ts` were corrected. Left as is: at plot detail the toothed petals of cosmos and cornflower read as a plain notch, smaller than a cell; in woodland foxgloves are nearly as common as bluebells (971 to 1081 over 6 seeds), which keeps the variety he asked for.
 
@@ -72,12 +72,12 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server; committed 
 
 ## Open decisions for the owner
 
-1. The look is approved (6x12 cells, glow 0.35). Is the flower rework what you wanted: eleven kinds at about equal sizes? See the app or `docs/shots/p1-6x12-*`.
+1. Answered 2026-12-24: the flower rework is approved, like the look before it (6x12 cells, glow 0.35).
 2. Adopt the shell prototype in `design/shell/`? If yes, Grok's calm or Slack's density? It changes spec 2.8, 2.11, 2.12 and the P2 scope.
-3. A click goes to the drawn thing under the pointer, now the default in the spec. Keep that, or go to the ground behind it?
+3. Answered 2026-12-24: a click goes to the drawn thing under the pointer.
 4. Spec section 7 questions A and B. Defaults apply until answered. C no longer applies (it was about the paper theme).
 5. Mac checks need the MacBook (P8).
-6. Pull `main` on the Windows PC, then run `npm run check` and the app there. The Mac work is committed and pushed.
+6. The last step of P1: pull `main` on the Windows PC, run `npm run check`, then `npm run tauri dev` and look at the frame cost with `?fps&points=15000`.
 
 ## Rules that still hold
 

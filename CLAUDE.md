@@ -420,7 +420,7 @@ py -3 scripts/gen-banners.py
 | 35 | Milestone unlocks |
 | 36 | Public release later |
 | 37 | The garden grows outward without limit: one ground plot per 4 points in rings around the one tree; each garden draws a random seed once, and plot `i` depends only on the seed and `i` (see 2.2, 2.13) |
-| 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). `[DEFAULT]` The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it |
+| 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it; the owner confirmed this on 2026-12-24 |
 | 39 | Link lock: paste a link for a session and Tilth pulls you back whenever you leave it. The way out is the unlock hotkey or the logo on the widget, "Stop focus" (see 2.14). `[DEFAULT]` It works in the user's own Chrome through an extension, not in a window inside Tilth: Google blocks sign-in from embedded web views, which would shut out Google Docs and any site that uses Google sign-in |
 
 ## 7. Still open
