@@ -174,20 +174,25 @@ const API_DISABLED: i32 = -25211;
 /// The app did not answer in time (kAXErrorCannotComplete).
 const CANNOT_COMPLETE: i32 = -25204;
 
-/// macOS does not let Tilth ask the app.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Refused;
+/// Why an app told nothing of its windows, not even that they have no title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untold {
+    /// macOS does not let Tilth ask the app.
+    Refused,
+    /// The app did not answer in time: it is busy, or it never answers anyone.
+    Stuck,
+}
 
 /// The title of the window the user is in, from what the app answers for each of `WINDOWS`: the
 /// title, or macOS's error. An app that is stuck is asked once a look, so that a look stays short.
 pub fn title_among(
     mut ask: impl FnMut(&'static str) -> Result<String, i32>,
-) -> Result<Option<String>, Refused> {
+) -> Result<Option<String>, Untold> {
     for window in WINDOWS {
         match ask(window) {
             Ok(title) if !title.is_empty() => return Ok(Some(title)),
-            Err(API_DISABLED) => return Err(Refused),
-            Err(CANNOT_COMPLETE) => break,
+            Err(API_DISABLED) => return Err(Untold::Refused),
+            Err(CANNOT_COMPLETE) => return Err(Untold::Stuck),
             _ => {}
         }
     }
@@ -367,7 +372,7 @@ mod sys {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{
-        PANE, Rect, Refused, Seen, TitlesList, allowed, idle_from, no_pane, prompt_showed,
+        PANE, Rect, Seen, TitlesList, Untold, allowed, idle_from, no_pane, prompt_showed,
         session_away, title_among,
     };
 
@@ -574,16 +579,21 @@ mod sys {
     /// The title of the window the user is in, of the app in front, by the Accessibility permission;
     /// None without it, and for an app that says none. For the tracker's thread alone, and never
     /// about Tilth itself, whose main thread would have to answer while a quit waits for this one.
-    pub fn front_title(pid: i64) -> Option<String> {
+    pub fn front_title(pid: i64) -> Result<Option<String>, Untold> {
         // SAFETY: no options are asked for.
         if unsafe { AXIsProcessTrustedWithOptions(None) } == 0 {
             REFUSED.store(0, Ordering::Relaxed);
-            return None;
+            return Ok(None);
         }
-        // SAFETY: a function with Create in its name, about any process there is or is not.
-        let app = unsafe {
-            CFRetained::from_raw(AXUIElementCreateApplication(i32::try_from(pid).ok()?)?)
+        let Some(app) = i32::try_from(pid)
+            .ok()
+            // SAFETY: a function with Create in its name, about any process there is or is not.
+            .and_then(|pid| unsafe { AXUIElementCreateApplication(pid) })
+        else {
+            return Ok(None);
         };
+        // SAFETY: it is ours, by the rule above.
+        let app = unsafe { CFRetained::from_raw(app) };
         let title = title_among(|window| {
             let window = ask(&app, window)?;
             // SAFETY: takes nothing.
@@ -597,18 +607,18 @@ mod sys {
                 .unwrap_or_default())
         });
         let refused = match title {
-            Err(Refused) => REFUSED.load(Ordering::Relaxed).saturating_add(1),
-            Ok(_) => 0,
+            Err(Untold::Refused) => REFUSED.load(Ordering::Relaxed).saturating_add(1),
+            Err(Untold::Stuck) | Ok(_) => 0,
         };
         REFUSED.store(refused, Ordering::Relaxed);
-        title.ok().flatten()
+        title
     }
 
     /// One attribute of `element`, which must be an `AXUIElement`, or macOS's error. The app it
     /// belongs to answers on its main thread, so one that is stuck is given up on soon.
     fn ask(element: &CFType, attribute: &'static str) -> Result<CFRetained<CFType>, i32> {
-        // Long enough for a browser busy with a page: a look without its title would take the
-        // overlay off a blocked site. Under the second that a quit waits for this thread.
+        // Long enough for most browsers busy with a page; the tracker passes over a look or two at
+        // one that is not done. Under the second that a quit waits for this thread.
         const PATIENCE_S: f32 = 0.8;
         const NO_VALUE: i32 = -25212;
         let mut value = None;
@@ -682,7 +692,7 @@ mod sys {
             }
             let _ = (front_app(), display_asleep());
             // Tilth itself is never asked, and no process has this number.
-            assert_eq!(front_title(i64::from(i32::MAX)), None);
+            assert!(!matches!(front_title(i64::from(i32::MAX)), Ok(Some(_))));
         }
 
         #[test]
@@ -865,9 +875,19 @@ mod tests {
             assert_eq!(title(main, Ok("Notes")), (ok("Notes"), 2), "{main:?}");
         }
         assert_eq!(title(Err(NO_VALUE), Err(NO_VALUE)), (ok(""), 2));
-        // Stuck: no title this time, and not a second wait.
-        assert_eq!(title(Err(CANNOT_COMPLETE), Ok("Notes")), (ok(""), 1));
-        assert_eq!(title(Err(API_DISABLED), Ok("Notes")), (Err(Refused), 1));
+        // Stuck: that is told apart from no title, and there is no second wait.
+        assert_eq!(
+            title(Err(CANNOT_COMPLETE), Ok("Notes")),
+            (Err(Untold::Stuck), 1)
+        );
+        assert_eq!(
+            title(Err(NO_VALUE), Err(CANNOT_COMPLETE)),
+            (Err(Untold::Stuck), 2)
+        );
+        assert_eq!(
+            title(Err(API_DISABLED), Ok("Notes")),
+            (Err(Untold::Refused), 1)
+        );
     }
 
     #[test]
