@@ -900,7 +900,8 @@ await step("Over a full-screen app", async () => {
     await desk.keeps("after the widget's Stop");
     ok("the widget stands over a full-screen app and answers the first click, and the keyboard stays there");
     await studying();
-    await desk.set({ title: "Lo-fi beats - YouTube" });
+    // The site's own home page: its title in Safari is the name alone.
+    await desk.set({ title: "YouTube" });
   }
   await blocked(desk, titles ? "YouTube" : "Discord", { button: ALLOW, response: "allow5" }, "overlay-over-full-screen", true);
   assert.equal(desk.state().full, true, "the app is still in full screen");
@@ -911,27 +912,30 @@ await step("Over a full-screen app", async () => {
   }
   await noSession();
   await desk.set({ title: "Notes", full: false });
-  ok("the overlay covers a full-screen app without taking the keyboard, and Allow 5 min keeps it away");
+  ok("the overlay covers a full-screen app, on a site's home page too where titles are read, without taking the keyboard, and Allow 5 min keeps it away");
 });
 
 await step("The overlay follows an app to full screen", async () => {
   if (!titles) return skip("the step before allowed the app for 5 minutes, and saw the overlay follow it");
   await noSession();
-  await discord.use();
+  // A video this time. It also shows that Allow 5 min, pressed in the step before, went with its session.
+  await essay.set({ title: "Lo-fi beats - YouTube" });
+  await essay.use();
   await studying();
   await awake("the overlay comes up", 25, overlay);
-  await discord.set({ full: true });
+  assert.equal(lastBlock()?.label, "YouTube");
+  await essay.set({ full: true });
   const full = (await ask<{ full: Box }>({ do: "screen" })).full;
   await awake("the overlay covers the whole screen", 15, async () => {
     const w = await overlay();
     return w && covers(w, full);
   });
-  await discord.keeps("under the overlay");
+  await essay.keeps("under the overlay");
   shot("overlay-followed");
   await noSession();
   await until("the overlay goes with its session", 6, async () => !(await overlay()));
-  await discord.set({ full: false });
-  ok("an app sent to full screen under the overlay stays covered");
+  await essay.set({ title: "Notes", full: false });
+  ok("a video is blocked in the next session, its allowed minutes over, and an app sent to full screen under the overlay stays covered");
 });
 
 await step("Closing in full screen", async () => {

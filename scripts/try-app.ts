@@ -291,6 +291,8 @@ async function drive(): Promise<void> {
   overlay.close();
   await overlayGone();
   ok("the overlay covers a blocked app without taking the keyboard, and Back to work closes it");
+  // The site's own home page, whose title begins with its name.
+  await retitle("YouTube - Google Chrome");
   await useApp();
   overlay = await overlayUp();
   await sleep(800);
@@ -305,7 +307,7 @@ async function drive(): Promise<void> {
   }
   assert.equal(await Page.find(OVERLAY), null, "Allow 5 min keeps the overlay away");
   assert.equal((await garden()).openSession?.state, "distract", "and its time is still distracted");
-  ok("it comes back while the blocked app stays, and Allow 5 min keeps it away");
+  ok("it comes back on the site's own home page, and Allow 5 min keeps it away");
   await retitle("Notes");
 
   // ---- the widget ----
