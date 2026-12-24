@@ -5,7 +5,7 @@
 
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type Session, store, type Titles, type TitlesList } from "../state/store";
-import { Steps } from "./bits";
+import { Steps, useFocusKept } from "./bits";
 import {
   restartNote,
   TITLES_GIVEN,
@@ -144,17 +144,20 @@ export function TitlesRow({
   titles: Titles;
   list: TitlesList | undefined;
   open: Open;
-  /** Just pointed at from where blocking says it needs this (blocking.tsx): lit, until focus leaves the row (`onLeave`). */
+  /** Just pointed at from where blocking says it needs this (blocking.tsx): lit, until focus leaves the row or the titles can be read (`onLeave`). */
   pointed?: boolean;
   onLeave?(): void;
 }) {
   const { asked, busy, error, ask, restart } = useTitles();
   const ends = restartNote(open);
   const ctl = useRef<HTMLDivElement>(null);
-  // The buttons go as the permission comes, and the focus one of them had goes to the panel, not out of it.
+  const given = titles === "on";
+  // The buttons go as the permission comes, whether or not it was asked for here, and the focus one of them had goes to the panel, not out of it.
+  useFocusKept(ctl, given, () => ctl.current?.closest<HTMLElement>(".panel")?.focus({ preventScroll: true }));
+  // There is nothing left to point at then. The focus leaving says so too, but not in WebKit, where a button that is taken away sends no focusout.
   useLayoutEffect(() => {
-    if (titles === "on" && asked && document.activeElement === document.body) ctl.current?.closest<HTMLElement>(".panel")?.focus({ preventScroll: true });
-  }, [titles]);
+    if (given) onLeave?.();
+  }, [given]);
   const described = ["rules-titles-note", asked ? "rules-titles-asked" : "", error ? "rules-titles-err" : ""].filter(Boolean).join(" ");
   return (
     <div

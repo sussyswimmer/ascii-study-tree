@@ -32,6 +32,10 @@
 //! - **Sleep and a reopened lid** (3.5): a gap of over 30 s between two looks means the machine
 //!   slept. The engine counts nothing for it; here the idle seconds are reset at the wake, so
 //!   the time asleep never reads as idle (no backfill).
+//! - **An app too busy to say its title** (a Mac's, `Window::unanswered`): what is in front is not
+//!   known, so a look that would be NEUTRAL is skipped, `UNANSWERED_LOOKS` in a row at most. A
+//!   browser stuck on a page thus keeps the overlay up and counts as nothing until it answers. An
+//!   app that never answers still gives samples after that, and rules on its name work at once.
 //! - **Tilth in front while the overlay shows**: the look is skipped. Clicking the overlay brings
 //!   it to the front, and that must not close the appearance as `ignored` before the click's
 //!   answer lands. A skipped look costs nothing, since the next sample covers up to 10 s.
@@ -72,7 +76,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::classify::{Sample, normalize_app};
+use crate::classify::{Sample, State, normalize_app};
 use crate::commands::{AppState, now_ms};
 use crate::lockin;
 use crate::mac;
@@ -85,6 +89,9 @@ const SLEEP_GAP_MS: i64 = 30_000;
 const GIVE_UP_LOOKS: u32 = 12;
 /// Idle seconds under which "no window" still counts as the user being at the machine.
 const ACTIVE_IDLE_S: i64 = LOOK_S as i64;
+/// Looks in a row passed over because the app in front did not answer for its title. With two, the
+/// next sample comes 15 s after the last, well inside the engine's sleep gap, so no run ends.
+const UNANSWERED_LOOKS: u32 = 2;
 
 /// A window's place on screen, in the system's units (pixels on Windows and X11, points on
 /// macOS).
@@ -102,6 +109,8 @@ pub struct Window {
     pub app: String,
     /// Never leaves this file.
     pub title: String,
+    /// Whether the app did not answer when asked for its title, and nothing else gave one.
+    pub unanswered: bool,
     /// Whether the window belongs to this process (the garden or the overlay).
     pub own: bool,
     pub rect: Option<Rect>,
@@ -137,6 +146,8 @@ pub struct Sampler {
     misses: u32,
     /// Looks in a row, once found, whose idle time could not be read.
     idle_misses: u32,
+    /// Looks passed over since an app in front last answered for its title.
+    unanswered: u32,
 }
 
 impl Sampler {
@@ -206,6 +217,10 @@ impl Sampler {
             None => idle,
         }
         .max(0);
+        let unanswered = window.as_ref().is_some_and(|w| w.unanswered);
+        if !unanswered {
+            self.unanswered = 0;
+        }
         let sample = match window {
             // Locked: nobody is studying, so nothing is counted and the engine's gap rule ends
             // the run (CLAUDE.md 3.5). Input under 5 s ago still counts, because Windows has been
@@ -242,6 +257,10 @@ impl Sampler {
             }
         };
         drop(sample);
+        if unanswered && class.state == State::Neutral && self.unanswered < UNANSWERED_LOOKS {
+            self.unanswered += 1;
+            return Stepped::Skipped;
+        }
         match state.apply_sample(&class, now) {
             Ok(()) => Stepped::Sampled,
             Err(e) => {
@@ -313,6 +332,7 @@ fn read_system_unguarded() -> Look {
                 let window = Window {
                     app,
                     title: String::new(),
+                    unanswered: false,
                     own: pid == i64::from(std::process::id()),
                     rect: None,
                 };
@@ -321,10 +341,12 @@ fn read_system_unguarded() -> Look {
         };
         let window = front.map(|(pid, mut window)| {
             // Not Tilth's own: see `front_title`.
-            if !window.own
-                && let Some(title) = mac::front_title(pid)
-            {
-                window.title = mac::shown_title(&window.app, title);
+            if !window.own {
+                match mac::front_title(pid) {
+                    Ok(Some(title)) => window.title = mac::shown_title(&window.app, title),
+                    Err(mac::Untold::Stuck) => window.unanswered = window.title.is_empty(),
+                    Ok(None) | Err(mac::Untold::Refused) => {}
+                }
             }
             window
         });
@@ -371,6 +393,7 @@ fn front_window() -> Option<(i64, Window)> {
         let window = Window {
             app,
             title,
+            unanswered: false,
             own,
             rect,
         };
@@ -529,6 +552,7 @@ mod tests {
         Some(Window {
             app: app.to_string(),
             title: title.to_string(),
+            unanswered: false,
             own: false,
             rect: None,
         })
@@ -793,6 +817,7 @@ mod tests {
         let own = Some(Window {
             app: "tilth".into(),
             title: "Tilth".into(),
+            unanswered: false,
             own: true,
             rect: None,
         });
@@ -810,6 +835,91 @@ mod tests {
             ["distract"],
             "the skipped look sent nothing"
         );
+    }
+
+    /// A window of an app that did not answer for its title.
+    fn stuck(app: &str) -> Option<Window> {
+        window(app, "").map(|w| Window {
+            unanswered: true,
+            ..w
+        })
+    }
+
+    /// A manual session with a block rule on titles and one on an app's name.
+    fn blocking() -> (AppState, Arc<Heard>, Sampler) {
+        let (state, heard, subject) = setup();
+        for (match_on, pattern) in [("title", "- YouTube"), ("app", "steam")] {
+            let rule = RuleInput {
+                kind: "block".into(),
+                match_on: match_on.into(),
+                pattern: pattern.into(),
+                label: pattern.into(),
+                subject_id: None,
+                enabled: None,
+                flag: None,
+            };
+            state.with_db(|db| db.create_rule(&rule, T0)).unwrap();
+        }
+        let mut sampler = Sampler::new();
+        sampler.step(look(window("notes", "x"), 0), T0, &state);
+        state.start(&subject, T0, Instant::now()).unwrap();
+        (state, heard, sampler)
+    }
+
+    #[test]
+    fn a_browser_too_busy_to_answer_keeps_the_overlay() {
+        const CHROME: &str = "/Applications/Google Chrome.app";
+        let (state, heard, mut sampler) = blocking();
+        let mut now = T0;
+        let mut step = |window, idle| {
+            now += 5_000;
+            let stepped = sampler.step(look(window, idle), now, &state);
+            let showing = state.lockin_showing(now).unwrap().map(|s| s.block_id);
+            (stepped, showing)
+        };
+        let video = || window(CHROME, "Lo-fi beats - YouTube - Google Chrome");
+        let (_, first) = step(video(), 0);
+        assert!(first.is_some());
+        for _ in 0..3 {
+            assert_eq!(step(stuck(CHROME), 0), (Stepped::Skipped, first.clone()));
+            assert_eq!(step(stuck(CHROME), 1), (Stepped::Skipped, first.clone()));
+            // It answers again: the same visit, and the time in between is no focus.
+            assert_eq!(step(video(), 0), (Stepped::Sampled, first.clone()));
+        }
+        let (_, none) = step(window(CHROME, "Essay - Google Docs - Google Chrome"), 0);
+        assert_eq!(none, None, "a page that is not blocked still takes it down");
+        assert_eq!(
+            samples(&heard),
+            ["distract", "distract", "distract", "distract", "study"]
+        );
+        let open = state.open_now(now, Instant::now()).unwrap().unwrap();
+        assert_eq!(open.focused_s, 5, "the essay's alone");
+    }
+
+    #[test]
+    fn an_app_that_never_answers_still_gives_samples() {
+        let (state, heard, mut sampler) = blocking();
+        let mut now = T0;
+        let mut step = |window, idle| {
+            now += 5_000;
+            sampler.step(look(window, idle), now, &state)
+        };
+        for n in 0..12 {
+            let skipped = n < UNANSWERED_LOOKS;
+            let stepped = step(stuck("game"), 0);
+            assert_eq!(stepped == Stepped::Skipped, skipped, "look {n}");
+        }
+        // Away from the keyboard, and rules on its name: no title is needed.
+        assert_eq!(step(window("notes", "x"), 0), Stepped::Sampled);
+        assert_eq!(step(stuck("game"), 600), Stepped::Sampled);
+        assert_eq!(step(stuck("/Applications/Steam.app"), 0), Stepped::Sampled);
+        assert!(state.lockin_showing(now).unwrap().is_some());
+        let heard = samples(&heard);
+        assert_eq!(heard[..11], ["neutral"; 11]);
+        assert_eq!(heard[11..], ["idle", "distract"]);
+        let open = state.open_now(now, Instant::now()).unwrap().unwrap();
+        // The session's first sample stands for no time, and the ten after it for 5 s each.
+        assert_eq!((open.focused_s, open.idle_s, open.distracted_s), (50, 5, 5));
     }
 
     #[test]

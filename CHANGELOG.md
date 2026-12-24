@@ -21,7 +21,14 @@ Demo: `npm run dev`, then `?dev`, Start, and `__tilth.skip(60)` twice in the con
 
 ## On a Mac, sites are blocked in any browser (2026-12-24)
 
-The owner's sites were not blocked on their Mac, and they asked for it to work in every browser. Tilth now asks for macOS's Accessibility permission instead of Screen Recording, and sees it within seconds, without a restart. It reads only the title of the window in front and keeps none. If you gave Screen Recording before, it still works.
+The owner's sites were not blocked on their Mac, and they asked for it to work in every browser. Tilth now asks for macOS's Accessibility permission instead of Screen Recording, and looks for it every few seconds, so it needs no restart. It reads only the title of the window in front and keeps none. If you gave Screen Recording before, it still works.
+
+A review and GitHub's Mac then found more, now fixed:
+- macOS can go on telling a running program "no" after the permission was given. Tilth now checks a no with the part of macOS that keeps the permissions.
+- A Chrome tab group named after a subject let YouTube through. YouTube's home page and Discord were not blocked in a Safari profile with a counter in the title.
+- A browser that is busy for a moment keeps the overlay on a blocked site.
+- A page about 1 / x is no longer taken for X.
+- Rules says what is true: which browsers can be covered on macOS 27.3, what still pauses focus with Lock-in off, that Try a title's answer does not hold while titles cannot be read, and which other apps a picked app's word also matches.
 
 Known limits:
 - macOS 27.3 renamed and split that permission's list. Tilth's text covers it, but nobody has tried it on such a Mac yet, and GitHub's Mac is macOS 26.

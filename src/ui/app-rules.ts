@@ -4,8 +4,8 @@
 
 import { appKey, inRuleOrder, patternMatches } from "../state/classify.ts";
 import { RULE_TEXT_MAX } from "../state/engine-rules.ts";
-import type { App, Rule, Subject } from "../state/types.ts";
-import { matchRank, patternWords, type Tried, tryText } from "./shell-rules.ts";
+import type { App, Rule, Subject, Titles } from "../state/types.ts";
+import { matchRank, patternWords, TITLES_UNREAD, type Tried, tryText } from "./shell-rules.ts";
 
 // ---- finding an app ----
 
@@ -115,6 +115,7 @@ function noRule(key: string, name: string, rules: readonly Rule[]): string {
 /**
  * What "Try a title" says of an app: tryText on its key, and in words what stands behind a Neutral. `picked` is the app chosen from the list; typed text that
  * is an app's whole name counts as that app, and any other is tried as it is. `apps` is empty while the list is not known: then nothing is said of it.
+ * A browser is pointed to titles, or told that none can be read (`titles`).
  */
 export function tryApp(
   text: string,
@@ -124,6 +125,7 @@ export function tryApp(
   rules: readonly Rule[],
   subjects: readonly Subject[],
   manual: boolean,
+  titles: Titles,
 ): TriedApp | undefined {
   const typed = text.trim();
   const app = picked ?? exactApp(apps, typed);
@@ -135,7 +137,7 @@ export function tryApp(
     const none = `No app called "${typed}" was found here.`;
     return { ...tried, detail: tried.state === "neutral" ? none : `${tried.detail} ${none}`, meant: findApps(apps, typed)[0] };
   }
-  return tried.state === "neutral" && browsers.includes(key) ? { ...tried, more: BROWSER_NOTE } : tried;
+  return tried.state === "neutral" && browsers.includes(key) ? { ...tried, more: titles === "on" ? BROWSER_NOTE : TITLES_UNREAD } : tried;
 }
 
 // ---- an app as a word of a rule ----
@@ -154,6 +156,31 @@ export function putWord(pattern: string, key: string): string | undefined {
 /** The pattern with one of its words made `key`. */
 export const swapWord = (pattern: string, word: string, key: string): string =>
   [...new Set(patternWords(pattern).map((w) => (w === word ? key : w)))].join("|");
+
+/**
+ * The other apps here that a rule's words catch as well, in the list's order. A word that stands for an app (exactApp: picked, or typed in full) matches any
+ * part of a key, as every word does: "dia" is Dia's, and is in "obsidian" too. An app that another of the words stands for is meant, as is one of the
+ * same name (two programs may share one), and a word that is no app's was typed as part of a name, so nothing is said of any of them.
+ */
+export function alsoMatched(pattern: string, apps: readonly App[]): App[] {
+  const words = patternWords(settleWords(pattern, apps).pattern).flatMap((word) => {
+    const app = exactApp(apps, word);
+    return app ? [{ word, app }] : [];
+  });
+  return apps.filter((a) => words.some((w) => patternMatches(w.word, a.key)) && words.every((w) => w.app.key !== a.key && w.app.name !== a.name));
+}
+
+/** How many of them are named. */
+const ALSO_NAMED = 3;
+
+/** Them in one line under the words: "Also matches Obsidian.", with the rest counted when they are many. "" when the words match no other app. */
+export function alsoText(others: readonly App[]): string {
+  if (others.length === 0) return "";
+  const names = [...new Set(others.map((a) => a.name))];
+  const rest = names.length > ALSO_NAMED + 1 ? names.splice(ALSO_NAMED).length : 0;
+  if (rest > 0) names.push(`${rest} more`);
+  return `Also matches ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}.`;
+}
 
 /**
  * An app rule's words before it is saved. A word that is an app's whole name becomes that app's key ("Google Chrome" on Windows is "chrome", and would never
