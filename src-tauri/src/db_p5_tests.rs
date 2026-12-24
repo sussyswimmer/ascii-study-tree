@@ -1499,20 +1499,36 @@ fn lock_in_shows_once_per_appearance_and_listens_to_its_answers() {
 fn window_titles_are_on_off_or_lost() {
     let mut db = db();
     let read = |db: &mut Db| db.get_garden(None, T0).unwrap();
+    // How often the pages are told to read the garden again.
+    let told = |db: &mut Db| {
+        let events = db.take_events();
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::TrackerSeen))
+            .count()
+    };
     // No other system asks anyone, and nothing is noted.
     let g = read(&mut db);
     assert_eq!(g.tracker.titles, Titles::On);
     assert!(!g.settings.contains_key(TITLES_KEY));
+    // The tracker's own word, that it sees a window, is not what is counted here.
+    db.take_events();
+    db.set_titles_readable(None);
     // A Mac that never gave the permission, that gives it, and that takes it back.
     db.set_titles_readable(Some(false));
     let g = read(&mut db);
     assert_eq!(g.tracker.titles, Titles::Off);
     assert!(!g.settings.contains_key(TITLES_KEY));
+    assert_eq!(told(&mut db), 0, "the first word of it is no change");
+    // Given while Tilth runs: the pages hear of it, once.
     db.set_titles_readable(Some(true));
+    db.set_titles_readable(Some(true));
+    assert_eq!(told(&mut db), 1);
     let g = read(&mut db);
     assert_eq!(g.tracker.titles, Titles::On);
     assert_eq!(g.settings[TITLES_KEY], "1");
     db.set_titles_readable(Some(false));
+    assert_eq!(told(&mut db), 1);
     assert_eq!(read(&mut db).tracker.titles, Titles::Lost);
     let wire = serde_json::to_value(read(&mut db).tracker).unwrap();
     assert_eq!(
