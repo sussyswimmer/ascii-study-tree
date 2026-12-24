@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import browsersFile from "../../assets/browsers.json";
 import type { App, Rule, Subject, Titles } from "../state/store";
 import { store } from "../state/store";
-import { findApps, settleWords, swapWord, tryApp } from "./app-rules";
+import { alsoMatched, alsoText, findApps, settleWords, swapWord, tryApp } from "./app-rules";
 import { Icon } from "./bits";
 import "./apps.css";
 import { pointerMoved } from "./composer";
@@ -334,6 +334,16 @@ export interface UnknownWord {
 export function checkWords(pattern: string, apps: App[] | undefined, had: string[], kept: string | undefined): { pattern: string; unknown?: UnknownWord } {
   const settled = settleWords(pattern, apps ?? [], had);
   return kept === settled.pattern ? { pattern: settled.pattern } : settled;
+}
+
+/** Says which other apps the words match too, as any part of a name does. Here from the start, so that it is read out when it fills. */
+export function AlsoNote({ pattern, apps }: { pattern: string; apps: App[] | undefined }) {
+  const text = alsoText(alsoMatched(pattern, apps ?? []));
+  return (
+    <p class={text ? "panel-note app-also" : "unseen"} role="status">
+      {text}
+    </p>
+  );
 }
 
 export function UnknownNote({ unknown, pattern, onPattern }: { unknown: UnknownWord; pattern: string; onPattern(pattern: string): void }) {

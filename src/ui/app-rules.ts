@@ -158,6 +158,31 @@ export const swapWord = (pattern: string, word: string, key: string): string =>
   [...new Set(patternWords(pattern).map((w) => (w === word ? key : w)))].join("|");
 
 /**
+ * The other apps here that a rule's words catch as well, in the list's order. A word that stands for an app (exactApp: picked, or typed in full) matches any
+ * part of a key, as every word does: "dia" is Dia's, and is in "obsidian" too. An app that another of the words stands for is meant, and a word that is no
+ * app's was typed as part of a name, so nothing is said of either.
+ */
+export function alsoMatched(pattern: string, apps: readonly App[]): App[] {
+  const words = patternWords(settleWords(pattern, apps).pattern).flatMap((word) => {
+    const app = exactApp(apps, word);
+    return app ? [{ word, key: app.key }] : [];
+  });
+  return apps.filter((a) => words.some((w) => patternMatches(w.word, a.key)) && words.every((w) => w.key !== a.key));
+}
+
+/** How many of them are named. */
+const ALSO_NAMED = 3;
+
+/** Them in one line under the words: "Also matches Obsidian.", with the rest counted when they are many. "" when the words match no other app. */
+export function alsoText(others: readonly App[]): string {
+  if (others.length === 0) return "";
+  const names = [...new Set(others.map((a) => a.name))];
+  const rest = names.length > ALSO_NAMED + 1 ? names.splice(ALSO_NAMED).length : 0;
+  if (rest > 0) names.push(`${rest} more`);
+  return `Also matches ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0]}.`;
+}
+
+/**
  * An app rule's words before it is saved. A word that is an app's whole name becomes that app's key ("Google Chrome" on Windows is "chrome", and would never
  * match as typed). The first word that is in no app's key is `unknown`, with the app that may have been meant: a rule on it would match nothing here. Words
  * the rule had before (`had`) are left as they are, and with no list to go by, all of them.

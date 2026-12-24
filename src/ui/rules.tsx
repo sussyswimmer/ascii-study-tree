@@ -34,7 +34,7 @@ import {
   tryText,
 } from "./shell-rules";
 import { TitlesRow } from "./titles";
-import { AppField, type AppTry, AppVerdict, checkWords, TryApp, TryAsApp, type UnknownWord, UnknownNote, useApps } from "./apps";
+import { AlsoNote, AppField, type AppTry, AppVerdict, checkWords, TryApp, TryAsApp, type UnknownWord, UnknownNote, useApps } from "./apps";
 import { appMeant, lastWord, putWord } from "./app-rules";
 
 /** The live rules, read again whenever the garden changes (a rule restored from the trash shows at once) and after each change made here. */
@@ -746,6 +746,7 @@ function RuleForm(p: { kind: "allow" | "block"; rule?: Rule; onCancel(): void; o
           />
         </label>
       )}
+      {matchOn === "app" && <AlsoNote pattern={pattern} apps={apps} />}
       {unknown && <UnknownNote unknown={unknown} pattern={pattern} onPattern={(next) => words(next, true)} />}
       <p class="panel-note form-hint" id={`${id}-hint`}>
         {matchOn === "app"

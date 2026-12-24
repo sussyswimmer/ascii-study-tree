@@ -167,9 +167,9 @@ import {
   tryText,
   withKindOrder,
 } from "../src/ui/shell-rules.ts";
-import { alternatives, appKey, classify } from "../src/state/classify.ts";
+import { alternatives, appKey, classify, patternMatches } from "../src/state/classify.ts";
 import { devApps } from "../src/state/dev-apps.ts";
-import { appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWords, slipsAllowed, slipsTo, swapWord, tryApp } from "../src/ui/app-rules.ts";
+import { alsoMatched, alsoText, appMeant, BROWSER_NOTE, exactApp, findApps, lastWord, putWord, settleWords, slipsAllowed, slipsTo, swapWord, tryApp } from "../src/ui/app-rules.ts";
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
@@ -1129,6 +1129,18 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
     const rule = { id: "r", kind: "block" as const, matchOn: "app" as const, pattern: putWord("", app.key) ?? "", enabled: true, flag: null, subjectId: null, sort: 0 };
     assert.equal(classify({ app: app.key, title: "", idleS: 0 }, [rule], 120, true).state, "distract", app.name);
   }
+  // What such a word catches besides, since a rule matches any part of a name: said as the app is picked.
+  const more = [...mac, ...["Dia", "Obsidian", "Arc", "Archive Utility", "Xcode", "Code"].map((name) => ({ name, key: name.toLowerCase() }))];
+  const also = (pattern: string, apps = more): string => alsoText(alsoMatched(pattern, apps));
+  assert.deepEqual([also("dia"), also("arc"), also("code")], ["Also matches Obsidian.", "Also matches Archive Utility.", "Also matches Visual Studio Code and Xcode."]);
+  assert.deepEqual([also("Dia"), also(" steam | DIA ")], ["Also matches Obsidian.", "Also matches Obsidian."], "a name typed in full is the app too");
+  assert.equal(also("dia|obsidian"), "", "both are meant");
+  assert.deepEqual([also(""), also("obs"), also("discord"), also("dia", [])], ["", "", "", ""], "no app's word, nothing else, or no list to go by");
+  assert.equal(also("Visual Studio Code", [...win, { name: "Xcode", key: "xcode" }]), "Also matches Xcode.", "by the key it is saved as");
+  for (const app of alsoMatched("dia", more)) assert.ok(patternMatches("dia", app.key), "the rule does match it");
+  const many = ["Word", "Pages", "Mail", "Notes", "Books"].map((name) => ({ name, key: name.toLowerCase() }));
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => alsoText(many.slice(0, n))), ["Also matches Word.", "Also matches Word and Pages.", "Also matches Word, Pages and Mail.", "Also matches Word, Pages, Mail and Notes.", "Also matches Word, Pages, Mail and 2 more."]);
+  assert.equal(alsoText([many[0], many[0]]), "Also matches Word.", "one name once");
   ok("an app as a word of a rule: its key, once, and a slip held back");
 }
 
