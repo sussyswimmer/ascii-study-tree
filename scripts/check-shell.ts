@@ -67,6 +67,10 @@ import {
   uiColor,
   paperColor,
   contrast,
+  badgeInk,
+  badgeContrast,
+  BADGE_INKS,
+  BADGE_LEAST,
   PAPER,
   stepPress,
   fitCells,
@@ -165,6 +169,7 @@ import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../s
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
 import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
 import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
+import { PIGMENTS } from "../src/theme.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const MIN = 60_000;
@@ -463,6 +468,27 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.equal(paperColor("blue"), "rgb(69 96 72)", "an unreadable colour is grey");
   assert.ok(Math.abs(contrast("#000000", "#ffffff") - 21) < 1e-9 && contrast("#777777", "#777777") === 1);
   ok("paperColor");
+
+  // A subject's short name on its disc on the rail: every pigment, and any colour an import may bring, reads at 4.5:1 or more.
+  assert.equal(BADGE_LEAST, 4.5);
+  for (const c of PIGMENTS) {
+    assert.equal(badgeInk(c), BADGE_INKS[0], `${c}: a pigment's disc takes the rail's own deep ink`);
+    assert.ok(badgeContrast(c, badgeInk(c)) >= BADGE_LEAST, `${c}: ${badgeContrast(c, badgeInk(c)).toFixed(2)}`);
+  }
+  let least = 21;
+  for (let r = 0; r < 256; r += 15) {
+    for (let g = 0; g < 256; g += 15) {
+      for (let b = 0; b < 256; b += 15) {
+        const c = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+        const ink = badgeInk(c);
+        assert.ok((BADGE_INKS as readonly string[]).includes(ink), c);
+        least = Math.min(least, badgeContrast(c, ink));
+      }
+    }
+  }
+  assert.ok(least >= BADGE_LEAST, `the worst colour of 5,832 still reads (${least.toFixed(2)})`);
+  for (const bad of ["blue", "#12345"]) assert.ok(badgeContrast(bad, badgeInk(bad)) >= BADGE_LEAST, "an unreadable colour's grey disc reads too");
+  ok("badgeInk: a short name stands 4.5:1 off its disc, whatever the colour");
 }
 
 // ---- 6. Onboarding's draft ----

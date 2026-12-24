@@ -334,7 +334,7 @@ const STEP: Record<Name, number> = {
   ok("greeting: Good morning from 5, Good afternoon from 12, Good evening from 18 and through the night");
 }
 
-// 7. The seed on the grid: a core with a tail above it, from the top row to the foot's cell, never off the grid.
+// 7. The seed on the grid: a core with a cell of light to each side and a tail above it, from the top row to the foot's cell, never off the grid.
 {
   const [cols, rows, footCol, footRow] = [183, 60, 91.4, 47.8];
   assert.deepEqual(seedCells(undefined, footCol, footRow, cols, rows), [], "no seed, no cells");
@@ -357,15 +357,28 @@ const STEP: Record<Name, number> = {
     row = core.row;
     assert.ok(core.row <= 48 && core.col === 91, "the core never passes the foot");
     assert.ok(cells.every((c) => c.light <= core.light + 1e-9), "the core is the brightest cell");
-    if (t < LAND) assert.ok(cells.slice(1).every((c) => c.col === core.col && c.row < core.row), "while it falls, the tail is above the core");
-    else assert.ok(core.row === 48, "landed, the core rests in the foot's cell");
+    if (t < LAND) {
+      // A drop three cells wide: one dimmer cell to each side of the core, level with it, and the tail in its own column above.
+      const sides = cells.slice(1).filter((c) => c.row === core.row);
+      assert.deepEqual(sides.map((c) => c.col - core.col).sort((a, b) => a - b), [-1, 1], "while it falls, the core has a cell of light to each side");
+      assert.ok(sides.every((c) => c.light < core.light), "the sides are dimmer than the core");
+      const tail = cells.slice(1).filter((c) => c.row !== core.row);
+      assert.ok(tail.every((c) => c.col === core.col && c.row < core.row), "while it falls, the tail is above the core");
+      assert.ok(tail.length >= Math.min(2, core.row), "it always has a tail, as far as the grid's top lets it");
+    } else {
+      assert.ok(core.row === 48, "landed, the core rests in the foot's cell");
+      assert.ok(cells.slice(1).every((c) => c.row === core.row || c.row === core.row - 1), "landed, its light opens level with the foot and one row over it");
+    }
   }
   assert.equal(seedCells({ fall: 1, light: 1 }, footCol, footRow, cols, rows)[0].row, 48, "it lands in the foot's cell");
   assert.equal(seedCells({ fall: 0, light: 1 }, footCol, footRow, cols, rows).length, 0, "it comes in from above the top row");
   // A foot outside the grid (a camera turned away): what is on the grid is drawn and nothing else.
   for (const c of seedCells({ fall: 1, light: 1 }, 400, 90, cols, rows)) assert.ok(c.col < cols && c.row < rows);
   for (const c of seedCells({ fall: 0.6, light: 1 }, -5, 30, cols, rows)) assert.ok(c.col >= 0);
-  ok("the seed: one bright core with a tail above it, straight down the foot's column from above the top row to the foot's cell, always on the grid");
+  // Landed at its brightest, the light is the mark: three strokes of a sprout over the seed.
+  const landed = seedCells({ fall: 1, light: 1 }, footCol, footRow, cols, rows);
+  assert.equal(landed.filter((c) => c.row === 47).sort((a, b) => a.col - b.col).map((c) => c.glyph).join(""), "\\|/", "landed, the sprout of light is the mark");
+  ok("the seed: a bright drop three cells wide with a tail above it, straight down the foot's column from above the top row to the foot's cell, a sprout of light where it lands, always on the grid");
 }
 
 // 8. Nothing is left to chance or to the clock: the same question has the same answer, and neither Math.random nor a clock is asked.

@@ -86,7 +86,7 @@ function firstGrapheme(text: string): string {
 }
 
 /**
- * A subject's short name beside its dot on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
+ * A subject's short name on its disc on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
  * Knowledge" TK), or the first two letters of a single word ("Economics" gives EC), in capitals. A script without case gives its first letter alone,
  * since two letters cut out of a word there may join or read as another word, and a wide letter fills the room of two. Words are runs of letters and
  * digits. A name with none gives its first character. The dot's colour and the full name (the button's name, and beside it on hover) tell two alike apart.
@@ -129,7 +129,7 @@ export interface Lists {
   /** Each section in order with its live subjects, then the live subjects in no section (always last, even when empty, so a row can be dropped there). */
   groups: Group[];
   archived: Subject[];
-  /** Every live subject in the tree's order: the rail's dots. */
+  /** Every live subject in the tree's order: the rail's discs. */
   live: Subject[];
 }
 
@@ -417,6 +417,32 @@ export function paperColor(hex: string): string {
   for (let i = 0; i < 40 && (paper + 0.05) / (luminance(rgb) + 0.05) < PAPER_LEAST; i++) rgb = rgb.map((v) => v * 0.9);
   const [r, g, b] = rgb.map((v) => Math.round(v * 255));
   return `rgb(${r} ${g} ${b})`;
+}
+
+/** The inks a subject's short name may be written in on its disc: the rail's own deep green, white, and black for the few colours between. */
+export const BADGE_INKS = ["#0c1a0e", "#ffffff", "#000000"] as const;
+
+/** The least a short name stands off its disc (WCAG 1.4.3, small text). */
+export const BADGE_LEAST = 4.5;
+
+/** A subject's colour on black as numbers, 0 to 1 each. */
+function uiRgb(hex: string): number[] {
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return [142 / 255, 149 / 255, 140 / 255];
+  return subjectGlow(hex).map((v) => Math.round(Math.min(1, Math.max(0, v)) * 255) / 255);
+}
+
+/** How far an ink stands off a subject's disc on the rail (the disc is `uiColor`), 1 to 21. */
+export function badgeContrast(hex: string, ink: string): number {
+  const [hi, lo] = [luminance(uiRgb(hex)), luminance(hexRgb(ink))].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * The ink a subject's short name is written in on its disc: the first of the deep green, white and black that stands 4.5:1 off the disc. Black or
+ * white always does (the worse of the two is never under 4.58:1), so every colour a subject can have gets a name that reads.
+ */
+export function badgeInk(hex: string): string {
+  return BADGE_INKS.find((ink) => badgeContrast(hex, ink) >= BADGE_LEAST) ?? "#000000";
 }
 
 // ---- onboarding's draft ----

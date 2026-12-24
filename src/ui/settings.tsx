@@ -985,7 +985,7 @@ function YourData({ garden, stage }: { garden: Garden; stage: ImportStage }) {
   const busy = stage.at === "reading" || stage.at === "importing";
   return (
     <>
-      <SetRow label="Export everything" labelId="export-label" note="Every table as one JSON file, in your Downloads folder." noteId="export-note">
+      <SetRow label="Export everything" labelId="export-label" note="Your whole garden as one file, in your Downloads folder." noteId="export-note">
         <button type="button" class="btn small" aria-labelledby="export-label" aria-describedby="export-note" aria-disabled={saving} onClick={() => void exportAll()}>
           Export
         </button>

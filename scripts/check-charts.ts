@@ -34,6 +34,8 @@ import {
   trailingMean,
 } from "../src/render/charts.ts";
 import { GLYPHS, HOUSE, LEVELS, pickRamp } from "../src/render/ramp.ts";
+import { PIGMENTS } from "../src/theme.ts";
+import { paperColor } from "../src/ui/shell-rules.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
 const SX = 4;
@@ -522,7 +524,10 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   const c = barChart({ cols: 80, unit: "count", bars: WIDE.map((label, i) => ({ label, value: 10, color: HUES[i] })) });
   const starts = WIDE.map((_, i) => c.cells[i * 2].findIndex((cell) => cell.ch === LOOK.solid));
   assert.equal(new Set(starts).size, 1, "bars line up beside names in any script");
-  assert.deepEqual([dim("#ff8000", 0.5), dim("rgb(255 128 0)", 0.5), dim("teal", 0.5)], ["rgb(128 64 0)", "rgb(128 64 0)", "teal"]);
+  // A colour is let back into the sheet it is drawn on (LOOK.ground), not into black: half of it is half way to the sheet.
+  assert.equal(LOOK.ground, "#f8fbf2");
+  assert.deepEqual([dim("#ff8000", 0.5), dim("rgb(255 128 0)", 0.5), dim("teal", 0.5)], ["rgb(252 190 121)", "rgb(252 190 121)", "teal"]);
+  assert.deepEqual([dim("#ff8000", 1), dim("#ff8000", 0)], ["rgb(255 128 0)", "rgb(248 251 242)"]);
   ok("words: amounts read well, wide letters take two cells, and long names are cut to fit");
 }
 
@@ -798,18 +803,31 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
   ok("fit: a chart with a height keeps to the rows it has, the plot alone gives way, never under a few rows, and it reads the same");
 }
 
-// 17. Contrast: every mark, quiet or not, is at least 3 to 1 on the black ground, and text 4.5 to 1.
+// 17. Contrast: every mark, quiet or not, is at least 3 to 1 on the sheet the charts are drawn on, and text 4.5 to 1. The sheet is the Stats panel's
+// (tokens.css --paper-raise), and a chart's CSS and its painter must agree on it.
 {
   const channel = (v: number): number => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
   const rgbOf = (color: string): number[] => {
     const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
     return hex ? hex.slice(1).map((v) => parseInt(v, 16)) : (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
   };
-  const onBlack = (color: string): number => {
+  const light = (color: string): number => {
     const [r, g, b] = rgbOf(color).map(channel);
-    return (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) / 0.05;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   };
-  assert.ok(Math.abs(onBlack("#ffffff") - 21) < 0.01 && Math.abs(onBlack("#000000") - 1) < 0.01);
+  const between = (a: string, b: string): number => {
+    const [hi, lo] = [light(a), light(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const onSheet = (color: string): number => between(color, LOOK.ground);
+  assert.ok(Math.abs(between("#ffffff", "#000000") - 21) < 0.01 && between("#777777", "#777777") === 1);
+  const tokens = readFileSync(new URL("../src/tokens.css", import.meta.url), "utf8");
+  assert.equal(/--paper-raise:\s*(#[0-9a-f]{6})/i.exec(tokens)?.[1], LOOK.ground, "the charts' ground is the sheet's colour");
+  const css = readFileSync(new URL("../src/ui/shell.css", import.meta.url), "utf8");
+  assert.match(/\.stats-body \{[^}]*\}/.exec(css)?.[0] ?? "", /background: var\(--raise\);/, "the Stats view is that sheet");
+  for (const [name, ink] of [["--paper-ink", LOOK.ink], ["--paper-ink-2", LOOK.ink2], ["--paper-ink-3", LOOK.ink3]] as const) {
+    assert.equal(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, "i").exec(tokens)?.[1], ink, `${name} is the charts' ink too`);
+  }
   const marks: [string, string][] = [
     ["a quiet column", dim(LOOK.accent, LOOK.quiet)],
     ["a lit column", dim(LOOK.accent, LOOK.lit)],
@@ -820,12 +838,35 @@ function all(cols: number, values: readonly number[], names: readonly string[]):
     ["the ground line", LOOK.base],
     ...LOOK.heat.map((k, i): [string, string] => [`heat step ${i + 1}`, dim(LOOK.accent, k)]),
   ];
-  for (const [what, color] of marks) assert.ok(onBlack(color) >= (what === "the ground line" ? 2 : 3), `${what} is ${onBlack(color).toFixed(2)} to 1 on black`);
-  assert.ok(onBlack(dim(LOOK.accent, LOOK.faint)) >= 4, "the short bins are no ghost");
-  for (const ink of [LOOK.ink, LOOK.ink2, LOOK.ink3]) assert.ok(onBlack(ink) >= 4.5, `text in ${ink} is ${onBlack(ink).toFixed(2)} to 1`);
-  // A lit column is told from a quiet one by more than a shade of difference.
-  assert.ok(onBlack(dim(LOOK.accent, LOOK.lit)) / onBlack(dim(LOOK.accent, LOOK.quiet)) >= 2);
-  ok("contrast: quiet marks stay 3 to 1 on black, text 4.5 to 1");
+  for (const [what, color] of marks) assert.ok(onSheet(color) >= (what === "the ground line" ? 2 : 3), `${what} is ${onSheet(color).toFixed(2)} to 1 on the sheet`);
+  assert.ok(onSheet(dim(LOOK.accent, LOOK.faint)) >= 4, "the short bins are no ghost");
+  for (const ink of [LOOK.ink, LOOK.ink2, LOOK.ink3]) assert.ok(onSheet(ink) >= 4.5, `text in ${ink} is ${onSheet(ink).toFixed(2)} to 1`);
+  // The goal's name beside its line is text.
+  assert.ok(onSheet(LOOK.goal) >= 4.5, `the goal's name is ${onSheet(LOOK.goal).toFixed(2)} to 1`);
+  // A lit column is told from a quiet one by more than a shade of difference: 2 to 1 between the two.
+  assert.ok(between(dim(LOOK.accent, LOOK.lit), dim(LOOK.accent, LOOK.quiet)) >= 2);
+  // The outline round a picked mark shows against the sheet and against a quiet mark.
+  assert.ok(onSheet(LOOK.pick) >= 4.5 && between(LOOK.pick, dim(LOOK.accent, LOOK.quiet)) >= 3);
+
+  // Subjects: on the sheet a subject is its pigment (shell-rules paperColor), a mark of 3 to 1 or more whatever the colour, and the eight
+  // pigments stand well apart from one another there (CIE L*a*b*, 25 or more between any two) and from the charts' own green and straw.
+  const hexOf = (color: string): string => `#${rgbOf(color).map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+  const lab = (color: string): number[] => {
+    const [r, g, b] = rgbOf(color).map(channel);
+    const f = (t: number): number => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const [x, y, z] = [(0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047, 0.2126 * r + 0.7152 * g + 0.0722 * b, (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883].map(f);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  };
+  const apart = (a: string, b: string): number => Math.hypot(...lab(a).map((v, i) => v - lab(b)[i]));
+  const pigments = PIGMENTS.map((c) => hexOf(paperColor(c)));
+  for (const c of pigments) assert.ok(onSheet(c) >= 4.5, `pigment ${c} is ${onSheet(c).toFixed(2)} to 1 on the sheet`);
+  for (const pale of ["#ffffff", "#ffe98a", "#b4e2a8", "#9fd0ff", "#000000"]) {
+    assert.ok(onSheet(hexOf(paperColor(pale))) >= 3, `${pale}, an imported colour, still shows as a mark (${onSheet(hexOf(paperColor(pale))).toFixed(2)})`);
+  }
+  let nearest = Infinity;
+  pigments.forEach((a, i) => pigments.slice(i + 1).forEach((b) => void (nearest = Math.min(nearest, apart(a, b)))));
+  assert.ok(nearest >= 25, `the two pigments most alike are ${nearest.toFixed(1)} apart`);
+  ok("contrast: quiet marks stay 3 to 1 on the sheet, text 4.5 to 1, and the pigments are told apart");
 }
 
 // 18. The garden's glyph ramp (src/render/ramp.ts) is Chromium's in every engine. The measurements are recorded (fixtures/ramp-measures.json): Chromium

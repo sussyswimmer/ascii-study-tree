@@ -1,7 +1,7 @@
 /* The app shell (decision 40): a slim rail, the sidebar that slides out of it, the composer and the cards over the garden.
    The garden is night and stays as it is. The shell is daylight: pale green paper with deep green ink, in a round friendly typeface, lit against the
    dark like a window. Typefaces and tokens are in ../tokens.css, where each token has a paper value (the default) and a dusk value for the few
-   parts that lie on the garden itself: the rail, the top line, a hint in the sky, the well a chart is drawn in.
+   parts that lie on the garden itself: the rail, the top line, a hint in the sky.
    Two kinds of colour reach the page besides: a subject's own (--c as the garden shows it, --cp as its pigment for paper; both set with the CSSOM,
    never a style attribute: CSP), and one accent, a young leaf's green, for whatever grows the tree: Start, Plant, focus, today's goal.
    The order: layout tokens, small parts every screen shares, then the rail, sidebar, menus, composer, top line, cards, and each card's own rules. */
@@ -124,7 +124,7 @@
   background: var(--cp, var(--c, var(--ink-3)));
 }
 
-:is(.rail, .topline, .stats-body, .dusk) .dot {
+:is(.rail, .topline, .dusk) .dot {
   background: var(--c, var(--ink-3));
 }
 
@@ -341,11 +341,6 @@ select.field,
   background-position: right 11px center;
   text-overflow: ellipsis;
   cursor: pointer;
-}
-
-/* On dusk (a chart's well) the arrow is light. */
-:is(.stats-body, .dusk) select.field {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23c5d1ba' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 .9 5 4.9 9 .9'/%3E%3C/svg%3E");
 }
 
 .inline {
@@ -853,45 +848,51 @@ select.field,
   height: var(--none-h);
 }
 
-/* A subject on the rail: its dot on the icons' line, as in the sidebar, and a short name beside it, so colour is not the only cue. */
+/* A subject on the rail: a disc in its own colour, centred on the icons' line where the sidebar has its dot, with its short name written on it
+   (an ink 4.5:1 or more off the disc: bits.tsx Disc), so colour is not the only cue and no letter reaches the rail's edge. */
 .dot-btn {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 3px;
-  /* A little wider than an icon's button, so the letters stand clear of its edge and its focus ring. */
-  width: 48px;
+  width: 44px;
   height: var(--row-h);
-  padding-left: 19px;
-  border-radius: 12px;
+  border-radius: 17px;
 }
 
-.dot-name {
-  font-size: 12.5px;
-  font-weight: 700;
+.disc {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--c, var(--ink-3));
+  color: var(--ci, #0c1a0e);
+  font-size: 11.5px;
+  font-weight: 800;
   line-height: 1;
+  letter-spacing: -0.1px;
   white-space: nowrap;
+  transition: transform 120ms;
 }
 
-/* The subject being studied: a soft ring of its own colour, and brighter letters. */
-.dot-btn.now .dot {
-  /* Where there is no color-mix (macOS 13.0's web view): a thin ring of the colour itself, a hair off the dot. A plain fallback line would not do,
-     since a value with var() in it is only found wanting once it is used, and then gives no ring at all. */
-  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3px var(--c);
+.dot-btn:hover .disc {
+  transform: scale(1.07);
+}
+
+/* A subject's own panel is open: lit as the other buttons are, by a rim of paper round its disc, with the mark at the rail's edge. */
+.dot-btn.current {
+  background: none;
+  box-shadow: none;
+}
+
+.dot-btn.current .disc {
+  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--paper);
+}
+
+/* The subject being studied: a ring of its own colour, a hair off the disc. */
+.dot-btn.now .disc {
+  box-shadow: 0 0 0 2px var(--rail-ground), 0 0 0 3.5px var(--c);
 }
 
 .srow.now .dot {
   box-shadow: 0 0 0 2px var(--paper), 0 0 0 3.5px var(--cp, var(--c));
-}
-
-@supports (color: color-mix(in srgb, red 50%, blue)) {
-  .dot-btn.now .dot {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 36%, transparent);
-  }
-}
-
-.dot-btn.now {
-  color: var(--ink);
 }
 
 /* A name beside a rail button, on hover and focus: a slip of paper. Fixed, so the dots' scrolling list does not clip it; its height comes in as
@@ -1011,8 +1012,21 @@ select.field,
 }
 
 .side-foot {
+  position: relative;
   flex: none;
   padding: 4px 8px 8px;
+}
+
+/* A list longer than the sidebar is tall runs out under Settings: its last row in sight fades into the paper there, as the rail's does. */
+.side-foot::before {
+  position: absolute;
+  left: 0;
+  right: 10px;
+  bottom: 100%;
+  height: 18px;
+  background: linear-gradient(rgba(233, 242, 222, 0), var(--paper));
+  content: "";
+  pointer-events: none;
 }
 
 /* A row: an entry of the nav, or a subject. */
@@ -2951,9 +2965,9 @@ select.field,
 
 /* ---------- P6: Stats (spec 2.10) ---------- */
 
-/* Wide, over the garden: a paper frame, and in it a well of the garden's dark where the charts are drawn, as they are drawn in glyphs on black. The
-   range beside its name, one row of filters and the tabs stay put, and the well scrolls under them: three short rows, so a short window keeps its
-   height for the charts, and what is picked always shows. */
+/* Wide, over the garden: paper, and on it a lighter sheet where the charts are drawn in ink and pigment, as a page of a notebook. The range beside
+   its name, one row of filters and the tabs stay put, and the sheet scrolls under them: three short rows, so a short window keeps its height for
+   the charts, and what is picked always shows. */
 .stats-panel {
   width: min(840px, calc(100vw - var(--rail) - 32px));
   max-width: none;
@@ -3142,8 +3156,8 @@ select.field,
   outline-offset: 1px;
 }
 
-/* The view is the one part that scrolls: the well. The room on its left and right is where a chart's focus ring shows whole. Everything in it is
-   in dusk ink (tokens.css). */
+/* The view is the one part that scrolls: a sheet a step lighter than the panel's paper, where the charts are drawn in ink and pigment
+   (render/charts.ts LOOK.ground is this sheet's colour). The room on its left and right is where a chart's focus ring shows whole. */
 .stats-body {
   position: relative;
   flex: 0 1 auto;
@@ -3151,9 +3165,9 @@ select.field,
   overflow-y: auto;
   margin: 0 12px 0 -4px;
   padding: 16px 8px 4px 16px;
-  background: #000000;
+  background: var(--raise);
   border-radius: 16px;
-  box-shadow: inset 0 0 0 1px rgba(28, 52, 33, 0.5), inset 0 2px 10px rgba(120, 170, 100, 0.12);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
   scrollbar-gutter: stable;
   scrollbar-width: thin;
@@ -3161,7 +3175,6 @@ select.field,
 }
 
 :where(#shell) .stats-body:focus-visible {
-  outline: 2px solid var(--paper-ink);
   outline-offset: 2px;
 }
 
@@ -3267,7 +3280,7 @@ select.field,
 .chart-read.on {
   position: sticky;
   bottom: 0;
-  background: #000000;
+  background: var(--raise);
   color: var(--ink);
   font-size: var(--t-body);
   font-weight: 650;

@@ -302,7 +302,7 @@ export interface TourStep {
 export const TOUR: readonly TourStep[] = [
   { target: "tree", title: "Your tree", text: "One tree, with a branch for each subject in its own colour. It grows while you study, a little every few minutes." },
   { target: "composer", title: "Start here", text: "Type a subject and press Start. The timer runs until you press Stop. A session counts from 10 minutes." },
-  { target: "rail", title: "Everything else", text: "The rail holds the Inbox, Stats, your Collection, Rules and Settings, and a dot for each subject. Rest the pointer on it and the full list slides out." },
+  { target: "rail", title: "Everything else", text: "The rail holds the Inbox, Stats, your Collection, Rules and Settings, and a badge for each subject. Rest the pointer on it and the full list slides out." },
   { target: "plants", title: "Plants and the Inbox", text: "Every session that counts plants one plant by the tree. Study that Tilth notices on its own waits in the Inbox until you plant it." },
 ];
 

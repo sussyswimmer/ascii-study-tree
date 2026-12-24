@@ -6,7 +6,7 @@
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { paperColor, uiColor } from "./shell-rules";
+import { badgeInk, paperColor, uiColor } from "./shell-rules";
 
 /** A subject's colour as a small dot: --c as the garden shows it (for dusk), --cp as its pigment (for paper). Its name is always written next to it: colour is never the only cue. */
 export function Dot({ color, class: extra }: { color: string; class?: string }) {
@@ -16,6 +16,23 @@ export function Dot({ color, class: extra }: { color: string; class?: string }) 
     ref.current?.style.setProperty("--cp", paperColor(color));
   }, [color]);
   return <span ref={ref} class={extra ? `dot ${extra}` : "dot"} aria-hidden="true" />;
+}
+
+/**
+ * A subject on the rail: a disc in the colour its leaves have in the garden, with its short name written on it in an ink that stands 4.5:1 off it
+ * (shell-rules badgeInk), so colour is never the only cue. The disc is centred where the sidebar has the subject's dot.
+ */
+export function Disc({ color, text }: { color: string; text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.style.setProperty("--c", uiColor(color));
+    ref.current?.style.setProperty("--ci", badgeInk(color));
+  }, [color]);
+  return (
+    <span ref={ref} class="disc" aria-hidden="true">
+      {text}
+    </span>
+  );
 }
 
 /** Sets a subject's colour on an element: --c as the garden shows it (for dusk), --cp as its pigment (for paper). */
