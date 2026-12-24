@@ -1,38 +1,46 @@
-//! What only a Mac needs (CLAUDE.md 2.8 "How P8 puts Tilth on a Mac"): the Screen Recording
-//! permission, App Nap, what the tracker reads there beside active-win-pos-rs, starting Tilth again,
+//! What only a Mac needs (CLAUDE.md 2.8 "How P8 puts Tilth on a Mac"): the permission to read window
+//! titles, App Nap, what the tracker reads there beside active-win-pos-rs, starting Tilth again,
 //! whether the app is in a folder that stays, and whether Login Items lets it start.
 //!
 //! The decisions are plain functions over plain data, so they are tested on every system. The
 //! system calls are in `sys`, and each has a stand-in here that does nothing elsewhere.
 //!
-//! Privacy: `Seen::name` is a window title. It goes to `tracker.rs` and nowhere else, so `Seen` has
-//! no `Debug`.
+//! Privacy: `Seen::name` and what `front_title` gives are window titles. They go to `tracker.rs` and
+//! nowhere else, so `Seen` has no `Debug`. Of another app Tilth reads one thing, the title of the
+//! window in front: never what is in it, and it never types or clicks there.
 //!
 //! What is known of macOS and what is only believed `[2026-12-24]`:
-//! - `CGPreflightScreenCaptureAccess` never prompts. A permission given while Tilth runs is seen
-//!   for certain only after a restart.
-//! - `CGRequestScreenCaptureAccess` shows macOS's own prompt at most once per app and returns
-//!   before it is answered. After that it returns false and shows nothing, and it does not say
-//!   which of the two it did. The prompt has an Open System Settings button of its own. So
+//! - The permission asked for is Accessibility. With it an app says the title of its own window, so
+//!   it works for every app and every browser. Asking whether it is there never prompts, and a
+//!   program that runs sees it given. Screen Recording, which Tilth asked for before, puts titles in
+//!   the list of windows (`Seen::name`), and where it was given it still does.
+//! - Asking with the prompt shows macOS's own question, which has an Open System Settings button, and
+//!   puts Tilth on the list there. Later it may show nothing, and it does not say which it did. So
 //!   `ask_titles` looks whether a window came up, and opens the pane only when none did.
-//! - On recent versions the request is said to show nothing at all and to leave the app off the
-//!   pane's list until it has asked ScreenCaptureKit for something. So that is asked too, once the
-//!   request has shown nothing. What it answers is thrown away.
+//! - macOS 27.3 calls the list System & App Protection Override and shows no question: the user adds
+//!   Tilth with the plus button, for every app or for the ones they pick. It says that Tilth is
+//!   trusted in both cases, and an app that was not picked answers API_DISABLED. So, it seems, does
+//!   one left at Ask First: only asking for that app by name shows a question, and Tilth does not.
+//!   (27.0 to 27.2 call the list Device Control and Data Access.)
+//! - Taking Tilth off the list with the minus button can leave a running Tilth "trusted". Before 27.3
+//!   API_DISABLED can mean only that (`allowed`).
+//! - The role of the app itself is never asked for: that is what makes Chrome and Firefox build the
+//!   accessibility tree of their pages, which slows them down.
 //! - The lock screen puts `loginwindow` in front. The session's own dictionary says it better
 //!   (`CGSSessionScreenIsLocked`, which Apple does not document), and it alone tells of fast user
 //!   switching: the session goes on in the background with its last app still in front.
 
 use std::path::{Path, PathBuf};
 
+use crate::classify::normalize_app;
 use crate::tracker::Rect;
 
-pub const NO_PANE: &str =
-    "System Settings did not open. Open it yourself: Privacy & Security, Screen Recording.";
+pub const NO_PANE: &str = "System Settings did not open. Open it yourself: Privacy & Security, Accessibility (from macOS 27.3, System & App Protection Override).";
 pub const NO_RESTART: &str = "Tilth could not start itself again. Quit it and open it.";
 
 /// The page of System Settings that holds the permission.
 #[cfg(target_os = "macos")]
-const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+const PANE: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// A window's shorter side under which it is not one the user works in (active-win-pos-rs has the
 /// same limit).
@@ -47,7 +55,7 @@ pub struct Seen {
     pub pid: i64,
     /// The name of the program it belongs to.
     pub owner: String,
-    /// Its title: empty without the permission. Never logged or stored.
+    /// Its title: empty without Screen Recording. Never logged or stored.
     pub name: String,
     pub level: i64,
     pub rect: Rect,
@@ -111,6 +119,63 @@ pub fn working_window(windows: &[Seen], pid: i64) -> Option<(Rect, Option<String
         .find(|w| !w.name.is_empty() && w.holds(x, y))
         .map(|w| w.name.clone());
     Some((front, title))
+}
+
+/// The windows of an app that can be the one the user is in, in the order their titles are asked for.
+/// The main one is the document or the page. The one with the keyboard can be a panel or a video
+/// floating over it, and is asked when the main one has no title.
+const WINDOWS: [&str; 2] = ["AXMainWindow", "AXFocusedWindow"];
+/// macOS does not let Tilth ask this app (kAXErrorAPIDisabled).
+const API_DISABLED: i32 = -25211;
+/// The app did not answer in time (kAXErrorCannotComplete).
+const CANNOT_COMPLETE: i32 = -25204;
+
+/// macOS does not let Tilth ask the app.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refused;
+
+/// The title of the window the user is in, from what the app answers for each of `WINDOWS`: the
+/// title, or macOS's error. An app that is stuck is asked once a look, so that a look stays short.
+pub fn title_among(
+    mut ask: impl FnMut(&'static str) -> Result<String, i32>,
+) -> Result<Option<String>, Refused> {
+    for window in WINDOWS {
+        match ask(window) {
+            Ok(title) if !title.is_empty() => return Ok(Some(title)),
+            Err(API_DISABLED) => return Err(Refused),
+            Err(CANNOT_COMPLETE) => break,
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// Whether Tilth may ask apps for their titles: macOS says so (`trusted`), and does not refuse look
+/// after look all the same (`refused`, in a row), as it does once Tilth was taken off the list. Where
+/// the user picks the apps (`by_app`, macOS 27.3) a refusal is about that app alone.
+pub fn allowed(trusted: bool, refused: u8, by_app: bool) -> bool {
+    trusted && (by_app || refused < 2)
+}
+
+/// The browsers built on Chromium whose own strings were read: how the app's key begins, and what
+/// they put after the page's title, in every language.
+const CHROMIUMS: [(&str, &str); 3] = [
+    ("google chrome", " - Google Chrome"),
+    ("chromium", " - Chromium"),
+    ("brave browser", " - Brave"),
+];
+
+/// A title as `app` shows it. Chromium gives its window a longer one for screen readers, with the
+/// name of the user's profile at the end ("Essay - Google Docs - Google Chrome - Sam"), which is no
+/// part of the page and must not match a rule.
+pub fn shown_title(app: &str, mut title: String) -> String {
+    let key = normalize_app(app);
+    if let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app))
+        && let Some(at) = title.rfind(tail)
+    {
+        title.truncate(at + tail.len());
+    }
+    title
 }
 
 /// Whether macOS's permission prompt came up: a window of prompt size that was not there before,
@@ -190,7 +255,7 @@ pub fn start_again(_identifier: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 pub use sys::{
-    ask_titles, away, display_asleep, front_app, hold_off_nap, idle_s, login_refused,
+    ask_titles, away, display_asleep, front_app, front_title, hold_off_nap, idle_s, login_refused,
     titles_readable, windows,
 };
 
@@ -216,51 +281,98 @@ pub fn login_refused(_entry: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 mod sys {
-    use std::ffi::{CStr, c_char, c_int, c_void};
     use std::path::Path;
     use std::process::Command;
+    use std::ptr::NonNull;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU8, Ordering};
     use std::time::Duration;
 
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
     use objc2_app_kit::NSWorkspace;
     use objc2_core_foundation::{
-        CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
+        CFArray, CFBoolean, CFDictionary, CFGetTypeID, CFNumber, CFRetained, CFString, CFType,
+        CFTypeID, CGRect,
     };
     use objc2_core_graphics::{
         CGDisplayIsAsleep, CGEventSource, CGEventSourceStateID, CGEventType, CGMainDisplayID,
         CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
-        CGRequestScreenCaptureAccess, CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo,
-        CGWindowListOption, kCGNullWindowID,
+        CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
+        kCGNullWindowID,
     };
-    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString, NSURL};
+    use objc2_foundation::{
+        NSActivityOptions, NSOperatingSystemVersion, NSProcessInfo, NSString, NSURL,
+    };
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-    use super::{NO_PANE, PANE, Rect, Seen, idle_from, prompt_showed, session_away};
-
-    pub fn titles_readable() -> Option<bool> {
-        Some(CGPreflightScreenCaptureAccess())
-    }
+    use super::{
+        NO_PANE, PANE, Rect, Refused, Seen, allowed, idle_from, prompt_showed, session_away,
+        title_among,
+    };
 
     // ---- the permission ----
 
+    // The Accessibility API, as `AXUIElement.h` has it (macOS 10.9). An `AXUIElement` is a
+    // CoreFoundation object, and a function with Create or Copy in its name gives one that is ours
+    // to let go of.
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        static kAXTrustedCheckOptionPrompt: &'static CFString;
+        fn AXIsProcessTrustedWithOptions(options: Option<&CFDictionary>) -> u8;
+        fn AXUIElementGetTypeID() -> CFTypeID;
+        fn AXUIElementCreateApplication(pid: i32) -> Option<NonNull<CFType>>;
+        fn AXUIElementSetMessagingTimeout(element: &CFType, seconds: f32) -> i32;
+        fn AXUIElementCopyAttributeValue(
+            element: &CFType,
+            attribute: &CFString,
+            value: &mut Option<NonNull<CFType>>,
+        ) -> i32;
+    }
+
+    /// Looks in a row at which macOS did not let Tilth ask the app in front.
+    static REFUSED: AtomicU8 = AtomicU8::new(0);
+
+    /// Whether Tilth has the Accessibility permission. Never prompts.
+    fn may_ask_apps() -> bool {
+        // SAFETY: no options are asked for.
+        let trusted = unsafe { AXIsProcessTrustedWithOptions(None) } != 0;
+        let refused = REFUSED.load(Ordering::Relaxed);
+        allowed(trusted, refused, refused > 0 && apps_are_picked())
+    }
+
+    /// Whether this macOS lets the user give the permission for some apps alone.
+    fn apps_are_picked() -> bool {
+        autoreleasepool(|_| {
+            NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
+                majorVersion: 27,
+                minorVersion: 3,
+                patchVersion: 0,
+            })
+        })
+    }
+
+    /// Whether window titles can be read, with either permission.
+    pub fn titles_readable() -> Option<bool> {
+        Some(may_ask_apps() || CGPreflightScreenCaptureAccess())
+    }
+
     /// Asks for the permission: macOS's prompt when it shows one, else the pane of System Settings.
-    /// Takes up to about three seconds, so not on the main thread. One press at a time.
+    /// Takes up to about two seconds, so not on the main thread. One press at a time.
     pub fn ask_titles() -> Result<(), String> {
         static ASKING: Mutex<()> = Mutex::new(());
         let Ok(_one) = ASKING.try_lock() else {
             return Ok(());
         };
-        if CGPreflightScreenCaptureAccess() {
+        if titles_readable() == Some(true) {
             return Ok(());
         }
         let before: Vec<i64> = windows().iter().map(|w| w.id).collect();
-        CGRequestScreenCaptureAccess();
-        if prompted(&before) {
-            return Ok(());
-        }
-        ask_screen_capture_kit();
+        // SAFETY: a constant of the framework's.
+        let prompt = unsafe { kAXTrustedCheckOptionPrompt };
+        let options = CFDictionary::from_slices(&[prompt], &[CFBoolean::new(true)]);
+        // SAFETY: the one option is a boolean, as it must be.
+        unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) };
         if prompted(&before) {
             return Ok(());
         }
@@ -276,34 +388,6 @@ mod sys {
             std::thread::sleep(Duration::from_millis(150));
             prompt_showed(before, &windows(), i64::from(std::process::id()))
         })
-    }
-
-    /// Asks ScreenCaptureKit what could be shared, which makes macOS put Tilth on the pane's list.
-    /// The answer (a list, or an error without the permission) is not looked at. The framework is
-    /// opened here so that no other run of Tilth loads it.
-    fn ask_screen_capture_kit() {
-        const PATH: &CStr =
-            c"/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit";
-        const RTLD_LAZY: c_int = 1;
-        unsafe extern "C" {
-            fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-        }
-        // SAFETY: a system framework, opened by a constant path and never closed.
-        if unsafe { dlopen(PATH.as_ptr(), RTLD_LAZY) }.is_null() {
-            return;
-        }
-        let Some(class) = AnyClass::get(c"SCShareableContent") else {
-            return;
-        };
-        let done = block2::RcBlock::new(|_content: *mut AnyObject, _error: *mut AnyObject| {});
-        autoreleasepool(|_| {
-            // SAFETY: `+getShareableContentWithCompletionHandler:` (macOS 12.3) returns nothing and
-            // takes a block of these two arguments, which it copies.
-            unsafe {
-                let _: () =
-                    objc2::msg_send![class, getShareableContentWithCompletionHandler: &*done];
-            }
-        });
     }
 
     // ---- App Nap ----
@@ -419,6 +503,58 @@ mod sys {
         })
     }
 
+    /// The title of the window the user is in, of the app in front, by the Accessibility permission;
+    /// None without it, and for an app that says none. For the tracker's thread alone, and never
+    /// about Tilth itself, whose main thread would have to answer while a quit waits for this one.
+    pub fn front_title(pid: i64) -> Option<String> {
+        // SAFETY: no options are asked for.
+        if unsafe { AXIsProcessTrustedWithOptions(None) } == 0 {
+            REFUSED.store(0, Ordering::Relaxed);
+            return None;
+        }
+        // SAFETY: a function with Create in its name, about any process there is or is not.
+        let app = unsafe {
+            CFRetained::from_raw(AXUIElementCreateApplication(i32::try_from(pid).ok()?)?)
+        };
+        let title = title_among(|window| {
+            let window = ask(&app, window)?;
+            // SAFETY: takes nothing.
+            if CFGetTypeID(Some(&window)) != unsafe { AXUIElementGetTypeID() } {
+                return Ok(String::new());
+            }
+            let title = ask(&window, "AXTitle")?;
+            Ok(title
+                .downcast_ref::<CFString>()
+                .map(ToString::to_string)
+                .unwrap_or_default())
+        });
+        let refused = match title {
+            Err(Refused) => REFUSED.load(Ordering::Relaxed).saturating_add(1),
+            Ok(_) => 0,
+        };
+        REFUSED.store(refused, Ordering::Relaxed);
+        title.ok().flatten()
+    }
+
+    /// One attribute of `element`, which must be an `AXUIElement`, or macOS's error. The app it
+    /// belongs to answers on its main thread, so one that is stuck is given up on soon.
+    fn ask(element: &CFType, attribute: &'static str) -> Result<CFRetained<CFType>, i32> {
+        // Long enough for a browser busy with a page: a look without its title would take the
+        // overlay off a blocked site. Under the second that a quit waits for this thread.
+        const PATIENCE_S: f32 = 0.8;
+        const NO_VALUE: i32 = -25212;
+        let mut value = None;
+        // SAFETY: `element` is what these want, `value` is ours, and what is put there is a copy.
+        unsafe {
+            AXUIElementSetMessagingTimeout(element, PATIENCE_S);
+            let attribute = CFString::from_static_str(attribute);
+            match AXUIElementCopyAttributeValue(element, &attribute, &mut value) {
+                0 => value.map(|v| CFRetained::from_raw(v)).ok_or(NO_VALUE),
+                error => Err(error),
+            }
+        }
+    }
+
     /// The windows on screen, front to back, without the desktop's own.
     pub fn windows() -> Vec<Seen> {
         let which =
@@ -477,6 +613,8 @@ mod sys {
                 assert!(windows().iter().all(|w| w.id > 0 && w.pid > 0));
             }
             let _ = (front_app(), display_asleep());
+            // Tilth itself is never asked, and no process has this number.
+            assert_eq!(front_title(i64::from(i32::MAX)), None);
         }
 
         #[test]
@@ -589,7 +727,7 @@ mod tests {
         // A small one in front is passed over, as the crate does.
         let tip = win(5, 7, "Browser", "", 101, [0.0, 0.0, 300.0, 20.0]);
         assert_eq!(title_below(&[tip, other], 7).as_deref(), Some("Videos"));
-        // Without the permission no window has a title.
+        // Without Screen Recording no window has a title here.
         assert_eq!(title_below(&[toolbar], 7), None);
     }
 
@@ -613,6 +751,95 @@ mod tests {
         let bare = win(3, 7, "Browser", "", 0, FULL);
         let (rect, title) = working_window(&[bare], 7).unwrap();
         assert_eq!((rect.width, title), (1440.0, None));
+    }
+
+    #[test]
+    fn the_main_window_says_the_title_and_else_the_one_with_the_keyboard() {
+        const NO_VALUE: i32 = -25212;
+        type Answer = Result<&'static str, i32>;
+        let title = |main: Answer, focused: Answer| {
+            let mut asked = Vec::new();
+            let got = title_among(|window| {
+                asked.push(window);
+                let answer = if window == "AXMainWindow" {
+                    main
+                } else {
+                    focused
+                };
+                answer.map(String::from)
+            });
+            (got.map(|t| t.unwrap_or_default()), asked.len())
+        };
+        let ok = |t: &str| Ok(t.to_string());
+        // A video that floats over the page has the keyboard: the page is what counts.
+        assert_eq!(
+            title(Ok("Essay - Docs"), Ok("Picture in Picture")),
+            (ok("Essay - Docs"), 1)
+        );
+        for main in [Ok(""), Err(NO_VALUE), Err(-25205), Err(-25200)] {
+            assert_eq!(title(main, Ok("Notes")), (ok("Notes"), 2), "{main:?}");
+        }
+        assert_eq!(title(Err(NO_VALUE), Err(NO_VALUE)), (ok(""), 2));
+        // Stuck: no title this time, and not a second wait.
+        assert_eq!(title(Err(CANNOT_COMPLETE), Ok("Notes")), (ok(""), 1));
+        assert_eq!(title(Err(API_DISABLED), Ok("Notes")), (Err(Refused), 1));
+    }
+
+    #[test]
+    fn a_permission_taken_away_under_a_running_tilth_is_noticed() {
+        assert!(allowed(true, 0, false));
+        assert!(allowed(true, 1, false), "one refusal may be the app's own");
+        assert!(!allowed(true, 2, false));
+        assert!(!allowed(true, u8::MAX, false));
+        // macOS 27.3: the apps the user did not pick refuse for good, and the others still answer.
+        assert!(allowed(true, u8::MAX, true));
+        assert!(!allowed(false, 0, false) && !allowed(false, 0, true));
+    }
+
+    #[test]
+    fn the_name_of_a_browser_profile_is_no_part_of_a_title() {
+        let shown = |app: &str, title: &str| shown_title(app, title.to_string());
+        const CHROME: &str = "/Applications/Google Chrome.app";
+        for (title, is) in [
+            (
+                "Cats - YouTube - Google Chrome",
+                "Cats - YouTube - Google Chrome",
+            ),
+            (
+                "Cats - YouTube - Audio playing - Google Chrome - Economics",
+                "Cats - YouTube - Audio playing - Google Chrome",
+            ),
+            (
+                "Cats - YouTube - Google Chrome (Incognito)",
+                "Cats - YouTube - Google Chrome",
+            ),
+            (
+                "Tips - Google Chrome - YouTube - Google Chrome - Sam",
+                "Tips - Google Chrome - YouTube - Google Chrome",
+            ),
+            ("New Tab", "New Tab"),
+            ("", ""),
+        ] {
+            assert_eq!(shown(CHROME, title), is);
+        }
+        // A profile named after a subject would make every page count for it.
+        for (app, title, is) in [
+            (
+                "/Applications/Brave Browser.app",
+                "Cats - YouTube - Brave - Economics",
+                "Cats - YouTube - Brave",
+            ),
+            (
+                "/Applications/Chromium.app",
+                "Cats - YouTube - Chromium - Economics",
+                "Cats - YouTube - Chromium",
+            ),
+        ] {
+            assert_eq!(shown(app, title), is);
+        }
+        // Another browser's page that is about Chrome keeps all of its title.
+        let page = "Tips - Google Chrome - YouTube";
+        assert_eq!(shown("/Applications/Safari.app", page), page);
     }
 
     #[test]

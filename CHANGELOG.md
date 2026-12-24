@@ -1,5 +1,14 @@
 # Changelog
 
+## On a Mac, sites are blocked in any browser (2026-12-24)
+
+The owner's sites were not blocked on their Mac, and they asked for it to work in every browser. Tilth now asks for macOS's Accessibility permission instead of Screen Recording, and sees it within seconds, without a restart. It reads only the title of the window in front and keeps none. If you gave Screen Recording before, it still works.
+
+Known limits:
+- macOS 27.3 renamed and split that permission's list. Tilth's text covers it, but nobody has tried it on such a Mac yet, and GitHub's Mac is macOS 26.
+- An unsigned Tilth can lose the permission when it is updated. Take Tilth out of the list with the minus button and add it again.
+- Blocking goes by the page's title: a page that names a site in the same way (an article titled "Discord - Wikipedia") is blocked too, and a page with a title of its own may not be.
+
 ## A list of your apps in Rules (2026-12-24)
 
 At the owner's request, Try a title and the rules on apps offer a list of the apps on this computer. Type part of a name, slips and all, and pick it. Try a title always says why something is Neutral, and a misspelt app is caught before it becomes a rule. No new dependency; the list is stored nowhere.

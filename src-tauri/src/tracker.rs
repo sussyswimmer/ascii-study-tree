@@ -46,8 +46,11 @@
 //!   opens the X display with no null check, so idle is read only when `DISPLAY` is set and a
 //!   window was just read.
 //! - macOS (P8, `mac.rs`):
-//!   - Without the Screen Recording permission, window titles come back empty, so title rules never
-//!     match and only app rules work.
+//!   - The title is what the app in front answers for its own window, which takes the Accessibility
+//!     permission (`mac::front_title`), else what the list of windows says, which takes Screen
+//!     Recording. Without either it is empty, so title rules never match and only app rules work.
+//!     This thread also looks every 5 s whether macOS gave or took the permission, and the pages
+//!     hear of it, so nobody has to restart Tilth for it.
 //!   - The app is its bundle's path ("/Applications/Google Chrome.app"), so its key is the bundle's
 //!     name in lowercase ("google chrome").
 //!   - active-win-pos-rs finds no window for an app that has none open (Finder in front of the
@@ -296,7 +299,7 @@ fn read_system_unguarded() -> Look {
                 idle_s,
             };
         }
-        let window = match front_window() {
+        let front = match front_window() {
             Some((pid, mut window)) => {
                 if let Some((rect, title)) = mac::working_window(&windows, pid) {
                     window.rect = Some(rect);
@@ -304,15 +307,27 @@ fn read_system_unguarded() -> Look {
                         window.title = title;
                     }
                 }
-                Some(window)
+                Some((pid, window))
             }
-            None => mac::front_app().map(|(pid, app)| Window {
-                app,
-                title: String::new(),
-                own: pid == i64::from(std::process::id()),
-                rect: None,
+            None => mac::front_app().map(|(pid, app)| {
+                let window = Window {
+                    app,
+                    title: String::new(),
+                    own: pid == i64::from(std::process::id()),
+                    rect: None,
+                };
+                (pid, window)
             }),
         };
+        let window = front.map(|(pid, mut window)| {
+            // Not Tilth's own: see `front_title`.
+            if !window.own
+                && let Some(title) = mac::front_title(pid)
+            {
+                window.title = mac::shown_title(&window.app, title);
+            }
+            window
+        });
         Look { window, idle_s }
     })
 }
@@ -445,6 +460,7 @@ pub fn spawn(app: AppHandle) -> Tracker {
                 sampler.pause();
                 continue;
             }
+            state.set_titles_readable(mac::titles_readable());
             let on = state.with_db(|db| {
                 let on = db.tracker_on()?;
                 Ok((on, on || db.open_session()?.is_some()))

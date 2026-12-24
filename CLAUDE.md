@@ -190,7 +190,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - YouTube counts as STUDY only when the video title matches a subject keyword rule. `[DEFAULT]`
 - **Auto-sorting**: keyword rules on the window title map a session to a subject (e.g. `Mandarin|HSK` maps to Chinese B). If nothing matches, the session goes to "Unsorted" and the user sorts it in the Review inbox. Rules are edited per subject. `[LOCKED]`
 - **Lock-in mode** `[DEFAULT, on during manual sessions]`: when a blocklisted app or site comes to the front during a session, Tilth puts an always-on-top ASCII overlay over it ("Your tree is waiting", the time left in the session, and buttons for **Back to work** and **Allow 5 min**). Every time this happens it is logged as a **blocked attempt** against that rule, so the Stats screen can show what was blocked.
-- Browsers are detected from window titles, because Chrome puts the page title in the window title. Detecting exact URLs needs a companion Chrome extension; that is v2 and can merge with Focus Lock.
+- Browsers are detected from window titles, because every browser puts the page's title in its window's title. On a Mac that takes the Accessibility permission (2.8). Detecting exact URLs needs a companion Chrome extension; that is v2 and can merge with Focus Lock.
 - **Privacy**: raw window titles and URLs are never stored. Only the id of the matched rule and the classification are kept. No telemetry.
 - How P5 detects `[DEFAULT, 2026-12-21]` (decisions 43 and 44):
   - **Rules** (`rules` table; migration 005 adds `flag` and `sort`): a rule has a kind (`allow`, `block`, `map`), what it matches (`app` or `title`), a pattern, a label, a subject (map rules only) and enabled.
@@ -298,9 +298,10 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Menu bar and Dock**: the tray icon stands in the menu bar, drawn in one colour so macOS can tint it for a light or dark bar, with a dot while a manual session runs. A click opens the menu. The Dock icon shows while the garden's window is open, and goes when it is closed to the menu bar or started with `--hidden`; clicking a running Tilth in the Dock, Finder or Launchpad brings the window back. On a Mac every text says "menu bar" where Windows says "tray".
   - **The app's own menu** has the usual entries (About, Settings, Hide, Quit, Edit, Window). `Cmd+,` opens Settings, `Cmd+W` closes the window as its red button does, and `Cmd+Q` quits as the menu's Quit does. Closing a window in full screen leaves full screen first, so no black screen stays behind.
   - **Hotkeys**: Start/Stop focus is `Cmd+Opt+G`. A letter or digit with Option alone, or Option and Shift, is refused ("On this keyboard it types ©."), because that is how a Mac types those characters.
-  - **Window titles** need macOS's Screen Recording permission. `Garden.tracker.titles` is `on` (always, on Windows and Linux), `off` (never given) or `lost` (given before, not now: macOS asks again now and then, and forgets it when an unsigned Tilth is updated).
+  - **Window titles** need macOS's Accessibility permission, the one permission Tilth asks for (decision 50). With it the app in front says its own window's title, so it works for every app and browser. Where Screen Recording was given to an earlier Tilth, that is enough. `Garden.tracker.titles` is `on` (always, on Windows and Linux), `off` (never given) or `lost` (given before, not now: macOS can forget it when an unsigned Tilth is updated).
     - Without it, rules on app names still work, manual sessions still count, and nothing else changes. Title rules match nothing, and the Blocklist and the composer say so (2.7).
-    - It is asked for once, as onboarding's last step (a restart from it must not skip a step still to come), on a Mac where it is not on: what it is for, that macOS calls it Screen Recording, that Tilth reads only the title of the window in front, keeps none and never records the screen. **Open System Settings** (`ask_titles`) and **Not now**. After that the Rules panel's Detection section has a "Window titles" row that says On, or Off with the same button. macOS lets a program see a new permission only after it starts again, so once asked, both offer **Restart Tilth** (`restart_app`), and say so when a session is open that it ends there.
+    - It is asked for once, as onboarding's last step (a restart from it must not skip a step still to come), on a Mac where it is not on: what it is for, that macOS calls it Accessibility and says that it lets an app control this computer, and that Tilth reads only the title of the window in front, keeps none, and never types, clicks or reads pages. **Open System Settings** (`ask_titles`: macOS's own prompt, else the pane) and **Not now**. After that the Rules panel's Detection section has a "Window titles" row that says On, or Off with the same button. The tracker looks every 5 s, so both say so by themselves within seconds of its being given. Once asked, both also offer **Restart Tilth** (`restart_app`), for a Mac where that does not happen, and say so when a session is open that it ends there.
+    - macOS 27 calls the list Device Control and Data Access, and from 27.3 it is System & App Protection Override. There macOS may show no prompt: the user adds Tilth with the plus button and can pick just their browsers, each set to At Any Time. Tilth cannot tell which were picked, so the row that says On also says that it reads only theirs.
     - `lost` is told in one note a launch.
   - **Lock-in and the widget** never take the keyboard, stand over a full-screen app too, and answer the first click.
   - **The lock screen, the login window and the screen saver** count as no window. Tilth asks macOS not to slow it down in the background while the tracker is on or a session is open, so samples keep coming every 5 s; it does not keep the Mac awake.
@@ -311,7 +312,7 @@ Every completed session plants one plant around the base, chosen from a catalogu
   - **Closed to the menu bar**, Tilth hides for a moment to give the keyboard back, then leaves the Dock and is shown again as an app with no window but the widget, so VoiceOver can still read the widget.
   - **Launch at login** also asks macOS whether the user turned Tilth off in Login Items. Then the switch is off and says "Allow Tilth in System Settings, General, Login Items.", because only the user can turn it back on.
   - **The lock-in overlay** follows an app that is sent to full screen under it, within a few seconds.
-  - **The title read** is that of the front app's own window. A video floating over it (Picture in Picture) and a browser's full-screen toolbar are passed by.
+  - **The title read** is that of the front app's main window, else of the one with the keyboard, so a video floating over the page (Picture in Picture) does not hide it. An app that does not answer in 0.8 s has no title from Accessibility that time. Chrome, Chromium and Brave add the user's profile name to this title, and it is cut off before any rule sees it. A Mac that takes the permission away may still call Tilth trusted: before macOS 27.3, two refusals in a row count as off.
   - **Nothing is counted** while the display sleeps, or while another user's session is in front.
   - **Notifications** use macOS's older notification center and not the plugin, which holds a thread for each one. A click opens the garden, later from Notification Center too.
   - **In a Mac's web view** a click gives a button no focus, so the pages give it themselves (`webkit.ts`), and a pinch on the trackpad zooms the garden. The pages are built for Safari 16, the oldest that macOS 13 has.
@@ -558,7 +559,7 @@ tilth/
       db_p4_tests.rs        # P4 planting and unlock rules against the database (cargo test)
       commands.rs           # #[tauri::command] IPC surface
       apps.rs               # the apps on this computer: running ones with a window, then installed; names and keys, no titles
-      mac.rs                # P8: a Mac's window-title permission, App Nap, lock screen and idle time, starting again (the decisions are pure and tested everywhere)
+      mac.rs                # P8: a Mac's window-title permission and the front window's title (Accessibility), App Nap, lock screen and idle time, starting again (the decisions are pure and tested everywhere)
       appkit.rs             # P8, macOS only: Dock icon, windows that never take the keyboard, full screen, notifications
       desktop.rs            # P7: the desktop's state, commands and events; close to tray, --hidden, launch at login, the 20:00 check; one worker thread talks to the window system
       hotkeys.rs, tray.rs, widget.rs, notify.rs # P7: the three hotkeys, the tray icon and menu, the widget's window, what is notified and when
@@ -579,7 +580,7 @@ P7 adds, for the desktop, `get_desktop()` (`{ tray, autostart { on, available, m
 
 `list_apps()` (`[{ name, key }]`: apps with a window first, then installed ones, each by name; 3 s at most; it works while the garden is shut) feeds the Rules panel's pickers.
 
-P8 adds `titles` (`"on" | "off" | "lost"`) to `get_garden`'s `tracker`, `mac` (whether this is a Mac) to `get_desktop`, the commands `ask_titles()` and `restart_app()`, the event `tilth://settings` (open Settings, from the app's menu), and the setting `titles.had`, which this device keeps through an import and `set_setting` refuses. The dev store shows a Mac under `?mac` and its permission under `?titles=off` or `lost`.
+P8 adds `titles` (`"on" | "off" | "lost"`) to `get_garden`'s `tracker`, `mac` (whether this is a Mac) to `get_desktop`, the commands `ask_titles()` and `restart_app()`, the event `tilth://settings` (open Settings, from the app's menu), and the setting `titles.had`, which this device keeps through an import and `set_setting` refuses. The dev store shows a Mac under `?mac` and its permission under `?titles=off` or `lost`. `tilth://changed` is also sent when macOS gives or takes the permission; under `?dev`, `__tilth.devStore.allowTitles(bool)` does that.
 
 ### 3.3 Schema (SQLite, migration 001). Sync-ready.
 Rules that make later sync possible: every row has a **UUIDv7 `id`**, `updated_at`, `deleted_at` (soft delete) and `device_id`. Never hard-delete; the trash shows rows with `deleted_at` set. Times are Unix milliseconds in UTC; dates are local `YYYY-MM-DD`.
@@ -674,7 +675,7 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - Manual session with a distracting app in front: focus pauses, the lock-in overlay shows, and the session stays open.
 - Two monitors: only the foreground window counts.
 - Lock-in overlay: it must never steal focus while you type in an app on the allowlist, and it closes itself at the next sample (5 s at most) that finds something in front that is not blocked. Sitting idle does not close it.
-- macOS: reading other apps' window titles needs Screen Recording permission. Without it, fall back to rules on app names only and show a one-time explainer.
+- macOS: reading other apps' window titles needs the Accessibility permission (or Screen Recording from before). Without it, fall back to rules on app names only and show a one-time explainer.
 
 ---
 
@@ -693,7 +694,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
 | P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
 | P7b | Decorations | A decoration or an animal for every 10 total hours from 10 to 250 (2.5): earned in both stores, drawn in the garden in places fixed by the seed, announced, listed in Stats; `check:decor` passes |
-| P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization (needs an Apple Developer account) |
+| P8 | macOS port | Universal build, menu bar, window-titles permission flow (Accessibility), `Cmd` hotkeys, notarization (needs an Apple Developer account) |
 | P8b | Garden cards | A garden can be saved as a small file and sent to a friend, who opens it in Tilth and walks through it, read only (2.14). Needs no server and no account; the same card made from the same garden always shows the same garden; a card holds nothing 2.14 leaves out, which a test asserts |
 | P9 | Sync (later) | Owner chooses the backend. Schema is already ready: UUIDs, `updated_at`, soft deletes, `device_id`. Merge rule: last write wins per row; points are re-added up from the sessions |
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
@@ -701,7 +702,7 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 
 GitHub Actions runs `.github/workflows/windows.yml` on every push to a pull request and to `main` (a push to `main` that changes nothing but docs is skipped; on a pull request GitHub looks at all of its changes, so there even such a push runs): both halves of `npm run check` on Windows, and the NSIS installer built, installed, used, upgraded and uninstalled. Using it (`scripts/try-app.ts`) is a real mouse and keyboard on onboarding, launch at login, the tracker, hotkeys, lock-in, the widget, minimizing, the tray, export and quitting. The installer and screenshots are kept 14 days on the run's page. That machine is Windows Server 2025 with one small screen at 100 %, so several monitors, display scaling, the lock screen, sleep, notifications as they pop up, a real login and SmartScreen's warning still need a real PC.
 
-`.github/workflows/macos.yml` does the same on a Mac: both halves of the check, and one app for Apple silicon and Intel, installed from its disk image and used (`scripts/try-mac-app.ts`) with a real mouse and keyboard and through what VoiceOver reads: onboarding, launch at login, the window-titles permission and its restart, the tracker, hotkeys, lock-in, the widget, full screen, the menu bar, export, quitting and the Intel half under Rosetta. GitHub has few Macs, so a job can wait an hour or be cancelled without having had one. That machine is one small screen at scale 1 with no trackpad, so a Retina screen, several monitors, a pinch, the lock screen, sleep, notifications, a real login and macOS's warning at the first start still need a real Mac.
+`.github/workflows/macos.yml` does the same on a Mac: both halves of the check, and one app for Apple silicon and Intel, installed from its disk image and used (`scripts/try-mac-app.ts`) with a real mouse and keyboard and through what VoiceOver reads: onboarding, launch at login, the window-titles permission given while Tilth runs, the restart, a YouTube page blocked in Safari, Chrome, Firefox and Edge, the tracker, hotkeys, lock-in, the widget, full screen, the menu bar, export, quitting and the Intel half under Rosetta. GitHub has few Macs, so a job can wait an hour or be cancelled without having had one. That machine is one small screen at scale 1 with no trackpad, so a Retina screen, several monitors, a pinch, the lock screen, sleep, notifications, a real login and macOS's warning at the first start still need a real Mac. It is macOS 26, so macOS 27.3's new permission list needs one too.
 
 Do not start a phase until the one before it meets its "done when".
 
@@ -789,6 +790,7 @@ py -3 scripts/gen-icon.py   # the app icon, after a change to the mark
 | 47 | Decorations get a short phase of their own, P7b, before the macOS port (2026-12-24; see 2.5) |
 | 48 | Garden cards, a garden saved as a file that a friend can open and walk through, get a phase of their own, P8b, right after the macOS port and before sync (2026-12-24; see 2.14). Live friends stay P10 |
 | 49 | The shell's look is Daylight: light green paper, deep green ink, Nunito, round subject badges; the garden itself stays on black (2026-12-24, picked by the owner over a dark green one, Moss; see 2.9) |
+| 50 | On a Mac, Accessibility is the one permission Tilth asks for, because it gives the front window's title in every app and browser. The browser extension stays v2 (2026-12-24, at the owner's word that blocking must work in every browser) |
 
 ## 7. Still open
 - A. Closed 2026-12-21 (decision 43): Google Search counts only during a manual session; Classroom, Docs, Slides and Sheets always count.

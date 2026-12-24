@@ -43,5 +43,5 @@ Since macOS 15, right-clicking the app and choosing Open no longer gets past the
 
 This is needed once for each download. Two more things to know while the app is unsigned:
 
-- After an update macOS may forget the Screen Recording permission. If Tilth is still in the list in System Settings, take it out with the minus button, then add it again.
+- After an update macOS may forget the permission that lets Tilth read window titles, though Tilth still shows as on in System Settings. It is under Privacy & Security, Accessibility (since macOS 27.3, System & App Protection Override). Take Tilth out with the minus button, then add it again.
 - Open Tilth from Applications, not from the disk image. Launch at login works only from there.

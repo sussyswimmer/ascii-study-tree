@@ -372,9 +372,12 @@ impl AppState {
         out
     }
 
-    /// The OS layer says whether macOS lets it read window titles; None on other systems.
+    /// The OS layer says whether macOS lets it read window titles; None on other systems. The pages
+    /// hear of a change.
     pub fn set_titles_readable(&self, readable: Option<bool>) {
-        self.lock().db.set_titles_readable(readable);
+        let mut inner = self.lock();
+        inner.db.set_titles_readable(readable);
+        self.send(inner);
     }
 
     /// Sets a setting; `tracker.on` hands the open manual session to the clock or the tracker.
@@ -987,8 +990,8 @@ pub fn list_apps() -> Vec<App> {
     apps::list()
 }
 
-/// Quits as Quit does, the last tick counted, and starts Tilth again with its window shown (P8: a
-/// permission macOS has just given is seen only by a new copy).
+/// Quits as Quit does, the last tick counted, and starts Tilth again with its window shown (P8: for
+/// a permission that macOS has given and a running copy does not see).
 #[tauri::command]
 pub fn restart_app(app: AppHandle) -> Res<()> {
     mac::start_again(&app.config().identifier)?;

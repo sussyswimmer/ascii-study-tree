@@ -1,5 +1,5 @@
 // Uses the installed Tilth on GitHub's Mac the way a person would, and checks what only a Mac can show: the Dock and the menu bar, the hotkeys, launch
-// at login, the Screen Recording permission, the tracker, the lock-in overlay and the widget over other apps and over a full-screen one, quitting in the
+// at login, the permission to read window titles, the tracker, every browser there is, the lock-in overlay and the widget over other apps and over a full-screen one, quitting in the
 // middle of a session, and what the app costs. Called by try-mac.sh:
 //   node scripts/try-mac-app.ts <Tilth.app> <mac-hand> <folder with Essay.app and Discord.app> <folder for screenshots>
 // WKWebView has no debugging port, so Tilth's pages are read as VoiceOver reads them and used with a real mouse and keyboard, through mac-hand.swift.
@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
   throw new Error("This drives the mouse and keyboard and changes this Mac's privacy settings. It runs on GitHub's Macs only.");
@@ -23,7 +24,7 @@ const BUNDLE = "com.tilth.app";
 const DATA = join(homedir(), "Library", "Application Support", BUNDLE);
 const AGENT = join(homedir(), "Library", "LaunchAgents", "Tilth.plist");
 /** Steps not begun by then are not begun at all. */
-const ENOUGH_MS = 9 * 60_000;
+const ENOUGH_MS = 12 * 60_000;
 const began = Date.now();
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -290,6 +291,14 @@ async function openGarden(): Promise<Win> {
   return w;
 }
 
+/** Quits as a person does, and waits for the copy that ran to be gone. */
+async function quitTilth(): Promise<void> {
+  await openGarden();
+  const { pid } = await tilth();
+  await press(KEY.Q, "cmd");
+  await until("Cmd+Q ends Tilth", 12, async () => !(await copies()).some((c) => c.pid === pid));
+}
+
 /** Opens a panel from the rail, and takes the pointer off the rail, so that the sidebar it slides out goes again. */
 async function openPanel(name: string): Promise<void> {
   const w = await openGarden();
@@ -427,23 +436,26 @@ async function cost(work: () => Promise<void>): Promise<{ percent: number; mb: n
 // ---- macOS's privacy settings ----
 
 const TCC = "/Library/Application Support/com.apple.TCC/TCC.db";
-const SCREEN = `service = 'kTCCServiceScreenCapture' AND client = '${BUNDLE}'`;
-/** Allows Tilth to record the screen, as its switch in System Settings does. GitHub's Macs run without the lock Apple puts on this file. */
-function allowTitles(): boolean {
-  const now = Math.floor(Date.now() / 1000);
-  const sql = `UPDATE access SET auth_value = 2, auth_reason = 4 WHERE ${SCREEN};
+/** The permission Tilth asks for, and the one it asked for before. */
+type Service = "Accessibility" | "ScreenCapture";
+/** Gives Tilth a permission or takes it away, as its switch in System Settings does. GitHub's Macs run without the lock Apple puts on this file. */
+function permit(what: Service, on: boolean): boolean {
+  const [now, value] = [Math.floor(Date.now() / 1000), on ? 2 : 0];
+  const row = `service = 'kTCCService${what}' AND client = '${BUNDLE}'`;
+  const sql = `UPDATE access SET auth_value = ${value}, auth_reason = 4 WHERE ${row};
     INSERT INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified)
-      SELECT 'kTCCServiceScreenCapture', '${BUNDLE}', 0, 2, 4, 1, 'UNUSED', 0, ${now} WHERE NOT EXISTS (SELECT 1 FROM access WHERE ${SCREEN});`;
+      SELECT 'kTCCService${what}', '${BUNDLE}', 0, ${value}, 4, 1, 'UNUSED', 0, ${now} WHERE NOT EXISTS (SELECT 1 FROM access WHERE ${row});`;
   try {
     run("sudo", "-n", "/usr/bin/sqlite3", TCC, sql);
-    const kept = run("sudo", "-n", "/usr/bin/sqlite3", TCC, `SELECT auth_value FROM access WHERE ${SCREEN}`);
+    const kept = run("sudo", "-n", "/usr/bin/sqlite3", TCC, `SELECT auth_value FROM access WHERE ${row}`);
     attempt("sudo", "-n", "/usr/bin/killall", "tccd");
-    return kept === "2";
+    return kept === String(value);
   } catch (e) {
-    console.log(`The permission could not be given: ${words(e)}`);
+    console.log(`The permission could not be changed: ${words(e)}`);
     return false;
   }
 }
+const NOT_GIVEN = "this Mac does not let a script give the permission, so window titles are tested only without it";
 
 /** The programs that show macOS's own questions. */
 const ASKERS = ["UserNotificationCenter", "universalAccessAuthWarn", "CoreServicesUIAgent", "SecurityAgent"];
@@ -572,7 +584,7 @@ if (started) {
       passed.push(at);
       shot(`onboarding-${passed.length}-${at}`);
       if (at === "titles") {
-        assert.ok(await reads(/Screen Recording/), "the step says what macOS calls the permission");
+        assert.ok(await reads(/Accessibility/), "the step says what macOS calls the permission");
         await clickOn(/^Not now$/);
       } else if (at === "login") {
         assert.ok(!existsSync(AGENT), "nothing is set to start at login before the step is confirmed");
@@ -621,7 +633,7 @@ await step("Without the permission", async () => {
     await sleep(2000);
   }
   assert.equal(openSession(), undefined, "a title that cannot be read starts nothing");
-  ok("with no Screen Recording permission a study title is not seen, and nothing breaks");
+  ok("with no permission a study title is not seen, and nothing breaks");
 });
 
 await step("Start and the hotkey", async () => {
@@ -756,15 +768,15 @@ await step("The Dock after hiding", async () => {
   await oneTile("after hiding and coming back");
 });
 
-await step("The permission", async () => {
-  await noSession();
-  await openPanel("Rules");
-  await until("Rules says window titles are off", 10, async () => {
-    const nodes = await seen();
-    return nodes.some((n) => is(n, /^Window titles/)) && nodes.some((n) => is(n, /^Open System Settings$/, BUTTON));
-  });
-  const { pid: asking } = await tilth();
-  const others = async (): Promise<Win[]> => (await windowsOf()).filter((w) => w.shown && w.pid !== asking && w.owner !== "Window Server" && w.w >= 200 && w.h >= 100);
+/** Whether the open Rules panel says that window titles can be read, or that they cannot, with the button that asks macOS. */
+const titlesRow = async (on: boolean): Promise<boolean> => {
+  const nodes = await seen();
+  return nodes.some((n) => is(n, /^Window titles/)) && nodes.some((n) => is(n, /^Open System Settings$/, BUTTON)) !== on;
+};
+/** Presses Open System Settings in the Rules panel, and waits for what macOS shows for it. */
+async function askMacOS(name: string): Promise<void> {
+  const { pid } = await tilth();
+  const others = async (): Promise<Win[]> => (await windowsOf()).filter((w) => w.shown && w.pid !== pid && w.owner !== "Window Server" && w.w >= 200 && w.h >= 100);
   const before = new Set((await others()).map((w) => w.id));
   await clickOn(/^Open System Settings$/);
   const shown = await until("macOS asks, or opens System Settings", 20, async () => {
@@ -772,13 +784,24 @@ await step("The permission", async () => {
     return news.length > 0 && news;
   });
   await sleep(2500);
-  shot("permission");
+  shot(name);
   console.log(`macOS shows a window of ${shown.map((w) => w.owner).join(", ")}`);
-  const given = allowTitles();
+}
+/** Closes what macOS showed. */
+const closeQuestions = (): void => {
   for (const name of [...ASKERS.slice(0, 2), "System Settings"]) attempt("/usr/bin/killall", name);
+};
+
+await step("Asking for the permission, and Restart", async () => {
+  await noSession();
+  await openPanel("Rules");
+  await until("Rules says window titles are off", 10, () => titlesRow(false));
+  await askMacOS("permission");
+  closeQuestions();
   const was = await openGarden();
   const { pid } = await tilth();
   const at = Date.now();
+  // The way out for a Mac on which a running Tilth does not see the permission.
   await clickOn(/^Restart Tilth$/);
   await until("Tilth starts again by itself", 25, async () => {
     const all = await copies();
@@ -792,15 +815,6 @@ await step("The permission", async () => {
   assert.ok(now, "the window stays");
   assert.deepEqual([now.x, now.y, now.w, now.h].map(Math.round), [was.x, was.y, was.w, was.h].map(Math.round), "the window comes back where it was, and as large");
   ok("the Rules panel asks macOS for the permission and restarts Tilth");
-  if (!given) return skip("this Mac does not let a script give the permission, so window titles are tested only without it");
-  await openPanel("Rules");
-  await until("Rules says window titles are on", 12, async () => {
-    const nodes = await seen();
-    return nodes.some((n) => is(n, /^Window titles/)) && !nodes.some((n) => is(n, /^(Open System Settings|Restart Tilth)$/, BUTTON));
-  });
-  shot("rules");
-  titles = true;
-  ok("with the permission given, Tilth reads window titles after its restart");
 });
 
 await step("Tracking after the restart", async () => {
@@ -817,6 +831,58 @@ await step("Tracking after the restart", async () => {
 await step("The Dock after the restart", async () => {
   await openGarden();
   await oneTile("after the restart from Rules");
+});
+
+/** Waits for the tracker to open a session by itself for a study title in Essay. */
+async function tracked(): Promise<Session> {
+  await noSession();
+  await essay.use();
+  await essay.set({ title: "Essay - Google Docs" });
+  return awake("the tracker opens a session for a study title", 20, () => {
+    const s = openSession();
+    return s?.source === "auto" && s;
+  });
+}
+
+await step("Screen Recording from before", async () => {
+  if (!permit("ScreenCapture", true)) return skip(NOT_GIVEN);
+  await quitTilth();
+  await openPanel("Rules");
+  await until("Rules says window titles are on", 12, () => titlesRow(true));
+  await tracked();
+  ok("a Tilth that was given Screen Recording before reads window titles with that alone");
+});
+
+await step("The permission while Tilth runs", async () => {
+  await essay.set({ title: "Notes" });
+  await noSession();
+  // GitHub's Macs have always let a script do this. One that does not would leave every step below untested, so it is a failure.
+  assert.ok(permit("ScreenCapture", false), NOT_GIVEN);
+  await quitTilth();
+  await openPanel("Rules");
+  await until("Rules says window titles are off", 12, () => titlesRow(false));
+  // Said only where they were on before, as with the step above.
+  console.log(`Rules says that macOS took the permission back: ${await reads(/^Off\. macOS took this permission back/)}`);
+  await askMacOS("permission-again");
+  const { pid } = await tilth();
+  const given = permit("Accessibility", true);
+  closeQuestions();
+  assert.ok(given, NOT_GIVEN);
+  await openGarden();
+  const at = Date.now();
+  const live = await until("Rules says window titles are on", 20, () => titlesRow(true)).catch(() => false);
+  if (!live) {
+    // The steps after this need it all the same.
+    await quitTilth();
+    await openPanel("Rules");
+    await until("Rules says window titles are on after a restart", 12, () => titlesRow(true));
+    titles = true;
+    throw new Error("a running Tilth did not see the permission, only one started after it was given");
+  }
+  assert.equal((await tilth()).pid, pid, "it is the same Tilth");
+  titles = true;
+  shot("rules");
+  ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart`);
 });
 
 await step("A second start", async () => {
@@ -849,15 +915,101 @@ await step("A second start", async () => {
 
 await step("The tracker", async () => {
   if (!titles) return skip("a session from a window title needs the permission");
-  await noSession();
-  await essay.use();
-  await essay.set({ title: "Essay - Google Docs" });
-  const auto = await awake("the tracker opens a session for a study title", 20, () => {
-    const s = openSession();
-    return s?.source === "auto" && s;
-  });
+  const auto = await tracked();
   assert.equal(auto.subject, null, "nothing sorts it, so it is Unsorted");
   ok("the tracker reads the title of the window in front and opens a session by itself");
+});
+
+// ---- the browsers ----
+
+interface Browser {
+  name: string;
+  bundle: string;
+  /** What `open` is given to start it on a page, with a profile of its own, so that no first-run page or question comes before the test's. */
+  start(app: string, profile: string, url: string): string[];
+}
+const chromium = (app: string, profile: string, url: string): string[] => [
+  ...["-n", "-a", app, "--args", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", url],
+];
+const FIREFOX_PREFS = [
+  ...["browser.aboutwelcome.enabled", "browser.preonboarding.enabled", "browser.shell.checkDefaultBrowser", "datareporting.policy.dataSubmissionEnabled"].map((k) => [k, false]),
+  ...["termsofuse.bypassNotification"].map((k) => [k, true]),
+];
+const BROWSERS: Browser[] = [
+  { name: "Safari", bundle: "com.apple.Safari", start: (app, _, url) => ["-a", app, url] },
+  { name: "Google Chrome", bundle: "com.google.Chrome", start: chromium },
+  {
+    name: "Firefox",
+    bundle: "org.mozilla.firefox",
+    start: (app, profile, url) => {
+      writeFileSync(join(profile, "user.js"), FIREFOX_PREFS.map(([k, v]) => `user_pref("${k}", ${v});\n`).join(""));
+      return ["-n", "-a", app, "--args", "-no-remote", "-profile", profile, url];
+    },
+  },
+  { name: "Microsoft Edge", bundle: "com.microsoft.edgemac", start: chromium },
+];
+
+await step("A blocked site in every browser", async () => {
+  if (!titles) return skip("a site in a browser is told by its title, which needs the permission");
+  const folder = join(desks, "browsers");
+  mkdirSync(folder, { recursive: true });
+  const page = join(folder, "page.html");
+  writeFileSync(page, '<!doctype html><html lang="en"><meta charset="utf-8"><title>Lo-fi beats - YouTube</title><h1>A page to block</h1></html>');
+  await essay.set({ title: "Notes" });
+  await essay.use();
+  await noSession();
+  await studying();
+  const [blockedIn, skipped, wrong]: string[][] = [[], [], []];
+  for (const { name, bundle, start } of BROWSERS) {
+    const app = `/Applications/${name}.app`;
+    if (!existsSync(app)) {
+      skipped.push(`${name} (not installed)`);
+      continue;
+    }
+    const running = (): Promise<App[]> => ask({ do: "apps", bundle });
+    const were = new Set((await running()).map((a) => a.pid));
+    const profile = join(folder, name.replaceAll(" ", "-"));
+    mkdirSync(profile, { recursive: true });
+    const before = lastBlock()?.id;
+    const at = Date.now();
+    attempt("/usr/bin/open", ...start(app, profile, pathToFileURL(page).href));
+    const window = async (): Promise<Win | undefined> => {
+      const now = await front();
+      return now?.bundle === bundle ? (await windowsOf(now.pid)).find((w) => w.shown && w.layer === 0 && w.w >= 300 && w.h >= 200) : undefined;
+    };
+    try {
+      if (!(await awake(`${name} is in front with a window`, 25, window).catch(() => null))) {
+        skipped.push(`${name} (did not start)`);
+        shot(`no-start-${name.toLowerCase().replaceAll(" ", "-")}`);
+        continue;
+      }
+      const cover = await awake("the overlay comes up", 25, overlay);
+      const row = lastBlock();
+      assert.ok(row && row.id !== before && row.label === "YouTube", `the blocked attempt is in the log: ${JSON.stringify(row)}`);
+      assert.equal((await front())?.bundle, bundle, "the browser is still the app in front");
+      shot(`blocked-in-${name.toLowerCase().replaceAll(" ", "-")}`);
+      await click(...middle(await thing(BACK, BUTTON, 8, cover)));
+      await until("Back to work answers the overlay", 5, async () => !(await overlay()));
+      blockedIn.push(name);
+      console.log(`${name}: blocked ${since(at)} after it was opened`);
+    } catch (e) {
+      const now = await front().catch(() => null);
+      const shown = now ? await windowsOf(now.pid).catch(() => []) : [];
+      wrong.push(`${name}: ${words(e)}`);
+      console.log(`${name}: ${words(e)}; in front ${now?.name}, its windows ${JSON.stringify(shown.filter((w) => w.shown).map((w) => [w.title, w.w, w.h]))}`);
+      shot(`not-blocked-in-${name.toLowerCase().replaceAll(" ", "-")}`);
+    } finally {
+      for (const a of await running().catch(() => [])) if (!were.has(a.pid)) attempt("/bin/kill", String(a.pid));
+      await essay.use();
+      await until("no overlay is left", 12, async () => (await nudge(), !(await overlay()))).catch(() => null);
+    }
+  }
+  await noSession();
+  for (const what of skipped) skip(`blocking in ${what}`);
+  console.log(`browsers tried: ${[...blockedIn, ...wrong.map((w) => w.split(":")[0])].join(", ") || "none"}`);
+  assert.deepEqual(wrong, [], "a page titled as YouTube's is blocked in every browser that starts");
+  assert.ok(blockedIn.length > 0, "at least one browser was tried");
+  ok(`in a session the user started, a YouTube page is covered in ${blockedIn.join(", ")}`);
 });
 
 await step("The widget with the garden closed", async () => {

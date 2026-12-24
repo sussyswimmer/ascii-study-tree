@@ -108,7 +108,8 @@ pub struct Tracker {
     pub titles: Titles,
 }
 
-/// Whether other apps' window titles can be read (P8): macOS's Screen Recording permission.
+/// Whether other apps' window titles can be read (P8): macOS's Accessibility permission, or Screen
+/// Recording where that was given before.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Titles {
@@ -173,7 +174,8 @@ pub enum Event {
     /// Another garden is open: an import, or one opened by a recovery (P7). All its settings are
     /// new, so whatever acts on them outside the page (hotkeys, the widget) reads them again.
     Replaced,
-    /// The tracker found its first window and idle time, or lost them: the Rules panel says which.
+    /// The tracker found its first window and idle time, or lost them, or macOS gave or took the
+    /// permission to read window titles: the pages say which.
     TrackerSeen,
 }
 
@@ -1010,9 +1012,12 @@ impl Db {
     }
 
     /// Whether macOS lets Tilth read window titles; None (at first, and on other systems) where
-    /// nobody has to be asked. Set by the OS layer.
+    /// nobody has to be asked. Set by the OS layer. Queues `TrackerSeen` when it changes.
     pub fn set_titles_readable(&mut self, readable: Option<bool>) {
-        self.titles_readable = readable;
+        let was = std::mem::replace(&mut self.titles_readable, readable);
+        if was.is_some() && was != readable {
+            self.queue(Event::TrackerSeen);
+        }
     }
 
     /// `Tracker::titles`. The first time macOS lets them be read, that is noted (`TITLES_KEY`).

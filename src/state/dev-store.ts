@@ -91,9 +91,10 @@
 //   there kept under ASIDE_KEY. Rows that truly cannot be read are still copied aside and started afresh, as P2 decided.
 //
 // P8 (spec 2.8 "How P8 puts Tilth on a Mac"):
-// - With the option `desktop.mac` the store stands in for a Mac, whose Screen Recording permission is `desktop.titles`: "on", "off" or "lost". Which of
+// - With the option `desktop.mac` the store stands in for a Mac, whose permission to read window titles is `desktop.titles`: "on", "off" or "lost". Which of
 //   the last two it is comes from the setting titles.had, as in the app, so opening the store sets that note to what the option asks for. Nothing a page
-//   can do gives or takes the permission: askTitles changes nothing, and restartApp calls `restart` (the browser reloads the page).
+//   can do gives or takes the permission: askTitles changes nothing, and restartApp calls `restart` (the browser reloads the page). allowTitles, a check's
+//   (window.__tilth.devStore.allowTitles(true) under ?dev), stands in for the switch in System Settings, and the pages hear of it as they do from the tracker.
 
 import {
   addToDay,
@@ -490,7 +491,7 @@ export class DevStore implements Store {
   private readonly editedListeners = new Set<(event: object) => void>();
   private readonly settingsListeners = new Set<(event: object) => void>();
   /** P8: what macOS says of the permission; null when this is no Mac. */
-  private readonly titlesReadable: boolean | null;
+  private titlesReadable: boolean | null;
   private readonly restart: () => void;
   /** P7: the made-up desktop, and why the garden is shut (null: it is open). */
   private readonly system: { tray: boolean; installed: boolean; mac: boolean; stays: boolean };
@@ -1376,6 +1377,13 @@ export class DevStore implements Store {
 
   async restartApp(): Promise<void> {
     this.restart();
+  }
+
+  /** Dev only: macOS gives or takes the permission for window titles while Tilth runs (commands.rs set_titles_readable). */
+  allowTitles(on: boolean): void {
+    if (this.titlesReadable === null || this.titlesReadable === on) return;
+    this.titlesReadable = on;
+    this.emit(this.changedListeners, {}, "changed");
   }
 
   /** Dev only: what the app's own menu sends for Settings. */

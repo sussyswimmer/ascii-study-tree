@@ -2627,20 +2627,23 @@ import { AUTOSTART_NOTE, AUTOSTART_NOTE_NO_TRAY, AUTOSTART_UNAVAILABLE, NO_TRAY_
   assert.equal(M.restartNote({ source: "manual" }), "Your session ends when Tilth restarts.");
   assert.equal(M.restartNote({ source: "auto" }), "The tracked session ends when Tilth restarts.");
   assert.deepEqual([M.lostNoteDue("lost", false), M.lostNoteDue("lost", true), M.lostNoteDue("off", false), M.lostNoteDue("on", false)], [true, false, false, false]);
-  // What the step must say (spec 2.8): what it is for, macOS's name for it, the front window only, nothing kept, no recording.
+  // What the step must say (spec 2.8): what it is for, macOS's name for it and what macOS says of it, the front window only, nothing kept, no hands.
   const said = [M.TITLES_LEDE, ...M.TITLES_POINTS, M.TITLES_WITHOUT].join(" ");
-  for (const must of [/Screen Recording/, /only the title of the window in front/, /No title is kept/, /never recorded/, /app names still work/, /sessions you start still count/]) assert.match(said, must);
-  assert.match(M.TITLES_ASKED, /starts again/);
+  for (const must of [/any browser/, /Accessibility/, /control this computer/, /only the title of the window in front/, /No title is kept/, /never types, clicks or reads pages/, /app names still work/, /sessions you start still count/]) assert.match(said, must);
+  // The list by all its names, the way in for a Tilth that is not on it, and the restart as what is left to try.
+  for (const must of [/under Accessibility/, /Device Control and Data Access/, /System & App Protection Override/, /At Any Time/, /plus button/, /within seconds/, /If not, restart Tilth\.$/]) assert.match(M.TITLES_ASKED, must);
+  // From macOS 27.3 the permission can be there for some apps alone, and "On" must not promise the others.
+  assert.match(M.titlesNote("on"), /If you picked apps .* only theirs/);
   // A lost permission may still show as on in System Settings, for the build before an update: only taking that entry out brings it back.
-  assert.equal(M.titlesRowAsked("off"), M.TITLES_ROW_ASKED);
-  assert.ok(M.titlesRowAsked("lost").startsWith(M.TITLES_ROW_ASKED));
+  assert.equal(M.titlesRowAsked("off"), M.TITLES_ASKED);
+  assert.ok(M.titlesRowAsked("lost").startsWith(M.TITLES_ASKED));
   assert.match(M.titlesRowAsked("lost"), /minus button and add it again/);
   // The line that says what to do next is read out only if it was there, empty, before it filled: out of sight, but never display: none.
   const empty = /#shell :is\(\.ob-asked, \.titles-row \.hint\)\.none \{([^}]*)\}/.exec(readFileSync(new URL("../src/ui/titles.css", import.meta.url), "utf8"));
   assert.ok(empty, "titles.css has a rule for the empty line");
   assert.ok(!/display|visibility/.test(empty[1]) && /position: absolute/.test(empty[1]));
   // UI copy: plain, no em dashes, no emoji.
-  const copy = [said, M.TITLES_TITLE, M.TITLES_ASKED, M.TITLES_OPEN, M.TITLES_RESTART, M.TITLES_LATER, M.TITLES_LOST_NOTE, M.AUTOSTART_MOVE, ...(["on", "off", "lost"] as const).flatMap((t) => [M.titlesNote(t), M.titlesRowAsked(t)])];
+  const copy = [said, M.TITLES_TITLE, M.TITLES_ASKED, M.TITLES_GIVEN, M.TITLES_OPEN, M.TITLES_RESTART, M.TITLES_LATER, M.TITLES_LOST_NOTE, M.AUTOSTART_MOVE, ...(["on", "off", "lost"] as const).flatMap((t) => [M.titlesNote(t), M.titlesRowAsked(t)])];
   for (const text of copy) assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
   ok("window titles: asked for on a Mac alone, with what the permission is and is not");
 

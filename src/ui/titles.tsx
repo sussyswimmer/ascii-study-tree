@@ -1,7 +1,7 @@
-// Window titles on a Mac (spec 2.8 "How P8 puts Tilth on a Mac"): macOS lets Tilth read them only with its Screen Recording permission. It is asked
-// for once, in onboarding's last step, and after that from the "Window titles" row of the Rules panel's Detection section. Both have the same two
-// buttons: Open System Settings (macOS's own prompt the first time), and once that has been pressed, Restart Tilth, because macOS shows a new
-// permission to a program only after it starts again. What they say is in mac-rules.ts.
+// Window titles on a Mac (spec 2.8 "How P8 puts Tilth on a Mac"): macOS lets Tilth read them only with its Accessibility permission. It is asked
+// for once, in onboarding's last step, and after that from the "Window titles" row of the Rules panel's Detection section. Both have the button Open
+// System Settings (macOS's own prompt the first time). The tracker sees the permission given within a few seconds, and both then say so by themselves.
+// Once System Settings was asked for there is also Restart Tilth, for a Mac on which a running program does not see it. What they say is in mac-rules.ts.
 
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type Session, store, type Titles } from "../state/store";
@@ -9,6 +9,7 @@ import { Steps } from "./bits";
 import {
   restartNote,
   TITLES_ASKED,
+  TITLES_GIVEN,
   TITLES_LATER,
   TITLES_LEDE,
   TITLES_OPEN,
@@ -21,8 +22,8 @@ import {
 } from "./mac-rules";
 import "./titles.css";
 
-/** Whether System Settings has been asked for since Tilth started. It is kept here, so the row in Rules still offers the restart after onboarding
- * asked, or after the panel was closed and opened again. A restart starts it afresh, which is right: the permission then shows, or is asked again. */
+/** Whether System Settings has been asked for since Tilth started. It is kept here, so the row in Rules still says what to do there after onboarding
+ * asked, or after the panel was closed and opened again. */
 let askedOnce = false;
 
 /** The two buttons' work: asking macOS, and starting Tilth again. One at a time; what the store says to either is kept in `error`. */
@@ -66,11 +67,14 @@ type Open = Pick<Session, "source"> | null;
  * Onboarding's last step, on a Mac that does not let Tilth read window titles. Not now ends onboarding as Skip does elsewhere. Everything asked
  * before it is already saved, so a restart from here (Tilth's, or macOS's own "Quit & Reopen") loses nothing, and the tour comes after it.
  */
-export function TitlesStep({ at, of, open, onFinish }: { at: number; of: number; open: Open; onFinish(): void }) {
+export function TitlesStep({ at, of, titles, open, onFinish }: { at: number; of: number; titles: Titles; open: Open; onFinish(): void }) {
   const { asked, busy, error, ask, restart } = useTitles();
+  const given = titles === "on";
   const first = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => first.current?.focus(), []);
+  // Again once the permission is there: the button that had focus is gone, and Done is the way on.
+  useLayoutEffect(() => first.current?.focus(), [given]);
   const ends = restartNote(open);
+  const next = ends ? `${TITLES_ASKED} ${ends}` : TITLES_ASKED;
   return (
     <div class="onboard-wrap">
       <section class="card onboard" role="dialog" data-own-keys aria-labelledby="ob-titles-title" aria-describedby="ob-titles-lede">
@@ -89,32 +93,41 @@ export function TitlesStep({ at, of, open, onFinish }: { at: number; of: number;
             <li key={point}>{point}</li>
           ))}
         </ul>
-        <p class="ob-label">
-          {TITLES_WITHOUT} {TITLES_LATER}
-        </p>
+        {!given && (
+          <p class="ob-label">
+            {TITLES_WITHOUT} {TITLES_LATER}
+          </p>
+        )}
         {/* Here from the start, so what comes into it is read out. */}
-        <p class={asked ? "ob-asked" : "ob-asked none"} role="status">
-          {asked && (ends ? `${TITLES_ASKED} ${ends}` : TITLES_ASKED)}
+        <p class={given || asked ? "ob-asked" : "ob-asked none"} role="status">
+          {given ? TITLES_GIVEN : asked && next}
         </p>
-        {error && (
+        {error && !given && (
           <p class="ob-error" role="alert">
             {error}
           </p>
         )}
-        <footer class="card-foot">
-          <button type="button" class="btn quiet" onClick={onFinish}>
-            Not now
-          </button>
-          {/* The same button before and after it is pressed, so focus stays on it; only its weight changes once Restart is the way on. */}
-          <button ref={first} type="button" class={asked ? "btn" : "btn primary"} aria-disabled={busy ? true : undefined} onClick={ask}>
-            {TITLES_OPEN}
-          </button>
-          {asked && (
-            <button type="button" class="btn primary" aria-disabled={busy ? true : undefined} onClick={restart}>
-              {TITLES_RESTART}
+        {given ? (
+          <footer key="given" class="card-foot">
+            <button ref={first} type="button" class="btn primary" onClick={onFinish}>
+              Done
             </button>
-          )}
-        </footer>
+          </footer>
+        ) : (
+          <footer key="ask" class="card-foot">
+            <button type="button" class="btn quiet" onClick={onFinish}>
+              Not now
+            </button>
+            {asked && (
+              <button type="button" class="btn" aria-disabled={busy ? true : undefined} onClick={restart}>
+                {TITLES_RESTART}
+              </button>
+            )}
+            <button ref={first} type="button" class="btn primary" aria-disabled={busy ? true : undefined} onClick={ask}>
+              {TITLES_OPEN}
+            </button>
+          </footer>
+        )}
       </section>
     </div>
   );
@@ -135,6 +148,11 @@ export function TitlesRow({
 }) {
   const { asked, busy, error, ask, restart } = useTitles();
   const ends = restartNote(open);
+  const ctl = useRef<HTMLDivElement>(null);
+  // The buttons go as the permission comes, and the focus one of them had goes to the panel, not out of it.
+  useLayoutEffect(() => {
+    if (titles === "on" && asked && document.activeElement === document.body) ctl.current?.closest<HTMLElement>(".panel")?.focus({ preventScroll: true });
+  }, [titles]);
   const described = ["rules-titles-note", asked ? "rules-titles-asked" : "", error ? "rules-titles-err" : ""].filter(Boolean).join(" ");
   return (
     <div
@@ -151,7 +169,7 @@ export function TitlesRow({
           {titlesNote(titles)}
         </p>
       </div>
-      <div class="set-ctl">
+      <div ref={ctl} class="set-ctl">
         {titles === "on" ? (
           <span class="set-value">On</span>
         ) : (
@@ -167,12 +185,10 @@ export function TitlesRow({
           </>
         )}
       </div>
-      {titles !== "on" && (
-        <p class={asked ? "set-note set-wide hint" : "set-note set-wide hint none"} id="rules-titles-asked" role="status">
-          {asked && (ends ? `${titlesRowAsked(titles)} ${ends}` : titlesRowAsked(titles))}
-        </p>
-      )}
-      {error && (
+      <p class={asked ? "set-note set-wide hint" : "set-note set-wide hint none"} id="rules-titles-asked" role="status">
+        {asked && (titles === "on" ? TITLES_GIVEN : ends ? `${titlesRowAsked(titles)} ${ends}` : titlesRowAsked(titles))}
+      </p>
+      {error && titles !== "on" && (
         <p class="panel-error set-wide" id="rules-titles-err" role="alert">
           {error}
         </p>

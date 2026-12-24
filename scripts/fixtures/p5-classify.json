@@ -694,7 +694,7 @@
       }
     },
     {
-      "name": "YouTube in Chrome on a Mac without the Screen Recording permission",
+      "name": "YouTube in Chrome on a Mac without the permission to read titles",
       "rules": "seeds",
       "sample": {
         "app": "/Applications/Google Chrome.app",
@@ -710,7 +710,7 @@
       }
     },
     {
-      "name": "Discord on a Mac without the Screen Recording permission",
+      "name": "Discord on a Mac without the permission to read titles",
       "rules": "seeds",
       "sample": {
         "app": "/Applications/Discord.app",

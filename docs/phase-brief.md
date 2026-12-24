@@ -89,7 +89,7 @@ Mac sessions, 2026-12-13 and 2026-12-14 (Chrome on macOS, dev server; committed 
 | P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that finds no window-title text in the DB | Section 7 questions A and B apply here |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export | |
 | P7 | Desktop presence + release | Tray, widget, autostart, hotkeys in Settings, notifications, trash, what's-new card, tour, NSIS installer | |
-| P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization | Needs the MacBook and an Apple Developer account |
+| P8 | macOS port | Universal build, menu bar, window-titles permission flow (Accessibility), `Cmd` hotkeys, notarization | Needs the MacBook and an Apple Developer account |
 | P9 | Sync (later) | Owner picks the backend; schema is ready | |
 | P10 | Visiting gardens (later) | Accounts, friends, read-only view of a friend's garden | |
 | P11 | Public release (later) | Code signing, auto-updater, UI strings in one file, crash-report opt-in | |

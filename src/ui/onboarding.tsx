@@ -95,7 +95,7 @@ export function Onboarding({ titles, open, onFinish }: { titles: Titles; open: P
   const at = { at: steps.indexOf(step) + 1, of: steps.length, word: forwardWord(steps, step), onFinish: forward };
   if (step === "apps") return <AppsStep {...at} />;
   if (step === "login" && found.desktop) return <LoginStep {...at} desktop={found.desktop} />;
-  if (step === "titles") return <TitlesStep at={at.at} of={at.of} open={open} onFinish={forward} />;
+  if (step === "titles") return <TitlesStep at={at.at} of={at.of} titles={titles} open={open} onFinish={forward} />;
   return <SubjectsStep {...at} onLeave={oweTour} />;
 }
 

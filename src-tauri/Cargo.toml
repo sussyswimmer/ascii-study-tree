@@ -48,10 +48,12 @@ active-win-pos-rs = "0.11"
 user-idle = "0.6"
 
 # macOS only (mac.rs), all already in the build at these versions through tao, wry and tray-icon:
-# the Screen Recording permission, the session's lock and idle time, the windows on screen and
+# the older permission for window titles, the session's lock and idle time, the windows on screen and
 # whether the display sleeps (CoreGraphics), the app in front (AppKit), and the hold on App Nap
-# (Foundation). apps.rs lists the running apps and asks for Finder's names (AppKit, Foundation). block2 is for blocks. appkit.rs uses AppKit and Foundation too: the Dock icon, the
-# overlay's and the widget's windows, full screen and notifications.
+# (Foundation). The Accessibility calls are declared in mac.rs itself. apps.rs lists the running
+# apps and asks for Finder's names (AppKit, Foundation). appkit.rs uses both too: the Dock icon,
+# the overlay's and the widget's windows, full screen and notifications. block2 is for the blocks
+# those take.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
