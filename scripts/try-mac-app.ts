@@ -9,10 +9,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
 
 if (process.env.GITHUB_ACTIONS !== "true" || process.platform !== "darwin") {
   throw new Error("This drives the mouse and keyboard and changes this Mac's privacy settings. It runs on GitHub's Macs only.");
@@ -23,7 +24,7 @@ const [appPath, handPath, desks, shots] = [resolve(appArg), resolve(handArg), re
 const BUNDLE = "com.tilth.app";
 const DATA = join(homedir(), "Library", "Application Support", BUNDLE);
 const AGENT = join(homedir(), "Library", "LaunchAgents", "Tilth.plist");
-/** Steps not begun by then are not begun at all. */
+/** Steps not begun by then are not begun at all. The longest, the browsers, ends within 6 more minutes, and the job gives all of this 20. */
 const ENOUGH_MS = 12 * 60_000;
 const began = Date.now();
 
@@ -317,6 +318,8 @@ interface DeskState {
   key: boolean;
   full: boolean;
   text: string;
+  /** Its window's number, as the list of windows has it. */
+  window: number;
 }
 /** One of the two other apps: a window to type in whose title this sets. */
 class Desk {
@@ -345,6 +348,11 @@ class Desk {
       const s = this.state();
       return s.title === this.order.title && s.full === this.order.full;
     });
+  }
+  /** Its window, if that is on screen: told by its number, because macOS shows others of this app's on the way into full screen and back. */
+  async window(): Promise<Win | undefined> {
+    const { window } = this.state();
+    return (await windowsOf()).find((w) => w.id === window && w.owner === this.name && w.shown);
   }
   /** Brings it to the front, starting it the first time. */
   async use(): Promise<void> {
@@ -438,7 +446,10 @@ async function cost(work: () => Promise<void>): Promise<{ percent: number; mb: n
 const TCC = "/Library/Application Support/com.apple.TCC/TCC.db";
 /** The permission Tilth asks for, and the one it asked for before. */
 type Service = "Accessibility" | "ScreenCapture";
-/** Gives Tilth a permission or takes it away, as its switch in System Settings does. GitHub's Macs run without the lock Apple puts on this file. */
+/**
+ * Gives Tilth a permission or takes it away, by writing what its switch in System Settings makes macOS write. GitHub's Macs run without the lock Apple
+ * puts on this file. The program that keeps the permissions (tccd) is started again to read it, and what it tells after a change is told for it.
+ */
 function permit(what: Service, on: boolean): boolean {
   const [now, value] = [Math.floor(Date.now() / 1000), on ? 2 : 0];
   const row = `service = 'kTCCService${what}' AND client = '${BUNDLE}'`;
@@ -449,6 +460,7 @@ function permit(what: Service, on: boolean): boolean {
     run("sudo", "-n", "/usr/bin/sqlite3", TCC, sql);
     const kept = run("sudo", "-n", "/usr/bin/sqlite3", TCC, `SELECT auth_value FROM access WHERE ${row}`);
     attempt("sudo", "-n", "/usr/bin/killall", "tccd");
+    attempt("/usr/bin/notifyutil", "-p", "com.apple.tcc.access.changed");
     return kept === String(value);
   } catch (e) {
     console.log(`The permission could not be changed: ${words(e)}`);
@@ -460,6 +472,10 @@ const NOT_GIVEN = "this Mac does not let a script give the permission, so window
 /** The programs that show macOS's own questions. */
 const ASKERS = ["UserNotificationCenter", "universalAccessAuthWarn", "CoreServicesUIAgent", "SecurityAgent"];
 const questions = async (): Promise<Win[]> => (await windowsOf()).filter((w) => w.shown && ASKERS.includes(w.owner) && w.w > 100 && w.h > 60);
+/** Closes what macOS showed. A question left open keeps the keyboard, so every app behind it is in front without being typed in. */
+const closeQuestions = (): void => {
+  for (const name of [...ASKERS.slice(0, 3), "System Settings"]) attempt("/usr/bin/killall", name);
+};
 
 // ---- the steps ----
 
@@ -476,8 +492,12 @@ async function evidence(name: string): Promise<void> {
     }
   };
   await tell("in front", front);
+  await tell("its windows on screen", async () => {
+    const app = await front();
+    return app && (await windowsOf(app.pid)).filter((w) => w.shown).map((w) => [w.id, w.layer, w.title, w.x, w.y, w.w, w.h]);
+  });
   await tell("Tilth", copies);
-  await tell("its windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
+  await tell("Tilth's windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
   await tell("macOS asks", questions);
   await tell("the Dock", dockNow);
   await tell("session", openSession);
@@ -511,6 +531,7 @@ async function step(name: string, work: () => Promise<void>): Promise<boolean> {
     console.log(`::error::${name}: ${words(e)}`);
     await evidence(name);
     // Nothing of this step stays in the next one's way.
+    closeQuestions();
     await press(KEY.escape).catch(() => null);
     for (const desk of [essay, discord]) if (desk.running) await desk.set({ title: "Notes", full: false }).catch(() => null);
     // An overlay goes with its session.
@@ -614,15 +635,17 @@ await step("Launch at login", async () => {
 await step("The garden", async () => {
   const w = await openGarden();
   await sleep(7500); // Its opening takes about 4 s, from the first frame drawn; the garden is whole well before this.
-  const path = shot("garden", w);
+  shot("garden", w);
+  // Only where the island lies, between the rail and the composer: those two are light whether or not the garden is drawn.
+  const path = shot("garden-island", { x: w.x + 60, y: w.y + w.h * 0.62, w: w.w - 60, h: w.h * 0.38 - 86 });
   assert.ok(path, "the window can be pictured");
   const share = await lit(path);
-  assert.ok(share > 4, `the island is drawn: ${share.toFixed(1)} % of the window is lit`);
+  assert.ok(share > 8, `the island is drawn: ${share.toFixed(1)} % of where it lies is lit`);
   const menus = (await seen("menubar")).flatMap(called);
   for (const entry of [/^About Tilth/, /^Settings/, /^Hide Tilth/, /^Quit Tilth/, /^Edit$/, /^Window$/]) {
     assert.ok(menus.some((m) => entry.test(m)), `the app's menus have ${entry}: ${menus.join(" | ")}`);
   }
-  ok(`the island is drawn (${share.toFixed(1)} % of the window is lit), and the app has its menus`);
+  ok(`the island is drawn (${share.toFixed(1)} % of where it lies is lit), and the app has its menus`);
 });
 
 await step("Without the permission", async () => {
@@ -787,21 +810,10 @@ async function askMacOS(name: string): Promise<void> {
   shot(name);
   console.log(`macOS shows a window of ${shown.map((w) => w.owner).join(", ")}`);
 }
-/** Closes what macOS showed. */
-const closeQuestions = (): void => {
-  for (const name of [...ASKERS.slice(0, 2), "System Settings"]) attempt("/usr/bin/killall", name);
-};
-
-await step("Asking for the permission, and Restart", async () => {
-  await noSession();
-  await openPanel("Rules");
-  await until("Rules says window titles are off", 10, () => titlesRow(false));
-  await askMacOS("permission");
-  closeQuestions();
-  const was = await openGarden();
+/** Presses Restart Tilth in the Rules panel, and waits for the new copy and its window. */
+async function restartFromRules(): Promise<void> {
   const { pid } = await tilth();
   const at = Date.now();
-  // The way out for a Mac on which a running Tilth does not see the permission.
   await clickOn(/^Restart Tilth$/);
   await until("Tilth starts again by itself", 25, async () => {
     const all = await copies();
@@ -810,6 +822,17 @@ await step("Asking for the permission, and Restart", async () => {
   restarted = Date.now();
   await until("with its window", 20, garden);
   console.log(`the restart from Rules shows its window ${since(at)} after the click`);
+}
+
+await step("Asking for the permission, and Restart", async () => {
+  await noSession();
+  await openPanel("Rules");
+  await until("Rules says window titles are off", 10, () => titlesRow(false));
+  await askMacOS("permission");
+  closeQuestions();
+  const was = await openGarden();
+  // The way out for a Mac on which a running Tilth does not see the permission.
+  await restartFromRules();
   await sleep(1000);
   const now = await garden();
   assert.ok(now, "the window stays");
@@ -864,25 +887,34 @@ await step("The permission while Tilth runs", async () => {
   // Said only where they were on before, as with the step above.
   console.log(`Rules says that macOS took the permission back: ${await reads(/^Off\. macOS took this permission back/)}`);
   await askMacOS("permission-again");
-  const { pid } = await tilth();
-  const given = permit("Accessibility", true);
   closeQuestions();
-  assert.ok(given, NOT_GIVEN);
   await openGarden();
+  const { pid } = await tilth();
+  const on = (seconds: number): Promise<boolean> => until("Rules says window titles are on", seconds, () => titlesRow(true)).catch(() => false);
+  // Turned on for the first time, the switch tells the apps before macOS has written the permission down, about a second before. A look of the tracker's
+  // in between makes the running Tilth keep the old answer, and nothing tells it again. A second is hit by some looks only, so here it is longer than
+  // the 5 s from one look to the next, which makes it the worst that can happen.
+  await ask({ do: "announce" });
+  await sleep(6500);
+  assert.ok(await titlesRow(false), "nothing is given yet");
+  assert.ok(permit("Accessibility", true), NOT_GIVEN);
   const at = Date.now();
-  const live = await until("Rules says window titles are on", 20, () => titlesRow(true)).catch(() => false);
-  if (!live) {
-    // The steps after this need it all the same.
-    await quitTilth();
-    await openPanel("Rules");
-    await until("Rules says window titles are on after a restart", 12, () => titlesRow(true));
+  if (await on(20)) {
+    assert.equal((await tilth()).pid, pid, "it is the same Tilth");
     titles = true;
-    throw new Error("a running Tilth did not see the permission, only one started after it was given");
+    shot("rules");
+    return ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart, though Tilth was told of it before it was so`);
   }
-  assert.equal((await tilth()).pid, pid, "it is the same Tilth");
+  // Not seen. What does bring it is worth knowing, and the steps after this need it.
+  await ask({ do: "announce" });
+  const told = await on(12);
+  if (!told) {
+    await restartFromRules();
+    await openPanel("Rules");
+    await until("Rules says window titles are on after Restart Tilth", 12, () => titlesRow(true));
+  }
   titles = true;
-  shot("rules");
-  ok(`Accessibility given while Tilth runs shows in Rules ${since(at)} later, with no restart`);
+  throw new Error(`a running Tilth did not see the permission in 20 s. ${told ? "It did once it was told again, after the permission was written" : "Told again it did not either, and Restart Tilth in Rules brought it"}`);
 });
 
 await step("A second start", async () => {
@@ -928,8 +960,10 @@ interface Browser {
   /** What `open` is given to start it on a page, with a profile of its own, so that no first-run page or question comes before the test's. */
   start(app: string, profile: string, url: string): string[];
 }
+/** No keychain, which macOS asks about, and no page that asks for a search engine. */
+const EXTRA = ["--use-mock-keychain", "--disable-search-engine-choice-screen"];
 const chromium = (app: string, profile: string, url: string): string[] => [
-  ...["-n", "-a", app, "--args", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", url],
+  ...["-n", "-a", app, "--args", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", ...EXTRA, url],
 ];
 const FIREFOX_PREFS = [
   ...["browser.aboutwelcome.enabled", "browser.preonboarding.enabled", "browser.shell.checkDefaultBrowser", "datareporting.policy.dataSubmissionEnabled"].map((k) => [k, false]),
@@ -949,67 +983,149 @@ const BROWSERS: Browser[] = [
   { name: "Microsoft Edge", bundle: "com.microsoft.edgemac", start: chromium },
 ];
 
+/** Every Mac has the first, and most people use the second: without either of them this proves nothing for them. */
+const NEEDED = ["Safari", "Google Chrome"];
+/** After this no other browser is begun, so that the steps that follow still get their time. */
+const BROWSERS_MS = 4 * 60_000;
+/** The tracker looks every 5 s, and the overlay is a new window with a page to load. */
+const COVERED_S = 8;
+/** A browser that has only just started may be too busy to say its title at the first look, and then it is told at the second. */
+const COLD_S = COVERED_S + 5;
+
+/** Takes away the mark of a download, for which macOS asks before it opens an app the first time. GitHub's image has it on some of its browsers. */
+function unmark(name: string, app: string): void {
+  const marked = (): boolean => attempt("/usr/bin/xattr", "-p", "com.apple.quarantine", app) !== null;
+  if (!marked()) return;
+  attempt("sudo", "-n", "/usr/bin/xattr", "-dr", "com.apple.quarantine", app);
+  console.log(`${name} was marked as a download: ${marked() ? "the mark stays, so macOS will ask" : "the mark is gone, so macOS does not ask"}`);
+}
+/** Says Open where macOS asks whether to open a download. */
+async function openAnyway(): Promise<void> {
+  for (const q of await questions()) {
+    if (q.owner !== "CoreServicesUIAgent") continue;
+    const open = (await seen("windows", q.pid)).find((n): n is Placed => is(n, /^Open$/, BUTTON) && n.x !== undefined && (n.w ?? 0) > 0);
+    if (!open) continue;
+    shot("open-question");
+    console.log("macOS asks whether to open it, and the answer is Open");
+    await click(...middle(open));
+    await sleep(1000);
+  }
+}
+
 await step("A blocked site in every browser", async () => {
   if (!titles) return skip("a site in a browser is told by its title, which needs the permission");
   const folder = join(desks, "browsers");
   mkdirSync(folder, { recursive: true });
-  const page = join(folder, "page.html");
-  writeFileSync(page, '<!doctype html><html lang="en"><meta charset="utf-8"><title>Lo-fi beats - YouTube</title><h1>A page to block</h1></html>');
-  await essay.set({ title: "Notes" });
-  await essay.use();
-  await noSession();
-  await studying();
+  // One page that goes from a video to the site's home page, as YouTube's own does, by changing its title.
+  const [VIDEO, HOME] = ["Lo-fi beats - YouTube", "YouTube"];
+  let title = VIDEO;
+  const site = createServer((asked, answer) => {
+    const only = asked.url === "/title";
+    answer.setHeader("Content-Type", `text/${only ? "plain" : "html"}; charset=utf-8`);
+    answer.setHeader("Cache-Control", "no-store");
+    const script = 'setInterval(async () => { document.title = await (await fetch("/title")).text(); }, 500);';
+    answer.end(only ? title : `<!doctype html><html lang="en"><meta charset="utf-8"><title>${title}</title><h1>A page to block</h1><script>${script}</script></html>`);
+  });
+  await new Promise<void>((done, fail) => site.once("error", fail).listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${(site.address() as AddressInfo).port}/`;
+
+  const from = Date.now();
   const [blockedIn, skipped, wrong]: string[][] = [[], [], []];
   for (const { name, bundle, start } of BROWSERS) {
     const app = `/Applications/${name}.app`;
     if (!existsSync(app)) {
-      skipped.push(`${name} (not installed)`);
+      (NEEDED.includes(name) ? wrong : skipped).push(`${name}: not installed`);
       continue;
     }
+    if (Date.now() - from > BROWSERS_MS) {
+      wrong.push(`${name}: not tried, out of time`);
+      continue;
+    }
+    const slug = name.toLowerCase().replaceAll(" ", "-");
     const running = (): Promise<App[]> => ask({ do: "apps", bundle });
-    const were = new Set((await running()).map((a) => a.pid));
-    const profile = join(folder, name.replaceAll(" ", "-"));
-    mkdirSync(profile, { recursive: true });
-    const before = lastBlock()?.id;
-    const at = Date.now();
-    attempt("/usr/bin/open", ...start(app, profile, pathToFileURL(page).href));
+    /** The browser's window, if it is the app in front. Asked of the list of windows and not of the browser, so that Tilth is the first to ask it. */
     const window = async (): Promise<Win | undefined> => {
       const now = await front();
       return now?.bundle === bundle ? (await windowsOf(now.pid)).find((w) => w.shown && w.layer === 0 && w.w >= 300 && w.h >= 200) : undefined;
     };
-    try {
-      if (!(await awake(`${name} is in front with a window`, 25, window).catch(() => null))) {
-        skipped.push(`${name} (did not start)`);
-        shot(`no-start-${name.toLowerCase().replaceAll(" ", "-")}`);
-        continue;
-      }
-      const cover = await awake("the overlay comes up", 25, overlay);
+    /** Waits for the overlay over the page whose title has just come into sight in a session, checks it and answers it. */
+    const covered = async (page: string, seconds: number, before: string | undefined, answer: { button: RegExp; response: string }): Promise<string> => {
+      const at = Date.now();
+      const cover = await awake(`${page}: the overlay comes up`, seconds, overlay);
+      const up = since(at);
+      const reason = await thing(/^YouTube is on the blocklist$/, /./, 8, cover);
+      // The window is there before its page: a picture taken now may be black, and so may be what the user sees.
+      await until(`${page}: the overlay is drawn`, 6, async () => {
+        const path = shot(`overlay-${slug}`, reason);
+        return path && (await ask<{ mean: number }>({ do: "ink", path })).mean > 40;
+      });
+      const drawn = since(at);
+      shot(`blocked-in-${slug}-${page.replaceAll(" ", "-")}`);
       const row = lastBlock();
-      assert.ok(row && row.id !== before && row.label === "YouTube", `the blocked attempt is in the log: ${JSON.stringify(row)}`);
-      assert.equal((await front())?.bundle, bundle, "the browser is still the app in front");
-      shot(`blocked-in-${name.toLowerCase().replaceAll(" ", "-")}`);
-      await click(...middle(await thing(BACK, BUTTON, 8, cover)));
-      await until("Back to work answers the overlay", 5, async () => !(await overlay()));
+      assert.ok(row && row.id !== before && row.label === "YouTube", `${page}: the blocked attempt is in the log: ${JSON.stringify(row)}`);
+      assert.equal((await front())?.bundle, bundle, `${page}: the browser is still the app in front`);
+      await click(...middle(await thing(answer.button, BUTTON, 6, cover)));
+      await until(`${page}: one click answers the overlay`, 5, async () => !(await overlay()));
+      assert.deepEqual([lastBlock()?.id, lastBlock()?.response], [row.id, answer.response], `${page}: the answer is in the log`);
+      return `${page} covered after ${up}, its words drawn after ${drawn}`;
+    };
+    let were = new Set<number>();
+    try {
+      were = new Set((await running()).map((a) => a.pid));
+      title = VIDEO;
+      await essay.set({ title: "Notes" });
+      await essay.use();
+      // A session of its own for each: Back to work holds for 10 s and Allow 5 min for 5 minutes, but neither goes on into the next session.
+      await noSession();
+      await studying();
+      const profile = join(folder, slug);
+      mkdirSync(profile, { recursive: true });
+      unmark(name, app);
+      let before = lastBlock()?.id;
+      const at = Date.now();
+      attempt("/usr/bin/open", ...start(app, profile, url));
+      await awake("it is in front with a window", 40, async () => (await openAnyway(), window()));
+      const up = since(at);
+      await awake("the video's title is in its window", 25, async () => (await window())?.title?.startsWith(VIDEO));
+      const said = since(at);
+      const video = await covered("a video", COLD_S, before, { button: BACK, response: "back" });
+
+      await noSession();
+      title = HOME;
+      await awake("the home page's title is in its window", 10, async () => /^YouTube\b/.test((await window())?.title ?? ""));
+      before = lastBlock()?.id;
+      await studying();
+      const home = await covered("the home page", COVERED_S, before, { button: ALLOW, response: "allow5" });
       blockedIn.push(name);
-      console.log(`${name}: blocked ${since(at)} after it was opened`);
+      console.log(`${name}: its window after ${up} and the title after ${said}; ${video}; ${home}`);
     } catch (e) {
       const now = await front().catch(() => null);
       const shown = now ? await windowsOf(now.pid).catch(() => []) : [];
       wrong.push(`${name}: ${words(e)}`);
       console.log(`${name}: ${words(e)}; in front ${now?.name}, its windows ${JSON.stringify(shown.filter((w) => w.shown).map((w) => [w.title, w.w, w.h]))}`);
-      shot(`not-blocked-in-${name.toLowerCase().replaceAll(" ", "-")}`);
-    } finally {
-      for (const a of await running().catch(() => [])) if (!were.has(a.pid)) attempt("/bin/kill", String(a.pid));
+      shot(`not-blocked-in-${slug}`);
+    }
+    // Nothing of this browser stays in the next one's way.
+    try {
+      closeQuestions();
+      const mine = async (): Promise<App[]> => (await running()).filter((a) => !were.has(a.pid));
+      for (const a of await mine()) attempt("/bin/kill", String(a.pid));
+      await until("it closes", 8, async () => (await mine()).length === 0).catch(async () => {
+        for (const a of await mine()) attempt("/bin/kill", "-9", String(a.pid));
+      });
       await essay.use();
-      await until("no overlay is left", 12, async () => (await nudge(), !(await overlay()))).catch(() => null);
+      await noSession();
+      await until("no overlay is left", 12, async () => (await nudge(), !(await overlay())));
+    } catch (e) {
+      wrong.push(`after ${name}: ${words(e)}`);
+      shot(`left-by-${slug}`);
     }
   }
-  await noSession();
+  site.close();
+  site.closeAllConnections();
   for (const what of skipped) skip(`blocking in ${what}`);
-  console.log(`browsers tried: ${[...blockedIn, ...wrong.map((w) => w.split(":")[0])].join(", ") || "none"}`);
-  assert.deepEqual(wrong, [], "a page titled as YouTube's is blocked in every browser that starts");
-  assert.ok(blockedIn.length > 0, "at least one browser was tried");
-  ok(`in a session the user started, a YouTube page is covered in ${blockedIn.join(", ")}`);
+  assert.deepEqual(wrong, [], "a page titled as YouTube's is blocked in every browser on this Mac");
+  ok(`in a session the user started, a YouTube video and YouTube's home page are covered in ${blockedIn.join(", ")}`);
 });
 
 await step("The widget with the garden closed", async () => {
@@ -1092,8 +1208,7 @@ await step("The overlay follows an app to full screen", async () => {
 
 await step("Closing in full screen", async () => {
   await essay.use();
-  const other = (await windowsOf((await front())!.pid)).find((w) => w.shown && w.layer === 0);
-  assert.ok(other, "the other app has a window");
+  await until("the other app's window is on the desktop", 8, () => essay.window());
   await openGarden();
   const full = (await ask<{ full: Box }>({ do: "screen" })).full;
   const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
@@ -1104,7 +1219,7 @@ await step("Closing in full screen", async () => {
   shot("garden-full-screen");
   await press(KEY.W, "cmd");
   await until("Cmd+W closes it", 12, async () => !(await garden()));
-  await until("the desktop is back, with the other app's window", 8, async () => (await windowsOf(other.pid)).some((w) => w.id === other.id && w.shown));
+  await until("the desktop is back, with the other app's window", 8, () => essay.window());
   await until("the Dock icon goes", 5, async () => (await tilth()).policy === "accessory");
   await sleep(1000);
   const left = (await own()).filter((w) => w.shown && w.w >= 700);

@@ -3,8 +3,9 @@
 // debugging port.
 //
 // Started as `mac-hand --desk <folder>` it is instead a plain app with one window to type in: the other app a student has open. It does what
-// <folder>/order.json says ({ "title": "...", "full": true }) and writes what became of it to <folder>/state.json. try-mac.sh puts it in bundles of
-// their own, so that Tilth sees two apps with names of their own.
+// <folder>/order.json says ({ "title": "...", "full": true }) and writes what became of it to <folder>/state.json, where "full" is
+// true once macOS is done with the way into full screen, and false once it is done with the way back. try-mac.sh puts it in bundles of their own, so
+// that Tilth sees two apps with names of their own.
 import AppKit
 import ApplicationServices
 import IOKit
@@ -15,13 +16,16 @@ struct Refused: Error { let why: String }
 
 // ---- the other app ----
 
-final class Desk: NSObject, NSApplicationDelegate {
+final class Desk: NSObject, NSApplicationDelegate, NSWindowDelegate {
   let folder: URL
   let window = NSWindow(contentRect: NSRect(x: 60, y: 200, width: 560, height: 320), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 560, height: 320))
   var timer: Timer?
   var awake: NSObjectProtocol?
-  var wantsFull = false
+  /// Not the window's style, which changes while macOS still slides the window over and shows another one in its place.
+  var full = false
+  /// On the way into full screen or back, when macOS does not listen to being asked again.
+  var moving = false
   var written = ""
 
   init(folder: URL) { self.folder = folder }
@@ -37,6 +41,7 @@ final class Desk: NSObject, NSApplicationDelegate {
     window.collectionBehavior = [.fullScreenPrimary]
     window.isReleasedWhenClosed = false
     window.isRestorable = false
+    window.delegate = self
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(text)
     NSApp.activate(ignoringOtherApps: true)
@@ -45,19 +50,25 @@ final class Desk: NSObject, NSApplicationDelegate {
     self.timer = timer
   }
 
+  func windowDidEnterFullScreen(_ note: Notification) { (full, moving) = (true, false) }
+  func windowDidExitFullScreen(_ note: Notification) { (full, moving) = (false, false) }
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) { moving = false }
+  func windowDidFailToExitFullScreen(_ window: NSWindow) { moving = false }
+
   @objc func look() {
     if let data = try? Data(contentsOf: folder.appendingPathComponent("order.json")),
       let order = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     {
       if let title = order["title"] as? String, title != window.title { window.title = title }
-      let full = order["full"] as? Bool ?? false
-      if full != wantsFull {
-        wantsFull = full
+      let wanted = order["full"] as? Bool ?? false
+      if wanted != full, !moving {
+        moving = true
         window.toggleFullScreen(nil)
       }
     }
     let state: [String: Any] = [
-      "title": window.title, "active": NSApp.isActive, "key": window.isKeyWindow, "full": window.styleMask.contains(.fullScreen), "text": text.string,
+      "title": window.title, "active": NSApp.isActive, "key": window.isKeyWindow, "full": full, "text": text.string,
+      "window": window.windowNumber,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), let line = String(data: data, encoding: .utf8) else { return }
     if line != written, (try? data.write(to: folder.appendingPathComponent("state.json"), options: .atomic)) != nil { written = line }
@@ -456,6 +467,11 @@ func words(_ order: [String: Any], _ name: String) throws -> String {
     return true
   case "wake": return wake(pid_t(try number(order, "pid")), try words(order, "how"))
   case "tree": return try tree(pid_t(try number(order, "pid")), order["of"] as? String ?? "windows")
+  case "announce":
+    // What System Settings tells every app when its switch for Accessibility is turned: an app keeps macOS's answer until it hears this.
+    DistributedNotificationCenter.default().postNotificationName(
+      Notification.Name("com.apple.accessibility.api"), object: nil, userInfo: nil, deliverImmediately: true)
+    return true
   case "answers": return answers(pid_t(try number(order, "pid")))
   case "at": return try stack(try number(order, "x"), try number(order, "y"), (order["pid"] as? NSNumber)?.int32Value)
   case "act":
