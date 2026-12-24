@@ -11,9 +11,15 @@
 //!
 //! What is known of macOS and what is only believed `[2026-12-24]`:
 //! - The permission asked for is Accessibility. With it an app says the title of its own window, so
-//!   it works for every app and every browser. Asking whether it is there never prompts, and a
-//!   program that runs sees it given. Screen Recording, which Tilth asked for before, puts titles in
-//!   the list of windows (`Seen::name`), and where it was given it still does.
+//!   it works for every app and every browser. Asking whether it is there never prompts. Screen
+//!   Recording, which Tilth asked for before, puts titles in the list of windows (`Seen::name`), and
+//!   where it was given it still does.
+//! - A program that runs may never hear that it was given: `AXIsProcessTrusted` keeps its answer until
+//!   System Settings announces a change, and at the first switch, the one that takes a password or a
+//!   finger, that comes about a second before macOS has written the permission down. A look in that
+//!   second keeps the old no for as long as the program runs. (Seen on macOS 26.7 with the answer kept
+//!   from before; the order is as AltTab and others measured it on macOS 27.) So a no is checked with
+//!   tccd, which keeps the permissions and answers each time anew (`tccd_allows`).
 //! - Asking with the prompt shows macOS's own question, which has an Open System Settings button, and
 //!   puts Tilth on the list there. Later it may show nothing, and it does not say which it did. So
 //!   `ask_titles` looks whether a window came up, and opens the pane only when none did.
@@ -174,24 +180,37 @@ const API_DISABLED: i32 = -25211;
 /// The app did not answer in time (kAXErrorCannotComplete).
 const CANNOT_COMPLETE: i32 = -25204;
 
-/// macOS does not let Tilth ask the app.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Refused;
+/// Why an app told nothing of its windows, not even that they have no title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Untold {
+    /// macOS does not let Tilth ask the app.
+    Refused,
+    /// The app did not answer in time: it is busy, or it never answers anyone.
+    Stuck,
+}
 
 /// The title of the window the user is in, from what the app answers for each of `WINDOWS`: the
 /// title, or macOS's error. An app that is stuck is asked once a look, so that a look stays short.
 pub fn title_among(
     mut ask: impl FnMut(&'static str) -> Result<String, i32>,
-) -> Result<Option<String>, Refused> {
+) -> Result<Option<String>, Untold> {
     for window in WINDOWS {
         match ask(window) {
             Ok(title) if !title.is_empty() => return Ok(Some(title)),
-            Err(API_DISABLED) => return Err(Refused),
-            Err(CANNOT_COMPLETE) => break,
+            Err(API_DISABLED) => return Err(Untold::Refused),
+            Err(CANNOT_COMPLETE) => return Err(Untold::Stuck),
             _ => {}
         }
     }
     Ok(None)
+}
+
+/// Whether Tilth has the permission, by what the system's own check says (`AXIsProcessTrusted`), which can
+/// be an old no, and by what tccd says, where that can be asked. An old yes shows by itself: the
+/// apps refuse (`allowed`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn given(kept: bool, tccd: impl FnOnce() -> Option<bool>) -> bool {
+    kept || tccd() == Some(true)
 }
 
 /// Whether Tilth may ask apps for their titles: macOS says so (`trusted`), and does not refuse look
@@ -201,23 +220,34 @@ pub fn allowed(trusted: bool, refused: u8, by_app: bool) -> bool {
     trusted && (by_app || refused < 2)
 }
 
-/// The browsers built on Chromium whose own strings were read: how the app's key begins, and what
-/// they put after the page's title, in every language.
-const CHROMIUMS: [(&str, &str); 3] = [
+/// The browsers whose windows Chromium names for screen readers: how the app's key begins, and what
+/// they put after the page's title, in every language. Edge's and Comet's own strings were not read
+/// on a Mac, so there is none and what stands after their pages is kept.
+const CHROMIUMS: [(&str, &str); 5] = [
     ("google chrome", " - Google Chrome"),
     ("chromium", " - Chromium"),
     ("brave browser", " - Brave"),
+    ("microsoft edge", ""),
+    ("comet", ""),
 ];
+/// What Chromium puts before the name of the tab's group. In English: another language's words are
+/// not known here, and the group's name then stays.
+const GROUP: &str = " - Part of group ";
 
 /// A title as `app` shows it. Chromium gives its window a longer one for screen readers, with the
-/// name of the user's profile at the end ("Essay - Google Docs - Google Chrome - Sam"), which is no
-/// part of the page and must not match a rule.
+/// name of the tab's group after the page's title, and that of the user's profile at the end
+/// ("Essay - Google Docs - Part of group Work - Pinned - Google Chrome - Sam"). Both are the user's
+/// own words and no part of the page, so they must not match a rule. What stands between the group
+/// and the browser's name is Chromium's too (pinned, playing, memory) and goes with it.
 pub fn shown_title(app: &str, mut title: String) -> String {
     let key = normalize_app(app);
-    if let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app))
-        && let Some(at) = title.rfind(tail)
-    {
-        title.truncate(at + tail.len());
+    let Some((_, tail)) = CHROMIUMS.iter().find(|(app, _)| key.starts_with(app)) else {
+        return title;
+    };
+    let end = title.rfind(tail).unwrap_or(title.len());
+    title.truncate(end + tail.len());
+    if let Some(group) = title[..end].rfind(GROUP) {
+        title.replace_range(group..end, "");
     }
     title
 }
@@ -349,11 +379,12 @@ pub fn login_refused(_entry: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 mod sys {
+    use std::ffi::{CStr, c_char, c_int, c_void};
     use std::path::Path;
     use std::process::Command;
     use std::ptr::NonNull;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use objc2::rc::{Retained, autoreleasepool};
@@ -375,7 +406,7 @@ mod sys {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{
-        PANE, Rect, Refused, Seen, TitlesList, allowed, idle_from, no_pane, prompt_showed,
+        PANE, Rect, Seen, TitlesList, Untold, allowed, given, idle_from, no_pane, prompt_showed,
         session_away, title_among,
     };
 
@@ -398,15 +429,75 @@ mod sys {
         ) -> i32;
     }
 
+    /// `audit_token_t`: how the system tells which process asks.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AuditToken([u32; 8]);
+
+    // From `dlfcn.h`, `mach/mach_init.h` and `mach/task.h`, in the library every program has.
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut AuditToken, count: *mut u32) -> c_int;
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// `Boolean TCCAccessCheckAuditToken(CFStringRef service, audit_token_t token, CFDictionaryRef options)`
+    type TccCheck = unsafe extern "C" fn(&CFString, AuditToken, Option<&CFDictionary>) -> u8;
+
+    /// The check of TCC.framework, which is Apple's own and undocumented. It is looked up as Tilth runs,
+    /// so a macOS without it only leaves the answer out.
+    fn tcc_check() -> Option<TccCheck> {
+        const TCC: &CStr = c"/System/Library/PrivateFrameworks/TCC.framework/TCC";
+        const RTLD_LAZY: c_int = 1;
+        static FOUND: OnceLock<Option<TccCheck>> = OnceLock::new();
+        *FOUND.get_or_init(|| {
+            // SAFETY: both names end in a NUL, and a library that is not there gives null. What is
+            // found is the function above, whose shape other apps use as it stands here.
+            unsafe {
+                let library = NonNull::new(dlopen(TCC.as_ptr(), RTLD_LAZY))?;
+                let check = NonNull::new(dlsym(
+                    library.as_ptr(),
+                    c"TCCAccessCheckAuditToken".as_ptr(),
+                ))?;
+                Some(std::mem::transmute::<*mut c_void, TccCheck>(check.as_ptr()))
+            }
+        })
+    }
+
+    /// Whether tccd, which keeps the permissions, says that Tilth has Accessibility now; None where it
+    /// cannot be asked. Never prompts. Takes about 10 ms.
+    fn tccd_allows() -> Option<bool> {
+        const TASK_AUDIT_TOKEN: u32 = 15;
+        let check = tcc_check()?;
+        let mut token = AuditToken([0; 8]);
+        let mut count = 8;
+        // SAFETY: `token` is ours and as long as `count` says.
+        let error = unsafe { task_info(mach_task_self_, TASK_AUDIT_TOKEN, &mut token, &mut count) };
+        if error != 0 {
+            return None;
+        }
+        let service = CFString::from_static_str("kTCCServiceAccessibility");
+        // SAFETY: the service is a string, the token is this process's, and no options are given.
+        Some(unsafe { check(&service, token, None) } != 0)
+    }
+
+    /// Whether macOS says that Tilth has the Accessibility permission. Never prompts.
+    fn trusted() -> bool {
+        // SAFETY: no options are asked for.
+        given(
+            unsafe { AXIsProcessTrustedWithOptions(None) } != 0,
+            tccd_allows,
+        )
+    }
+
     /// Looks in a row at which macOS did not let Tilth ask the app in front.
     static REFUSED: AtomicU8 = AtomicU8::new(0);
 
-    /// Whether Tilth has the Accessibility permission. Never prompts.
+    /// Whether Tilth has the Accessibility permission, and apps do not refuse it all the same.
     fn may_ask_apps() -> bool {
-        // SAFETY: no options are asked for.
-        let trusted = unsafe { AXIsProcessTrustedWithOptions(None) } != 0;
         let refused = REFUSED.load(Ordering::Relaxed);
-        allowed(trusted, refused, refused > 0 && apps_are_picked())
+        allowed(trusted(), refused, refused > 0 && apps_are_picked())
     }
 
     /// Whether this macOS lets the user give the permission for some apps alone.
@@ -591,16 +682,20 @@ mod sys {
     /// The title of the window the user is in, of the app in front, by the Accessibility permission;
     /// None without it, and for an app that says none. For the tracker's thread alone, and never
     /// about Tilth itself, whose main thread would have to answer while a quit waits for this one.
-    pub fn front_title(pid: i64) -> Option<String> {
-        // SAFETY: no options are asked for.
-        if unsafe { AXIsProcessTrustedWithOptions(None) } == 0 {
+    pub fn front_title(pid: i64) -> Result<Option<String>, Untold> {
+        if !trusted() {
             REFUSED.store(0, Ordering::Relaxed);
-            return None;
+            return Ok(None);
         }
-        // SAFETY: a function with Create in its name, about any process there is or is not.
-        let app = unsafe {
-            CFRetained::from_raw(AXUIElementCreateApplication(i32::try_from(pid).ok()?)?)
+        let Some(app) = i32::try_from(pid)
+            .ok()
+            // SAFETY: a function with Create in its name, about any process there is or is not.
+            .and_then(|pid| unsafe { AXUIElementCreateApplication(pid) })
+        else {
+            return Ok(None);
         };
+        // SAFETY: it is ours, by the rule above.
+        let app = unsafe { CFRetained::from_raw(app) };
         let title = title_among(|window| {
             let window = ask(&app, window)?;
             // SAFETY: takes nothing.
@@ -614,18 +709,18 @@ mod sys {
                 .unwrap_or_default())
         });
         let refused = match title {
-            Err(Refused) => REFUSED.load(Ordering::Relaxed).saturating_add(1),
-            Ok(_) => 0,
+            Err(Untold::Refused) => REFUSED.load(Ordering::Relaxed).saturating_add(1),
+            Err(Untold::Stuck) | Ok(_) => 0,
         };
         REFUSED.store(refused, Ordering::Relaxed);
-        title.ok().flatten()
+        title
     }
 
     /// One attribute of `element`, which must be an `AXUIElement`, or macOS's error. The app it
     /// belongs to answers on its main thread, so one that is stuck is given up on soon.
     fn ask(element: &CFType, attribute: &'static str) -> Result<CFRetained<CFType>, i32> {
-        // Long enough for a browser busy with a page: a look without its title would take the
-        // overlay off a blocked site. Under the second that a quit waits for this thread.
+        // Long enough for most browsers busy with a page; the tracker passes over a look or two at
+        // one that is not done. Under the second that a quit waits for this thread.
         const PATIENCE_S: f32 = 0.8;
         const NO_VALUE: i32 = -25212;
         let mut value = None;
@@ -693,13 +788,15 @@ mod sys {
         #[test]
         fn the_system_answers() {
             assert!(titles_readable().is_some());
+            // Apple's own check is there, and answers.
+            assert!(tccd_allows().is_some());
             assert!(idle_s().is_some());
             if !away() {
                 assert!(windows().iter().all(|w| w.id > 0 && w.pid > 0));
             }
             let _ = (front_app(), display_asleep());
             // Tilth itself is never asked, and no process has this number.
-            assert_eq!(front_title(i64::from(i32::MAX)), None);
+            assert!(!matches!(front_title(i64::from(i32::MAX)), Ok(Some(_))));
         }
 
         #[test]
@@ -882,9 +979,32 @@ mod tests {
             assert_eq!(title(main, Ok("Notes")), (ok("Notes"), 2), "{main:?}");
         }
         assert_eq!(title(Err(NO_VALUE), Err(NO_VALUE)), (ok(""), 2));
-        // Stuck: no title this time, and not a second wait.
-        assert_eq!(title(Err(CANNOT_COMPLETE), Ok("Notes")), (ok(""), 1));
-        assert_eq!(title(Err(API_DISABLED), Ok("Notes")), (Err(Refused), 1));
+        // Stuck: that is told apart from no title, and there is no second wait.
+        assert_eq!(
+            title(Err(CANNOT_COMPLETE), Ok("Notes")),
+            (Err(Untold::Stuck), 1)
+        );
+        assert_eq!(
+            title(Err(NO_VALUE), Err(CANNOT_COMPLETE)),
+            (Err(Untold::Stuck), 2)
+        );
+        assert_eq!(
+            title(Err(API_DISABLED), Ok("Notes")),
+            (Err(Untold::Refused), 1)
+        );
+    }
+
+    #[test]
+    fn a_permission_given_while_tilth_runs_is_seen_past_an_old_no() {
+        assert!(
+            given(false, || Some(true)),
+            "the answer kept is from before"
+        );
+        assert!(!given(false, || Some(false)));
+        assert!(!given(false, || None), "nobody to ask but the old answer");
+        assert!(given(true, || panic!(
+            "a yes is not checked: apps refuse if it is old"
+        )));
     }
 
     #[test]
@@ -939,9 +1059,137 @@ mod tests {
         ] {
             assert_eq!(shown(app, title), is);
         }
+        // A browser whose own strings were not read keeps what it says.
+        let page = "Cats - YouTube - Microsoft Edge - Sam";
+        assert_eq!(shown("/Applications/Microsoft Edge.app", page), page);
         // Another browser's page that is about Chrome keeps all of its title.
         let page = "Tips - Google Chrome - YouTube";
         assert_eq!(shown("/Applications/Safari.app", page), page);
+    }
+
+    #[test]
+    fn the_name_of_a_tab_group_is_no_part_of_a_title() {
+        const CHROME: &str = "/Applications/Google Chrome.app";
+        const EDGE: &str = "/Applications/Microsoft Edge.app";
+        const VIDEO: &str = "Lo-fi beats - YouTube - Google Chrome";
+        for (app, title, is) in [
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Google Chrome",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Pinned - Google Chrome",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group IB - Economics - Audio playing - Google Chrome - Economics",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "Lo-fi beats - YouTube - Part of group Economics - Pinned - Audio playing - High memory usage - 800 MB - Google Chrome (Incognito)",
+                VIDEO,
+            ),
+            (
+                CHROME,
+                "YouTube - Left view - Part of group Economics - Google Chrome",
+                "YouTube - Left view - Google Chrome",
+            ),
+            // The browser's name as some languages write it, after an en dash.
+            (
+                CHROME,
+                "YouTube - Part of group Economics \u{2013} Google Chrome Beta",
+                "YouTube",
+            ),
+            // A group with no name says nothing of the user's.
+            (
+                CHROME,
+                "YouTube - Part of unnamed group - Google Chrome",
+                "YouTube - Part of unnamed group - Google Chrome",
+            ),
+            (
+                "/Applications/Brave Browser.app",
+                "YouTube - Part of group Economics - Brave",
+                "YouTube - Brave",
+            ),
+            (
+                EDGE,
+                "YouTube - Part of group Economics - Microsoft Edge - Sam",
+                "YouTube",
+            ),
+            (
+                "/Applications/Comet.app",
+                "YouTube - Part of group Economics - Pinned - Comet",
+                "YouTube",
+            ),
+            (
+                "/Applications/Safari.app",
+                "Z4 - Part of group theory",
+                "Z4 - Part of group theory",
+            ),
+        ] {
+            assert_eq!(shown_title(app, title.to_string()), is, "{title}");
+        }
+    }
+
+    /// What the tracker makes of a tab in a group: the group's name chooses nothing.
+    #[test]
+    fn a_tab_group_named_after_a_subject_or_a_site_counts_for_neither() {
+        use crate::classify::{Flag, MatchOn, RuleKind, RuleRow, Sample, State, classify, usable};
+        let rule = |id: &str, kind, pattern: &str, flag| RuleRow {
+            id: id.into(),
+            kind,
+            match_on: MatchOn::Title,
+            pattern: pattern.into(),
+            subject_id: (kind == RuleKind::Map).then(|| "econ".to_string()),
+            enabled: true,
+            flag,
+            sort: 0,
+            deleted: false,
+        };
+        let rules = usable(
+            &[
+                rule("yt", RuleKind::Block, "- YouTube", Some(Flag::Mapped)),
+                rule("reddit", RuleKind::Block, "reddit", None),
+                rule("docs", RuleKind::Allow, "- Google Docs", None),
+                rule("dojo", RuleKind::Allow, "RevisionDojo", None),
+                rule("econ", RuleKind::Map, "Economics", None),
+            ],
+            &["econ".to_string()].into(),
+        );
+        for (title, state) in [
+            (
+                "Lo-fi beats - YouTube - Part of group Economics - Audio playing - Google Chrome",
+                State::Distract,
+            ),
+            (
+                "YouTube - Part of group Economics - Google Chrome - Sam",
+                State::Distract,
+            ),
+            (
+                "Economics 101 - YouTube - Part of group Fun - Google Chrome",
+                State::Study,
+            ),
+            (
+                "Nike shoes - Part of group RevisionDojo - Google Chrome",
+                State::Neutral,
+            ),
+            (
+                "Essay - Google Docs - Part of group Reddit - Google Chrome",
+                State::Study,
+            ),
+        ] {
+            let app = "/Applications/Google Chrome.app".to_string();
+            let sample = Sample {
+                title: shown_title(&app, title.to_string()),
+                app,
+                idle_s: 0,
+            };
+            assert_eq!(classify(&sample, &rules, 120, true).state, state, "{title}");
+        }
     }
 
     #[test]

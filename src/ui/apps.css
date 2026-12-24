@@ -92,6 +92,12 @@
   margin-top: 8px;
 }
 
+/* What else the words match: under them, in ink, since it is about the choice just made. */
+.app-also {
+  margin: -2px 0 6px;
+  color: var(--ink);
+}
+
 .app-unknown {
   margin: 2px 0 10px;
 }

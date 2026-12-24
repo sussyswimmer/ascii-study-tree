@@ -5,9 +5,9 @@
 //   It can be put away until Tilth starts again, and is read out once a launch.
 // The composer's line shows nowhere titles can be read (every Windows and Linux computer), and not where Tracking or Lock-in was switched off.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { store } from "../state/store";
-import { Icon } from "./bits";
+import { Icon, useFocusKept } from "./bits";
 import "./blocking.css";
 import { type Blocking, type BlockingInput, type BlockRule, blockingStatus, CUE_FIX, CUE_HIDE, cueMayApply, cueSaid, cueShown, cueText, STATUS_FIX } from "./blocking-rules";
 
@@ -92,6 +92,10 @@ let hiddenThisLaunch = false;
 /** Read out already since Tilth started. */
 let saidThisLaunch = false;
 
+/** Focus stays at the composer when the slip goes: its box, or the timer bar. */
+const toComposer = (): void =>
+  (document.querySelector<HTMLElement>(".composer input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true });
+
 /**
  * The composer's one line, as a slip over it (never in its box, so nothing in the timer bar moves). `busy` while something else speaks there.
  * It comes after the box in the page, so Tab reaches Start or Stop first.
@@ -108,12 +112,14 @@ export function BlockCue({ blocking, busy }: { blocking: Omit<BlockingInput, "ru
     saidThisLaunch = true;
     setSay(cueSaid(blocking.titles));
   }, [shown, blocking.titles]);
+  // It goes by itself when the permission comes, and may have focus then.
+  const slip = useRef<HTMLDivElement>(null);
+  useFocusKept(slip, !shown, toComposer);
   if (!may) return null;
   const hide = (): void => {
     hiddenThisLaunch = true;
     setHidden(true);
-    // Focus was on the button that goes: it stays at the composer.
-    (document.querySelector<HTMLElement>(".composer-box input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true });
+    toComposer();
   };
   return (
     <>
@@ -122,7 +128,7 @@ export function BlockCue({ blocking, busy }: { blocking: Omit<BlockingInput, "ru
       </span>
       {shown && (
         // "tracking": the shell's slip over the composer, for which every card already leaves room.
-        <div class="tracking block-cue">
+        <div ref={slip} class="tracking block-cue">
           <span class="block-cue-mark" aria-hidden="true">
             {"\u25cb"}
           </span>
@@ -147,8 +153,11 @@ export function BlockStatus({ status, onTitles }: { status: Blocking; onTitles()
   // where nobody did (rules that wait for the titles, a computer that gives no window).
   const whole = status.works && !status.cue;
   const tone = whole ? "fine" : status.cue || status.why === "unavailable" ? "held" : "off";
+  // Its button goes when the permission comes.
+  const box = useRef<HTMLDivElement>(null);
+  useFocusKept(box, !status.toTitles, () => box.current?.closest<HTMLElement>(".panel")?.focus({ preventScroll: true }));
   return (
-    <div class={`block-status ${tone}`}>
+    <div ref={box} class={`block-status ${tone}`}>
       <p id="rules-block-status" role="status">
         <span class="block-status-mark" aria-hidden="true">
           {whole ? "\u25cf" : "\u25cb"}

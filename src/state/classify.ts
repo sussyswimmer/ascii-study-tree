@@ -23,7 +23,14 @@
 // an em dash before a space are then the same in it and in the title, so "Personal — YouTube" (a Safari profile's window) holds "- YouTube". It also
 // matches the site's own home page, whose title begins with the name: the title's first part, which is what is left of it up to the first spaced dash or
 // spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages" are taken off, is exactly the name ("(3) YouTube - Google
-// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's.
+// Chrome", "Discord | Friends"). So "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the counter stands behind
+// an em dash: when what follows the title's first spaced em dash begins with one, its first part may be the name too ("Personal — (3) YouTube").
+//
+// The end of a page's title (title rules of every kind, titleMatches): an alternative that begins with a slash and a space ("/ X") matches only where the
+// page's title ends, since that is where X puts its name and "1 / x - Google Search" is maths. After it may come only what a browser adds (onlyBrowser): its
+// name, the words Chromium has for a tab, Edge's "and 3 more pages" in any language, and one profile's name, which stands behind an em dash
+// (Firefox), behind the browser's name, or before Edge's. Before Edge's name, "Search" (Bing's pages) and a part that begins with "Google " are sites, and
+// "Brave Search" is one everywhere.
 //
 // App names (appKey): lowercased, everything up to the last `/` or `\` dropped, then one trailing `.exe` or `.app` dropped.
 
@@ -109,21 +116,119 @@ export function patternMatches(pattern: string, lowered: string): boolean {
 /** En and em dashes that stand before a space, as hyphens. */
 const plainDashes = (text: string): string => text.replace(/[\u2013\u2014](?= )/g, "-");
 
+/** A leading "(3)" or "(99+)". */
+const COUNTER = /^\([0-9]+\+?\)/;
+
+/** Edge's trailing " and 3 more pages". */
+const MORE_PAGES = / and [0-9]+ more pages?$/;
+
 /** The first part of a lowercased title with plain dashes: where a home page has its site's name (see the notes on sites at the top). */
 function firstPart(title: string): string {
-  const rest = title.replace(EDGE_SPACE, "").replace(/^\([0-9]+\+?\)/, "").replace(EDGE_SPACE, "");
+  const rest = title.replace(EDGE_SPACE, "").replace(COUNTER, "").replace(EDGE_SPACE, "");
   const cuts = [rest.indexOf(" - "), rest.indexOf(" | ")].filter((i) => i >= 0);
   const part = cuts.length > 0 ? rest.slice(0, Math.min(...cuts)) : rest;
-  return part.replace(EDGE_SPACE, "").replace(/ and [0-9]+ more pages?$/, "").replace(EDGE_SPACE, "");
+  return part.replace(EDGE_SPACE, "").replace(MORE_PAGES, "").replace(EDGE_SPACE, "");
 }
 
-/** Whether a pattern matches a window title already lowercased: as a substring, or as a site's name (see the notes on sites at the top). */
+/**
+ * Whether a lowercased title is of the site's own page: its first part is the name, or the part after a Safari profile's name is, when that begins with a
+ * counter. Without one the title holds "- name" and matches as a substring.
+ */
+function isPageOf(title: string, name: string): boolean {
+  if (firstPart(plainDashes(title)) === name) return true;
+  const dash = title.indexOf(" \u2014 ");
+  const page = dash < 0 ? "" : plainDashes(title.slice(dash + 3).replace(EDGE_SPACE, ""));
+  return COUNTER.test(page) && firstPart(page) === name;
+}
+
+/** Browsers' own names, as they end a lowercased title. */
+const BROWSERS: readonly string[] = [
+  "google chrome",
+  "chromium",
+  "brave",
+  "microsoft edge",
+  "opera",
+  "vivaldi",
+  "yandex browser",
+  "comet",
+  "whale",
+  "c\u1ed1c c\u1ed1c",
+  "mozilla firefox",
+  "firefox",
+  "librewolf",
+  "waterfox",
+  "zen browser",
+  "tor browser",
+  "pale moon",
+  "seamonkey",
+];
+
+/**
+ * What a browser says of a tab or a window after the page's title: Chromium's words for screen readers, which a Mac gives as the title, and Firefox's
+ * private window. English only.
+ */
+const LABELS: readonly string[] = [
+  "left view",
+  "right view",
+  "top view",
+  "bottom view",
+  "part of unnamed group",
+  "part of group",
+  "pinned",
+  "permission requested,",
+  "audio playing",
+  "audio muted",
+  "video playing in picture-in-picture mode",
+  "camera and microphone recording",
+  "microphone recording",
+  "camera recording",
+  "tab content shared",
+  "high memory usage",
+  "private browsing",
+];
+
+/** Whether `part` is one of `names`, alone or with more words after it ("google chrome (incognito)"). */
+const isNamed = (part: string, names: readonly string[]): boolean => names.some((name) => part === name || part.startsWith(`${name} `));
+
+/** Whether `part` is a browser's name. "Brave Search" is a site. */
+const isBrowser = (part: string): boolean => isNamed(part, BROWSERS) && !isNamed(part, ["brave search"]);
+
+/** Whether `text` is what Edge says of a window's other tabs, in any language: words with one number among them (" and 3 more pages", " und 3 weitere seiten"). */
+const isOtherTabs = (text: string): boolean => text.startsWith(" ") && text.match(/[0-9]+/g)?.length === 1 && !/[!-&(-/:-@[-`{-~]/.test(text);
+
+/** Whether what follows a page's title in a lowercased window title is a browser's alone (see the notes on the end of a page's title at the top). */
+function onlyBrowser(after: string): boolean {
+  // Edge writes a zero-width space in its name, and in Spanish a colon before it.
+  const groups = after.replace(/\u200b/g, "").replace(/: microsoft edge/g, " - microsoft edge").replace(/ \u2013 /g, " - ").split(" \u2014 ");
+  const parts = groups.flatMap((group, i) => group.split(" - ").map((part, j) => ({ part, emDash: i > 0 && j === 0 })));
+  const isEdge = (part: string): boolean => isNamed(part, ["microsoft edge"]);
+  const first = parts[0].part;
+  if (first !== "" && !(parts.some(({ part }) => isEdge(part)) && isOtherTabs(first))) return false;
+  let profile = false;
+  return parts.slice(1).every(({ part, emDash }, i) => {
+    const before = parts[i].part;
+    // The amount of memory is a part of its own.
+    if (isBrowser(part) || isNamed(part, LABELS) || before === "high memory usage") return true;
+    const beforeEdge = i + 2 < parts.length && isEdge(parts[i + 2].part);
+    const site = part.startsWith("google ") || isNamed(part, ["search", "brave search"]);
+    if (profile || !(emDash || isBrowser(before) || (beforeEdge && !site))) return false;
+    profile = true;
+    return true;
+  });
+}
+
+/** Whether a pattern matches a window title already lowercased: as a substring, as a site's name, or at the end of the page's title (see the top). */
 export function titleMatches(pattern: string, lowered: string): boolean {
   const title = plainDashes(lowered);
+  const whole = lowered.replace(/\p{White_Space}+$/u, "");
   return alternatives(pattern).some((alt) => {
-    if (lowered.includes(alt)) return true;
+    if (alt.startsWith("/ ")) {
+      const at = whole.lastIndexOf(alt);
+      return at >= 0 && onlyBrowser(whole.slice(at + alt.length));
+    }
+    if (whole.includes(alt)) return true;
     const site = plainDashes(alt);
-    return site.startsWith("- ") && (title.includes(site) || firstPart(title) === site.slice(2).replace(EDGE_SPACE, ""));
+    return site.startsWith("- ") && (title.includes(site) || isPageOf(lowered, site.slice(2).replace(EDGE_SPACE, "")));
   });
 }
 

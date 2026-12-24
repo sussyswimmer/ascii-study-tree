@@ -2068,6 +2068,886 @@
         "subjectId": null,
         "ruleId": null
       }
+    },
+    {
+      "name": "YouTube's home page with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page with a counter past 99 in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (99+) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "Discord with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (1) Discord | Friends",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "a Discord channel with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (1) Discord | #general | Study",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-3-web"
+      }
+    },
+    {
+      "name": "a video with a counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (3) Funny cats - YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a page about YouTube with a number in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Notes — (3) YouTube essay plan",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a bracket that is no counter in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (a) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a counter in the third part of a title",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Essay — Notes — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a document about YouTube with a number",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Notes - (3) YouTube essay plan - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "X with a counter",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "(2) Home / X",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Safari profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Personal — (2) Home / X",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "chrome.exe",
+        "title": "Home / X - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Chrome with a profile named",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Home / X - Google Chrome - Sam",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Chrome's incognito window",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Home / X - Google Chrome (Incognito)",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Chrome as it plays",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Sam (@sam) / X - Audio playing - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Chrome with all that Chrome adds",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Home / X - Left view - Part of unnamed group - Pinned - Audio muted - High memory usage - 1.2 GB - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a group in a browser that keeps its name",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Vivaldi.app",
+        "title": "Home / X - Part of group Fun - Vivaldi",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Edge with the profile last",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Microsoft Edge.app",
+        "title": "Home / X - Microsoft Edge - Personal",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Firefox",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox.exe",
+        "title": "Home / X — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Firefox profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox.exe",
+        "title": "Home / X — Work — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Firefox profile on a Mac",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Firefox.app",
+        "title": "Home / X — Work — Private Browsing",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Brave",
+      "rules": "seeds",
+      "sample": {
+        "app": "brave.exe",
+        "title": "Explore / X - Brave",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Opera",
+      "rules": "seeds",
+      "sample": {
+        "app": "opera.exe",
+        "title": "Explore / X - Opera",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "a post on X",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Sam on X: \"1 / x is not x\" / X",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "a search for 1 / x",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "1 / x - Google Search",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "integral of 1 / x - Google Search - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": "subject-math",
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in Chrome with a profile named",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "1 / x - Google Search - Google Chrome - Sam",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Google Search and 3 more pages - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in Edge with no profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Google Search - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in Firefox",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox.exe",
+        "title": "1 / x - Google Search — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a search for 1 / x in a Firefox profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "firefox.exe",
+        "title": "1 / x - Google Search — Work — Mozilla Firefox",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-6"
+      }
+    },
+    {
+      "name": "a document about 1 / x",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "Differentiating 1 / x - Google Docs",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a document about 1 / x in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Differentiating 1 / x - Google Docs - Audio playing - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a document about sin x / x and more",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "sin x / x limit - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "a page about 1 / x",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "The graph of 1 / x | Khan Academy - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Desmos - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a word that begins with x after a slash",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Units / xenon - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "YouTube in an unnamed Chrome group",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "YouTube - Part of unnamed group - Pinned - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a video in Chrome as it plays",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Google Chrome.app",
+        "title": "Lo-fi beats - YouTube - Audio playing - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "YouTube's home page with a counter in a Safari profile with a dash in its name",
+      "rules": "seeds",
+      "sample": {
+        "app": "/Applications/Safari.app",
+        "title": "IB - Econ — (3) YouTube",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-1"
+      }
+    },
+    {
+      "name": "a document whose title ends in a number and YouTube",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Notes - (3) YouTube - Google Docs - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "study",
+        "subjectId": null,
+        "ruleId": "allow-1"
+      }
+    },
+    {
+      "name": "X in a German Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X und 3 weitere Seiten - Persönlich - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Chinese Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "主頁 / X 和另外 3 個頁面 - 個人 - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in a Spanish Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Inicio / X y 3 páginas más - Personal: Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Edge Beta",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Home / X - Personal - Microsoft​ Edge Beta",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "X in Cốc Cốc",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "Trang chủ / X - Cốc Cốc",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "distract",
+        "subjectId": null,
+        "ruleId": "block-5"
+      }
+    },
+    {
+      "name": "a Brave search for 1 / x",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Brave Search - Brave",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Brave search for 1 / x in Edge with no profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Brave Search - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Bing search for 1 / x in Edge with no profile",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Search - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a Bing search for 1 / x in Edge with other tabs",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x - Search and 3 more pages - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x and a number in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "y = 1 / x + 3 | Desmos - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x from 1 to 3 in Edge",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x from 1 to 3 - Personal - Microsoft​ Edge",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
+    },
+    {
+      "name": "a page about 1 / x and a number in Chrome",
+      "rules": "seeds",
+      "sample": {
+        "app": "msedge.exe",
+        "title": "1 / x in 3 steps - Google Chrome",
+        "idleS": 0
+      },
+      "idleLimitS": 120,
+      "manualOpen": true,
+      "expect": {
+        "state": "neutral",
+        "subjectId": null,
+        "ruleId": null
+      }
     }
   ],
   "appKeys": [
