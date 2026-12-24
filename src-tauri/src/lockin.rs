@@ -17,8 +17,10 @@
 //! - **Where**: borderless, always on top, out of the taskbar, covering the work area of the
 //!   monitor the foreground window was last seen on (from the tracker), else the one under the
 //!   cursor, else the primary monitor. On a Mac, over a full-screen window it covers all of
-//!   that: the menu bar and the Dock are out of sight there, and the app would show in their place. It
-//!   follows an app that goes to full screen under it, once the tracker has seen that.
+//!   that: the menu bar and the Dock are out of sight there, and the app would show in their place.
+//! - **While it shows** it is looked at once a second. It follows the blocked app to another monitor
+//!   or, on a Mac, to full screen, once the tracker has seen that. One that could not be opened, or
+//!   that something closed, is opened again.
 //! - **On a Mac** it is built hidden and shown by `appkit::show_floating`: over a full-screen app
 //!   too, without bringing Tilth to the front. It cannot be focused at all there; a click still
 //!   reaches its buttons, the first one too.
@@ -29,14 +31,11 @@
 //!   (building a window on the main thread from a synchronous command deadlocks on Windows).
 
 use std::sync::Mutex;
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::mpsc::{self, Receiver, Sender};
-#[cfg(target_os = "macos")]
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
 use tauri::{LogicalPosition, LogicalSize};
 #[cfg(not(target_os = "macos"))]
@@ -108,77 +107,62 @@ impl EventSink for OverlaySink {
     }
 }
 
-/// How often the overlay is fitted again on a Mac.
-#[cfg(target_os = "macos")]
-const FIT_EVERY: Duration = Duration::from_secs(1);
+/// How often the overlay is looked at while it shows.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// The next order. On a Mac, while the overlay shows, it is kept over the app in front meanwhile:
-/// an app sent to full screen under it leaves the menu bar's and the Dock's places bare.
-#[cfg(target_os = "macos")]
-fn next(app: &AppHandle, orders: &Receiver<Order>, shown: Option<&str>) -> Option<Order> {
-    let Some(window) = shown.and_then(|label| app.get_webview_window(label)) else {
-        return orders.recv().ok();
-    };
+/// The overlay thread: keeps a window up from Show to Hide, over the app in front meanwhile.
+fn run(app: AppHandle, orders: Receiver<Order>) {
+    let mut wanted = false;
+    let mut label = String::new();
+    let mut made: u64 = 0;
+    let mut told = false;
     // Where it was put last. The first look fits it whatever it finds, because the tracker may have
     // seen the app halfway to full screen.
     let mut over = None;
     loop {
-        match orders.recv_timeout(FIT_EVERY) {
-            Ok(order) => return Some(order),
-            Err(RecvTimeoutError::Disconnected) => return None,
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-        let now = area(app);
-        if now == over {
-            continue;
-        }
-        over = now;
-        if let Some(a) = now
-            && let Err(e) = window
-                .set_size(LogicalSize::new(a.width, a.height))
-                .and_then(|()| window.set_position(LogicalPosition::new(a.x, a.y)))
-        {
-            eprintln!("tilth: the lock-in overlay could not follow the app: {e}");
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn next(_app: &AppHandle, orders: &Receiver<Order>, _shown: Option<&str>) -> Option<Order> {
-    orders.recv().ok()
-}
-
-/// The overlay thread: builds and destroys windows in the order the engine asked.
-fn run(app: AppHandle, orders: Receiver<Order>) {
-    let mut shown: Option<String> = None;
-    let mut made: u64 = 0;
-    while let Some(order) = next(&app, &orders, shown.as_deref()) {
+        let order = if wanted {
+            orders.recv_timeout(LOOK_EVERY)
+        } else {
+            orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
         match order {
-            Order::Show => {
-                // Another blocked app while one shows: the page follows the event.
-                if shown
-                    .as_deref()
-                    .is_some_and(|l| app.get_webview_window(l).is_some())
-                {
-                    continue;
-                }
-                made += 1;
-                let label = format!("{LABEL_PREFIX}{made}");
-                match build(&app, &label) {
-                    Ok(()) => shown = Some(label),
-                    Err(e) => {
-                        eprintln!("tilth: the lock-in overlay could not open: {e}");
-                        shown = None;
-                    }
-                }
-            }
-            Order::Hide => {
-                if let Some(window) = shown.take().and_then(|l| app.get_webview_window(&l))
-                    && let Err(e) = window.destroy()
-                {
+            Ok(Order::Show) => (wanted, told) = (true, false),
+            Ok(Order::Hide) => wanted = false,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        match app.get_webview_window(&label) {
+            Some(window) if !wanted => {
+                if let Err(e) = window.destroy() {
                     eprintln!("tilth: the lock-in overlay could not close: {e}");
                 }
+                // A new label for the next, whether this one is gone by then or not.
+                label.clear();
             }
+            // Another blocked app while one shows: the page follows the event.
+            Some(window) => {
+                let now = area(&app);
+                if now == over {
+                    continue;
+                }
+                over = now;
+                if let Some(area) = now
+                    && let Err(e) = fit(&window, area)
+                {
+                    eprintln!("tilth: the lock-in overlay could not follow the app: {e}");
+                }
+            }
+            None if wanted => {
+                made += 1;
+                label = format!("{LABEL_PREFIX}{made}");
+                over = None;
+                if let Err(e) = build(&app, &label)
+                    && !std::mem::replace(&mut told, true)
+                {
+                    eprintln!("tilth: the lock-in overlay could not open: {e}");
+                }
+            }
+            None => {}
         }
     }
 }
@@ -226,6 +210,27 @@ fn area(app: &AppHandle) -> Option<Rect> {
         Some((p.x, p.y))
     });
     cover(foreground(), pointer, &screens)
+}
+
+#[cfg(target_os = "macos")]
+fn fit(window: &WebviewWindow, a: Rect) -> tauri::Result<()> {
+    window.set_size(LogicalSize::new(a.width, a.height))?;
+    window.set_position(LogicalPosition::new(a.x, a.y))
+}
+
+/// Exact in pixels, whatever scale the window was built at (two monitors at different scales).
+/// Moving never activates the window; resizing is done only when needed, since on Windows it
+/// rewrites the window's flags.
+#[cfg(not(target_os = "macos"))]
+fn fit(
+    window: &WebviewWindow,
+    (pos, size, _): (PhysicalPosition<i32>, PhysicalSize<u32>, f64),
+) -> tauri::Result<()> {
+    window.set_position(pos)?;
+    if window.inner_size()? != size {
+        window.set_size(size)?;
+    }
+    Ok(())
 }
 
 /// The work area to cover, in physical pixels, and its scale.
@@ -303,16 +308,10 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
         builder = builder.center();
     }
     let window = builder.build()?;
-    // Exact in pixels, whatever scale the builder's logical units were read at (two monitors at
-    // different scales). Moving never activates the window; resizing is done only when needed,
-    // since on Windows it rewrites the window's flags.
-    if let Some((pos, size, _)) = area {
-        window.set_position(pos)?;
-        if window.inner_size()? != size {
-            window.set_size(size)?;
-        }
+    match area {
+        Some(area) => fit(&window, area),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
