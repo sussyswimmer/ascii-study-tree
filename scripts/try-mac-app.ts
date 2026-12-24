@@ -601,7 +601,7 @@ await step("Launch at login", async () => {
 
 await step("The garden", async () => {
   const w = await openGarden();
-  await sleep(7500); // It grows in over 7 s.
+  await sleep(7500); // Its opening takes about 4 s, from the first frame drawn; the garden is whole well before this.
   const path = shot("garden", w);
   assert.ok(path, "the window can be pictured");
   const share = await lit(path);

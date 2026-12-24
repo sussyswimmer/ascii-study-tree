@@ -10,7 +10,7 @@
 export const SEED_FROM = 0.1;
 export const LAND = 0.8;
 /** How long the seed's glow stays at the foot after it has landed. */
-export const SEED_GLOW = 0.45;
+export const SEED_GLOW = 0.3;
 /** The seed falls a little faster as it goes: its way down as this power of its time. */
 const FALL_POWER = 1.7;
 
@@ -279,7 +279,7 @@ export function seedCells(seed: { fall: number; light: number } | undefined, foo
   const tail = Math.max(1, Math.round((TAIL_ROWS * speed) / FALL_POWER));
   for (let k = 1; k <= tail; k++) {
     const glyph = SEED_TAIL[Math.min(SEED_TAIL.length - 1, Math.floor(((k - 1) / tail) * SEED_TAIL.length))];
-    put(col, row - k, glyph, seed.light * (1 - k / (tail + 1)) * 0.8);
+    put(col, row - k, glyph, seed.light * (1 - k / (tail + 1)) ** 0.7);
   }
   return out;
 }

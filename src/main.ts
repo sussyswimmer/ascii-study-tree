@@ -4,7 +4,7 @@
 // ?plants=24 (that many demo base plants instead of the store's, slot i taking catalogue species i mod 24; the land, not the tree, grows to at least 10 points a plant, as real sessions would grow it),
 // ?animals=all or ?animals=snail,rabbit (those animals unlocked instead of the store's), ?animalsMax=5 (the on-screen cap, 0 to 5, instead of the store's animals.max),
 // ?decor=all or ?decor=bench,pond (those decorations instead of the store's; the land grows to at least the 30 hours the first one takes),
-// ?opening=1.5 (the opening held still at that second, for pictures; ?opening=0 leaves it out).
+// ?opening=1.5 (the opening held still at that second, for pictures; ?opening=0 leaves the launch's out).
 // The garden's seed, subjects and points come from the store (state/store.ts). ?points, ?subjects and ?live show demo.json's placeholder subjects instead.
 // P7, the window's life (spec 2.8, 2.11): the store is first asked whether the garden could be opened (if not, nothing is drawn and the shell shows the
 // recovery page); nothing is drawn and nothing is marked seen while the main window is hidden, whatever the web view says of its own visibility; and when

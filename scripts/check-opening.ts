@@ -88,6 +88,7 @@ const STEP: Record<Name, number> = {
       assert.equal(f.shell, false, "the shell has not arrived at the start");
       assert.equal(f.rail + f.top + f.composer, 0, "no part of the shell shows at the start");
       assert.equal(f.tree, 0, "the tree has not begun to rise");
+      assert.equal(f.grow, LAND_GROW_0, "the ground stands ready under the dark, to be lit and not to swell into sight");
       assert.equal(f.done, false, "it is not over before it began");
       assert.equal(f.zoom, CAM_ZOOM_0, "the camera begins close");
       assert.equal(f.yaw, CAM_YAW_0, "the camera begins turned");
@@ -285,7 +286,7 @@ const STEP: Record<Name, number> = {
         // On the way each number goes straight to rest, never past it and never back, and by no more than its share a frame.
         let prev = plain;
         for (let k = 1; k <= 6; k++) {
-          const f = k === 6 ? REST : openingAt(skipAt + (k * SKIP) / 6, size, opts);
+          const f: OpeningFrame = k === 6 ? REST : openingAt(skipAt + (k * SKIP) / 6, size, opts);
           for (const name of NUMBERS) {
             const [from, to] = [plain[name], REST[name]];
             const way = Math.abs(to - from);
