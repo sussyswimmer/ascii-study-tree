@@ -237,14 +237,24 @@ export function Side(p: SideProps) {
       if (e.target instanceof Node && (box.contains(e.target) || rail.current?.contains(e.target))) return;
       feed({ type: "leave", t: performance.now() });
     };
+    // Out of the window there are no moves to tell of. A finger lifted counts as out of it too, and a tap in the sidebar is no reason to shut it.
+    const out = (e: PointerEvent): void => {
+      if (e.pointerType !== "touch" && intentRef.current.inside && intentOpen(intentRef.current)) feed({ type: "leave", t: performance.now() });
+    };
     const up = (): void => {
       pull.current = undefined;
       feed({ type: "lift", t: performance.now() });
     };
+    const page = document.documentElement;
+    page.addEventListener("pointerleave", out);
+    // A finger taps with no move before it.
+    window.addEventListener("pointerdown", gone, true);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
     return () => {
+      page.removeEventListener("pointerleave", out);
+      window.removeEventListener("pointerdown", gone, true);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
