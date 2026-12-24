@@ -8,8 +8,11 @@ A review and GitHub's Mac then found more, now fixed:
 - macOS can go on telling a running program "no" after the permission was given. Tilth now checks a no with the part of macOS that keeps the permissions.
 - A Chrome tab group named after a subject let YouTube through. YouTube's home page and Discord were not blocked in a Safari profile with a counter in the title.
 - A browser that is busy for a moment keeps the overlay on a blocked site.
+- The overlay comes up with its words drawn, not as a black screen first.
 - A page about 1 / x is no longer taken for X.
 - Rules says what is true: which browsers can be covered on macOS 27.3, what still pauses focus with Lock-in off, that Try a title's answer does not hold while titles cannot be read, and which other apps a picked app's word also matches.
+
+On GitHub's Apple silicon Mac a YouTube video and YouTube's home page were covered in Safari, Chrome, Firefox and Edge, 0.1 to 4.4 s after the page's title showed.
 
 Known limits:
 - macOS 27.3 renamed and split that permission's list. Tilth's text covers it, but nobody has tried it on such a Mac yet, and GitHub's Mac is macOS 26.
