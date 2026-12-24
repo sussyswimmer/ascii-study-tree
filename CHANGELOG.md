@@ -1,5 +1,9 @@
 # Changelog
 
+## P7 closed (2026-12-24)
+
+The owner closed P7. No phase is open until the owner picks the next: a short one for the decorations of spec 2.5, which no phase lists, or P8 (the macOS port). A try on a real Windows PC is still owed.
+
 ## P7: desktop presence and release (2026-12-23)
 
 Tilth now lives on the desktop: in the tray, in a small widget, on hotkeys and in notifications. The rules are `[DEFAULT]`s in spec 2.8 and 2.11, with what was built beside each.

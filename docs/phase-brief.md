@@ -4,7 +4,8 @@ Written from `docs/handoffs/Tilth-handoff-2.md`, the phase table in `CLAUDE.md` 
 
 ## Where it stands
 
-- Current phase: **P7 (desktop presence and release)**, opened when the owner closed P6 on 2026-12-22. Built and tested on Linux on 2026-12-23 (CHANGELOG, "P7: desktop presence and release"), after Fable's design pass (decision 41). On 2026-12-24 it ran on GitHub's Windows machine, installer included, with a real mouse and keyboard. It waits for the owner to close it. Still owed on a real PC: display scaling, several monitors, the lock screen, notifications as they pop up, a real login.
+- Current phase: **none open.** The owner closed P7 on 2026-12-24 and has not picked the next: the decorations of spec 2.5, or P8 (the macOS port).
+- Earlier phase: **P7 (desktop presence and release), closed 2026-12-24.** Built and tested on Linux on 2026-12-23 (CHANGELOG, "P7: desktop presence and release"), after Fable's design pass (decision 41). On 2026-12-24 it ran on GitHub's Windows machine, installer included, with a real mouse and keyboard. Still owed on a real PC: display scaling, several monitors, the lock screen, notifications as they pop up, a real login.
 - Earlier phase: **P6 (Stats), closed 2026-12-22** (CHANGELOG, "P6: stats"). Still owed: a run on the Windows PC.
 - Earlier phase: **P5 (detection and lock-in), closed 2026-12-22** (CHANGELOG, "P5: detection and lock-in"). Still owed: the tracker and the overlay on the Windows PC, and the overlay on a second monitor.
 - Earlier phase: **P4 (plants and animals), closed 2026-12-21** (CHANGELOG, "P4: plants and animals"). The look is Opus's first pass, for the Fable pass after Dec 23.
