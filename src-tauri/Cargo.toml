@@ -48,20 +48,23 @@ active-win-pos-rs = "0.11"
 user-idle = "0.6"
 
 # macOS only (mac.rs), all already in the build at these versions through tao, wry and tray-icon:
-# the Screen Recording permission, the session's lock and idle time, the windows on screen
-# (CoreGraphics), the app in front (AppKit), and the hold on App Nap (Foundation). block2 is for
-# blocks. appkit.rs uses AppKit and Foundation too: the Dock icon, the overlay's and the widget's
-# windows, full screen and notifications.
+# the Screen Recording permission, the session's lock and idle time, the windows on screen and
+# whether the display sleeps (CoreGraphics), the app in front (AppKit), and the hold on App Nap
+# (Foundation). block2 is for blocks. appkit.rs uses AppKit and Foundation too: the Dock icon, the
+# overlay's and the widget's windows, full screen and notifications.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "libc"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDate", "CFDictionary", "CFNumber", "CFString"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGGeometry", "CGSession", "CGWindow"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGDirectDisplay", "CGDisplayConfiguration", "CGEventSource", "CGEventTypes", "CGGeometry", "CGSession", "CGWindow", "libc"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSUserNotification", "NSValue", "block2"] }
 # Launch at login (desktop.rs login_entry), what the autostart plugin runs, called directly so that
 # the entry names Tilth's bundle. Already in the build, as on Windows below.
 auto-launch = "0.6"
+# Whether the user has turned Tilth off in Login Items (mac.rs login_refused), which leaves the entry's
+# file as it is. Already in the build at this version, through auto-launch.
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 
 # Linux only: the tracker reads an X11 window's WM_NAME itself when active-win-pos-rs gives an
 # empty title (tracker.rs `x11_wm_name`). The crate's _NET_WM_NAME read returns Ok("") for a

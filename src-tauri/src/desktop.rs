@@ -83,6 +83,8 @@ const NO_AUTOSTART: &str = "Launch at login is only for an installed Tilth.";
 /// A Mac: Tilth runs from its disk image, or from where macOS puts a fresh download, and will not
 /// be there at the next login.
 const MOVE_FIRST: &str = "Move Tilth to Applications first.";
+/// A Mac: the user turned Tilth off in Login Items, which only they can take back.
+const ALLOW_FIRST: &str = "Allow Tilth in System Settings, General, Login Items.";
 
 /// The parts of the main window that are kept. Whether it was hidden is not.
 pub fn window_parts() -> StateFlags {
@@ -367,7 +369,7 @@ pub fn heard(app: &AppHandle, event: &Event) {
         Event::Planted(planted) => tell(app, Note::Planted(planted.clone())),
         Event::Goal(_) => tell(app, Note::Goal),
         Event::Sample(_) | Event::Tick(_) => poke(app),
-        Event::Lockin(_) | Event::Inbox(_) => {}
+        Event::Lockin(_) | Event::Inbox(_) | Event::TrackerSeen => {}
         // An import or a recovery: its hotkeys, widget and tray are another garden's.
         Event::Replaced => garden_opened(app),
     }
@@ -567,8 +569,19 @@ fn settle_on_mac(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
-    // The window-state plugin keeps the place by one screen's scale and may put it back by
-    // another's.
+    // A black garden under a white title bar otherwise: a transparent bar shows the window's own
+    // black, and a dark window writes its title in white. Before the place is put back, because it
+    // moves the page out from under the bar.
+    if let Err(e) = window
+        .set_theme(Some(tauri::Theme::Dark))
+        .and_then(|()| window.set_title_bar_style(tauri::TitleBarStyle::Transparent))
+    {
+        eprintln!("tilth: the title bar is not dark: {e}");
+    }
+    if let Err(e) = put_back(app, &window) {
+        eprintln!("tilth: the window was not put back in its place: {e}");
+    }
+    // A place kept before its scale was, or none at all.
     let lost = || -> tauri::Result<bool> {
         let scale = window.scale_factor()?;
         let at = window.outer_position()?.to_logical::<f64>(scale);
@@ -587,6 +600,94 @@ fn settle_on_mac(app: &AppHandle) {
         eprintln!("tilth: the window was not brought back to the screen: {e}");
     }
     crate::appkit::watch_full_screen(app, &window, entering_full_screen, left_full_screen);
+}
+
+/// Puts the main window where it was, in points. The window-state plugin keeps the place in pixels
+/// by the scale of the screen the window was on, and has just put it back by the scale of the one
+/// it was made on.
+#[cfg(target_os = "macos")]
+fn put_back(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    use tauri::{LogicalPosition, LogicalSize};
+    let scale = window.scale_factor()?;
+    let bar = f64::from(window.inner_position()?.y - window.outer_position()?.y) / scale;
+    let kept = place_file(app)
+        .and_then(|file| std::fs::read(file).ok())
+        .and_then(|file| place_in_points(&file, bar.max(0.0), &widget::screens(app)));
+    if let Some(to) = kept {
+        // To its screen first, since macOS may cut a window to the height of the one it is on. Then
+        // the corner again, whichever corner the new size was measured from.
+        window.set_position(LogicalPosition::new(to.x, to.y))?;
+        window.set_size(LogicalSize::new(to.width, to.height))?;
+        window.set_position(LogicalPosition::new(to.x, to.y))?;
+    }
+    Ok(())
+}
+
+/// The main window's smallest size inside its frame, in points, as `tauri.conf.json` has it.
+#[cfg(any(target_os = "macos", test))]
+const LEAST: (f64, f64) = (760.0, 520.0);
+
+/// Where the window-state file puts the main window, in points: its frame's corner, and the size
+/// inside the frame, which is `bar` lower than the frame. It is cut to the free part of the screen
+/// most of it is on (the first one given, when it is on none), and stands in the middle there when
+/// its title bar could not be held where it was. None for a maximized window, and for a file from
+/// before the scale was kept.
+#[cfg(any(target_os = "macos", test))]
+fn place_in_points(file: &[u8], bar: f64, screens: &[widget::Screen]) -> Option<widget::Area> {
+    let all: serde_json::Value = serde_json::from_slice(file).ok()?;
+    let main = all.get(MAIN)?;
+    let scale = main.get("scale")?.as_f64().filter(|s| *s > 0.0)?;
+    if main.get("maximized")?.as_bool()? {
+        return None;
+    }
+    let points = |key: &str| Some(main.get(key)?.as_f64()? / scale);
+    let (x, y) = (points("x")?, points("y")?);
+    let (width, height) = (points("width")?, points("height")?);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let height = height + bar;
+
+    let shared = |s: &widget::Screen| {
+        let along = |at: f64, len: f64, from: f64, room: f64| {
+            ((at + len).min(from + room) - at.max(from)).max(0.0)
+        };
+        along(x, width, s.work.x, s.work.width) * along(y, height, s.work.y, s.work.height)
+    };
+    let mut on = screens.first()?;
+    for screen in screens {
+        if shared(screen) > shared(on) {
+            on = screen;
+        }
+    }
+    let room = on.work;
+    // One that is cut is moved into the room. One that fits stays where the user had it.
+    let cut = |at: f64, len: f64, least: f64, from: f64, room: f64| {
+        let short = len.min(room).max(least);
+        if short < len {
+            (at.min(from + room - short).max(from), short)
+        } else {
+            (at, short)
+        }
+    };
+    let (mut x, width) = cut(x, width, LEAST.0, room.x, room.width);
+    let (mut y, height) = cut(y, height, LEAST.1 + bar, room.y, room.height);
+    let held = widget::Area {
+        x,
+        y,
+        width,
+        height: TITLE_BAR,
+    };
+    if !within_reach(held, screens) {
+        x = room.x + ((room.width - width) / 2.0).max(0.0);
+        y = room.y + ((room.height - height) / 2.0).max(0.0);
+    }
+    Some(widget::Area {
+        x,
+        y,
+        width,
+        height: height - bar,
+    })
 }
 
 /// A window's title bar on a Mac, in points: what it is dragged by.
@@ -672,6 +773,7 @@ fn entering_full_screen(app: &AppHandle) {
         eprintln!("tilth: the window's place was not kept: {e}");
         return;
     }
+    keep_scale(app);
     *locked(&desk.windowed) = place_file(app).and_then(|file| std::fs::read(file).ok());
 }
 
@@ -745,10 +847,12 @@ fn record(app: &AppHandle, on: bool) {
 }
 
 /// A second copy of Tilth was launched and handed over to this one. The login entry's copy
-/// (`--hidden`) leaves the window as it is.
+/// (`--hidden`) leaves the window as it is. The plugin says so on a thread of its own on a Mac,
+/// where AppKit answers the main thread only.
 pub fn launched_again(app: &AppHandle, args: &[String]) {
     if !args.iter().any(|arg| arg == HIDDEN_ARG) {
-        open_garden(app, false);
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || open_garden(&to, false));
     }
 }
 
@@ -776,8 +880,25 @@ fn keep_maximized(app: &AppHandle) {
     if !desk.minimized.load(Ordering::Relaxed) || !desk.maximized.load(Ordering::Relaxed) {
         return;
     }
+    mark_place(app, marked_maximized);
+}
+
+/// The window-state plugin has just saved the main window, in pixels: by which scale is kept beside
+/// it, since the next launch may make the window on a screen of another one (`put_back`). The plugin
+/// passes the mark by, and drops it each time it saves.
+#[cfg(target_os = "macos")]
+fn keep_scale(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN)
+        && let Ok(scale) = window.scale_factor()
+    {
+        mark_place(app, |file| marked_scale(file, scale));
+    }
+}
+
+/// Changes the window-state file as `mark` says, if it does.
+fn mark_place(app: &AppHandle, mark: impl FnOnce(&[u8]) -> Option<Vec<u8>>) {
     if let Some(file) = place_file(app)
-        && let Some(saved) = std::fs::read(&file).ok().and_then(|b| marked_maximized(&b))
+        && let Some(saved) = std::fs::read(&file).ok().and_then(|b| mark(&b))
         && let Err(e) = std::fs::write(file, saved)
     {
         eprintln!("tilth: the window's place was not kept: {e}");
@@ -790,6 +911,41 @@ fn marked_maximized(file: &[u8]) -> Option<Vec<u8>> {
     let mut all: serde_json::Value = serde_json::from_slice(file).ok()?;
     *all.get_mut(MAIN)?.get_mut("maximized")? = true.into();
     serde_json::to_vec_pretty(&all).ok()
+}
+
+/// The window-state file with the scale the main window's place is by. A file that has one was not
+/// saved again since, so its own stands.
+#[cfg(any(target_os = "macos", test))]
+fn marked_scale(file: &[u8], scale: f64) -> Option<Vec<u8>> {
+    let mut all: serde_json::Value = serde_json::from_slice(file).ok()?;
+    let main = all.get_mut(MAIN)?.as_object_mut()?;
+    main.entry("scale").or_insert_with(|| scale.into());
+    serde_json::to_vec_pretty(&all).ok()
+}
+
+/// Whether the main window is in full screen now. Only a Mac's keeps a place from before
+/// (`Desk.windowed`). Main thread.
+fn fills_screen(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    return app
+        .get_webview_window(MAIN)
+        .is_some_and(|window| crate::appkit::fills_screen(&window));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// The place to keep instead of the one just saved: the hidden window's, or the one from before
+/// full screen while it is still there. macOS does not say when going to full screen failed, and
+/// then the window has been moved since.
+fn place_to_keep(
+    hidden: Option<Vec<u8>>,
+    windowed: Option<Vec<u8>>,
+    fills_screen: bool,
+) -> Option<Vec<u8>> {
+    hidden.or(windowed.filter(|_| fills_screen))
 }
 
 /// The main window was resized, which on Windows is also how it is minimized and restored. The
@@ -817,10 +973,13 @@ fn resized(window: &Window) {
 /// quit from the tray puts the last seen place back.
 pub fn quitting(app: &AppHandle) {
     keep_maximized(app);
+    #[cfg(target_os = "macos")]
+    keep_scale(app);
     let kept = app.try_state::<Desk>().and_then(|desk| {
         // The second is a quit in full screen, on a Mac.
         let hidden = locked(&desk.place).take();
-        hidden.or_else(|| locked(&desk.windowed).take())
+        let windowed = locked(&desk.windowed).take();
+        place_to_keep(hidden, windowed, fills_screen(app))
     });
     if let Some(place) = kept
         && let Some(file) = place_file(app)
@@ -1019,9 +1178,13 @@ fn hide_main(window: &Window) {
         eprintln!("tilth: the window's place was not kept: {e}");
     }
     keep_maximized(app);
+    #[cfg(target_os = "macos")]
+    keep_scale(app);
     // A window that never said it left full screen: the place it had before.
-    if let Some(desk) = app.try_state::<Desk>()
-        && let Some(windowed) = locked(&desk.windowed).take()
+    let windowed = app
+        .try_state::<Desk>()
+        .and_then(|desk| locked(&desk.windowed).take());
+    if let Some(windowed) = place_to_keep(None, windowed, fills_screen(app))
         && let Some(file) = place_file(app)
         && let Err(e) = std::fs::write(file, windowed)
     {
@@ -1171,15 +1334,11 @@ fn login_entry(app: &AppHandle) -> Result<auto_launch::AutoLaunch, String> {
 /// there: it is written again for this one.
 #[cfg(target_os = "macos")]
 fn renew_login_entry(app: &AppHandle) {
-    if !autostart(app).on {
+    // Whatever Login Items says: a refused entry may be allowed again.
+    if !autostart_with(!cfg!(debug_assertions), stays_put(), || login_entered(app)).on {
         return;
     }
-    let file = app.path().home_dir().map(|home| {
-        home.join("Library/LaunchAgents")
-            .join(format!("{}.plist", app.package_info().name))
-    });
-    let gone = file
-        .ok()
+    let gone = login_file(app)
         .and_then(|file| std::fs::read_to_string(file).ok())
         .and_then(|entry| program_of(&entry))
         .is_some_and(|program| !std::path::Path::new(&program).exists());
@@ -1188,6 +1347,24 @@ fn renew_login_entry(app: &AppHandle) {
     {
         eprintln!("tilth: launch at login still starts Tilth from its old place: {e}");
     }
+}
+
+/// The file of a Mac's login entry, where auto-launch puts it.
+fn login_file(app: &AppHandle) -> Option<PathBuf> {
+    let name = format!("{}.plist", app.package_info().name);
+    Some(
+        app.path()
+            .home_dir()
+            .ok()?
+            .join("Library/LaunchAgents")
+            .join(name),
+    )
+}
+
+/// Whether the user has turned Tilth off in a Mac's Login Items, entry or not.
+fn login_refused(app: &AppHandle) -> bool {
+    cfg!(target_os = "macos")
+        && login_file(app).is_some_and(|file| crate::mac::login_refused(&file))
 }
 
 /// The program a LaunchAgents file starts, as auto-launch writes it.
@@ -1215,11 +1392,16 @@ fn login_entry(app: &AppHandle) -> Result<auto_launch::AutoLaunch, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The system's own entry is the truth. A debug build neither registers itself nor reports on an
-/// installed copy's entry.
+/// Whether the system has a login entry for Tilth.
+fn login_entered(app: &AppHandle) -> bool {
+    login_entry(app).is_ok_and(|e| e.is_enabled().unwrap_or(false))
+}
+
+/// The system's own entry is the truth, and on a Mac what Login Items says of it. A debug build
+/// neither registers itself nor reports on an installed copy's entry.
 fn autostart(app: &AppHandle) -> Autostart {
     autostart_with(!cfg!(debug_assertions), stays_put(), || {
-        login_entry(app).is_ok_and(|e| e.is_enabled().unwrap_or(false))
+        login_entered(app) && !login_refused(app)
     })
 }
 
@@ -1308,6 +1490,10 @@ pub mod ipc {
         let entry = login_entry(&app).map_err(failed)?;
         let done = if on { entry.enable() } else { entry.disable() };
         done.map_err(|e| failed(e.to_string()))?;
+        // The entry is there now, so allowing it is all that is left.
+        if on && login_refused(&app) {
+            return Err(ALLOW_FIRST.to_string());
+        }
         changed(&app);
         Ok(desktop(&app))
     }
@@ -1396,6 +1582,31 @@ mod tests {
         for broken in ["", "{}", r#"{"main":{}}"#] {
             assert_eq!(marked_maximized(broken.as_bytes()), None, "{broken}");
         }
+    }
+
+    #[test]
+    fn a_macs_window_place_is_kept_with_its_scale() {
+        let file = br#"{"main":{"width":2200,"x":80,"maximized":false}}"#;
+        let once = marked_scale(file, 2.0).unwrap();
+        let read = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).unwrap();
+        let main = serde_json::json!({"width":2200,"x":80,"maximized":false,"scale":2.0});
+        assert_eq!(read(&once), serde_json::json!({ "main": main }));
+        // Not saved again since: these numbers are still by the first scale.
+        assert_eq!(read(&marked_scale(&once, 1.0).unwrap()), read(&once));
+        for broken in ["", "{}", r#"{"main":4}"#] {
+            assert_eq!(marked_scale(broken.as_bytes(), 1.0), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_place_from_before_full_screen_is_kept_only_in_full_screen() {
+        let (hidden, windowed) = (|| Some(vec![1]), || Some(vec![2]));
+        assert_eq!(place_to_keep(None, windowed(), true), windowed());
+        // It never got there, and may have been moved since.
+        assert_eq!(place_to_keep(None, windowed(), false), None);
+        assert_eq!(place_to_keep(hidden(), windowed(), true), hidden());
+        assert_eq!(place_to_keep(hidden(), None, false), hidden());
+        assert_eq!(place_to_keep(None, None, true), None);
     }
 
     #[test]
@@ -1587,6 +1798,11 @@ mod tests {
             record(true, false).unwrap(),
             serde_json::json!({ "on": false, "available": false, "move": true })
         );
+        // Turned off in a Mac's Login Items, it can still be asked for.
+        assert_eq!(
+            serde_json::to_value(autostart_with(true, true, || false)).unwrap(),
+            serde_json::json!({ "on": false, "available": true })
+        );
         // Moving a debug build would not help.
         assert_eq!(
             record(false, false).unwrap(),
@@ -1646,6 +1862,110 @@ mod tests {
             within_reach(area(0.0, 0.0, 9.0, 9.0), &[]),
             "no screen to go by"
         );
+    }
+
+    /// A screen of a Mac in points, with its menu bar and Dock taken off.
+    fn mac_screen(x: f64, width: f64, height: f64) -> widget::Screen {
+        let area = |y, height| widget::Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        widget::Screen {
+            full: area(0.0, height),
+            work: area(25.0, height - 95.0),
+            scale: 1.0,
+        }
+    }
+
+    /// The window-state file of a window at `[x, y, width, height]` pixels.
+    fn saved_at(at: [i32; 4], maximized: bool, scale: Option<f64>) -> Vec<u8> {
+        let [x, y, width, height] = at;
+        let mut main = serde_json::json!({
+            "width": width, "height": height, "x": x, "y": y, "prev_x": 0, "prev_y": 0,
+            "maximized": maximized, "visible": true, "decorated": true, "fullscreen": false,
+        });
+        if let Some(scale) = scale {
+            main["scale"] = scale.into();
+        }
+        serde_json::to_vec(&serde_json::json!({ "main": main })).unwrap()
+    }
+
+    #[test]
+    fn a_macs_window_comes_back_by_the_scale_it_was_kept_with() {
+        let laptop = mac_screen(0.0, 1440.0, 900.0);
+        let beside = mac_screen(1440.0, 1920.0, 1080.0);
+        let back = |at, scale, screens: &[widget::Screen]| {
+            place_in_points(&saved_at(at, false, Some(scale)), 28.0, screens)
+                .map(|a| [a.x, a.y, a.width, a.height])
+        };
+        let both = [laptop, beside];
+        // On the plain screen beside a Retina laptop, where the window is made.
+        assert_eq!(
+            back([1600, 100, 1400, 900], 1.0, &both),
+            Some([1600.0, 100.0, 1400.0, 900.0])
+        );
+        // Kept on the laptop, opened with its lid closed: the same points, not twice them.
+        let alone = [mac_screen(0.0, 1920.0, 1080.0)];
+        assert_eq!(
+            back([340, 100, 2200, 1440], 2.0, &alone),
+            Some([170.0, 50.0, 1100.0, 720.0])
+        );
+        // Partly off the side, where the user had it.
+        assert_eq!(
+            back([-400, 100, 1100, 700], 1.0, &both),
+            Some([-400.0, 100.0, 1100.0, 700.0])
+        );
+        // Too big for the screen it is on now: cut to the free part, title bar and all.
+        assert_eq!(
+            back([100, 60, 1900, 1000], 1.0, &[laptop]),
+            Some([0.0, 25.0, 1440.0, 777.0])
+        );
+        // Its screen is gone: in the middle of the first one.
+        assert_eq!(
+            back([3000, 100, 1100, 700], 1.0, &[laptop]),
+            Some([170.0, 63.5, 1100.0, 700.0])
+        );
+        // Never under the smallest size, nor in a room that is smaller than that.
+        assert_eq!(
+            back([100, 100, 700, 450], 1.0, &both),
+            Some([100.0, 100.0, 760.0, 520.0])
+        );
+        let tiny = [mac_screen(0.0, 640.0, 480.0)];
+        assert_eq!(
+            back([100, 100, 1100, 700], 1.0, &tiny),
+            Some([0.0, 25.0, 760.0, 520.0])
+        );
+        assert_eq!(back([0, 40, 1100, 700], 1.0, &[]), None, "no screen");
+    }
+
+    #[test]
+    fn a_place_that_says_too_little_is_left_to_the_plugin() {
+        let screens = [mac_screen(0.0, 1440.0, 900.0)];
+        let at = [100, 100, 1100, 700];
+        let back = |file: &[u8]| place_in_points(file, 28.0, &screens);
+        assert!(back(&saved_at(at, false, Some(1.0))).is_some());
+        assert_eq!(
+            back(&saved_at(at, false, None)),
+            None,
+            "from before the scale"
+        );
+        assert_eq!(back(&saved_at(at, true, Some(1.0))), None, "maximized");
+        assert_eq!(back(&saved_at(at, false, Some(0.0))), None);
+        assert_eq!(back(&saved_at([0, 0, 0, 0], false, Some(1.0))), None);
+        for broken in ["", "{}", r#"{"main":{"scale":1.0}}"#] {
+            assert_eq!(back(broken.as_bytes()), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_size_is_the_windows_own() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let window = &conf["app"]["windows"][0];
+        let own = (window["minWidth"].as_f64(), window["minHeight"].as_f64());
+        assert_eq!(own, (Some(LEAST.0), Some(LEAST.1)));
     }
 
     #[test]

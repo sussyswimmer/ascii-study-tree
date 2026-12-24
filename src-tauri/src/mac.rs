@@ -1,6 +1,6 @@
 //! What only a Mac needs (CLAUDE.md 2.8 "How P8 puts Tilth on a Mac"): the Screen Recording
 //! permission, App Nap, what the tracker reads there beside active-win-pos-rs, starting Tilth again,
-//! and whether the app is in a folder that stays.
+//! whether the app is in a folder that stays, and whether Login Items lets it start.
 //!
 //! The decisions are plain functions over plain data, so they are tested on every system. The
 //! system calls are in `sys`, and each has a stand-in here that does nothing elsewhere.
@@ -96,15 +96,21 @@ pub fn saver_up(windows: &[Seen]) -> bool {
     })
 }
 
-/// The title of the window the user is in, for an app whose front window has none: in full screen a
-/// browser's toolbar is a window of its own over the page's, and so are its menus and tips. It is
-/// the app's first titled window under the middle of the one in front.
-pub fn title_below(windows: &[Seen], pid: i64) -> Option<String> {
-    let mut own = windows.iter().filter(|w| w.pid == pid && !w.small());
+/// The window the user is in, of the app in front: where it is, and its title if one is found. It is
+/// the app's first ordinary window. What floats above those (Picture in Picture, menus, tips) has a
+/// title of its own, or none, and is not what the user works in. In full screen a browser's toolbar
+/// is a window over the page's and has no title, so the title is that of the first titled window
+/// under the middle of the one in front.
+pub fn working_window(windows: &[Seen], pid: i64) -> Option<(Rect, Option<String>)> {
+    let mut own = windows
+        .iter()
+        .filter(|w| w.pid == pid && w.level == 0 && !w.small());
     let front = own.clone().next()?.rect;
     let (x, y) = (front.x + front.width / 2.0, front.y + front.height / 2.0);
-    own.find(|w| w.level == 0 && !w.name.is_empty() && w.holds(x, y))
-        .map(|w| w.name.clone())
+    let title = own
+        .find(|w| !w.name.is_empty() && w.holds(x, y))
+        .map(|w| w.name.clone());
+    Some((front, title))
 }
 
 /// Whether macOS's permission prompt came up: a window of prompt size that was not there before,
@@ -183,7 +189,10 @@ pub fn start_again(_identifier: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-pub use sys::{ask_titles, away, front_app, hold_off_nap, idle_s, titles_readable, windows};
+pub use sys::{
+    ask_titles, away, display_asleep, front_app, hold_off_nap, idle_s, login_refused,
+    titles_readable, windows,
+};
 
 /// Whether macOS lets Tilth read window titles; None where nobody has to be asked.
 #[cfg(not(target_os = "macos"))]
@@ -199,9 +208,16 @@ pub fn ask_titles() -> Result<(), String> {
 #[cfg(not(target_os = "macos"))]
 pub fn hold_off_nap(_on: bool) {}
 
+/// Only a Mac keeps the user's answer apart from the entry.
+#[cfg(not(target_os = "macos"))]
+pub fn login_refused(_entry: &Path) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
 mod sys {
     use std::ffi::{CStr, c_char, c_int, c_void};
+    use std::path::Path;
     use std::process::Command;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -213,12 +229,13 @@ mod sys {
         CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect,
     };
     use objc2_core_graphics::{
-        CGEventSource, CGEventSourceStateID, CGEventType, CGPreflightScreenCaptureAccess,
-        CGRectMakeWithDictionaryRepresentation, CGRequestScreenCaptureAccess,
-        CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
-        kCGNullWindowID,
+        CGDisplayIsAsleep, CGEventSource, CGEventSourceStateID, CGEventType, CGMainDisplayID,
+        CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
+        CGRequestScreenCaptureAccess, CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo,
+        CGWindowListOption, kCGNullWindowID,
     };
-    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString, NSURL};
+    use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
     use super::{NO_PANE, PANE, Rect, Seen, idle_from, prompt_showed, session_away};
 
@@ -302,7 +319,10 @@ mod sys {
     /// Asks macOS not to slow Tilth's timers while its window is out of sight (`on`), or lets it
     /// again. The Mac may still go to sleep. Asking twice is asking once.
     pub fn hold_off_nap(on: bool) {
-        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        hold(&mut HELD.lock().unwrap_or_else(|e| e.into_inner()), on);
+    }
+
+    fn hold(held: &mut Option<Activity>, on: bool) {
         if held.is_some() == on {
             return;
         }
@@ -319,6 +339,23 @@ mod sys {
                 }
             }
         });
+    }
+
+    // ---- launch at login ----
+
+    /// Whether the user has turned off the login entry in the file `entry`, under Login Items in
+    /// System Settings. macOS keeps that to itself and leaves the file there. Any other answer is
+    /// no: a file it has not looked at yet still works.
+    pub fn login_refused(entry: &Path) -> bool {
+        let Some(path) = entry.to_str() else {
+            return false;
+        };
+        autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+            // SAFETY: a question about a file's address (macOS 13), whatever is there.
+            let status = unsafe { SMAppService::statusForLegacyURL(&url) };
+            status == SMAppServiceStatus::RequiresApproval
+        })
     }
 
     // ---- the tracker ----
@@ -353,6 +390,12 @@ mod sys {
             says("CGSSessionScreenIsLocked"),
             says("kCGSSessionOnConsoleKey"),
         )
+    }
+
+    /// Whether the display sleeps. A Mac wakes itself now and then with it off (Power Nap): programs
+    /// run, and the app that was in front still is, with nobody there.
+    pub fn display_asleep() -> bool {
+        CGDisplayIsAsleep(CGMainDisplayID())
     }
 
     fn yes(value: &CFType) -> Option<bool> {
@@ -433,14 +476,23 @@ mod sys {
             if !away() {
                 assert!(windows().iter().all(|w| w.id > 0 && w.pid > 0));
             }
-            let _ = front_app();
+            let _ = (front_app(), display_asleep());
+        }
+
+        #[test]
+        fn an_entry_that_is_not_there_is_not_refused() {
+            assert!(!login_refused(Path::new(
+                "/nowhere/LaunchAgents/Tilth.plist"
+            )));
         }
 
         #[test]
         fn the_activity_is_held_once_and_let_go() {
+            // Its own, because the other tests start sessions, which hold the one Tilth keeps.
+            let mut held = None;
             for on in [true, true, false, false, true, false] {
-                hold_off_nap(on);
-                assert_eq!(HELD.lock().unwrap().is_some(), on);
+                hold(&mut held, on);
+                assert_eq!(held.is_some(), on);
             }
         }
     }
@@ -527,6 +579,7 @@ mod tests {
         let toolbar = win(1, 7, "Browser", "", 0, [0.0, 0.0, 1440.0, 88.0]);
         let page = win(2, 7, "Browser", "Essay - Docs", 0, FULL);
         let other = win(3, 7, "Browser", "Videos", 0, FULL);
+        let title_below = |windows: &[Seen], pid| working_window(windows, pid)?.1;
         let windows = [toolbar.clone(), page, other.clone()];
         assert_eq!(title_below(&windows, 7).as_deref(), Some("Essay - Docs"));
         assert_eq!(title_below(&windows, 8), None, "another app");
@@ -538,6 +591,28 @@ mod tests {
         assert_eq!(title_below(&[tip, other], 7).as_deref(), Some("Videos"));
         // Without the permission no window has a title.
         assert_eq!(title_below(&[toolbar], 7), None);
+    }
+
+    #[test]
+    fn a_floating_window_is_not_the_one_the_user_is_in() {
+        let video = win(
+            1,
+            7,
+            "Browser",
+            "Picture in picture",
+            3,
+            [1000.0, 600.0, 400.0, 225.0],
+        );
+        let page = win(2, 7, "Browser", "Essay - Docs", 0, FULL);
+        let (rect, title) = working_window(&[video.clone(), page.clone()], 7).unwrap();
+        assert_eq!(title.as_deref(), Some("Essay - Docs"));
+        assert_eq!(rect, page.rect);
+        // Nothing but floating windows: the caller keeps what it has.
+        assert!(working_window(&[video], 7).is_none());
+        // An ordinary window without a title still says where the user is.
+        let bare = win(3, 7, "Browser", "", 0, FULL);
+        let (rect, title) = working_window(&[bare], 7).unwrap();
+        assert_eq!((rect.width, title), (1440.0, None));
     }
 
     #[test]

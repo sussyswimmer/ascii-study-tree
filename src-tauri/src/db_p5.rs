@@ -168,6 +168,8 @@ pub enum Event {
     /// Another garden is open: an import, or one opened by a recovery (P7). All its settings are
     /// new, so whatever acts on them outside the page (hotkeys, the widget) reads them again.
     Replaced,
+    /// The tracker found its first window and idle time, or lost them: the Rules panel says which.
+    TrackerSeen,
 }
 
 impl Event {
@@ -180,7 +182,7 @@ impl Event {
             Event::Planted(_) => "tilth://planted",
             Event::Goal(_) => "tilth://goal",
             Event::Tick(_) => "tilth://tick",
-            Event::Replaced => CHANGED_EVENT,
+            Event::Replaced | Event::TrackerSeen => CHANGED_EVENT,
         }
     }
 
@@ -193,7 +195,7 @@ impl Event {
             Event::Planted(e) => serde_json::to_value(e),
             Event::Goal(e) => serde_json::to_value(e),
             Event::Tick(e) => serde_json::to_value(e),
-            Event::Replaced => return serde_json::Value::Null,
+            Event::Replaced | Event::TrackerSeen => return serde_json::Value::Null,
         };
         v.unwrap_or(serde_json::Value::Null)
     }
@@ -949,7 +951,10 @@ impl Db {
     /// Whether the system gives the tracker a foreground window. Set by the OS layer; false
     /// until it says so.
     pub fn set_tracker_available(&mut self, available: bool) {
-        self.tracker_available = available;
+        if self.tracker_available != available {
+            self.tracker_available = available;
+            self.queue(Event::TrackerSeen);
+        }
     }
 
     pub fn tracker_available(&self) -> bool {

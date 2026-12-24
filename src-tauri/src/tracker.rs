@@ -51,11 +51,11 @@
 //!   - The app is its bundle's path ("/Applications/Google Chrome.app"), so its key is the bundle's
 //!     name in lowercase ("google chrome").
 //!   - active-win-pos-rs finds no window for an app that has none open (Finder in front of the
-//!     desktop) and takes the frontmost piece of one that has several. So the app in front is then
-//!     asked for by itself, as Windows has its desktop in front as a window, and an empty title is
-//!     looked for in the window below (`mac::title_below`).
-//!   - A locked screen, another user's session in front (fast user switching) and a screen saver
-//!     are no window. macOS leaves the last app in front in the last two.
+//!     desktop) and takes the frontmost piece of one that has several, a floating video too. So the
+//!     app in front is asked for by itself when it has none, as Windows has its desktop in front as
+//!     a window, and else its ordinary window is looked for (`mac::working_window`).
+//!   - A locked screen, another user's session in front (fast user switching), a screen saver and a
+//!     display that sleeps are no window. macOS leaves the last app in front in the last three.
 //!   - The idle seconds are this session's own, not user-idle's (`mac::idle_s`).
 //!   - AppKit's objects are let go at the end of each look, since this thread has no pool of its
 //!     own to do it.
@@ -290,7 +290,7 @@ fn read_system_unguarded() -> Look {
     objc2::rc::autoreleasepool(|_| {
         let idle_s = mac::idle_s();
         let windows = mac::windows();
-        if mac::away() || mac::saver_up(&windows) {
+        if mac::away() || mac::display_asleep() || mac::saver_up(&windows) {
             return Look {
                 window: None,
                 idle_s,
@@ -298,8 +298,11 @@ fn read_system_unguarded() -> Look {
         }
         let window = match front_window() {
             Some((pid, mut window)) => {
-                if window.title.is_empty() {
-                    window.title = mac::title_below(&windows, pid).unwrap_or_default();
+                if let Some((rect, title)) = mac::working_window(&windows, pid) {
+                    window.rect = Some(rect);
+                    if let Some(title) = title {
+                        window.title = title;
+                    }
                 }
                 Some(window)
             }
@@ -569,6 +572,17 @@ mod tests {
         );
         let g = state.garden(None, now, Instant::now()).unwrap();
         assert!(g.tracker.available, "a window makes it available");
+        let told = |heard: &Heard| {
+            let heard = heard.0.lock().unwrap();
+            heard
+                .iter()
+                .filter(|e| matches!(e, Event::TrackerSeen))
+                .count()
+        };
+        assert_eq!(told(&heard), 1, "and the pages hear of it");
+        now += 5_000;
+        sampler.step(look(window("C:\\x\\Code.exe", "notes"), 0), now, &state);
+        assert_eq!(told(&heard), 1, "once");
     }
 
     #[test]

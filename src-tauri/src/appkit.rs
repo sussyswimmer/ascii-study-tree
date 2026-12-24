@@ -217,6 +217,12 @@ unsafe extern "C-unwind" fn style_mask(this: &NSWindow, _: Sel) -> NSWindowStyle
 
 // ---- full screen ----
 
+/// Whether the window fills its screen in full screen, by AppKit's word: tao says it does not as
+/// soon as it is asked to leave.
+pub fn fills_screen(window: &WebviewWindow) -> bool {
+    ns_window(window).is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen))
+}
+
 /// Runs `entering` just before the window goes to full screen, while it still has its own place,
 /// and `left` once it is all the way back. Both on the main thread, for as long as Tilth runs.
 pub fn watch_full_screen(
