@@ -111,15 +111,15 @@ Every completed session plants one plant around the base, chosen from a catalogu
 - YouTube counts as STUDY only when the video title matches a subject keyword rule. `[DEFAULT]`
 - **Auto-sorting**: keyword rules on the window title map a session to a subject (e.g. `Mandarin|HSK` maps to Chinese B). If nothing matches, the session goes to "Unsorted" and the user sorts it in the Review inbox. Rules are edited per subject. `[LOCKED]`
 - **Lock-in mode** `[DEFAULT, on during manual sessions]`: when a blocklisted app or site comes to the front during a session, Tilth puts an always-on-top ASCII overlay over it ("Your tree is waiting", the time left in the session, and buttons for **Back to work** and **Allow 5 min**). Every time this happens it is logged as a **blocked attempt** against that rule, so the Stats screen can show what was blocked.
-- Browsers are detected from window titles, because Chrome puts the page title in the window title. Detecting exact URLs needs a companion Chrome extension; that is v2 and can merge with Focus Lock.
+- Browsers are detected from window titles, because Chrome puts the page title in the window title. Detecting exact URLs needs a companion Chrome extension; the link lock (2.14) brings it in at P5, and merging it with Focus Lock stays v2.
 - **Privacy**: raw window titles and URLs are never stored. Only the id of the matched rule and the classification are kept. No telemetry.
 
 ### 2.8 Desktop presence
 - Main window: the full garden plus the dock.
-- Mini widget: a small always-on-top window (toggled on or off) showing the tree's current growth tip and the timer. `[DEFAULT]`
+- Mini widget: a small always-on-top window (toggled on or off) showing the tree's current growth tip and the timer. `[DEFAULT]` During a session the Tilth logo in its top right corner is a **Stop focus** button. `[LOCKED]`
 - Tray icon (menu bar on macOS) with the live timer in its tooltip and Start/Stop, Open and Quit. `[DEFAULT]`
 - Launches at login, minimized to the tray. `[DEFAULT]`
-- **Every hotkey can be changed in Settings** (Start/Stop focus, Open garden, Toggle widget). Defaults: `Ctrl+Alt+G` on Windows and `Cmd+Opt+G` on macOS. Conflicts are caught and shown. `[LOCKED]`
+- **Every hotkey can be changed in Settings** (Start/Stop focus, Open garden, Toggle widget, Unlock link). Defaults: `Ctrl+Alt+G` on Windows and `Cmd+Opt+G` on macOS. Conflicts are caught and shown. `[LOCKED]`
 - Notifications: plant added, goal reached, streak at risk at 20:00, each one toggled separately, with quiet hours. `[DEFAULT]`
 
 ### 2.9 Look `[LOCKED: dense 3D ASCII on black, changed 2026-12-12]`
@@ -144,7 +144,7 @@ Filters: date range (today, 7d, 30d, term, all, custom), section, subject, sourc
 | Overview tiles | Total focused time, today against the goal, current and best streak, sessions, average session, focus ratio (focused divided by total session time) |
 | Time by subject | Bars and a donut; most-studied subject and section |
 | Trend | Line chart of daily focused minutes with a 7-day moving average; goal line |
-| Lock-in | Longest unbroken run, histogram of run lengths, runs of 25+, 60+ and 90+ min |
+| Lock-in | Longest unbroken run, histogram of run lengths, runs of 25+, 60+ and 90+ min, pull-backs to a locked link per session |
 | Blocked | Blocked attempts by rule and by day; the 5 most-blocked apps and sites; minutes reclaimed with "Back to work" against minutes given away with "Allow 5 min" |
 | Rhythm | Heatmap of hour of day against weekday; best focus hours |
 | Distraction | Idle and distracted minutes per session; worst time slots |
@@ -157,7 +157,7 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 | Screen | Contents |
 |---|---|
 | Garden (home) | Tree, base plants, animals, sky; dock: Start focus, Subjects, Stats, Collection, Rules, Inbox, Settings |
-| Focus overlay | Subject picker, live timer, a bar showing focused/idle/distracted time, Stop |
+| Focus overlay | Subject picker, optional link to lock to (2.14), live timer, a bar showing focused/idle/distracted time, Stop |
 | Subject panel | Hours, branch length, leaf health, the last sessions, keyword rules |
 | Review inbox | Auto-detected sessions: subject, start, focused minutes; Plant / Reassign / Split / Discard |
 | Subjects | Sections and subjects, drag to sort, colour, rules, merge, archive |
@@ -194,6 +194,17 @@ Every chart can be exported as CSV, and the whole dataset can be exported as JSO
 - **Bounded cache**: plots are looked up in square tiles 16 units wide and their meshes are built the first time they show. At most 400,000 vertices of meshes and 160 tiles are kept, dropping the least recently shown first; what the current frame shows is never dropped. A frame spends about 4 ms at most on lookups and building (2 ms more for bare ground); the rest waits for later frames in a cheaper form.
 - **Cost follows the view**, not the size of the garden: `npm run check:world` asserts that finding the plots in a 60 x 40 area at a million points takes under 5 ms (median).
 - Until real points exist (P2, P3), the point total comes from the `?points=` dev flag and is 0 by default.
+
+### 2.14 Link lock `[LOCKED: paste a link, get pulled back, two ways out]`
+- **Start**: the focus overlay has an optional "Lock to a link" field. Paste a link, press Start, and Tilth opens it in Chrome, or uses the tab that already has it. Manual sessions only. The lock turns on once the page has loaded at the link, so signing in first does not set it off.
+- **Inside Chrome** the companion extension pulls you straight back when you switch tab, open a tab or window, follow a link away, type another address or close the tab (it reopens). Other tabs are left open, never closed.
+- **Outside Chrome** Tilth tries to bring Chrome to the front. Windows can refuse that to a background app, so the lock-in overlay covers the other app until you press **Back to your link**. While the link lock is on, this goes for every app, the allowlist included. There is no "Allow 5 min".
+- **What counts as the link** `[DEFAULT]`: the same site and the same page or anything below it. The rest of the address (`?...` and `#...`) may change, except where it names the page, such as `v` on YouTube; those keys are listed in `assets/seeds.json`. So a Google Doc can change tab and heading, but the next question on a site that gives each question its own address counts as leaving. A "Whole site" switch beside the field allows that.
+- **Way out 1, the unlock hotkey**: lets go of the link and keeps the session running under the normal lock-in rules. Press it again to lock to the same link. Default `Ctrl+Alt+Shift+U` on Windows and `Cmd+Opt+Shift+U` on macOS `[DEFAULT]`: three modifiers, so it is never pressed by accident. If the hotkey cannot be registered, the lock does not start and Tilth says why.
+- **Way out 2, the widget**: while the lock is on, the widget always shows and stays above the overlay. The Tilth logo in its top right corner is a button labelled **Stop focus**. One press ends the session and the lock, and the session keeps what it earned.
+- **The lock never traps you**: it ends if Tilth quits or crashes, if the extension loses contact with Tilth, or if Chrome quits. It never blocks `Ctrl+Alt+Del`, Task Manager, Force Quit, the lock screen or shutdown.
+- **Focus**: time away from the link does not count as focused. Each time you are pulled back counts as one pull-back, however many tabs it took.
+- **Privacy**: the link is kept in memory only, in Tilth and in the extension, and is gone when the session ends. Tilth never writes it to disk, logs it or sends it anywhere. So there is no list of recent links, and after a restart you paste it again.
 
 ---
 
@@ -234,6 +245,7 @@ tilth/
     ui/                     # Preact panels
     state/store.ts          # app state, IPC wrappers
     theme.ts                # font, cell size, sky colours, subject colour generator
+  extension/                # Chrome extension (Manifest V3) for the link lock (P5); permissions: tabs, webNavigation, storage, nativeMessaging
   src-tauri/
     src/
       main.rs
@@ -241,6 +253,7 @@ tilth/
       classify.rs           # rule matching (pure, unit-tested)
       growth.rs             # points, multipliers, rarity rolls (pure, unit-tested)
       lockin.rs             # overlay window on blocked apps
+      linklock.rs           # link lock: what counts as the link (pure, unit-tested), the lock's state, the pipe to the extension (P5)
       stats.rs              # aggregate queries for charts
       db.rs                 # migrations, queries
       commands.rs           # #[tauri::command] IPC surface
@@ -253,8 +266,10 @@ Every 5 s: `tracker.rs` -> `classify.rs` -> update the open session in memory ->
 Every 60 s: persist to SQLite and emit `tilth://tick { subject_id, points_delta }`. The frontend then grows the tree in place and redraws only the cells that changed.
 When a session ends: `growth.rs` rolls a base plant, and the result goes to `plants`, or to `sessions.status = 'inbox'` if the session was auto-detected. Then emit `tilth://planted`.
 
+Link lock (2.14): the extension watches its tab itself, so a pull-back inside Chrome never waits for the 5 s sample. It talks to Tilth over Chrome's native messaging, which opens no port that a web page could reach. Chrome starts `tilth --native-host`, which passes messages to the running app; the installer registers that host. The extension keeps the link in `chrome.storage.session` (memory only). Each pull-back is logged in `events` as `link_return` with the session id and nothing else, because `blocks` rows need a rule.
+
 ### 3.2 IPC commands (initial)
-`start_session(subject_id)`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
+`start_session(subject_id, link?)`, `unlock_link()`, `relock_link()`, `stop_session()`, `get_garden()`, `get_subject(id)`, `list_inbox()`, `resolve_inbox(id, action, subject_id?, split_at?)`, `crud_section(...)`, `crud_subject(...)`, `reorder(kind, ids[])`, `crud_rule(...)`, `get_stats(query)`, `export_csv(view, query)`, `export_json()`, `import_json(path)`, `get_settings()`, `set_setting(k, v)`, `list_trash()`, `restore(id)`, `lockin_respond(action)`.
 
 ### 3.3 Schema (SQLite, migration 001). Sync-ready.
 Rules that make later sync possible: every row has a **UUIDv7 `id`**, `updated_at`, `deleted_at` (soft delete) and `device_id`. Never hard-delete; the trash shows rows with `deleted_at` set. Times are Unix milliseconds in UTC; dates are local `YYYY-MM-DD`.
@@ -320,6 +335,9 @@ The garden is real 3D geometry drawn as glyphs by a software renderer on a 2D ca
 - Manual session with a distracting app in front: focus pauses, the lock-in overlay shows, and the session stays open.
 - Two monitors: only the foreground window counts.
 - Lock-in overlay: it must never steal focus while you type in an app on the allowlist, and it closes itself the moment that app is in front again.
+- Link lock on: the two overlay rules above apply to the locked link instead of the allowlist.
+- Link lock and a Chrome window the extension cannot see (Incognito, another profile): Chrome is in front but the extension reports no focused window. Treat it as leaving the link.
+- Link lock with Chrome or the extension missing: say so and offer to start without the lock. Show the lock as on only after the extension confirms it.
 - macOS: reading other apps' window titles needs Screen Recording permission. Without it, fall back to rules on app names only and show a one-time explainer.
 
 ---
@@ -335,9 +353,9 @@ Each phase ends with `npm run check` passing (typecheck, `check:sprites`, `check
 | P2 | Data + manual sessions | Migrations; onboarding where you enter subjects and sections; drag-sorting; Start/Stop focus; the app survives a restart |
 | P3 | Tree + growth | `tree.ts` draws the same tree every time from seed and points; growth appears live during a session; leaves thin when a subject is neglected; multipliers; streaks; goals per weekday; tests for every rule |
 | P4 | Plants + animals | Species catalogue (24+), rarity rolls, the Collection screen, animals with unlocks, the on-screen cap and avoidance |
-| P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; a test that searches the DB for window-title text and finds none |
+| P5 | Detection + lock-in | Tracker, idle, allow/block/map rules UI, auto-sorting, Review inbox, lock-in overlay, blocked-attempt log; link lock (2.14) with its Chrome extension, the unlock hotkey and a first widget (timer and Stop focus); a browser test that tries every way off the link and ends up back on it; a test that searches the DB for window-title text and link text and finds none |
 | P6 | Stats | `charts.ts` (bar, stacked, line, donut, heatmap, histogram, tiles); every view in 2.10; filters; CSV/JSON export |
-| P7 | Desktop presence + release | Tray, widget, autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
+| P7 | Desktop presence + release | Tray, full widget (growth tip), autostart, hotkeys set in Settings, notifications, trash, what's-new card, tour, NSIS installer |
 | P8 | macOS port | Universal build, menu bar, Screen Recording permission flow, `Cmd` hotkeys, notarization (needs an Apple Developer account) |
 | P9 | Sync (later) | Owner chooses the backend. Schema is already ready: UUIDs, `updated_at`, soft deletes, `device_id`. Merge rule: last write wins per row; points are re-added up from the sessions |
 | P10 | Visiting gardens (later) | Accounts, friends, a read-only view of a friend's tree and plants. Stats are shared only when the owner opts in; rules and blocked sites are never shared |
@@ -387,7 +405,7 @@ py -3 scripts/gen-banners.py
 | 14 | Auto-sorting by keyword plus user-sortable sections |
 | 15 | YouTube counts only when the title matches a subject |
 | 16 | Raw window titles are never stored |
-| 17 | Chrome extension in v2, merged with Focus Lock |
+| 17 | Chrome extension in v2, merged with Focus Lock. Amended 2026-12-24: the link lock needs it, so a small one ships in P5; the merge stays v2 |
 | 18 | One theme: dense shaded 3D ASCII on black, readable 6x12 glyphs (changed 2026-12-12 from "one paper theme, no dark theme"; glyph size picked 2026-12-13; see 2.9) |
 | 19–23 | Medium detail, motion with pause, real clock, sound off, box and block characters allowed |
 | 24–26 | Main window plus widget, tray, launch at login |
@@ -403,11 +421,14 @@ py -3 scripts/gen-banners.py
 | 36 | Public release later |
 | 37 | The garden grows outward without limit: one ground plot per 4 points in rings around the one tree; each garden draws a random seed once, and plot `i` depends only on the seed and `i` (see 2.2, 2.13) |
 | 38 | Click glides the camera to the clicked spot with a ripple through the glyphs; drag turns, wheel zooms (see 2.9). `[DEFAULT]` The spot is whatever is drawn under the pointer (a flower, a tree, the ground), not the ground behind it |
+| 39 | Link lock: paste a link for a session and Tilth pulls you back whenever you leave it. The way out is the unlock hotkey or the logo on the widget, "Stop focus" (see 2.14). `[DEFAULT]` It works in the user's own Chrome through an extension, not in a window inside Tilth: Google blocks sign-in from embedded web views, which would shut out Google Docs and any site that uses Google sign-in |
 
 ## 7. Still open
 - A. Does "Google" on the allowlist mean Google Search too? Search makes it easy to look busy. Default: Classroom, Slides and Sheets count; Search counts only during a manual session.
 - B. Lock-in mode: overlay on blocked apps during manual sessions only, or during auto sessions too? Default: manual only.
 - C. At night the paper stays light; only the sky changes. Is that fine when you study late?
+- D. Link lock: is "the link" that one page and what is below it, or the whole site? Default: the page, with a "Whole site" switch.
+- E. Link lock: should the unlock hotkey need a hold of 2 seconds, so it is not pressed out of habit? Default: one press.
 
 ---
 
