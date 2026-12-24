@@ -93,10 +93,20 @@ node scripts/try-app.ts $exe $Shots
 if ($LASTEXITCODE -ne 0) { Fail "Using the installed Tilth went wrong; see above." }
 Until "Tilth ended" 15 { (Tilths).Count -eq 0 }
 
-# 6. Uninstall: the program and its launch-at-login entry go, and the garden stays.
+# 6. Upgrade, then uninstall: the program and its launch-at-login entry go, and the garden stays.
 foreach ($key in $runKey, $approvedKey) { if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null } }
 Set-ItemProperty $runKey "Tilth" "`"$exe`" --hidden"
 Set-ItemProperty $approvedKey "Tilth" ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Type Binary
+# First as a newer installer does it, in place: launch at login must outlive an upgrade.
+Start-Process (Join-Path $folder "uninstall.exe") "/S _?=$folder" -Wait
+Until "an upgrade takes the old program out" 60 { -not (Test-Path $exe) }
+if ((Get-ItemProperty $runKey).Tilth -ne "`"$exe`" --hidden" -or $null -eq (Get-ItemProperty $approvedKey).Tilth) {
+  Fail "An upgrade turned launch at login off."
+}
+Ok "an upgrade keeps launch at login"
+$p = Start-Process $setup[0].FullName "/S" -PassThru -Wait
+if ($p.ExitCode -ne 0 -or -not (Test-Path $exe)) { Fail "Installing again failed with $($p.ExitCode)." }
+# Then for good.
 Start-Process (Join-Path $folder "uninstall.exe") "/S" -Wait
 Until "the program is gone" 60 { -not (Test-Path $exe) -and -not (Test-Path $uninstallKey) }
 Until "its launch-at-login entry is gone" 10 {

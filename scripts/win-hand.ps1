@@ -19,6 +19,7 @@ public static class W {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SetWindowTextW(IntPtr h, string s);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int how);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
@@ -76,6 +77,7 @@ function Do-Order($o) {
     }
     "title" { return [W]::SetWindowTextW([IntPtr][int64]$o.hwnd, $o.text) }
     "place" { return [W]::SetWindowPos([IntPtr][int64]$o.hwnd, [IntPtr]::Zero, $o.x, $o.y, $o.w, $o.h, 0x14) }
+    "show" { return [W]::ShowWindowAsync([IntPtr][int64]$o.hwnd, $o.how) }
     "close" { return [W]::PostMessageW([IntPtr][int64]$o.hwnd, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
     "click" { Click $o.x $o.y ([bool]$o.right); return $true }
     "nudge" { [W]::mouse_event(1, 1, 0, 0, $none); [W]::mouse_event(1, -1, 0, 0, $none); return $true }

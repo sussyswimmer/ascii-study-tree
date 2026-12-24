@@ -142,13 +142,22 @@ const MAIN = /^\/(index\.html)?$/;
 const OVERLAY = /^\/overlay\.html$/;
 const WIDGET = /^\/widget\.html$/;
 
+/**
+ * Opens (or shuts) the port the pages are driven through. GitHub's machine runs everything as administrator, and there WebView2 takes extra
+ * arguments from the machine's policy alone, not from WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
+ */
+function debugPort(open: boolean): void {
+  const value = ["HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments", "/v", "tilth.exe", "/f"];
+  const data = ["/t", "REG_SZ", "/d", `--remote-debugging-port=${PORT} --remote-allow-origins=*`];
+  execFileSync("reg", open ? ["add", ...value, ...data] : ["delete", ...value], { stdio: "ignore" });
+}
+
 let tilth: ChildProcess;
 let main: Page;
 
 async function start(...args: string[]): Promise<void> {
   tilth = spawn(exe!, args, {
     stdio: "ignore",
-    env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --remote-allow-origins=*` },
   });
   main = await until("Tilth's page answers", 40, () => Page.find(MAIN));
   await until("the garden is read", 20, () => main.call<Garden>("get_garden"));
@@ -161,7 +170,7 @@ const press1 = (selector: string): Promise<boolean> =>
   main.run(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b || b.disabled) return false; b.click(); return true; })()`);
 const shows = (selector: string): Promise<boolean> => main.run(`!!document.querySelector(${JSON.stringify(selector)})`);
 const mainWindow = async (): Promise<Win> => {
-  const w = (await windows()).find((x) => x.title === "Tilth" && x.w > 500);
+  const w = (await windows()).find((x) => x.title === "Tilth" && x.class === "Tauri Window" && !x.topmost);
   assert.ok(w, "the main window exists");
   return w;
 };
@@ -307,6 +316,26 @@ async function drive(): Promise<void> {
   await until("the widget goes", 10, async () => (await Page.find(WIDGET)) === null);
   ok("a hotkey of the user's own shows and hides the widget, which never takes the keyboard");
 
+  // ---- minimizing ----
+  const SHOW = { maximize: 3, minimize: 6, restore: 9 };
+  const show = async (how: keyof typeof SHOW): Promise<unknown> => ask({ do: "show", hwnd: (await mainWindow()).hwnd, how: SHOW[how] });
+  // The page draws by asking for frames, so frames asked for in 3 s are frames drawn.
+  await main.run(`(() => { window.__asked = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => (window.__asked++, raf(f)); })()`);
+  const asked = async (): Promise<number> => {
+    const from = await main.run<number>("window.__asked");
+    await sleep(3000);
+    return (await main.run<number>("window.__asked")) - from;
+  };
+  await show("maximize");
+  await sleep(1500);
+  const moving = await asked();
+  assert.ok(moving > 10, `the garden moves while it is up: ${moving} frames in 3 s`);
+  await show("minimize");
+  await sleep(1500);
+  const still = await asked();
+  assert.ok(still <= 1, `nothing is drawn while it is minimized: ${still} frames in 3 s`);
+  ok(`the garden stops drawing while minimized (${moving} frames in 3 s, then ${still})`);
+
   // ---- the tray ----
   const w = await mainWindow();
   await ask({ do: "close", hwnd: w.hwnd });
@@ -331,6 +360,11 @@ async function drive(): Promise<void> {
   await click(icon.x, icon.y);
   await until("a click on the tray icon opens the garden", 10, async () => (await mainWindow()).visible);
   ok(`the tray icon reads "${icon.name}" and a click on it opens the garden`);
+  const place = JSON.parse(readFileSync(join(process.env.APPDATA!, "com.tilth.app", ".window-state.json"), "utf8")) as { main: { maximized: boolean } };
+  assert.equal(place.main.maximized, true, "closed while minimized, the window is kept as maximized");
+  assert.ok((await asked()) > 10, "the garden moves again");
+  await show("restore");
+  ok("a window closed while minimized comes back, and is remembered as maximized");
 
   // ---- files, and quitting in the middle of a session ----
   const saved = await main.call<string>("export_json");
@@ -354,7 +388,9 @@ async function drive(): Promise<void> {
 }
 
 try {
+  debugPort(true);
   await drive();
+  debugPort(false);
   await ask({ do: "end" });
   console.log("try-app passed");
   process.exit(0);
