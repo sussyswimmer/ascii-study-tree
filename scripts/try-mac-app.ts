@@ -317,6 +317,8 @@ interface DeskState {
   key: boolean;
   full: boolean;
   text: string;
+  /** Its window's number, as the list of windows has it. */
+  window: number;
 }
 /** One of the two other apps: a window to type in whose title this sets. */
 class Desk {
@@ -345,6 +347,11 @@ class Desk {
       const s = this.state();
       return s.title === this.order.title && s.full === this.order.full;
     });
+  }
+  /** Its window, if that is on screen: told by its number, because macOS shows others of this app's on the way into full screen and back. */
+  async window(): Promise<Win | undefined> {
+    const { window } = this.state();
+    return (await windowsOf()).find((w) => w.id === window && w.owner === this.name && w.shown);
   }
   /** Brings it to the front, starting it the first time. */
   async use(): Promise<void> {
@@ -476,8 +483,12 @@ async function evidence(name: string): Promise<void> {
     }
   };
   await tell("in front", front);
+  await tell("its windows on screen", async () => {
+    const app = await front();
+    return app && (await windowsOf(app.pid)).filter((w) => w.shown).map((w) => [w.id, w.layer, w.title, w.x, w.y, w.w, w.h]);
+  });
   await tell("Tilth", copies);
-  await tell("its windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
+  await tell("Tilth's windows", async () => (await own()).filter((w) => w.shown || w.w >= 200));
   await tell("macOS asks", questions);
   await tell("the Dock", dockNow);
   await tell("session", openSession);
@@ -1092,8 +1103,7 @@ await step("The overlay follows an app to full screen", async () => {
 
 await step("Closing in full screen", async () => {
   await essay.use();
-  const other = (await windowsOf((await front())!.pid)).find((w) => w.shown && w.layer === 0);
-  assert.ok(other, "the other app has a window");
+  await until("the other app's window is on the desktop", 8, () => essay.window());
   await openGarden();
   const full = (await ask<{ full: Box }>({ do: "screen" })).full;
   const root = (await seen()).find((n) => n.role === "AXWindow" && (n.w ?? 0) >= 700);
@@ -1104,7 +1114,7 @@ await step("Closing in full screen", async () => {
   shot("garden-full-screen");
   await press(KEY.W, "cmd");
   await until("Cmd+W closes it", 12, async () => !(await garden()));
-  await until("the desktop is back, with the other app's window", 8, async () => (await windowsOf(other.pid)).some((w) => w.id === other.id && w.shown));
+  await until("the desktop is back, with the other app's window", 8, () => essay.window());
   await until("the Dock icon goes", 5, async () => (await tilth()).policy === "accessory");
   await sleep(1000);
   const left = (await own()).filter((w) => w.shown && w.w >= 700);
