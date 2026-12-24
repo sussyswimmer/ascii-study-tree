@@ -1126,6 +1126,11 @@ await step("A blocked site in every browser", async () => {
       const at = Date.now();
       const cover = await awake(`${page}: the overlay comes up`, seconds, overlay);
       const up = since(at);
+      // At once, before anything slower is asked: the light card in its middle, or the black screen of a page still loading.
+      const middlePart = { x: cover.x + cover.w / 2 - 100, y: cover.y + cover.h / 2 - 40, w: 200, h: 80 };
+      const early = shot(`first-look-${slug}-${page.replaceAll(" ", "-")}`, middlePart);
+      const looked = since(at);
+      const first = early && (await ask<{ mean: number }>({ do: "ink", path: early })).mean > 40 ? "drawn" : "black";
       const reason = await thing(/^YouTube is on the blocklist$/, /./, 8, cover);
       // The window is there before its page: a picture taken now may be black, and so may be what the user sees.
       await until(`${page}: the overlay is drawn`, 6, async () => {
@@ -1140,7 +1145,7 @@ await step("A blocked site in every browser", async () => {
       await click(...middle(await thing(answer.button, BUTTON, 6, cover)));
       await until(`${page}: one click answers the overlay`, 5, async () => !(await overlay()));
       assert.deepEqual([lastBlock()?.id, lastBlock()?.response], [row.id, answer.response], `${page}: the answer is in the log`);
-      return `${page} covered after ${up}, its words drawn after ${drawn}`;
+      return `${page} covered after ${up}, ${first} in the first picture at ${looked}, its words read and drawn by ${drawn}`;
     };
     let were = new Set<number>();
     try {
