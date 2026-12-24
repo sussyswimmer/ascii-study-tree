@@ -38,6 +38,7 @@ import {
   clockText,
   type CsvChart,
   csvName,
+  decorationsCsv,
   distraction,
   filterChoices,
   gardenStats,
@@ -71,6 +72,7 @@ import {
   countText,
   dayText,
   dayWords,
+  decorGroupText,
   evenTiles,
   halfTyped,
   keepOffered,
@@ -767,6 +769,29 @@ function DistractionView({ data, query, range, save }: ViewProps) {
   );
 }
 
+/** What total hours bring, as a list: a name, and "here" or the hours it comes at. */
+function Unlocks({ id, title, items, onSave }: { id: string; title: string; items: { name: string; here: boolean; note: string }[]; onSave: () => void }) {
+  return (
+    <section class="chart" aria-labelledby={`chart-${id}`}>
+      <header class="chart-head">
+        <h3 id={`chart-${id}`}>{title}</h3>
+        <button type="button" class="btn small" aria-label={`Save ${title} as CSV`} title="Save as CSV" onClick={onSave}>
+          CSV
+        </button>
+      </header>
+      <ul class="stat-unlocks">
+        {items.map((x) => (
+          <li key={x.name} class={x.here ? "here" : undefined}>
+            <span aria-hidden="true">{x.here ? "\u25cf" : "\u25cb"}</span>
+            {x.name}
+            <span class="fact-note">{x.note}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function GardenView({ garden, save }: { garden: Garden; save: Save }) {
   const v = gardenStats(garden);
   const day = garden.today.date;
@@ -811,23 +836,18 @@ function GardenView({ garden, save }: { garden: Garden; save: Save }) {
           save={save}
         />
       )}
-      <section class="chart" aria-labelledby="chart-animals">
-        <header class="chart-head">
-          <h3 id="chart-animals">Animals</h3>
-          <button type="button" class="btn small" aria-label="Save Animals as CSV" title="Save as CSV" onClick={() => save(csvName("animals", day), animalsCsv(v))}>
-            CSV
-          </button>
-        </header>
-        <ul class="stat-animals">
-          {v.animals.map((a) => (
-            <li key={a.id} class={a.unlocked ? "here" : undefined}>
-              <span aria-hidden="true">{a.unlocked ? "\u25cf" : "\u25cb"}</span>
-              {a.name}
-              <span class="fact-note">{a.unlocked ? "here" : `at ${a.hours}h`}</span>
-            </li>
-          ))}
-        </ul>
-      </section>
+      <Unlocks
+        id="animals"
+        title="Animals"
+        items={v.animals.map((a) => ({ name: a.name, here: a.unlocked, note: a.unlocked ? "here" : `at ${a.hours}h` }))}
+        onSave={() => save(csvName("animals", day), animalsCsv(v))}
+      />
+      <Unlocks
+        id="decorations"
+        title="Decorations"
+        items={v.decorGroups.map((d) => ({ name: d.name, here: d.here > 0, note: decorGroupText(d) }))}
+        onSave={() => save(csvName("decorations", day), decorationsCsv(v))}
+      />
     </>
   );
 }

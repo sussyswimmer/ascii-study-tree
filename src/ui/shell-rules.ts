@@ -1,12 +1,12 @@
 // The app shell's pure rules (decision 40, spec 2.11): finding a subject as you type, where a dragged row lands and the ids sent to store.reorder, the
 // sidebar's hover intent, the timer and minutes as text, onboarding's draft rows, the daily goal's text, typed values and steppers (P3), and the
-// Collection, the notes for plants and animals and the animal limit's steppers (P4), and the rules, the Review inbox and the focus bar (P5), and the Stats panel's
+// Collection, the notes for plants, animals and decorations and the animal limit's steppers (P4), and the rules, the Review inbox and the focus bar (P5), and the Stats panel's
 // words, tabs, dates and arrow keys (P6). No DOM, no clock of its own, no randomness: checked in Node by `npm run check:shell` (scripts/check-shell.ts).
 
 import { cellsOf, type Chart, LOOK, statTiles, type Tile } from "../render/charts.ts";
 import { subjectGlow } from "../render/garden.ts";
 import { COUNT_FROM_S, cleanName, daysBetween, GOAL_MAX, inTreeOrder, weekdayOf } from "../state/garden-rules.ts";
-import { ANIMAL_CATALOG, type AnimalCatalog, RARITIES, SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
+import { ANIMAL_CATALOG, type AnimalCatalog, DECOR_CATALOG, type DecorCatalog, decorRank, RARITIES, SPECIES_CATALOG, type SpeciesCatalog } from "../state/plant-rules.ts";
 import { classify, inRuleOrder, type MatchOn, type RuleFlag, type RuleKind, rulesInForce, type SampleState } from "../state/classify.ts";
 import { IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S, splitSession } from "../state/engine-rules.ts";
 import type { StatsQuery } from "../state/stats-rules.ts";
@@ -684,7 +684,7 @@ export function dayText(day: string): string {
 /** A found species' count: "1 planted", "3 planted". */
 export const plantedText = (n: number): string => `${Math.max(0, Math.floor(n))} planted`;
 
-// ---- notes for plants and animals (P4) ----
+// ---- notes for plants, animals (P4) and decorations (P7b) ----
 
 /** "a" or "an" before a word, by its first letter. */
 export const article = (word: string): string => (/^[aeiou]/i.test(word.trim()) ? "an" : "a");
@@ -711,20 +711,25 @@ export function animalNote(id: string, catalog: Pick<AnimalCatalog, "animals"> =
 }
 
 /**
- * The animals unlocked since the last read of the garden: animal unlocks in `next` that `before` did not have, in `next`'s order. `before` undefined is
+ * What was unlocked since the last read of the garden: unlocks of `kind` in `next` that `before` did not have, in `next`'s order. `before` undefined is
  * the first read: what was already there is not news, so none.
  */
-export function newAnimals(before: readonly Unlock[] | undefined, next: readonly Unlock[]): string[] {
+export function newUnlocks(kind: Unlock["kind"], before: readonly Unlock[] | undefined, next: readonly Unlock[]): string[] {
   if (!before) return [];
-  const had = new Set(before.filter((u) => u.kind === "animal").map((u) => u.ref));
+  const had = new Set(before.filter((u) => u.kind === kind).map((u) => u.ref));
   const out: string[] = [];
   for (const u of next) {
-    if (u.kind !== "animal" || had.has(u.ref)) continue;
+    if (u.kind !== kind || had.has(u.ref)) continue;
     had.add(u.ref);
     out.push(u.ref);
   }
   return out;
 }
+
+/** The animals unlocked since the last read of the garden. */
+export const newAnimals = (before: readonly Unlock[] | undefined, next: readonly Unlock[]): string[] => newUnlocks("animal", before, next);
+/** The decorations earned since the last read of the garden (P7b). */
+export const newDecor = (before: readonly Unlock[] | undefined, next: readonly Unlock[]): string[] => newUnlocks("decor", before, next);
 
 /** The note when animals are unlocked together: one as animalNote says, two by name when that is short, more by count ("3 animals have come to the garden."). */
 export function animalsNote(ids: readonly string[], catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): string {
@@ -737,6 +742,24 @@ export function animalsNote(ids: readonly string[], catalog: Pick<AnimalCatalog,
   return `${ids.length} animals have come to the garden.`;
 }
 
+/**
+ * The note when decorations are earned (P7b): "New in the garden: a bench.", two by name in the order they are earned when that is short ("a bench and a
+ * lantern"), several of one name by their count ("3 lanterns"), any others as "4 decorations".
+ */
+export function decorNote(ids: readonly string[], catalog: Pick<DecorCatalog, "decorations"> = DECOR_CATALOG): string {
+  const place = (id: string): number => decorRank(id, catalog);
+  const names = [...ids].sort((a, b) => place(a) - place(b)).map((id) => (catalog.decorations[place(id)]?.name ?? id.replace(/[-_]+/g, " ")).toLowerCase());
+  const say = (what: string): string => `New in the garden: ${what}.`;
+  const [a = "", b = ""] = names;
+  if (names.length === 1) return say(`${article(a)} ${a}`);
+  if (names.length > 1 && names.every((x) => x === a)) return say(countText(names.length, a));
+  if (names.length === 2) {
+    const both = say(`${article(a)} ${a} and ${article(b)} ${b}`);
+    if (both.length <= NOTE_MAX) return both;
+  }
+  return say(countText(names.length, "decoration"));
+}
+
 /** The longest a note's text may be, so it stays on one short line under the top line. */
 export const NOTE_MAX = 48;
 
@@ -744,11 +767,16 @@ export interface Note {
   text: string;
   /** Counts every note ever queued: a key that tells two notes with the same text apart. */
   n: number;
-  /** A plant's note: it waits ahead of the animal and goal notes. */
+  /** A plant's note: it waits ahead of the animal, decoration and goal notes. */
   first?: true;
   /** An animals note: the animals it names, so animals unlocked while it waits join it. */
   animals?: string[];
+  /** A decorations note: the decorations it names, joined in the same way. */
+  decor?: string[];
 }
+
+/** The notes that carry what they name. */
+type UnlockNote = "animals" | "decor";
 
 /** The most notes that wait behind the one showing, so a burst of news never keeps a note waiting long. */
 export const NOTES_WAITING = 3;
@@ -756,20 +784,23 @@ export const NOTES_WAITING = 3;
 /**
  * Notes show one at a time, each for its while; the first in the queue is the one showing and is never moved or cut short. A new note waits behind
  * those queued, except that a plant's note (`first`) goes ahead of every waiting note that is not a plant's. A text already in the queue is not queued
- * again. Past NOTES_WAITING waiting, the oldest goal note goes first, then the oldest animals note, then the oldest plant note.
+ * again, unless it names something the queued one does not (a second lantern while "a lantern" shows). Past NOTES_WAITING waiting, the oldest goal note
+ * goes first, then the oldest animals or decorations note, then the oldest plant note.
  */
-export function queueNote(queue: readonly Note[], text: string, n: number, opts: { first?: boolean; animals?: readonly string[] } = {}): Note[] {
-  if (queue.some((x) => x.text === text)) return [...queue];
+export function queueNote(queue: readonly Note[], text: string, n: number, opts: { first?: boolean; animals?: readonly string[]; decor?: readonly string[] } = {}): Note[] {
+  const adds = (kind: UnlockNote, x: Note): boolean => opts[kind]?.some((id) => !x[kind]?.includes(id)) ?? false;
+  if (queue.some((x) => x.text === text && !adds("animals", x) && !adds("decor", x))) return [...queue];
   const note: Note = { text, n };
   if (opts.first) note.first = true;
   if (opts.animals) note.animals = [...opts.animals];
+  if (opts.decor) note.decor = [...opts.decor];
   const [head, ...waiting] = queue;
   if (!head) return [note];
   if (note.first) {
     const at = waiting.findIndex((x) => !x.first);
     waiting.splice(at < 0 ? waiting.length : at, 0, note);
   } else waiting.push(note);
-  const rank = (x: Note): number => (x.first ? 2 : x.animals ? 1 : 0);
+  const rank = (x: Note): number => (x.first ? 2 : x.animals || x.decor ? 1 : 0);
   while (waiting.length > NOTES_WAITING) {
     const low = Math.min(...waiting.map(rank));
     waiting.splice(waiting.findIndex((x) => rank(x) === low), 1);
@@ -778,18 +809,32 @@ export function queueNote(queue: readonly Note[], text: string, n: number, opts:
 }
 
 /**
- * Animals unlocked since the last read join the queue as one note. If an animals note is already waiting (not showing), they join it, in its place,
- * so a run of unlocks makes one note however many reads it took.
+ * What was unlocked since the last read joins the queue as one note for its kind. If a note of that kind is already waiting (not showing), it joins it,
+ * in its place, so a run of unlocks makes one note however many reads it took.
  */
-export function queueAnimals(queue: readonly Note[], ids: readonly string[], n: number, catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): Note[] {
+function queueUnlocks(queue: readonly Note[], kind: UnlockNote, ids: readonly string[], n: number, words: (ids: readonly string[]) => string): Note[] {
   if (ids.length === 0) return [...queue];
-  const at = queue.findIndex((x, i) => i > 0 && x.animals);
+  const at = queue.findIndex((x, i) => i > 0 && x[kind]);
   const was = at < 0 ? undefined : queue[at];
-  if (!was?.animals) return queueNote(queue, animalsNote(ids, catalog), n, { animals: ids });
-  const animals = [...was.animals, ...ids.filter((id) => !was.animals?.includes(id))];
+  const had = was?.[kind];
+  if (!was || !had) return queueNote(queue, words(ids), n, { [kind]: ids });
+  const all = [...had, ...ids.filter((id) => !had.includes(id))];
   const out = [...queue];
-  out[at] = { text: animalsNote(animals, catalog), n: was.n, animals };
+  out[at] = { text: words(all), n: was.n, [kind]: all };
   return out;
+}
+
+/** Animals unlocked since the last read join the queue as one note. */
+export const queueAnimals = (queue: readonly Note[], ids: readonly string[], n: number, catalog: Pick<AnimalCatalog, "animals"> = ANIMAL_CATALOG): Note[] =>
+  queueUnlocks(queue, "animals", ids, n, (all) => animalsNote(all, catalog));
+/** Decorations earned since the last read join the queue as one note (P7b). */
+export const queueDecor = (queue: readonly Note[], ids: readonly string[], n: number, catalog: Pick<DecorCatalog, "decorations"> = DECOR_CATALOG): Note[] =>
+  queueUnlocks(queue, "decor", ids, n, (all) => decorNote(all, catalog));
+
+/** Decorations of one name in Stats: "here" or "at 30h" when there is one, else "3 of 16, next at 130h", "at 50h" before the first, "all 16 here" at the end. */
+export function decorGroupText(g: { here: number; total: number; nextHours: number | null }): string {
+  if (g.nextHours === null) return g.total === 1 ? "here" : `all ${g.total} here`;
+  return g.here === 0 ? `at ${g.nextHours}h` : `${g.here} of ${g.total}, next at ${g.nextHours}h`;
 }
 
 // ---- the animal limit (P4, spec 2.4) ----

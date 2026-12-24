@@ -16,7 +16,7 @@ import { Onboarding } from "./onboarding";
 import { InboxPanel } from "./inbox";
 import { CollectionPanel, SettingsPanel, SubjectPanel } from "./panels";
 import { RulesPanel } from "./rules";
-import { GOAL_MET_TEXT, newAnimals, type Note, plantNote, queueAnimals, queueNote, topLine } from "./shell-rules";
+import { GOAL_MET_TEXT, newAnimals, newDecor, type Note, plantNote, queueAnimals, queueDecor, queueNote, topLine } from "./shell-rules";
 import { Side } from "./sidebar";
 import { StatsPanel } from "./stats";
 import { onTourAsked } from "./tour-signal";
@@ -32,7 +32,7 @@ const besideOf = (panel: Panel | null): false | "panel" | "wide" | "stats" =>
 
 /** How long the line that says which garden a recovery opened stays in its status region. */
 const OPENED_MS = 10_000;
-/** How long a stopped session's result, or a note (the goal met, a plant, an animal), shows before it fades away. */
+/** How long a stopped session's result, or a note (the goal met, a plant, an animal, a decoration), shows before it fades away. */
 const RESULT_MS = 4500;
 
 /** The quiet top line at the top right (spec 2.12): the streak (best in its title) and today against its goal, with the current note under it. */
@@ -247,7 +247,7 @@ type StageProps = {
 function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arrive }: StageProps) {
   const [result, setResult] = useState<{ text: string; n: number } | null>(null);
   const [said, setSaid] = useState("");
-  /** Short notes under the top line (the goal met, a plant planted, animals come), one at a time: the first shows, the rest wait their turn, a plant's
+  /** Short notes under the top line (the goal met, a plant planted, animals come, decorations earned), one at a time: the first shows, the rest wait their turn, a plant's
    * ahead of the others, and the queue stays short (queueNote). */
   const [notes, setNotes] = useState<Note[]>([]);
   const noteCount = useRef(0);
@@ -262,7 +262,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
     },
     [pushNote],
   );
-  /** The unlocks of the last read: an animal that was not there before is news; on the first read nothing is. */
+  /** The unlocks of the last read: an animal or a decoration that was not there before is news; on the first read nothing is. */
   const seenUnlocks = useRef<Unlock[] | undefined>(undefined);
   /** Whether onboarding shows: decided once, at the first read of the garden, and kept until it is done or skipped, so the rows Done creates one by one
    * never take it away midway (an error then still shows on it). */
@@ -325,11 +325,14 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
       off?.();
     };
   }, [announcePlant]);
-  // Animals unlocked since the last read (spec 2.4): one note for them all, joining one already waiting. Not on the first read, when what is there is not news.
+  // Animals unlocked (spec 2.4) and decorations earned (2.5) since the last read: one note for each kind, joining one already waiting. Not on the first
+  // read, when what is there is not news.
   useEffect(() => {
-    const ids = newAnimals(seenUnlocks.current, garden.unlocks);
+    const animals = newAnimals(seenUnlocks.current, garden.unlocks);
+    const decor = newDecor(seenUnlocks.current, garden.unlocks);
     seenUnlocks.current = garden.unlocks;
-    if (ids.length > 0) setNotes((q) => queueAnimals(q, ids, ++noteCount.current));
+    if (animals.length > 0) setNotes((q) => queueAnimals(q, animals, ++noteCount.current));
+    if (decor.length > 0) setNotes((q) => queueDecor(q, decor, ++noteCount.current));
   }, [garden]);
   // The first note shows for its while, then the next one; a note queued behind it never cuts it short.
   const head = notes[0];

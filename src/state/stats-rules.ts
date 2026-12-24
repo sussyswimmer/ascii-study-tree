@@ -28,7 +28,7 @@ import { treeShape } from "../render/tree.ts";
 import { cmpText } from "./classify.ts";
 import { isDay } from "./engine-rules.ts";
 import { addDays, type Day, dayFromNumber, dayNumber, DEFAULT_GOALS, inTreeOrder, localDateOf, mondayOf, streakOf, weekdayOf } from "./garden-rules.ts";
-import { ANIMAL_CATALOG, RARITIES, type Rarity, SPECIES_CATALOG } from "./plant-rules.ts";
+import { ANIMAL_CATALOG, DECOR_CATALOG, RARITIES, type Rarity, SPECIES_CATALOG } from "./plant-rules.ts";
 import type { Garden, StatsData, StatsSession } from "./types.ts";
 
 // ---- local time ----
@@ -721,6 +721,10 @@ export interface GardenStats {
   species: { rarity: Rarity; found: number; total: number }[];
   /** In the order they unlock. */
   animals: { id: string; name: string; hours: number; unlocked: boolean }[];
+  /** Every decoration, in the order they are earned. */
+  decorations: { id: string; name: string; hours: number; unlocked: boolean }[];
+  /** The decorations by name, in the order the first of each is earned: how many are here, of how many, and the hours the next comes at (null: all here). */
+  decorGroups: { name: string; here: number; total: number; nextHours: number | null }[];
 }
 
 /** The Garden view's numbers: the garden as it stands now, never filtered. */
@@ -733,7 +737,8 @@ export function gardenStats(garden: Garden): GardenStats {
     branches[limb.subject].length += limb.len;
     branches[limb.subject].limbs++;
   }
-  const has = (kind: "species" | "animal", ref: string): boolean => garden.unlocks.some((u) => u.kind === kind && u.ref === ref);
+  const has = (kind: "species" | "animal" | "decor", ref: string): boolean => garden.unlocks.some((u) => u.kind === kind && u.ref === ref);
+  const decorations = DECOR_CATALOG.decorations.map((d) => ({ id: d.id, name: d.name, hours: d.hours, unlocked: has("decor", d.id) }));
   return {
     treeHeight: shape.height,
     points: garden.totalPoints,
@@ -744,6 +749,11 @@ export function gardenStats(garden: Garden): GardenStats {
       return { rarity, found: all.filter((s) => has("species", s.id)).length, total: all.length };
     }),
     animals: ANIMAL_CATALOG.animals.map((a) => ({ id: a.id, name: a.name, hours: a.hours, unlocked: has("animal", a.id) })),
+    decorations,
+    decorGroups: [...new Set(decorations.map((d) => d.name))].map((name) => {
+      const all = decorations.filter((d) => d.name === name);
+      return { name, here: all.filter((d) => d.unlocked).length, total: all.length, nextHours: all.find((d) => !d.unlocked)?.hours ?? null };
+    }),
   };
 }
 
@@ -784,6 +794,7 @@ export type CsvChart =
   | "branches"
   | "species"
   | "animals"
+  | "decorations"
   | "records";
 
 /** A chart's file name, as saveCsv takes it: "tilth-trend-2026-12-16-to-2026-12-22.csv"; without a range, the day it was made on. */
@@ -845,6 +856,8 @@ const units = (n: number): number => Math.round(n * 100) / 100;
 export const branchesCsv = (v: GardenStats): string => toCsv(["Subject", "Branch length", "Limbs"], v.branches.map((b) => [b.label, units(b.length), b.limbs]));
 export const speciesCsv = (v: GardenStats): string => toCsv(["Rarity", "Found", "Species"], v.species.map((s) => [s.rarity, s.found, s.total]));
 export const animalsCsv = (v: GardenStats): string => toCsv(["Animal", "Unlocks at hours", "Unlocked"], v.animals.map((a) => [a.name, a.hours, a.unlocked ? "Yes" : "No"]));
+/** One row for each decoration, those that share a name too. */
+export const decorationsCsv = (v: GardenStats): string => toCsv(["Decoration", "Unlocks at hours", "Unlocked"], v.decorations.map((d) => [d.name, d.hours, d.unlocked ? "Yes" : "No"]));
 
 export const recordsCsv = (v: Records): string =>
   toCsv(

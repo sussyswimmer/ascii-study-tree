@@ -2,7 +2,7 @@
 // "Add <name>", what Start starts, the sidebar's lists, where a dragged row lands and the ids sent to store.reorder, Alt+Arrow moves, the hover intent
 // (a crossing pointer leaves it shut, a resting one opens it, the grace before it closes, held open by a menu, input or drag), the timer and minutes as
 // text, onboarding's draft rows, the starter templates in assets/templates.json, the daily goal's text, typed values, steppers and top line (P3), and the
-// Collection's groups and counts, the notes for plants and animals, the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
+// Collection's groups and counts, the notes for plants, animals and decorations (P7b), the unlock diff and the animal limit's steppers (P4), and the rules' words, chips and
 // order, "Try a title", the idle limit, the focus bar, the inbox's times and split preview, and onboarding's app choices (P5), and the Stats panel's tabs, chart
 // keys, dates, ticks, typed ranges, filters let go and tile rows (P6), and the rail's short names, the goal meter and the focus bar's fit, and Settings'
 // sections and index, a hotkey's recording, the composer's hotkey, quiet hours as typed, what an import says, and onboarding's steps (P7, settings-rules.ts);
@@ -73,6 +73,8 @@ import {
   bucketText,
   countText,
   dayWords,
+  decorGroupText,
+  decorNote,
   evenTiles,
   halfTyped,
   keepOffered,
@@ -101,11 +103,13 @@ import {
   dayText,
   milestoneText,
   newAnimals,
+  newDecor,
   plantedText,
   plantNote,
   NOTE_MAX,
   NOTES_WAITING,
   queueAnimals,
+  queueDecor,
   queueNote,
   rarityTitle,
   speciesName,
@@ -155,7 +159,7 @@ import {
 import { alternatives } from "../src/state/classify.ts";
 import { checkIdle, cleanRule, IDLE_MAX_S, IDLE_MIN_S, SAMPLE_CAP_S } from "../src/state/engine-rules.ts";
 import { addDays, checkGoal, cleanName, DEFAULT_GOALS, GOAL_MAX } from "../src/state/garden-rules.ts";
-import { ANIMAL_CATALOG, checkAnimalsMax, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
+import { ANIMAL_CATALOG, checkAnimalsMax, DECOR_CATALOG, type DecorCatalog, SPECIES_CATALOG } from "../src/state/plant-rules.ts";
 import type { Rule, Section, Subject, Unlock } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -808,6 +812,72 @@ const names = (list: readonly { name: string }[]): string[] => list.map((s) => s
   assert.deepEqual(joined.map((x) => x.n), [1, 2], "joining keeps the waiting note's place");
   assert.equal(joined[1]?.text, "An owl and a bird have come to the garden.");
   ok("plantNote, animalNote, newAnimals and the note queue");
+}
+
+// ---- 10b. Notes for decorations (P7b) ----
+{
+  const all = DECOR_CATALOG.decorations;
+  assert.equal(decorNote(["bench"]), "New in the garden: a bench.");
+  assert.equal(decorNote(["lantern-7"]), "New in the garden: a lantern.", "a later one of a name is told by the name alone");
+  assert.equal(decorNote(["bench", "lantern"]), "New in the garden: a bench and a lantern.");
+  assert.equal(decorNote(["fence", "lantern"]), "New in the garden: a lantern and a fence.", "in the order they are earned, whatever order the garden lists them in");
+  assert.equal(decorNote(["lantern-2", "lantern-3"]), "New in the garden: 2 lanterns.", "two of one name by count");
+  assert.equal(decorNote(["lantern", "lantern-2", "lantern-3"]), "New in the garden: 3 lanterns.");
+  assert.equal(decorNote(["bench", "lantern", "fence", "pond"]), "New in the garden: 4 decorations.");
+  assert.equal(decorNote(["beehive", "lantern-2", "lantern-3"]), "New in the garden: 3 decorations.", "two names among three");
+  assert.equal(decorNote(["not-known"]), "New in the garden: a not known.", "an id the catalogue does not have still reads");
+  const long: DecorCatalog = { version: 1, decorations: [{ id: "a", name: "Urn of ivy", hours: 1 }, { id: "b", name: "Weathervane post", hours: 2 }] };
+  assert.equal(decorNote(["a", "b"], long), "New in the garden: 2 decorations.", "two by count when the names make it too long");
+  assert.equal(decorNote(["a"], long), "New in the garden: an urn of ivy.");
+  const notes = [
+    decorNote(all.map((d) => d.id)),
+    ...all.flatMap((d) => [decorNote([d.id]), ...all.filter((e) => e.id !== d.id).map((e) => decorNote([d.id, e.id]))]),
+  ];
+  for (const text of notes) {
+    assert.match(text, /^New in the garden: [a-z0-9 ]+\.$/, "plain copy");
+    assert.ok(text.length <= NOTE_MAX, `short: ${text}`);
+  }
+
+  const bench: Unlock = { kind: "decor", ref: "bench", at: 1 };
+  const lantern: Unlock = { kind: "decor", ref: "lantern", at: 2 };
+  const cat: Unlock = { kind: "animal", ref: "cat", at: 2 };
+  assert.deepEqual(newDecor(undefined, [bench, lantern]), [], "the first read is not news");
+  assert.deepEqual(newDecor([bench], [bench, cat, lantern]), ["lantern"], "an animal is not a decoration");
+  assert.deepEqual(newAnimals([bench], [bench, cat, lantern]), ["cat"], "nor a decoration an animal");
+  assert.deepEqual(newDecor([bench, lantern], [lantern, bench]), []);
+
+  const texts = (x: readonly { text: string }[]): string[] => x.map((y) => y.text);
+  const head = queueNote([], "Planted a clover.", 1);
+  let q = queueDecor(head, ["lantern"], 2);
+  q = queueAnimals(q, ["cat"], 3);
+  q = queueDecor(q, ["fence"], 4);
+  q = queueAnimals(q, ["owl"], 5);
+  assert.deepEqual(texts(q), ["Planted a clover.", "New in the garden: a lantern and a fence.", "A cat and an owl have come to the garden."], "each kind joins its own waiting note, in its place");
+  assert.deepEqual(q.map((x) => x.n), [1, 2, 3]);
+  assert.deepEqual(queueDecor(q, [], 6), q, "nothing earned, nothing queued");
+  assert.deepEqual(q[1]?.decor, ["lantern", "fence"]);
+  assert.deepEqual(texts(queueDecor(queueDecor([], ["bench"], 1), ["lantern"], 2)), [decorNote(["bench"]), decorNote(["lantern"])], "a showing note is not changed under the reader");
+  assert.deepEqual(texts(queueDecor(queueDecor([], ["lantern"], 1), ["lantern-2"], 2)), [decorNote(["lantern"]), decorNote(["lantern-2"])], "another lantern is news though its words are the same");
+  assert.equal(queueDecor(queueDecor([], ["lantern"], 1), ["lantern"], 2).length, 1, "the same one is told once");
+
+  // Its rank past the limit: after the goal's, with the animals', the older of the two first; a plant's stays.
+  const plant = { first: true };
+  const goalFirst = queueNote(queueNote(queueDecor(queueNote(head, "goal", 2), ["bench"], 3), "Planted a daisy.", 4, plant), "Planted a tulip.", 5, plant);
+  assert.deepEqual(texts(goalFirst), ["Planted a clover.", "Planted a daisy.", "Planted a tulip.", decorNote(["bench"])], "a goal note goes before a decorations note");
+  const older = (decorFirst: boolean): string[] => {
+    const two = decorFirst ? queueAnimals(queueDecor(head, ["bench"], 2), ["cat"], 3) : queueDecor(queueAnimals(head, ["cat"], 2), ["bench"], 3);
+    return texts(queueNote(queueNote(two, "Planted a daisy.", 4, plant), "Planted a tulip.", 5, plant)).slice(3);
+  };
+  assert.deepEqual(older(true), [animalNote("cat")]);
+  assert.deepEqual(older(false), [decorNote(["bench"])]);
+
+  // Its line in Stats.
+  assert.equal(decorGroupText({ here: 0, total: 1, nextHours: 30 }), "at 30h");
+  assert.equal(decorGroupText({ here: 1, total: 1, nextHours: null }), "here");
+  assert.equal(decorGroupText({ here: 0, total: 16, nextHours: 50 }), "at 50h");
+  assert.equal(decorGroupText({ here: 3, total: 16, nextHours: 130 }), "3 of 16, next at 130h");
+  assert.equal(decorGroupText({ here: 16, total: 16, nextHours: null }), "all 16 here");
+  ok("decorNote, newDecor, decorations in the note queue, and their line in Stats");
 }
 
 // ---- 11. The animal limit (P4) ----
@@ -1754,7 +1824,7 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   // What the card lists.
   const at = (y: number, m: number, d: number, h: number, min: number): number => new Date(y, m - 1, d, h, min).getTime();
   const now = at(2026, 12, 23, 10, 30);
-  const base: News = { since: at(2026, 12, 22, 21, 40), plants: [], branches: [], animals: [], freezesUsed: 0, streakEnded: null, inbox: 0 };
+  const base: News = { since: at(2026, 12, 22, 21, 40), plants: [], branches: [], animals: [], decor: [], freezesUsed: 0, streakEnded: null, inbox: 0 };
   assert.equal(v.sinceText(at(2026, 12, 23, 6, 5), now), "Since 06:05");
   assert.equal(v.sinceText(at(2026, 12, 22, 21, 40), now), "Since yesterday 21:40");
   assert.equal(v.sinceText(at(2026, 12, 14, 9, 0), now), "Since Mon 14 Dec");
@@ -1816,6 +1886,16 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   const six = v.newsOf({ ...full, inbox: 0, streakEnded: null }, UNITS, now);
   assert.equal(six.lines.length, 6, "exactly 6 lines are all shown");
   assert.equal(six.more, 0);
+  const decor = v.newsOf({ ...base, animals: ["cat"], decor: ["bench", "lantern"], freezesUsed: 1 }, UNITS, now);
+  assert.deepEqual(
+    decor.lines,
+    [
+      { kind: "animals", text: animalNote("cat") },
+      { kind: "decor", text: "New in the garden: a bench and a lantern." },
+      { kind: "freeze", text: "A streak freeze covered a missed day." },
+    ],
+    "the decorations are one line, after the animals and before the freeze",
+  );
   const tail = v.newsOf({ ...base, freezesUsed: 2, streakEnded: 12, inbox: 1 }, UNITS, now);
   assert.deepEqual(tail.lines.map((l) => l.text), ["2 streak freezes covered missed days.", "Your 12-day streak ended."]);
   assert.equal(tail.inbox, "1 session to review");

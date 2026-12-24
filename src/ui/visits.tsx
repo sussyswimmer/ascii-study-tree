@@ -115,7 +115,7 @@ function freeRoom(win: { w: number; h: number }): Box {
   return { x: left, y: top, w: win.w - EDGE - left, h: bottom - top };
 }
 
-const GLYPH: Record<NewsLine["kind"], string> = { plant: "\u25c6", branch: "\u25cf", animals: "\u25c7", freeze: "\u25c7", streak: "\u2573" };
+const GLYPH: Record<NewsLine["kind"], string> = { plant: "\u25c6", branch: "\u25cf", animals: "\u25c7", decor: "\u25c7", freeze: "\u25c7", streak: "\u2573" };
 
 /**
  * What changed while the garden was out of sight. It stands in a corner the tree does not reach, by the tree as it is drawn over a whole drift of

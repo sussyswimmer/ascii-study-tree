@@ -23,6 +23,7 @@ import {
   clockText,
   csvCell,
   csvName,
+  decorationsCsv,
   distraction,
   filterChoices,
   firstCountedDay,
@@ -53,6 +54,7 @@ import {
   trend,
   trendCsv,
 } from "../src/state/stats-rules.ts";
+import { DECOR_CATALOG } from "../src/state/plant-rules.ts";
 import type { Garden, StatsData, StatsSession } from "../src/state/types.ts";
 
 const ok = (name: string): void => console.log(`  ok  ${name}`);
@@ -784,6 +786,26 @@ const pick = <T, K extends keyof T>(row: T, ...keys: K[]): Pick<T, K> => Object.
   assert.equal(branchesCsv(small), "Subject,Branch length,Limbs\r\nA,1,1\r\nB,0,0\r\n");
   assert.equal(speciesCsv(small).split("\r\n")[5], "legendary,0,3");
   assert.equal(animalsCsv(small).split("\r\n")[1], "Snail,1,No");
+  // Decorations: a row for each in the CSV, a line for each name in the view.
+  assert.deepEqual(small.decorGroups.slice(0, 3), [
+    { name: "Bench", here: 0, total: 1, nextHours: 30 },
+    { name: "Lantern", here: 0, total: 16, nextHours: 50 },
+    { name: "Fence", here: 0, total: 1, nextHours: 60 },
+  ]);
+  assert.deepEqual(small.decorGroups.map((d) => d.name), ["Bench", "Lantern", "Fence", "Pond", "Birdbath", "Beehive"], "one line a name, in the order they are earned");
+  const earned = (n: number): Garden => ({
+    ...bare,
+    // An animal and a species under a decoration's id are not that decoration.
+    unlocks: [...DECOR_CATALOG.decorations.slice(0, n).map((d, i) => ({ kind: "decor" as const, ref: d.id, at: i })), { kind: "animal", ref: "beehive", at: 0 }, { kind: "species", ref: "beehive", at: 0 }],
+  });
+  const some = gardenStats(earned(8));
+  assert.deepEqual(some.decorGroups.map((d) => [d.here, d.nextHours]), [[1, null], [3, 130], [1, null], [1, null], [1, null], [1, null]], "8 earned: three of them lanterns, the next at 130 hours");
+  assert.deepEqual(gardenStats(earned(4)).decorGroups.map((d) => [d.here, d.nextHours]), [[1, null], [1, 110], [1, null], [1, null], [0, 80], [0, 90]]);
+  assert.ok(gardenStats(earned(DECOR_CATALOG.decorations.length)).decorGroups.every((d) => d.here === d.total && d.nextHours === null));
+  const rows = decorationsCsv(some).split("\r\n");
+  assert.deepEqual([rows.length, rows[0], rows[1], rows[8], rows[9], rows[21], rows[22]], [23, "Decoration,Unlocks at hours,Unlocked", "Bench,30,Yes", "Lantern,120,Yes", "Lantern,130,No", "Lantern,250,No", ""]);
+  assert.deepEqual(some.animals.filter((a) => a.unlocked), [], "decorations do not unlock animals");
+  assert.equal(csvName("decorations", TODAY), `tilth-decorations-${TODAY}.csv`);
   ok(`a seeded history of ${filled.sessions} sessions through the dev store: days add up to their rows, parts to the whole, streaks agree; the garden's numbers`);
 }
 

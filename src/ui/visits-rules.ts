@@ -5,7 +5,7 @@
 import { boughLength } from "../render/tree.ts";
 import { daysBetween } from "../state/garden-rules.ts";
 import type { Recover, Recovery, WhatsNew } from "../state/types.ts";
-import { animalsNote, countText, dayText, minutesText, plantNote, timeText } from "./shell-rules.ts";
+import { animalsNote, countText, dayText, decorNote, minutesText, plantNote, timeText } from "./shell-rules.ts";
 
 // ---- another garden in this one's place ----
 
@@ -59,7 +59,7 @@ export const NEWS_LINES = 6;
 export type NewsLine =
   | { kind: "plant"; text: string; fresh: boolean }
   | { kind: "branch"; text: string; color: string }
-  | { kind: "animals" | "freeze" | "streak"; text: string };
+  | { kind: "animals" | "decor" | "freeze" | "streak"; text: string };
 
 export interface News {
   /** "Since yesterday 21:40". */
@@ -118,7 +118,7 @@ export function sinceText(since: number, now: number): string {
 
 /**
  * What the card lists (spec 2.11), in this order: each new plant (the store gives new species first), each branch that grew (most grown first), the
- * animals that came (one line for them all), a freeze that was used, a streak that ended. At most `cap` lines (NEWS_LINES, or fewer where the window
+ * animals that came (one line for them all), the decorations earned (one line too), a freeze that was used, a streak that ended. At most `cap` lines (NEWS_LINES, or fewer where the window
  * leaves the card less room), then how many more there are. The line that opens the inbox stands apart, after them, and counts as one of the lines,
  * so a long list never hides the one line that can be acted on. `weeks`: each subject's real minutes a day (Subject.week), for a branch that grew
  * less than a cell.
@@ -131,6 +131,7 @@ export function newsOf(news: WhatsNew, cellUnits: number, now: number, cap: numb
     all.push({ kind: "branch", text: branchText(b.name, b.from, b.to, cellUnits, minutesGrown(b.to - b.from, weeks[b.subjectId], days)), color: b.color });
   }
   if (news.animals.length > 0) all.push({ kind: "animals", text: animalsNote(news.animals) });
+  if (news.decor.length > 0) all.push({ kind: "decor", text: decorNote(news.decor) });
   if (news.freezesUsed === 1) all.push({ kind: "freeze", text: "A streak freeze covered a missed day." });
   else if (news.freezesUsed > 1) all.push({ kind: "freeze", text: `${news.freezesUsed} streak freezes covered missed days.` });
   if (news.streakEnded !== null && news.streakEnded > 0) all.push({ kind: "streak", text: `Your ${news.streakEnded}-day streak ended.` });

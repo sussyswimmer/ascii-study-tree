@@ -3108,19 +3108,19 @@ select.field,
   color: var(--ink-3);
 }
 
-.stat-animals {
+.stat-unlocks {
   display: flex;
   flex-wrap: wrap;
   gap: 8px 22px;
 }
 
-.stat-animals li {
+.stat-unlocks li {
   display: flex;
   gap: 8px;
   color: var(--ink-3);
 }
 
-.stat-animals .here {
+.stat-unlocks .here {
   color: var(--ink);
 }
 
