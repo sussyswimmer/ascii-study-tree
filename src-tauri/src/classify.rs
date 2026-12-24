@@ -14,8 +14,9 @@
 //!   name: the title's first part, which is what is left of it up to the first spaced dash or
 //!   spaced bar once a leading counter ("(3) ", "(99+) ") and Edge's trailing "and 3 more pages"
 //!   are taken off, is exactly the name ("(3) YouTube - Google Chrome", "Discord | Friends"). So
-//!   "YouTube essay plan - Google Docs" is no page of YouTube's. After a Safari profile's name the
-//!   counter stands behind an em dash: when what follows the title's first spaced em dash begins
+//!   "YouTube essay plan - Google Docs" is no page of YouTube's, and neither is "youtube - Google
+//!   Search": a Google page, a search or Wikipedia right after the name is another site. After a
+//!   Safari profile's name the counter stands behind an em dash: when what follows the title's first spaced em dash begins
 //!   with one, its first part may be the name too ("Personal — (3) YouTube").
 //! - The end of a page's title (title rules of every kind): an alternative that begins with a slash
 //!   and a space ("/ X") matches only where the page's title ends, since that is where X puts its
@@ -300,11 +301,22 @@ fn without_pages(text: &str) -> &str {
 }
 
 /// The first part of a lowercased title with plain dashes: where a home page has its site's name
-/// (see the module notes on sites).
+/// (see the module notes on sites). Empty when another site's name comes next.
 fn first_part(title: &str) -> &str {
     let rest = trim(without_counter(trim(title)));
     let cut = [" - ", " | "].iter().filter_map(|s| rest.find(s)).min();
-    trim(without_pages(trim(&rest[..cut.unwrap_or(rest.len())])))
+    let (part, after) = rest.split_at(cut.unwrap_or(rest.len()));
+    if after.strip_prefix(" - ").is_some_and(is_other_site) {
+        return "";
+    }
+    trim(without_pages(trim(part)))
+}
+
+/// Whether what follows a name in a lowercased title begins with another site: "youtube - google
+/// search" is Google's page.
+fn is_other_site(after: &str) -> bool {
+    is_named(after, &["search", "brave search", "wikipedia"])
+        || after.starts_with("google ") && !is_named(after, &["google chrome"])
 }
 
 /// Whether a lowercased title is of the site's own page: its first part is the name, or the part
