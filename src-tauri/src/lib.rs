@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 pub mod appkit;
+pub mod apps;
 pub mod backup;
 pub mod classify;
 pub mod commands;
@@ -150,6 +151,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::get_recovery,
         commands::recover,
         commands::ask_titles,
+        commands::list_apps,
         commands::restart_app,
         desktop::ipc::get_desktop,
         desktop::ipc::set_hotkey,

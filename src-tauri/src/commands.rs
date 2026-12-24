@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::apps::{self, App};
 use crate::backup::{self, Recovery};
 use crate::classify::{Class, Classifier, Sample};
 use crate::db::{
@@ -977,6 +978,13 @@ pub fn recover(state: State<'_, AppState>, action: String) -> Res<()> {
 #[tauri::command(async)]
 pub fn ask_titles() -> Res<()> {
     mac::ask_titles()
+}
+
+/// The apps on this computer (`apps.rs`), for the pickers in the Rules panel. Off the main thread;
+/// kept nowhere.
+#[tauri::command(async)]
+pub fn list_apps() -> Vec<App> {
+    apps::list()
 }
 
 /// Quits as Quit does, the last tick counted, and starts Tilth again with its window shown (P8: a

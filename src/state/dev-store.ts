@@ -173,7 +173,9 @@ import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
 import templatesFile from "../../assets/templates.json" with { type: "json" };
 import { hash32 } from "../world/world.ts";
 import seedsFile from "../../assets/seeds.json" with { type: "json" };
+import { devApps } from "./dev-apps.ts";
 import type {
+  App,
   Deleted,
   Desktop,
   Garden,
@@ -1095,6 +1097,11 @@ export class DevStore implements Store {
   }
 
   // ---- P5: rules, the inbox, lock-in, the simulated tracker ----
+
+  /** Made up (dev-apps.ts): a page cannot know the computer's. */
+  async listApps(): Promise<App[]> {
+    return devApps(this.system.mac);
+  }
 
   async listRules(): Promise<Rule[]> {
     this.ready();

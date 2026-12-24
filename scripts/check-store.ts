@@ -4153,6 +4153,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
     ["importJson", (s) => s.importJson("{}")],
   ];
   for (const [name, call] of calls) await saying(call(shut), SHUT, name);
+  assert.ok((await shut.listApps()).length > 0, "the apps on this computer are not the garden's");
   assert.equal(shut.sample(DOCS), null);
   assert.equal(shut.tick(), undefined);
   assert.equal((await shut.getDesktop()).closeToTray, true, "the desktop still answers");
