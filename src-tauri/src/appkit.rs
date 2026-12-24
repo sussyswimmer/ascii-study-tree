@@ -107,6 +107,29 @@ pub fn raise(window: &WebviewWindow) {
 /// With `over_menus` it stands over the menu bar as well. From any thread; it shows a moment
 /// later.
 pub fn show_floating(window: &WebviewWindow, over_menus: bool) {
+    float(window, over_menus, false);
+}
+
+/// `show_floating` over the menu bar too, but too faint to see and deaf to the mouse until `reveal`.
+/// WebKit draws nothing for a window that is not on the screen, so one that is put there only once
+/// its page has loaded still stands black until the first drawing. Not quite clear, because macOS
+/// may take a clear window for one that nobody sees.
+pub fn show_faint(window: &WebviewWindow) {
+    float(window, true, true);
+}
+
+/// Brings what `show_faint` put up into sight. From any thread, and as often as one likes.
+pub fn reveal(window: &WebviewWindow) {
+    let to = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Some(window) = ns_window(&to) {
+            window.setIgnoresMouseEvents(false);
+            window.setAlphaValue(1.0);
+        }
+    });
+}
+
+fn float(window: &WebviewWindow, over_menus: bool, faint: bool) {
     let to = window.clone();
     let _ = window.run_on_main_thread(move || {
         let Some(window) = ns_window(&to) else {
@@ -127,6 +150,10 @@ pub fn show_floating(window: &WebviewWindow, over_menus: bool) {
         // Closing the garden and Cmd+H hide the app; this window stays.
         window.setCanHide(false);
         window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        if faint {
+            window.setIgnoresMouseEvents(true);
+            window.setAlphaValue(0.01);
+        }
         // Closed to the menu bar, Tilth is hidden, and a hidden app's new windows may be too. The
         // garden's window is out by then, so nothing else comes back. After Cmd+H it would.
         if !in_dock() {

@@ -895,6 +895,12 @@ pub fn lockin_state(state: State<'_, AppState>) -> Res<Option<LockinEvent>> {
     state.lockin_showing(now_ms())
 }
 
+/// Sent by the overlay's page once its words are drawn: a Mac brings the overlay into sight then.
+#[tauri::command]
+pub fn lockin_drawn(window: tauri::WebviewWindow) {
+    crate::lockin::drawn(&window);
+}
+
 /// The rows the Stats screen counts (spec 2.10); `src/state/stats-rules.ts` does the counting.
 /// Off the main thread, as are the two below: a big garden takes a while to read and send.
 #[tauri::command(async)]

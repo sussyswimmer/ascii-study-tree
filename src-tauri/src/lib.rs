@@ -141,6 +141,7 @@ fn commands() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::resolve_inbox,
         commands::lockin_respond,
         commands::lockin_state,
+        commands::lockin_drawn,
         commands::get_stats,
         commands::export_json,
         commands::save_csv,

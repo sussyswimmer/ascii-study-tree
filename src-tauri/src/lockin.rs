@@ -21,10 +21,11 @@
 //! - **While it shows** it is looked at once a second. It follows the blocked app to another monitor
 //!   or, on a Mac, to full screen, once the tracker has seen that. One that could not be opened, or
 //!   that something closed, is opened again.
-//! - **On a Mac** it is built hidden and shown by `appkit::show_floating` once its page has loaded,
-//!   or at the first look, whichever comes first: over a full-screen app
-//!   too, without bringing Tilth to the front. It cannot be focused at all there; a click still
-//!   reaches its buttons, the first one too.
+//! - **On a Mac** it is built hidden, put up too faint to see (`appkit::show_faint`), and brought
+//!   into sight when its page says that its words are drawn (`lockin_drawn`), so it never stands
+//!   black first. A page that does not say so is brought into sight at the third look. It stands
+//!   over a full-screen app too, without bringing Tilth to the front. It cannot be focused at all
+//!   there; a click still reaches its buttons, the first one too.
 //! - **The page** (`overlay.html`, `src/overlay.ts`) asks `lockin_state` on load, since the show
 //!   event goes out before it listens, then follows `tilth://lockin`. It answers with
 //!   `lockin_respond`.
@@ -35,8 +36,6 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
-#[cfg(target_os = "macos")]
-use tauri::webview::PageLoadEvent;
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
@@ -113,6 +112,20 @@ impl EventSink for OverlaySink {
 /// How often the overlay is looked at while it shows.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// The look at which the overlay is brought into sight on a Mac whatever its page has said.
+#[cfg(target_os = "macos")]
+const SIGHT_LOOK: u32 = 3;
+
+/// The overlay's page has its words on the screen. Elsewhere the window shows from the start.
+pub fn drawn(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    if window.label().starts_with(LABEL_PREFIX) {
+        crate::appkit::reveal(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 /// The overlay thread: keeps a window up from Show to Hide, over the app in front meanwhile.
 fn run(app: AppHandle, orders: Receiver<Order>) {
     let mut wanted = false;
@@ -122,6 +135,8 @@ fn run(app: AppHandle, orders: Receiver<Order>) {
     // Where it was put last. The first look fits it whatever it finds, because the tracker may have
     // seen the app halfway to full screen.
     let mut over = None;
+    #[cfg(target_os = "macos")]
+    let mut looks = 0;
     loop {
         let order = if wanted {
             orders.recv_timeout(LOOK_EVERY)
@@ -145,8 +160,11 @@ fn run(app: AppHandle, orders: Receiver<Order>) {
             // Another blocked app while one shows: the page follows the event.
             Some(window) => {
                 #[cfg(target_os = "macos")]
-                if !window.is_visible().unwrap_or(false) {
-                    crate::appkit::show_floating(&window, true);
+                {
+                    looks += 1;
+                    if looks == SIGHT_LOOK {
+                        crate::appkit::reveal(&window);
+                    }
                 }
                 let now = area(&app);
                 if now == over {
@@ -163,6 +181,10 @@ fn run(app: AppHandle, orders: Receiver<Order>) {
                 made += 1;
                 label = format!("{LABEL_PREFIX}{made}");
                 over = None;
+                #[cfg(target_os = "macos")]
+                {
+                    looks = 0;
+                }
                 if let Err(e) = build(&app, &label)
                     && !std::mem::replace(&mut told, true)
                 {
@@ -294,15 +316,7 @@ fn build(app: &AppHandle, label: &str) -> tauri::Result<()> {
         Some(a) => builder.position(a.x, a.y).inner_size(a.width, a.height),
         None => builder.center(),
     };
-    // Put in front once its page is there: before that it is a plain black screen. A page that never
-    // says so is shown by the first look.
-    builder
-        .on_page_load(|window, load| {
-            if load.event() == PageLoadEvent::Finished {
-                crate::appkit::show_floating(&window, true);
-            }
-        })
-        .build()?;
+    crate::appkit::show_faint(&builder.build()?);
     Ok(())
 }
 
