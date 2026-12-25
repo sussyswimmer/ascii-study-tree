@@ -32,6 +32,7 @@ import {
   worldReach,
   type Plot,
 } from "../src/world/world.ts";
+import { median, slowness, yardstick } from "./yardstick.ts";
 
 const SEEDS = [0, 1, 12345, 0xdeadbeef, 0x7fffffff, 0xffffffff];
 const ids = (ps: Plot[]): number[] => ps.map((p) => p.index);
@@ -153,21 +154,27 @@ for (const s of SEEDS) {
 }
 ok("worldRadius and plotCount strictly grow, finite at 1e9");
 
-// 6. Speed: a 60 x 40 rect at a million points.
+// 6. Speed: a 60 x 40 rect at a million points. As in check:tree, the limit stretches by how much longer this machine takes over a yardstick, a fixed
+// piece of arithmetic that owes nothing to the code under test, and it never shrinks: GitHub's shared Macs run the same code at 6.4 ms one hour and
+// under 5 the next. The yardstick runs beside each measurement, so both meet the same load.
 const S = 0xc0ffee;
 const runs: number[] = [];
+const yards: number[] = [];
 const cx = worldRadius(1e6) * 0.5;
 for (let n = 0; n < 25; n++) {
+  const yard = yardstick();
   const t0 = performance.now();
   const got = plotsInRect(S, 1e6, cx, -20, cx + 60, 20);
   const dt = performance.now() - t0;
   assert.ok(got.length > 100);
-  if (n >= 5) runs.push(dt); // the first runs are warm-up for the JIT
+  if (n < 5) continue; // the first runs are warm-up for the JIT
+  runs.push(dt);
+  yards.push(yard);
 }
-runs.sort((a, b) => a - b);
-const median = runs[runs.length >> 1];
-assert.ok(median < 5, `median ${median.toFixed(2)} ms`);
-ok(`plotsInRect 60 x 40 at 1e6 points: median ${median.toFixed(2)} ms over 20 runs`);
+const took = median(runs);
+const limit = 5 * slowness(yards);
+assert.ok(took < limit, `median ${took.toFixed(2)} ms, over ${limit.toFixed(2)} (yardstick ${median(yards).toFixed(1)} ms)`);
+ok(`plotsInRect 60 x 40 at 1e6 points: median ${took.toFixed(2)} ms over 20 runs; limit ${limit.toFixed(2)} ms (yardstick ${median(yards).toFixed(1)} ms)`);
 
 // 7. Everything stands on its own plot's ground, off the island, and clear of its neighbours' things.
 for (const s of SEEDS) {

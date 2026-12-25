@@ -1,13 +1,13 @@
-// Builds a mesh from a list of things to draw (island, tree, flowers, specks, and the grown world's plots with their scenery). Vertices carry their own growth, tone and light.
+// Builds a mesh from a list of things to draw (island, flowers, specks, and the grown world's plots with their scenery), and the study tree's mesh from its shape. Vertices carry their own growth, tone and light.
 
-import demo from "../../assets/catalog/demo.json";
-import { subjectColor } from "../theme";
-import { type Biome, type FlowerSpec, groundAt as landAt, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, SPECIES, type TreeSpec } from "../world/world";
+import { type Biome, type FlowerSpec, groundAt as landAt, hash32, HEAD_ROOM, outlineAt, type Plot, type PropSpec, type Species, SPECIES, type TreeSpec } from "../world/world.ts";
+import type { Limb, LimbNode, Pad, TreeShape } from "./tree.ts";
+import { add, clamp01, cross, dot, mix3, mul, norm, perp, sub, turn, UP, type V3 } from "./vec.ts";
+
+export type { V3 } from "./vec.ts";
 
 /** Colours per ramp. A vertex picks its colour by a place along its ramp, so a petal can fade from base to tip. */
 export const TONES = 12;
-/** Share of the grow timeline a branch spends per world unit of length. */
-const BRANCH_RATE = 0.045;
 /** Thinnest tube that still lands on the sample grid at the home zoom. */
 const MIN_R = 0.032;
 /** Radius of the island the garden stands on, and how far its rim sits below its middle. */
@@ -56,6 +56,30 @@ export interface Mesh {
   floor: number;
   /** A ball that holds every vertex, sway included, so a mesh out of view is skipped whole. */
   ball: [x: number, y: number, z: number, radius: number];
+  /** 1 on the vertices of the newest growth, which glint once when it arrives. Only a tree that has just grown carries it. */
+  fresh?: Uint8Array;
+  /** This mesh's own grow value, for a part that grows in on its own while the garden is open (a new base plant). Without it the frame's. */
+  grow?: number;
+  /** Extra light on the whole mesh, for a part that has just arrived (a new base plant). The frame's glint lights only `fresh` vertices. */
+  glint?: number;
+  /**
+   * Where a moving part stands this frame (an animal's body, head or wing): a rotation and a move, 12 numbers, the rows of the rotation then the move.
+   * Its vertices and normals are turned and moved by it after growth and sway. The 3 x 3 part is a turn times one uniform scale; normals are brought back
+   * to unit length after it. Its ball is then
+   * the caller's to keep in world space. Without it the mesh stands where it was built.
+   */
+  pose?: Float32Array;
+  /**
+   * Drawn cut out (1 to 254, one number per thing): the cells just around what this mesh shows, where something further back shows, are left black, a
+   * one-cell outline that lifts a small thing (an animal) off a busy ground. Meshes with the same number share one outline; two things with different
+   * numbers are outlined against each other too.
+   */
+  halo?: number;
+  /**
+   * The share of its light this mesh is drawn with (under 1: it stands back). Without it, all of it. The widget's picture draws the branches it is not
+   * looking at this way; the garden never sets it.
+   */
+  dim?: number;
 }
 
 /** Steps in the wind's sine table. A vertex only looks up its own. */
@@ -64,32 +88,9 @@ export const WIND_STEPS = 64;
 export const PALETTE: number[] = [];
 const rampOf = new Map<string, number>();
 
-export type V3 = [number, number, number];
 type Surf = (u: number, v: number) => V3;
 /** Maps a place on a surface to its tone along the ramp and its baked light. */
 type LookAt = (u: number, v: number) => [tone: number, ao: number];
-const UP: V3 = [0, 1, 0];
-
-const add = (a: V3, b: V3, s = 1): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
-const sub = (a: V3, b: V3): V3 => add(a, b, -1);
-const mul = (a: V3, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
-const dot = (a: V3, b: V3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const mix3 = (a: V3, b: V3, t: number): V3 => add(mul(a, 1 - t), b, t);
-const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
-
-function norm(a: V3): V3 {
-  const l = Math.hypot(a[0], a[1], a[2]);
-  return l < 1e-9 ? [0, 1, 0] : mul(a, 1 / l);
-}
-
-const perp = (t: V3): V3 => norm(cross(Math.abs(t[1]) < 0.9 ? UP : [1, 0, 0], t));
-
-/** v turned by an angle around a unit axis (Rodrigues). */
-function turn(v: V3, axis: V3, angle: number): V3 {
-  const c = Math.cos(angle);
-  return add(add(mul(v, c), cross(axis, v), Math.sin(angle)), axis, dot(axis, v) * (1 - c));
-}
 
 /** Small seeded generator (mulberry32): the same seed always gives the same numbers. */
 export function rng(seed: number): () => number {
@@ -117,6 +118,7 @@ const fresh = () => ({
   phase: [] as number[],
   tone: [] as number[],
   kind: [] as number[],
+  fresh: [] as number[],
   index: [] as number[],
   ramp: [] as number[],
   dots: [] as number[],
@@ -128,6 +130,10 @@ let rand = rng(1);
 let fine = 1;
 /** Degrees the next flower head's colours are turned by. */
 let hue = 0;
+/** 1 while the newest growth is being built: its vertices are marked to glint. */
+let mark = 0;
+/** Baked light is scaled by this while a base plant is built: rarer plants are built brighter, so their top shades lift toward white. 1 for everything else. */
+let bright = 1;
 /** Mesh rows or columns after `fine`. Counts across a sheet stay even, so its middle line survives. */
 const cut = (n: number, even = false): number => (fine === 1 ? n : even ? Math.max(2, Math.round((n * fine) / 2) * 2) : Math.max(2, Math.round(n * fine)));
 
@@ -151,11 +157,12 @@ function vert(p: V3, from: V3, n: V3, a: Attr, via: V3 = mix3(from, p, 0.5)): nu
   out.nrm.push(n[0], n[1], n[2]);
   out.birth.push(a.birth);
   out.span.push(a.span);
-  out.ao.push(a.ao);
+  out.ao.push(a.ao * bright);
   out.sway.push(a.sway);
   out.phase.push(gustAt(p));
   out.tone.push(clamp01(a.tone) * (TONES - 1));
   out.kind.push(a.kind);
+  out.fresh.push(mark);
   return out.kind.length - 1;
 }
 
@@ -200,6 +207,21 @@ const windAt = (p: V3): number => 0.0011 * p[1] * p[1] + 0.008 * Math.hypot(p[0]
 
 /** Height of the island's top at a distance from its middle. */
 const groundAt = (r: number): number => -RIM_DROP * (r / ISLAND) ** 2;
+/** Height of the island's top at a distance from its middle, for things that stand on it (base plants). */
+export const islandGround = groundAt;
+/** How far the island's rim lies from its middle toward an angle (0 points to +z, pi/2 to +x): it wanders a little, so the island is not a perfect disc. */
+export const islandRim = (a: number): number => ISLAND * (1 + 0.04 * Math.sin(a * 3 + 1) + 0.025 * Math.sin(a * 7));
+/** The island's rim where it lies furthest out, and the turf's height at the rim: the edge of the ground the opening camera keeps in sight (camera.ts, Bounds.edge). */
+export const ISLAND_EDGE: readonly [reach: number, height: number] = [Math.max(...Array.from({ length: 720 }, (_, i) => islandRim((i / 720) * Math.PI * 2))), -RIM_DROP];
+/**
+ * Height of the island's turf at a place, as it is built: the dome is stretched out to the wandering rim, so toward a far stretch of rim it lies a little
+ * higher than islandGround says. For what must lie on the turf to the centimetre (a decoration's water). Nothing past the rim.
+ */
+export function islandTop(x: number, z: number): number | undefined {
+  const r = Math.hypot(x, z);
+  const rim = islandRim(Math.atan2(x, z));
+  return r <= rim ? groundAt((ISLAND * r) / rim) : undefined;
+}
 
 // ---- primitives ----
 
@@ -209,6 +231,8 @@ interface Node {
   r: number;
   birth: number;
   sway: number;
+  /** Part of the newest growth. */
+  fresh?: boolean;
 }
 
 interface TubeOpt {
@@ -224,13 +248,20 @@ interface TubeOpt {
   sides?: number;
   /** Ground level at the tube's foot, for the root lobes. The island's is 0. */
   foot?: number;
+  /** Keeps the bark's tones in place while the tube thickens and gains sides: the study tree is rebuilt as it grows, and must not shimmer. */
+  steady?: boolean;
 }
+
+/** Most sides a tube has. A steady tube draws its tones for this many, whatever it uses. */
+const MAX_SIDES = 20;
 
 /** A tube along the nodes. Each side keeps one tone for its whole length, which reads as the grain of bark. */
 function tube(nodes: Node[], tones: number, o: TubeOpt): void {
   const widest = Math.max(...nodes.map((n) => n.r));
-  const sides = o.sides ?? Math.max(4, Math.min(20, Math.round(4 + widest * 28)));
-  const grain = Array.from({ length: sides }, () => rand());
+  const sides = o.sides ?? Math.max(4, Math.min(MAX_SIDES, Math.round(4 + widest * 28)));
+  const lanes = o.steady ? MAX_SIDES : sides;
+  const lane = (side: number): number => (o.steady ? Math.floor((side * MAX_SIDES) / sides) : side);
+  const grain = Array.from({ length: lanes }, () => rand());
   const twist = rand() * TAU;
   const amp = o.amp ?? 0;
   const first = out.kind.length;
@@ -239,6 +270,8 @@ function tube(nodes: Node[], tones: number, o: TubeOpt): void {
     // Carry the frame along the tube so the rings never twist against each other.
     n = norm(add(n, a.t, -dot(n, a.t)));
     const bn = cross(a.t, n);
+    const fleck = o.steady ? Array.from({ length: MAX_SIDES }, () => rand()) : undefined;
+    mark = a.fresh ? 1 : 0;
     for (let s = 0; s < sides; s++) {
       const th = (s / sides) * TAU;
       const wave = th * (o.ridges ?? 0) + twist + Math.sin(a.p[1] * 1.3) * 0.5;
@@ -250,13 +283,14 @@ function tube(nodes: Node[], tones: number, o: TubeOpt): void {
       vert(add(a.p, radial, r), o.origin ?? a.p, norm(add(radial, tangent, -amp * (o.ridges ?? 0) * 0.7 * Math.cos(wave))), {
         birth: a.birth,
         span: o.span,
-        tone: 0.5 + 0.28 * ridge + (grain[s] - 0.5) * 0.5 + (rand() - 0.5) * 0.14,
+        tone: 0.5 + 0.28 * ridge + (grain[lane(s)] - 0.5) * 0.5 + ((fleck ? fleck[lane(s)] : rand()) - 0.5) * 0.14,
         ao: o.roots ? 0.6 + 0.4 * clamp01((a.p[1] - (o.foot ?? 0)) / 1.2) : 1,
         sway: a.sway,
         kind: SOLID,
       });
     }
   }
+  mark = 0;
   stitch(first, nodes.length, sides, tones, true);
 }
 
@@ -648,6 +682,8 @@ interface Stand {
   start: number;
   /** Stem, leaf and sway size against the island's flowers, which are 1. */
   girth: number;
+  /** Sides of the stem, when not the ones its girth gives: a quiet wild flower keeps its full-size stem's count, so its random stream stays as it was. */
+  sides?: number;
 }
 
 interface Flower {
@@ -739,7 +775,7 @@ function flower(f: Omit<Flower, "az" | "dist">, stand: Stand, stemTones: number,
     const s = k / segs;
     nodes.push({ p: at(s), t: tangent(s), r: (0.075 - 0.03 * s) * girth, birth: start + RISE * s, sway: swayAt(s) });
   }
-  tube(nodes, stemTones, { span: 0.06 });
+  tube(nodes, stemTones, { span: 0.06, sides: stand.sides });
 
   const spin = rand() * TAU;
   for (let k = 0; k < f.leaves.count; k++) {
@@ -770,13 +806,18 @@ function flower(f: Omit<Flower, "az" | "dist">, stand: Stand, stemTones: number,
 interface Look {
   wood: number;
   leaf: number;
-  /** Leaf density from 0 (bare) to 1 (full): how recently the subject was studied. */
-  density: number;
 }
 
-/** A pad of leaves on a twig tip: a dome of blades over a dark core, lit as one mass so the crown reads as separate clusters. */
-function pad(c: V3, r: number, birth: number, look: Look): void {
-  const full = look.density ** 1.5;
+/** Leaves a pad of this size and density carries. */
+const leavesOf = (q: Pad): number => 64 * q.r * q.r * q.density ** 1.5;
+
+/**
+ * A pad of leaves on a twig tip: a dome of blades over a dark core, lit as one mass so the crown reads as separate clusters. Its leaf density runs from 0 (bare twigs) to 1 (full).
+ * `thin` is the share of its leaves to draw, for a tree with more leaves than a frame can afford.
+ */
+function pad(q: Pad, look: Look, thin = 1): void {
+  const { c, r, birth } = q;
+  const full = q.density ** 1.5;
   const tint = rand() * 0.2;
   const spin = rand() * TAU;
   const sway = windAt(c) * 1.2;
@@ -785,8 +826,10 @@ function pad(c: V3, r: number, birth: number, look: Look): void {
   for (let k = 0; k < 5; k++) {
     const a = spin + k * 2.4;
     const d = norm([Math.cos(a), 0.5 + 0.3 * rand(), Math.sin(a)]);
-    const twig: Node[] = [c, add(c, d, 0.55 * r)].map((p, i) => ({ p, t: d, r: 0.03 - 0.01 * i, birth, sway }));
-    tube(twig, look.wood, { span: 0.05, origin: c });
+    const twig: Node[] = [c, add(c, d, 0.55 * r)].map((p, i) => ({ p, t: d, r: 0.03 - 0.01 * i, birth, sway, fresh: mark === 1 }));
+    const held = mark;
+    tube(twig, look.wood, { span: 0.05, origin: c, sides: 5 });
+    mark = held;
   }
   // The core keeps the pad from being seen through.
   const core = 0.5 * r * full;
@@ -796,7 +839,7 @@ function pad(c: V3, r: number, birth: number, look: Look): void {
       return add(c, [core * ring * Math.cos(v * Math.PI), core * 0.8 * Math.cos(u * Math.PI) + 0.05, core * ring * Math.sin(v * Math.PI)], 1);
     }, 5, 8, look.leaf, () => [0.2 + tint * 0.5, 0.6], { origin: c, birth: birth + 0.01, span: 0.06, sway, kind: BUSH, clump: heart, closed: true });
   }
-  const count = Math.round(64 * r * r * full);
+  const count = Math.round(leavesOf(q) * thin);
   for (let j = 0; j < count; j++) {
     // Leaves run from the top of the dome down to just under its waist.
     const y = 1 - ((j + 0.5) / count) * 1.6;
@@ -811,82 +854,169 @@ function pad(c: V3, r: number, birth: number, look: Look): void {
   }
 }
 
-function bough(start: V3, dir: V3, len: number, r0: number, birth0: number, depth: number, look: Look): void {
-  const steps = Math.max(3, Math.round(len / 0.22));
-  const step = len / steps;
-  const nodes: Node[] = [];
-  let p = start;
-  let t = dir;
-  let n = perp(t);
-  let fork = len * (depth ? 0.5 : 0.32) + rand() * 0.2;
-  let roll = rand() * TAU;
-  for (let k = 0; k <= steps; k++) {
-    const f = k / steps;
-    const r = r0 * (1 - 0.8 * f) + 0.025;
-    const birth = birth0 + f * len * BRANCH_RATE;
-    nodes.push({ p, t, r, birth, sway: windAt(p) });
-    if (depth < 2 && k * step >= fork && f < 0.9) {
-      fork += depth ? 99 : 1.2 + rand() * 0.3;
-      roll += 2.4; // golden angle: forks never stack on one side
-      const away = turn(t, turn(n, t, roll), (40 + rand() * 18) * RAD);
-      const reach = depth ? 0.9 + rand() * 0.3 : Math.min(2.5, len * (1 - f) * 0.5 + 1.1);
-      bough(p, norm(add(away, UP, 0.4)), reach, r * 0.7, birth, depth + 1, look);
-    }
-    // Boughs reach for the light, with a little wander.
-    t = norm([t[0] + (rand() - 0.5) * 0.1, t[1] + 0.02 + (rand() - 0.5) * 0.07, t[2] + (rand() - 0.5) * 0.1]);
-    n = norm(add(n, t, -dot(n, t)));
-    p = add(p, t, step);
-  }
-  tube(nodes, look.wood, { span: 0.12, ridges: 0, amp: 0 });
-  const tip = nodes[steps];
-  pad(add(tip.p, UP, 0.12), [0.9, 0.78, 0.64][depth] * (0.92 + rand() * 0.16), tip.birth, look);
-}
-
 /** Subject pigments are mixed for paper. On black they are pushed up to full strength so they glow. */
 function glow(c: V3): V3 {
-  return mix3(mul(c, 1 / Math.max(c[0], c[1], c[2])), [1, 1, 1], 0.1);
+  return mix3(mul(c, 1 / Math.max(c[0], c[1], c[2], 1e-6)), [1, 1, 1], 0.1);
 }
 
-function tree(): void {
-  const subjects = demo.subjects;
-  const total = subjects.reduce((sum, s) => sum + s.points, 0);
-  const most = Math.max(...subjects.map((s) => s.points));
-  // Height and girth follow the square root of all points, as the spec's trunk rule does.
-  const H = Math.min(10, 0.17 * Math.sqrt(total));
-  const girth = Math.min(0.9, 0.24 + 0.0085 * Math.sqrt(total));
-  const top = H * 1.04;
-  const a1 = rand() * TAU;
-  const a2 = rand() * TAU;
-  const axis = (y: number): V3 => [0.3 * Math.sin(y * 0.5 + a1) * (y / H), y, 0.22 * Math.sin(y * 0.42 + a2) * (y / H)];
-  const radius = (y: number): number => girth * (1 - 0.82 * (Math.max(0, y) / top) ** 0.8);
-  const born = (y: number): number => 0.02 + (0.3 * Math.max(0, y)) / H;
+/** A subject's colour (hex) as its leaves and its label glow on black: rgb, 0 to 1. */
+export const subjectGlow = (color: string): V3 => glow(hex(color));
 
-  const bark = hexRamp(["#2e1c10", "#6e4a2c", "#b08052", "#f0d8ac"]);
-  const nodes: Node[] = [];
-  for (let y = -0.3; y <= top; y += 0.18) {
-    const p = axis(y);
-    const flare = girth * 0.8 * Math.exp(-Math.max(0, y) * 2.2);
-    nodes.push({ p, t: norm(sub(axis(y + 0.05), axis(y - 0.05))), r: radius(y) + flare, birth: born(y), sway: windAt(p) });
+const BARK = ["#2e1c10", "#6e4a2c", "#b08052", "#f0d8ac"];
+/** Length at a grown limb's tip that glints with its leaves. */
+export const FRESH_TIP = 0.6;
+/**
+ * The most leaves the whole tree draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so past this
+ * (about 16 subjects of 100 hours each) each crown keeps at most an even share of it (leafShares). The crowns stay full to the eye: their cores still fill them.
+ */
+export const LEAF_BUDGET = 7000;
+
+const skin = (nodes: LimbNode[], freshFrom = Infinity): Node[] => nodes.map((n) => ({ p: n.p, t: n.t, r: n.r, birth: n.birth, sway: windAt(n.p), fresh: n.s >= freshFrom }));
+
+/** The colours one subject's limbs are drawn in: its wood, and its leaves. */
+function lookOf(color: string | undefined): Look {
+  const c = glow(hex(color ?? "#808080"));
+  const wood = mix3(c, hex("#c09a70"), 0.4);
+  return {
+    wood: ramp([mul(wood, 0.4), mul(wood, 0.8), mix3(wood, [1, 1, 1], 0.25)]),
+    leaf: ramp([mul(c, 0.3), mul(c, 0.7), c, mix3(c, [1, 1, 1], 0.45)]),
+  };
+}
+
+/**
+ * The share of its leaves each subject's crown draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so the tree draws at most
+ * LEAF_BUDGET leaves. While the crowns ask for no more than that in all, every crown is full. Past it, each subject with a bough may have an even part of the
+ * budget, and a crown that asks for more draws the same part of every one of its pads. Then a share depends only on the subject's own pads and on how many
+ * subjects have a bough, so a minute of study thins no other crown and leaves the other subjects' meshes as they were. A new subject's first bough does take
+ * its part from the others, and crossing the budget changes every share once.
+ */
+function leafShares(shape: TreeShape): Map<number, number> {
+  const asked = new Map<number, number>();
+  for (const limb of shape.limbs) asked.set(limb.subject, (asked.get(limb.subject) ?? 0) + Math.round(leavesOf(limb.pad)));
+  let total = 0;
+  for (const n of asked.values()) total += n;
+  const each = LEAF_BUDGET / Math.max(1, asked.size);
+  const shares = new Map<number, number>();
+  for (const [subject, n] of asked) shares.set(subject, total <= LEAF_BUDGET ? 1 : Math.min(1, each / Math.max(1, n)));
+  return shares;
+}
+
+/** Starts a mesh of the tree. Every part starts the same, so parts built alone are the same as the whole built at once. */
+function begin(): void {
+  out = fresh();
+  hue = 0;
+  fine = 1;
+  mark = 0;
+}
+
+function trunkOf(shape: TreeShape, seed: number): void {
+  rand = rng(hash32(seed >>> 0, 0x7a11));
+  tube(skin(shape.trunk), hexRamp(BARK), { span: 0.3, ridges: 5, amp: 0.1, roots: 5, steady: true });
+}
+
+/** Limbs, each from its own streams, keyed by its id: the same limb gives the same vertices whatever else is built with it. */
+function limbsOf(limbs: readonly Limb[], look: Look, share: number, grown?: ReadonlySet<number>): void {
+  for (const limb of limbs) {
+    const isNew = grown?.has(limb.id) ?? false;
+    rand = rng(limb.id);
+    tube(skin(limb.nodes, isNew ? limb.len - FRESH_TIP : Infinity), look.wood, { span: 0.12, ridges: 0, amp: 0, steady: true });
+    rand = rng(hash32(limb.id, 0x1eaf));
+    mark = isNew ? 1 : 0;
+    pad(limb.pad, look, share);
+    mark = 0;
   }
-  tube(nodes, bark, { span: 0.3, ridges: 5, amp: 0.1, roots: 5 });
+}
 
-  subjects.forEach((s, i) => {
-    const lift = i / Math.max(1, subjects.length - 1);
-    const y = H * (0.5 + 0.45 * lift);
-    // Boughs alternate left and right of the first camera, each a little front or back of the trunk. Later subjects sit higher and climb more.
-    const az = (i % 2 ? 100 - i * 13 : -80 - i * 20) * RAD;
-    const el = (16 + 30 * lift) * RAD;
-    const dir: V3 = [Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)];
-    const c = glow(hex(subjectColor(i)));
-    const wood = mix3(c, hex("#c09a70"), 0.4);
-    const look: Look = {
-      wood: ramp([mul(wood, 0.4), mul(wood, 0.8), mix3(wood, [1, 1, 1], 0.25)]),
-      leaf: ramp([mul(c, 0.3), mul(c, 0.7), c, mix3(c, [1, 1, 1], 0.45)]),
-      density: s.leaf,
-    };
-    const len = 0.2 * Math.sqrt(s.points);
-    bough(axis(y), dir, len, Math.min(radius(y) * 0.8, 0.1 + 0.18 * Math.sqrt(s.points / most)), born(y), 0, look);
-  });
+function sproutOf(shape: TreeShape, seed: number): void {
+  if (!shape.sprout) return;
+  rand = rng(hash32(seed >>> 0, 0x5eed));
+  pad(shape.sprout, { wood: hexRamp(BARK), leaf: hexRamp(LEAVES) });
+}
+
+/** A subject's limbs in a shape. treeShape lays each subject's limbs out together, in the subjects' order. */
+function bySubject(shape: TreeShape): Map<number, Limb[]> {
+  const groups = new Map<number, Limb[]>();
+  for (const limb of shape.limbs) {
+    const group = groups.get(limb.subject);
+    if (group) group.push(limb);
+    else groups.set(limb.subject, [limb]);
+  }
+  return groups;
+}
+
+/**
+ * The study tree's mesh from its shape (tree.ts): a ridged trunk, one bough per subject in that subject's colour, a pad of leaves on every tip.
+ * Each part draws from its own stream, keyed by the limb's id, so the tree can be rebuilt as it grows without one part's look disturbing another's.
+ * `colors` holds one hex colour per subject, in the shape's order. Limbs named in `grown` are marked as the newest growth.
+ */
+export function buildTree(shape: TreeShape, colors: readonly string[], seed: number, grown?: ReadonlySet<number>): Mesh {
+  begin();
+  trunkOf(shape, seed);
+  const shares = leafShares(shape);
+  for (const [subject, limbs] of bySubject(shape)) limbsOf(limbs, lookOf(colors[subject]), shares.get(subject) ?? 1, grown);
+  sproutOf(shape, seed);
+  return finish();
+}
+
+/** Everything a subject's mesh is made from, as numbers, so a rebuild can tell whether anything changed. */
+function signature(limbs: readonly Limb[], share: number, grown?: ReadonlySet<number>): Float64Array {
+  const nums: number[] = [share];
+  for (const l of limbs) {
+    nums.push(l.id, l.depth, l.len, grown?.has(l.id) ? 1 : 0, l.pad.c[0], l.pad.c[1], l.pad.c[2], l.pad.r, l.pad.birth, l.pad.density, l.nodes.length);
+    for (const n of l.nodes) nums.push(n.p[0], n.p[1], n.p[2], n.t[0], n.t[1], n.t[2], n.r, n.s, n.birth);
+  }
+  return Float64Array.from(nums);
+}
+
+const same = (a: Float64Array, b: Float64Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+
+/**
+ * The study tree as separate meshes, rebuilt part by part as it grows: the trunk, one mesh for each subject's limbs, and the sprout's tuft.
+ * A subject whose limbs, colour, leaf share and glint are as they were keeps its mesh. Once the trunk is full grown (about 73 hours in all) nothing moves the
+ * other subjects' boughs, so a minute of study rebuilds the trunk and the studied subject alone, however many subjects there are.
+ * The parts, laid end to end, are the same vertices as buildTree's one mesh.
+ */
+export class TreeMeshes {
+  private kept = new Map<number, { color: string; sig: Float64Array; mesh: Mesh }>();
+  /** Subjects whose mesh was built afresh by the last call, for the frame readout and the gate. */
+  rebuilt = 0;
+
+  build(shape: TreeShape, colors: readonly string[], seed: number, grown?: ReadonlySet<number>): Mesh[] {
+    // Another seed needs no clearing: it names every limb afresh, so no kept signature can match.
+    this.rebuilt = 0;
+    begin();
+    trunkOf(shape, seed);
+    const parts = [finish()];
+    const shares = leafShares(shape);
+    const next = new Map<number, { color: string; sig: Float64Array; mesh: Mesh }>();
+    for (const [subject, limbs] of bySubject(shape)) {
+      const color = colors[subject] ?? "#808080";
+      const share = shares.get(subject) ?? 1;
+      const sig = signature(limbs, share, grown);
+      // Kept by the subject's place in the shape: a subject's place only changes with a reorder, and then its boughs move anyway.
+      let kept = this.kept.get(subject);
+      if (!kept || kept.color !== color || !same(kept.sig, sig)) {
+        begin();
+        limbsOf(limbs, lookOf(color), share, grown);
+        kept = { color, sig, mesh: finish() };
+        this.rebuilt++;
+      }
+      next.set(subject, kept);
+      parts.push(kept.mesh);
+    }
+    this.kept = next;
+    if (shape.sprout) {
+      begin();
+      sproutOf(shape, seed);
+      parts.push(finish());
+    }
+    return parts;
+  }
+
+  /** The mesh the last build gave the subject at this place in the shape, if it has a branch. */
+  meshOf(subject: number): Mesh | undefined {
+    return this.kept.get(subject)?.mesh;
+  }
 }
 
 // ---- base and air ----
@@ -901,8 +1031,7 @@ function island(): void {
   const blades = hexRamp(BLADES);
   const soil = hexRamp(SOIL);
   const depth = 1.15;
-  // The rim wanders a little, so the island is not a perfect disc.
-  const rim = (a: number): number => ISLAND * (1 + 0.04 * Math.sin(a * 3 + 1) + 0.025 * Math.sin(a * 7));
+  const rim = islandRim;
   const under: V3 = [0, -0.6, 0];
   sheet((u, v) => {
     const a = v * Math.PI;
@@ -914,13 +1043,15 @@ function island(): void {
     const r = rim(a) * (1 - u) ** 0.5 * (1 + 0.05 * Math.sin(a * 5 + u * 5));
     return [r * Math.sin(a), -RIM_DROP - depth * u ** 0.85, r * Math.cos(a)];
   }, 7, 48, soil, (u, v) => [0.25 + 0.5 * (0.5 + 0.5 * Math.sin(u * 16 + Math.sin(v * 9) * 1.5)) + 0.15 * rand(), 0.9 - 0.55 * u], { origin: under, birth: 0, span: 0.07, sway: 0, closed: true });
-  // Short grass, thickest at the rim where it softens the edge.
+  // Short grass, thickest at the rim where it softens the edge. Where base plants stand (plants.ts: 1.9 to 4.45 out) it is kept lower still, so a
+  // common plant's head stands clear of it; at the rim it keeps its old length. The stream draws the same numbers either way.
   for (let i = 0; i < 260; i++) {
     const r = ISLAND * (i % 3 ? 0.25 + 0.75 * Math.sqrt(rand()) : 0.9 + 0.1 * rand());
     const a = rand() * TAU;
     const base: V3 = [r * Math.sin(a) * 0.98, groundAt(r), r * Math.cos(a) * 0.98];
     const lean = turn([0.5 + rand() * 0.5, 0, 0], UP, rand() * TAU);
-    leaf(base, norm(add(lean, UP, 2.2)), 0.25 + 0.35 * rand(), 0.13, 0.02 + 0.012 * r + rand() * 0.03, blades, 0.02, rand() * 0.4, { nu: 3, ao: 0.85 });
+    const low = r < 4.7 ? 0.5 : 1;
+    leaf(base, norm(add(lean, UP, 2.2)), (0.25 + 0.35 * rand()) * low, 0.13, 0.02 + 0.012 * r + rand() * 0.03, blades, 0.02, rand() * 0.4, { nu: 3, ao: 0.85 });
   }
 }
 
@@ -942,10 +1073,16 @@ const LEAVES = ["#0c3a1a", "#1a6a2e", "#36983e", "#78c860"];
 /** Vertices of the island's flowers that hang out past its rim. A plot's flower that would stand in them is left out. Empty until the island's flowers are built. */
 let overhang: V3[] = [];
 
+/**
+ * The island's placeholder flowers are no longer drawn (decision 42): every flower on the island is a base plant someone earned (plants.ts).
+ * They are still built, aside, so that what came after them is as it was: their colour ramps keep their places in the palette, the island's stream
+ * moves on past them to the specks, and their overhang still keeps the first ring's flowers and small things where they always stood.
+ */
 function flowers(): void {
+  const kept = out;
+  out = fresh();
   const stems = hexRamp(STEMS);
   const leaves = hexRamp(LEAVES);
-  const first = out.kind.length;
   FLOWERS.forEach((f, i) => {
     const az = f.az * RAD;
     const away: V3 = [Math.sin(az), 0, Math.cos(az)];
@@ -954,9 +1091,10 @@ function flowers(): void {
     flower(f, { base: add(mul(away, f.dist), UP, groundAt(f.dist)), away, face, lean: 0, start: 0.46 + i * 0.018, girth: 1 }, stems, leaves);
   });
   overhang = [];
-  for (let i = first * 3; i < out.pos.length; i += 3) {
+  for (let i = 0; i < out.pos.length; i += 3) {
     if (Math.hypot(out.pos[i], out.pos[i + 2]) > ISLAND) overhang.push([out.pos[i], out.pos[i + 1], out.pos[i + 2]]);
   }
+  out = kept;
 }
 
 // ---- scenery: the trees and small things of the grown world. None of it changes with study. ----
@@ -1515,12 +1653,27 @@ const PUFFS: Record<Species, Profile> = {
   allium: (u) => [0.64 * Math.sin(Math.PI * u), 0.64 * (1 - Math.cos(Math.PI * u))],
 };
 /** How far a plot's rim sits below the lie of the land, and how far its earth shows below the rim. Neighbours overlap, so the dip only shows at the world's edge. */
-const PLOT_DROP = 0.18;
+export const PLOT_DROP = 0.18;
 const SKIRT = 0.7;
 /** How far wind can carry two flowers toward each other. */
 const SWAY_ROOM = 0.15;
 /** Flower hues are rounded to this many degrees, so the palette stays small. */
 const HUE_STEP = 8;
+/**
+ * Near home the wild flowers sit back, so the base plants someone earned read as the garden's flowers (decision 45). Out to QUIET_NEAR from the trunk a drift is
+ * built at most QUIET_SHORT of its size, and no taller than QUIET_TOP (the tallest base plant, plants.ts) to the top of its head, with its light scaled by QUIET_DIM.
+ * From there to QUIET_FAR it eases back to its full look, so no ring-shaped edge shows. It is keyed on the plot's centre alone, so every plot keeps one look.
+ */
+const QUIET_NEAR = 14;
+const QUIET_FAR = 22;
+const QUIET_SHORT = 0.7;
+const QUIET_TOP = 1.15;
+const QUIET_DIM = 0.62;
+/** How quiet a plot's flowers are, from 1 near home to 0 from QUIET_FAR out. */
+function quietAt(x: number, z: number): number {
+  const u = clamp01((QUIET_FAR - Math.hypot(x, z)) / (QUIET_FAR - QUIET_NEAR));
+  return u * u * (3 - 2 * u);
+}
 const HEADS_OF: Record<Species, Head> = { lily, daisy, tulip, bell, rose, poppy, cosmos, iris, cornflower, foxglove, allium };
 /** The patterns of each species: the island's flowers first, then the wild colourways. */
 const KIN = new Map<Species, Pattern[]>(SPECIES.map((s) => [s, [...FLOWERS, ...WILD].filter((k) => k.head === HEADS_OF[s])]));
@@ -1612,35 +1765,62 @@ function plot(p: Plot, detail: Detail, seed: number, world: number): void {
   const stems = hexRamp(STEMS);
   const leaves = hexRamp(LEAVES);
   fine = PLOT_FINE;
+  const quiet = quietAt(p.x, p.z);
+  bright = 1 - quiet * (1 - QUIET_DIM);
   p.flowers.forEach((f, i) => {
     // The island's flowers of the same species are the patterns, with the wild colourways: one of them lends its colours and leaves.
     const kin = KIN.get(f.species) ?? FLOWERS;
     const like = kin[f.variant % kin.length];
     const away: V3 = [Math.sin(f.yaw), 0, Math.cos(f.yaw)];
     const base: V3 = [f.x, f.y, f.z];
+    // Which flowers stand is settled at their full size, so a quiet drift holds the same flowers in the same places.
     if (crowded(f.x, f.z, f.reach, f.y + f.tall + f.scale * HEAD_ROOM)) return;
+    const k = 1 - quiet * (1 - Math.min(QUIET_SHORT, QUIET_TOP / (f.tall + f.scale * HEAD_ROOM)));
+    const g = k === 1 ? f : { ...f, scale: f.scale * k, tall: f.tall * k };
     const start = 0.46 + born * 0.2 + i * 0.008;
     hue = Math.round(f.hue / HUE_STEP) * HUE_STEP;
-    if (detail === 1) puff(f, like.petals, base, start, stems);
-    else flower({ ...like, size: f.scale, tall: f.tall, nod: f.nod }, { base, away, face: away, lean: f.lean, start, girth: f.scale / like.size }, stems, leaves);
+    if (detail === 1) puff(g, like.petals, base, start, stems);
+    else {
+      // The stem keeps the sides its full size would have (tube's own rule), so the mesh and the stream after it are as they were, only smaller.
+      const sides = Math.max(4, Math.min(MAX_SIDES, Math.round(4 + 0.075 * (f.scale / like.size) * 28)));
+      flower({ ...like, size: g.scale, tall: g.tall, nod: g.nod }, { base, away, face: away, lean: g.lean, start, girth: g.scale / like.size, sides }, stems, leaves);
+    }
   });
   hue = 0;
   fine = 1;
+  bright = 1;
 }
 
-/** One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place, and `world` is the seed of the garden it lies in. */
-export type Thing = { kind: "island" | "tree" | "flowers" | "specks" } | { kind: "plot"; plot: Plot; detail: Detail; world: number };
+/** One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place, and `world` is the seed of the garden it lies in. The study tree is its own mesh (buildTree). */
+export type Thing = { kind: "island" | "flowers" | "specks" } | { kind: "plot"; plot: Plot; detail: Detail; world: number };
 
-const BUILDERS = { island, tree, flowers, specks };
+const BUILDERS = { island, flowers, specks };
+/** The island is the same in every garden, so it has one seed of its own. */
+const ISLAND_SEED = 12;
+/**
+ * Where in the island's stream its flowers and specks begin. They were first drawn after the placeholder tree, from the same stream;
+ * the tree now has streams of its own, and this keeps every flower where it was.
+ */
+const FLOWER_STREAM = 3663976969;
 
 /** Builds one mesh from the things, in order. The same list and seed always give the same mesh. */
-export function buildMesh(things: Thing[], seed: number = demo.treeSeed): Mesh {
+export function buildMesh(things: Thing[], seed: number = ISLAND_SEED): Mesh {
   out = fresh();
   rand = rng(seed);
+  mark = 0;
+  bright = 1;
   for (const thing of things) {
     if (thing.kind === "plot") plot(thing.plot, thing.detail, seed, thing.world);
-    else BUILDERS[thing.kind]();
+    else {
+      if (thing.kind === "flowers") rand = rng(FLOWER_STREAM);
+      BUILDERS[thing.kind]();
+    }
   }
+  return finish();
+}
+
+/** Packs what has been built into a mesh, with its bounds. */
+function finish(): Mesh {
   const n = out.kind.length;
   const lo = [Infinity, Infinity, Infinity];
   const hi = [-Infinity, -Infinity, -Infinity];
@@ -1676,5 +1856,86 @@ export function buildMesh(things: Thing[], seed: number = demo.treeSeed): Mesh {
     top: hi[1],
     floor: lo[1],
     ball: [mid[0], mid[1], mid[2], reach],
+    fresh: out.fresh.includes(1) ? new Uint8Array(out.fresh) : undefined,
   };
+}
+
+// ---- base plants (plants.ts builds them from these) ----
+
+/** The flower heads by name, as base plants and the land's flowers use them. */
+export type HeadName = Species;
+/** One ring of a tube: where it is, the way it runs, its radius, when it appears and how far it sways. */
+export type TubeNode = Node;
+export type { Foliage, Head, LookAt, PetalShape, Stand, Surf };
+
+/** What plants.ts builds a base plant from: the garden's own primitives and flower heads, drawing from the plant's seeded stream. */
+export interface Kit {
+  /** The plant's stream: the same seed always gives the same numbers. */
+  rand: () => number;
+  /** A colour ramp from hex stops, dark to light. */
+  ramp: (stops: string[]) => number;
+  tube: (nodes: TubeNode[], tones: number, o: TubeOpt) => void;
+  bead: (c: V3, r: number, tones: number, origin: V3, birth: number, sway: number) => void;
+  sheet: (open: Surf, nu: number, nv: number, tones: number, look: LookAt, o: SheetOpt) => void;
+  leaf: (base: V3, axis: V3, len: number, wide: number, birth: number, tones: number, sway: number, tint: number, o?: LeafOpt) => void;
+  petal: (base: V3, h: V3, rho: V3, q: PetalShape, budTilt: [number, number], tones: number, birth: number, sway: number, look: LookAt, nu?: number, nv?: number) => void;
+  dome: (c: V3, h: V3, R: number, rise: number, tones: number, birth: number, sway: number) => void;
+  /** A stem with leaves and a head, as the island's flowers were built. `girth` scales the stem, leaves and sway against those flowers. */
+  flower: (f: Pattern, stand: Stand, stemTones: number, leafTones: number) => void;
+  /** A glowing dot that drifts on its own: a spark, a spore, an ember. */
+  speck: (p: V3, tones: number, birth: number, sway: number, ao: number) => void;
+  heads: Record<HeadName, Head>;
+  foliage: Record<HeadName, Foliage>;
+  outlines: { lance: (u: number) => number; oblong: (u: number) => number; ovate: (u: number) => number; round: (u: number) => number; wedge: (u: number) => number; fan: (u: number) => number };
+  /** Stem and leaf ramps the garden's flowers share. */
+  stems: number;
+  leaves: number;
+}
+
+export type { Pattern };
+
+const KIT: Kit = {
+  rand: () => rand(),
+  ramp: (stops) => hexRamp(stops),
+  tube,
+  bead,
+  sheet,
+  leaf,
+  petal,
+  dome,
+  flower,
+  speck: (p, tones, birth, sway, ao) => {
+    out.dots.push(vert(p, add(p, UP, -0.3), UP, { birth, span: 0.1, tone: 0.6 + 0.4 * rand(), ao, sway, kind: SPECK }));
+    out.dotRamp.push(tones);
+    out.phase[out.phase.length - 1] = rand() * TAU;
+  },
+  heads: HEADS_OF,
+  foliage: { lily: LILY_LEAVES, daisy: DAISY_LEAVES, tulip: TULIP_LEAVES, bell: BELL_LEAVES, rose: ROSE_LEAVES, poppy: POPPY_LEAVES, cosmos: COSMOS_LEAVES, iris: IRIS_LEAVES, cornflower: CORNFLOWER_LEAVES, foxglove: FOXGLOVE_LEAVES, allium: ALLIUM_LEAVES },
+  outlines: { lance, oblong, ovate, round, wedge, fan },
+  get stems() {
+    return hexRamp(STEMS);
+  },
+  get leaves() {
+    return hexRamp(LEAVES);
+  },
+};
+
+/**
+ * Builds one mesh with the kit: a base plant (plants.ts). `seed` starts its stream, `fineness` is its share of the island's mesh density and `brightness`
+ * scales its baked light, so a rare plant's top shades lift toward white. The same seed and build always give the same mesh.
+ */
+export function buildWith(seed: number, fineness: number, brightness: number, build: (k: Kit) => void): Mesh {
+  out = fresh();
+  rand = rng(seed);
+  hue = 0;
+  mark = 0;
+  fine = fineness;
+  bright = brightness;
+  try {
+    build(KIT);
+  } finally {
+    fine = 1;
+    bright = 1;
+  }
+  return finish();
 }

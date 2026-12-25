@@ -1,0 +1,101 @@
+/* What every page shares (the garden's window, the lock-in overlay, the mini widget): the two typefaces and the tokens.
+   One night world. The garden is black, drawn in glyphs, and the interface is made of the same dark: near-black with a barely warm cast (soil),
+   parted from the garden by one hairline, never by a shadow, a glow or a blur. The shell has no hue of its own. Its ink is bone white in three
+   steps. Colour belongs to the garden and to the user's subjects: a subject's own colour (--c, set from code) is the only strong colour here. */
+
+/* IBM Plex Sans (OFL, assets/fonts/IBMPlexSans-OFL.txt): the interface's running words. Variable in weight, 100 to 700. Three subsets: Latin,
+   Latin Extended and Vietnamese. Other scripts fall to the system's own font. */
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("../assets/fonts/ibm-plex-sans-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 700;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+    U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("../assets/fonts/ibm-plex-sans-latin-ext-wght-normal.woff2") format("woff2");
+  font-weight: 100 700;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF,
+    U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans";
+  src: url("../assets/fonts/ibm-plex-sans-vietnamese-wght-normal.woff2") format("woff2");
+  font-weight: 100 700;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329,
+    U+1EA0-1EF9, U+20AB;
+}
+
+/* JetBrains Mono (OFL): the garden's hand. The garden, the charts, glyph meters, the mark, and in the shell the names of screens, figures, times
+   and keys. One weight. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../assets/fonts/JetBrainsMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
+:root {
+  --sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+
+  /* ---- Ground: soil at night. Opaque, so the garden's glyphs never run through the words. ---- */
+  --ground: #0e0d0b;
+  /* A step up: a group of rows, a form opened in place. */
+  --raise: #181613;
+  /* A step down: where something is typed. */
+  --well: #060605;
+  /* The one hairline that parts the shell from the garden, and how a part that lies on the garden wears it: drawn round its box, taking no room. */
+  --rim: #3f3a32;
+  --hair: 0 0 0 1px var(--rim);
+
+  /* ---- Ink: bone white, three steps. On the ground 15.5:1, 9.7:1 and 7.1:1; the third is still 4.9:1 on a pressed row of a raised group. ---- */
+  --ink: #ece5d6;
+  --ink-2: #beb6a6;
+  --ink-3: #a49c8d;
+  /* Decoration only (an unlit meter cell, an empty ring): never text. */
+  --ink-4: #57524a;
+  /* The line that shows where a field, a button or a switch is: 4.1:1 on the ground, 3.8:1 on a raised group (WCAG 1.4.11). */
+  --edge-line: #7a7366;
+  /* Rules between rows, and the stronger one between parts. */
+  --line: rgba(236, 229, 214, 0.1);
+  --line-2: rgba(236, 229, 214, 0.2);
+  --hover: rgba(236, 229, 214, 0.07);
+  --press: rgba(236, 229, 214, 0.12);
+  --focus-ring: #ece5d6;
+
+  /* What grows the tree, where no subject is in sight to lend its colour: plain bone, with the ground's black for the words on it. */
+  --accent: #ece5d6;
+  --accent-hover: #fffaf0;
+  --on-accent: #0e0d0b;
+  /* Growth as ink (a figure, a mark): bone, and said by its glyph or its word. */
+  --leaf: #ece5d6;
+  /* Time pulled away, as ink: 8.4:1 on the ground, 7.1:1 on a problem's own ground. Always beside a word or a glyph of its own. */
+  --warn: #e39a63;
+  /* The ground of a problem said in place. */
+  --warn-ground: #2a1c12;
+
+  /* Type: names of screens in the garden's hand, body at 14 px, notes never under 12.5 px. */
+  --t-small: 12.5px;
+  --t-body: 14px;
+  --t-row: 14px;
+  --t-title: 16px;
+  --t-clock: 22px;
+
+  /* Shape: drawn with a ruler. */
+  --r-ctl: 2px;
+  --r-card: 3px;
+
+  /* The system's own parts (a tick box, a date's calendar, a scrollbar) drawn for a dark ground. */
+  color-scheme: dark;
+}

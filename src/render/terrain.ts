@@ -18,6 +18,8 @@ export const CAP_TILES = 160;
 /** Time a frame may spend looking up and building. Past it, plots wait for the next frame in a cheaper form. Bare ground gets a little longer, so new land shows at once. */
 const BUILD_MS = 4;
 const BARE_MS = 2;
+/** The first build of a frame may start this long into the frame whatever it is expected to cost. */
+const FIRST_BUILD_MS = 1;
 /** Built details that may stand in for each wanted one while it waits, nearest first. A coarser one wins a tie: it is cheaper to draw. */
 const STAND_INS: Record<Detail, Detail[]> = { 0: [1, 2], 1: [2, 0], 2: [1, 0] };
 /** Expected ms of one build at each detail before any has been timed, measured on a 100000-point garden. */
@@ -41,9 +43,11 @@ export class Terrain {
   private readonly meshes = new Map<number, Mesh>();
   /** Plots by the tile their centre lies in, least recently used first. */
   private readonly tiles = new Map<number, Plot[]>();
-  private readonly count: number;
+  private count: number;
   /** No plot's centre lies further than this from the tree. */
-  private readonly edge: number;
+  private edge: number;
+  private points: number;
+  private readonly seed: number;
   /** Vertices held in built meshes. */
   verts = 0;
   /** Plots shown in the last frame at each detail. */
@@ -52,16 +56,41 @@ export class Terrain {
   private readonly cost = [FIRST_COST[0], FIRST_COST[1], FIRST_COST[2]];
   /** Builds started in the current frame. */
   private built = 0;
+  /** When this frame's pick began, its budget, and the details a build was refused this frame for its cost. */
+  private began = 0;
+  private budget = BUILD_MS;
+  private refused = 0;
   /** True when the last frame ran out of time and showed some plots in another form, or not yet. */
   waiting = false;
 
-  constructor(
-    private readonly seed: number,
-    private readonly points: number,
-  ) {
+  constructor(seed: number, points: number) {
+    this.seed = seed;
+    this.points = points;
     this.count = plotCount(points);
-    // The radius is the last finished ring; the ring being filled lies one spacing further, and a centre is nudged less than a spacing off its cell.
-    this.edge = worldRadius(points) + SPACING * 2.5;
+    this.edge = Terrain.edgeFor(points);
+  }
+
+  /** The radius is the last finished ring; the ring being filled lies one spacing further, and a centre is nudged less than a spacing off its cell. */
+  private static edgeFor(points: number): number {
+    return worldRadius(points) + SPACING * 2.5;
+  }
+
+  /**
+   * The world has grown to `points`. Growth only adds plots, and a plot's mesh depends only on the seed and its index, so every built mesh is kept; only
+   * the tiles' lists of plots are looked up again, and only when a plot was added.
+   */
+  grow(points: number): void {
+    const count = plotCount(points);
+    this.points = points;
+    if (count === this.count) return;
+    this.count = count;
+    this.edge = Terrain.edgeFor(points);
+    this.tiles.clear();
+  }
+
+  /** Plots in the world now, the island included. */
+  get plots(): number {
+    return this.count;
   }
 
   get pieces(): number {
@@ -73,12 +102,15 @@ export class Terrain {
   }
 
   /** Adds the meshes of every plot the camera can see to `out`. Cost follows what is in view, not the size of the garden. */
-  pick(cam: Camera, view: View, out: Mesh[]): void {
+  pick(cam: Camera, view: View, out: Mesh[], budget = BUILD_MS): void {
     this.waiting = false;
     this.built = 0;
+    this.refused = 0;
     this.shown.fill(0);
     if (this.count < 2) return;
-    const deadline = performance.now() + BUILD_MS;
+    this.began = performance.now();
+    this.budget = budget;
+    const deadline = this.began + budget;
     const first = out.length;
     let tilesUsed = 0;
 
@@ -169,12 +201,21 @@ export class Terrain {
 
   /**
    * Builds a plot's mesh when its expected cost still fits before the deadline. The expectation rises at once after a slow build and falls back slowly.
-   * The first build of a frame starts whenever there is time left at all, so one slow build cannot lock a detail out for good.
+   * The first build of a frame may start whatever its expected cost, so one slow build cannot lock a detail out for good, but only in the frame's first
+   * FIRST_BUILD_MS: lookups and then a slow build no longer add up past the budget.
    */
   private build(p: Plot, detail: Detail, deadline: number): Mesh | undefined {
     const began = performance.now();
     const end = deadline + (detail === 2 ? BARE_MS : 0);
-    if (began > end || (this.built > 0 && began + this.cost[detail] > end)) return undefined;
+    const fits = began + this.cost[detail] <= end;
+    if (began > end) return undefined;
+    if (!fits && !(this.built === 0 && began - this.began <= FIRST_BUILD_MS)) {
+      // Each frame a detail is refused for its cost with half the budget or more still left, the expectation eases a little, so a cost learned from one
+      // slow build cannot shut it out for good. Refused with less left, the time was short, not the estimate high, so a fair estimate is not pulled down.
+      if (!(this.refused & (1 << detail)) && end - began >= this.budget / 2) this.cost[detail] *= 0.95;
+      this.refused |= 1 << detail;
+      return undefined;
+    }
     this.built++;
     const mesh = buildMesh([{ kind: "plot", plot: p, detail, world: this.seed }], hash32(this.seed, p.index));
     const took = performance.now() - began;

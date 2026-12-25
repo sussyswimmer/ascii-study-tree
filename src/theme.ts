@@ -2,8 +2,12 @@
 
 export const FONT_FAMILY = "JetBrains Mono";
 
-/** Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. Large enough that each glyph can be read as a character: the owner wants to see what the picture is made of. */
-export const CELL = { w: 6, h: 12 } as const;
+/**
+ * Size of one glyph cell in CSS pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp. Large enough that each glyph can be read
+ * as a character, because the owner wants to see what the picture is made of, and shaped as a letter that fills it is: the 6 x 12 cell before this one
+ * squeezed every letter to two thirds of its width, and the whole garden looked stretched upward.
+ */
+export const CELL = { w: 7, h: 10 } as const;
 
 /** Share of the blurred glow layer that is drawn, 0 to 1. A full glow fills the gaps between glyphs and hides them. */
 export const GLOW = 0.35;
@@ -18,7 +22,7 @@ export const SKY = {
 } as const;
 
 // Subject pigments, mixed for the retired paper theme. The garden lifts them to full strength so they glow on black.
-const PIGMENTS = [
+export const PIGMENTS: readonly string[] = [
   "#A63A2B", // madder
   "#2F4A8A", // indigo
   "#1F6B52", // viridian
@@ -28,6 +32,9 @@ const PIGMENTS = [
   "#56682A", // moss
   "#A83660", // rose
 ];
+
+/** Each pigment's name, in the same order: a swatch is named, never shown by colour alone. */
+export const PIGMENT_NAMES: readonly string[] = ["Madder", "Indigo", "Viridian", "Raw sienna", "Plum", "Petrol", "Moss", "Rose"];
 
 /** Colour for the subject at this place in the user's order. */
 // shortcut: repeats after 8 subjects, replace with a hue walk when subjects get editable colours (P2).

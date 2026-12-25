@@ -1,0 +1,192 @@
+/* The lock-in overlay (overlay.html, src-tauri/src/lockin.rs): the garden's black over the app that pulled you away, the TILTH banner in glyphs, and
+   under it one ruled sheet of the shell's ground with the way back to work. Typefaces and tokens are in tokens.css. */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #000000;
+  color: var(--ink-2);
+  font: 400 15px/1.5 var(--sans);
+}
+
+/* In a Mac's web view only (ui/webkit.ts marks the page): two fingers past the end of a list do not pull the whole window after them, and text
+   is not thickened, as macOS does by default. */
+:root[data-webkit],
+:root[data-webkit] body {
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.lockin {
+  box-sizing: border-box;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+/* The sheet: what happened, what is left of today, and the two answers. */
+.sheet {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(460px, 100%);
+  padding: 26px 28px 20px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
+}
+
+/* The banner's strokes join: its letters are pulled a hair together so the underscores meet, and its lines so the bars do. */
+.banner {
+  box-sizing: border-box;
+  width: min(460px, 100%);
+  margin: 0 0 26px;
+  /* Its left edge on the words' under it. */
+  padding-left: 28px;
+  color: var(--ink);
+  font: 16px/1.02 var(--mono);
+  letter-spacing: -0.09em;
+  white-space: pre;
+}
+
+h1 {
+  margin: 0 0 4px;
+  color: var(--ink);
+  font: 22px/1.25 var(--mono);
+}
+
+p {
+  margin: 0;
+}
+
+.rule {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.goal {
+  color: var(--ink-2);
+  font: 13px/1.6 var(--mono);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+/* A button is a ruled box, as in the shell. */
+button {
+  flex: 1 1 168px;
+  height: 46px;
+  padding: 0 22px;
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms;
+}
+
+/* With one answer (a session locked to a link) it is as wide, and stands where, Back to work does beside the other. */
+.actions:has(> [hidden]) > button {
+  flex: 0 1 auto;
+  min-width: calc(50% - 5px);
+}
+
+button:hover {
+  background-color: var(--hover);
+  border-color: var(--ink-2);
+}
+
+button:active {
+  background-color: var(--press);
+}
+
+/* Back to work: the choice that grows the tree, filled bone. */
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+button.primary:hover,
+button.primary:active {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+/* A session locked to a link: the way out stands in the corner, under Tilth's mark. A ruled box as the others are, on the sheet's own ground. */
+button.corner {
+  position: fixed;
+  z-index: 1;
+  top: 22px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background-color: var(--ground);
+  font-weight: 600;
+}
+
+/* Over the ground, not in place of it. */
+button.corner:hover {
+  background-color: var(--raise);
+}
+
+.mark {
+  color: var(--ink);
+  font: 16px/1 var(--mono);
+  letter-spacing: -1px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.note {
+  min-height: 1.5em;
+  margin-top: 10px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lockin {
+    animation: fade-in 0.2s ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}

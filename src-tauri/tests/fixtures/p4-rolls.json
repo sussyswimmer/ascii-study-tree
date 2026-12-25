@@ -1,0 +1,973 @@
+{
+ "about": "P4 roll vectors (spec 2.3 'How P4 plants'): the plant a session rolls, with no legendaries, given its longest run in seconds and the live epics already planted in its local week. Ids were searched so u1 or u2 lands just either side of each cumulative cut. Made by an independent BigInt port and checked against src/state/plant-rules.ts rollPlant (all agree); read by src-tauri/src/plants.rs tests.",
+ "rolls": [
+  {
+   "sessionId": "p4-72655",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "u1 just under the 85% cut of the row from 0 s"
+  },
+  {
+   "sessionId": "p4-82796",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "u1 just over the 85% cut of the row from 0 s"
+  },
+  {
+   "sessionId": "p4-299025",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u1 just under the 62% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-40029",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "grass-tuft",
+   "why": "u1 just over the 62% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-299025",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u1 just under the 62% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-40029",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "sunflower",
+   "why": "u1 just over the 62% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-92671",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "u1 just under the 92% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-205885",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "u1 just over the 92% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-92671",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "u1 just under the 92% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-205885",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "moonflower",
+   "why": "u1 just over the 92% cut of the row from 1500 s"
+  },
+  {
+   "sessionId": "p4-72142",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "buttercup",
+   "why": "u1 just under the 45% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-30663",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "u1 just over the 45% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-72142",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "buttercup",
+   "why": "u1 just under the 45% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-30663",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "u1 just over the 45% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-25402",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just under the 82% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-5179",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just over the 82% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-25402",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just under the 82% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-5179",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "frost-iris",
+   "why": "u1 just over the 82% cut of the row from 3600 s"
+  },
+  {
+   "sessionId": "p4-172583",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u1 just under the 35% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-268707",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "buttercup",
+   "why": "u1 just over the 35% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-172583",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u1 just under the 35% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-268707",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just over the 35% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-253064",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just under the 70% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-17184",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "sunflower",
+   "why": "u1 just over the 70% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-253064",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u1 just under the 70% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-17184",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "glow-cap",
+   "why": "u1 just over the 70% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-92671",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "moonflower",
+   "why": "u1 just under the 92% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-205885",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "moonflower",
+   "why": "u1 just over the 92% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-92671",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "moonflower",
+   "why": "u1 just under the 92% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-205885",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "starbloom",
+   "why": "u1 just over the 92% cut of the row from 5400 s"
+  },
+  {
+   "sessionId": "p4-265892",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "u2 just under the cut after daisy"
+  },
+  {
+   "sessionId": "p4-256317",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u2 just over the cut after daisy"
+  },
+  {
+   "sessionId": "p4-20196",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "u2 just under the cut after clover"
+  },
+  {
+   "sessionId": "p4-273907",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "u2 just over the cut after clover"
+  },
+  {
+   "sessionId": "p4-201361",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "u2 just under the cut after tulip"
+  },
+  {
+   "sessionId": "p4-172224",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "grass-tuft",
+   "why": "u2 just over the cut after tulip"
+  },
+  {
+   "sessionId": "p4-66141",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "grass-tuft",
+   "why": "u2 just under the cut after grass-tuft"
+  },
+  {
+   "sessionId": "p4-25872",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "u2 just over the cut after grass-tuft"
+  },
+  {
+   "sessionId": "p4-174050",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "u2 just under the cut after mushroom"
+  },
+  {
+   "sessionId": "p4-85410",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "buttercup",
+   "why": "u2 just over the cut after mushroom"
+  },
+  {
+   "sessionId": "p4-113326",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "u2 just under the cut after bluebell"
+  },
+  {
+   "sessionId": "p4-256317",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "u2 just over the cut after bluebell"
+  },
+  {
+   "sessionId": "p4-32901",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "u2 just under the cut after lavender"
+  },
+  {
+   "sessionId": "p4-293165",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "u2 just over the cut after lavender"
+  },
+  {
+   "sessionId": "p4-169875",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "u2 just under the cut after fern"
+  },
+  {
+   "sessionId": "p4-172224",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "sunflower",
+   "why": "u2 just over the cut after fern"
+  },
+  {
+   "sessionId": "p4-66141",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "sunflower",
+   "why": "u2 just under the cut after sunflower"
+  },
+  {
+   "sessionId": "p4-48533",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "poppy",
+   "why": "u2 just over the cut after sunflower"
+  },
+  {
+   "sessionId": "p4-76122",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "poppy",
+   "why": "u2 just under the cut after poppy"
+  },
+  {
+   "sessionId": "p4-112169",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "foxglove",
+   "why": "u2 just over the cut after poppy"
+  },
+  {
+   "sessionId": "p4-68201",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "moonflower",
+   "why": "u2 just under the cut after moonflower"
+  },
+  {
+   "sessionId": "p4-206212",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "u2 just over the cut after moonflower"
+  },
+  {
+   "sessionId": "p4-217352",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "u2 just under the cut after fire-lily"
+  },
+  {
+   "sessionId": "p4-242114",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "crystal-fern",
+   "why": "u2 just over the cut after fire-lily"
+  },
+  {
+   "sessionId": "p4-288150",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "crystal-fern",
+   "why": "u2 just under the cut after crystal-fern"
+  },
+  {
+   "sessionId": "p4-101546",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "glow-cap",
+   "why": "u2 just over the cut after crystal-fern"
+  },
+  {
+   "sessionId": "p4-227080",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "glow-cap",
+   "why": "u2 just under the cut after glow-cap"
+  },
+  {
+   "sessionId": "p4-165687",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "frost-iris",
+   "why": "u2 just over the cut after glow-cap"
+  },
+  {
+   "sessionId": "p4-202042",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "starbloom",
+   "why": "u2 just under the cut after starbloom"
+  },
+  {
+   "sessionId": "p4-135964",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "u2 just over the cut after starbloom"
+  },
+  {
+   "sessionId": "p4-35019",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "u2 just under the cut after aurora-orchid"
+  },
+  {
+   "sessionId": "p4-289509",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "ember-rose",
+   "why": "u2 just over the cut after aurora-orchid"
+  },
+  {
+   "sessionId": "p4-98789",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "ember-rose",
+   "why": "u2 just under the cut after ember-rose"
+  },
+  {
+   "sessionId": "p4-11920",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "tide-lotus",
+   "why": "u2 just over the cut after ember-rose"
+  },
+  {
+   "sessionId": "p4-6",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "an epic roll with 0 epics already that week"
+  },
+  {
+   "sessionId": "p4-6",
+   "longestRunS": 5400,
+   "epicsThisWeek": 1,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "an epic roll with 1 epics already that week"
+  },
+  {
+   "sessionId": "p4-6",
+   "longestRunS": 5400,
+   "epicsThisWeek": 2,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "an epic roll with 2 epics already that week"
+  },
+  {
+   "sessionId": "p4-6",
+   "longestRunS": 5400,
+   "epicsThisWeek": 3,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "an epic roll with 3 epics already that week"
+  },
+  {
+   "sessionId": "p4-27",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "ember-rose",
+   "why": "an epic roll with 0 epics already that week"
+  },
+  {
+   "sessionId": "p4-27",
+   "longestRunS": 5400,
+   "epicsThisWeek": 1,
+   "rarity": "epic",
+   "species": "ember-rose",
+   "why": "an epic roll with 1 epics already that week"
+  },
+  {
+   "sessionId": "p4-27",
+   "longestRunS": 5400,
+   "epicsThisWeek": 2,
+   "rarity": "rare",
+   "species": "glow-cap",
+   "why": "an epic roll with 2 epics already that week"
+  },
+  {
+   "sessionId": "p4-27",
+   "longestRunS": 5400,
+   "epicsThisWeek": 3,
+   "rarity": "rare",
+   "species": "glow-cap",
+   "why": "an epic roll with 3 epics already that week"
+  },
+  {
+   "sessionId": "p4-61",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "an epic roll with 0 epics already that week"
+  },
+  {
+   "sessionId": "p4-61",
+   "longestRunS": 5400,
+   "epicsThisWeek": 1,
+   "rarity": "epic",
+   "species": "aurora-orchid",
+   "why": "an epic roll with 1 epics already that week"
+  },
+  {
+   "sessionId": "p4-61",
+   "longestRunS": 5400,
+   "epicsThisWeek": 2,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "an epic roll with 2 epics already that week"
+  },
+  {
+   "sessionId": "p4-61",
+   "longestRunS": 5400,
+   "epicsThisWeek": 3,
+   "rarity": "rare",
+   "species": "fire-lily",
+   "why": "an epic roll with 3 epics already that week"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "clover",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "0193f6a2-7c1e-7d3a-9b2f-4c5d6e7f8a9b",
+   "longestRunS": 100000,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "lavender",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "daisy",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "01940000-0000-7000-8000-000000000000",
+   "longestRunS": 100000,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "bluebell",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "",
+   "longestRunS": 100000,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "é日本🌱",
+   "longestRunS": 100000,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "mushroom",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 0,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 600,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 1499,
+   "epicsThisWeek": 0,
+   "rarity": "common",
+   "species": "tulip",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 1500,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 3599,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 3600,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 5399,
+   "epicsThisWeek": 0,
+   "rarity": "uncommon",
+   "species": "fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 5400,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "crystal-fern",
+   "why": "an ordinary id"
+  },
+  {
+   "sessionId": "session",
+   "longestRunS": 100000,
+   "epicsThisWeek": 0,
+   "rarity": "rare",
+   "species": "crystal-fern",
+   "why": "an ordinary id"
+  }
+ ]
+}

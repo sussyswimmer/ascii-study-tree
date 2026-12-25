@@ -1,0 +1,222 @@
+/* A session locked to a link, at the composer (link.tsx): the button beside the question, the slip over the composer, and the line while it runs. */
+
+/* ---------- The button beside the question ---------- */
+
+#shell .link-btn {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-ctl);
+  color: var(--ink-3);
+  transition: background-color 120ms, color 120ms;
+}
+
+#shell .link-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+#shell .link-btn[aria-expanded="true"] {
+  background: var(--press);
+  color: var(--ink);
+}
+
+/* Start will lock to a link: picked, so in inverse video like whatever else is picked. */
+#shell .link-btn.set {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+:root[data-still] #shell .link-btn {
+  transition: none;
+}
+
+/* ---------- The slip before Start ---------- */
+
+/* In the place of the composer's list of subjects, on the same ground. */
+.link-slip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 12px 16px 14px;
+  background: var(--ground);
+  border-radius: var(--r-card);
+  box-shadow: var(--hair);
+  color: var(--ink-2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+}
+
+.link-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.link-head h2 {
+  font: 15px/1.3 var(--mono);
+}
+
+.link-ready {
+  flex: 1;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.link-head .icon-btn {
+  margin: -4px -6px -4px 0;
+}
+
+.link-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+#shell .link-row .field {
+  flex: 1;
+}
+
+.link-whole {
+  flex: none;
+  gap: 8px;
+}
+
+.link-note {
+  margin: 8px 0 0;
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.link-row > .link-note {
+  flex: 1;
+  margin: 0;
+}
+
+/* A problem said in place, as everywhere in the shell: a warm line at its left, a warm ground and plain ink. */
+.link-note.bad {
+  padding: 6px 10px;
+  background: var(--warn-ground);
+  border-left: 2px solid var(--warn);
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+/* The slip stands on its foot, so a note that grew would push the field up as it is typed in. The note under the field keeps room for two lines. */
+.link-row + .link-note {
+  min-height: 38px;
+  line-height: 19px;
+}
+
+.link-row + .link-note.bad {
+  min-height: 0;
+  margin-bottom: 8px;
+  line-height: 18px;
+}
+
+.link-steps {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 12px;
+  padding-left: 22px;
+  color: var(--ink);
+  font-size: var(--t-body);
+  line-height: 1.5;
+}
+
+.link-steps li::marker {
+  color: var(--ink-3);
+  font-family: var(--mono);
+}
+
+/* Over any card, as the composer's list is. Its words about how to begin lie where the slip opens, and say nothing it does not. */
+.composer:has(.link-slip) {
+  z-index: 26;
+}
+
+.composer:has(.link-slip) .composer-hint {
+  display: none;
+}
+
+/* ---------- The line while a locked session runs ---------- */
+
+/* The shell's slip over the composer (.tracking, whose place, ground and room under every card it keeps), as the line about blocking is. */
+#shell .link-cue {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 40px);
+  min-height: 28px;
+  padding: 2px 12px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+#shell .link-cue .ico {
+  width: 14px;
+  height: 14px;
+  color: var(--ink);
+}
+
+#shell .link-cue.wait .ico {
+  color: var(--warn);
+}
+
+#shell .link-cue.open .ico {
+  color: var(--ink-3);
+}
+
+.link-cue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#shell .link-cue:has(.link-cue-do) {
+  padding-right: 3px;
+}
+
+.link-cue-do {
+  flex: none;
+  height: 24px;
+  margin-left: 2px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
+  box-shadow: inset 0 0 0 1px var(--edge-line);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 500;
+}
+
+.link-cue-do:hover {
+  background-image: linear-gradient(var(--hover), var(--hover));
+}
+
+/* What a session came to, and the tour's own words, have the floor while they show. */
+#shell:has(.result, .tour) .link-cue {
+  visibility: hidden;
+}
+
+/* The way out of a locked session is told before how far the next lucky visitor is: its line (lucky.css) has the same place, and gives way. */
+#shell .composer:has(.link-cue) .lucky {
+  display: none;
+}
+
+/* A narrow window: the switch goes under the field. */
+@media (max-width: 620px) {
+  .link-row:has(.link-whole) {
+    flex-wrap: wrap;
+    gap: 4px 14px;
+  }
+  #shell .link-row .field {
+    flex: 1 0 100%;
+  }
+}

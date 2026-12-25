@@ -1,0 +1,263 @@
+{
+  "about": "P4 roll vectors shared by check:store (src/state/plant-rules.ts) and cargo test (src-tauri). fnv: FNV-1a 32 over the UTF-8 bytes; hash32: src/world/world.ts hash32; u1 = hash32(fnv, 1), u2 = hash32(fnv, 2). All uint32. hours: which animals (spec 2.4) and decorations (2.5) a total of counted seconds has brought, either side of every mark.",
+  "sessions": [
+    {
+      "id": "01a297f6-a6aa-722b-b36b-7a9e053f289b",
+      "fnv": 1695092759,
+      "u1": 1158097471,
+      "u2": 2502169896
+    },
+    {
+      "id": "01a2982c-8440-7785-a62e-699b4e7a6106",
+      "fnv": 2154248254,
+      "u1": 1378679504,
+      "u2": 3576075592
+    },
+    {
+      "id": "01a29857-b680-71c9-baaf-d76afc2f4392",
+      "fnv": 4167027983,
+      "u1": 65879913,
+      "u2": 4288492850
+    },
+    {
+      "id": "01a2986b-4752-7b6a-86bd-2bfc2578f02e",
+      "fnv": 1961417524,
+      "u1": 2786498645,
+      "u2": 3733244557
+    },
+    {
+      "id": "01a2988e-7a4b-7d7f-8e4a-ac83cf9b9a7a",
+      "fnv": 1680259534,
+      "u1": 2085380992,
+      "u2": 1465836955
+    },
+    {
+      "id": "01a29892-ec70-7f5e-b967-bf9c46cbb8b7",
+      "fnv": 2236890461,
+      "u1": 2791936922,
+      "u2": 2366123624
+    },
+    {
+      "id": "01a298ac-34fe-7d7d-a0e8-2857d8e9b9c4",
+      "fnv": 38461304,
+      "u1": 2624818366,
+      "u2": 1336454670
+    },
+    {
+      "id": "01a298bb-bdbd-73ac-85df-aa8f6276c28b",
+      "fnv": 4147419507,
+      "u1": 2454307392,
+      "u2": 2690625397
+    },
+    {
+      "id": "01a298bc-58b3-7d85-9696-60451bac373e",
+      "fnv": 1536151797,
+      "u1": 677420160,
+      "u2": 1686910733
+    },
+    {
+      "id": "01a298e8-5f24-7fe3-9d74-b65c43ec46fe",
+      "fnv": 2033773303,
+      "u1": 2316924660,
+      "u2": 2419748357
+    },
+    {
+      "id": "01a298f5-cdf3-7185-bc6e-d4b1de21d0ff",
+      "fnv": 773062999,
+      "u1": 1092855535,
+      "u2": 3449908993
+    },
+    {
+      "id": "01a2991d-e61d-7d45-ac90-d7eeb0f84f09",
+      "fnv": 389574669,
+      "u1": 2906360039,
+      "u2": 3102319423
+    },
+    {
+      "id": "01a2993b-03be-70c5-89fd-0bcc1fe5309c",
+      "fnv": 1649268844,
+      "u1": 4014981893,
+      "u2": 1901967850
+    },
+    {
+      "id": "01a2994d-5893-74cb-a6a6-ec65eb0cc820",
+      "fnv": 2529672748,
+      "u1": 11227895,
+      "u2": 3555654966
+    },
+    {
+      "id": "01a2997d-9faf-7de4-9102-ad00dc506ca1",
+      "fnv": 2597419522,
+      "u1": 169945007,
+      "u2": 1993082689
+    },
+    {
+      "id": "01a2999e-e81e-7d79-a3a2-4c0a2b75ec95",
+      "fnv": 2786944426,
+      "u1": 570975968,
+      "u2": 3158165545
+    },
+    {
+      "id": "01a299af-7994-7415-99d4-09ba66a8ea59",
+      "fnv": 3078654503,
+      "u1": 3235856872,
+      "u2": 4006889411
+    },
+    {
+      "id": "01a299e2-fefd-727b-aa47-03690dae2dce",
+      "fnv": 1887333380,
+      "u1": 3878396231,
+      "u2": 752551820
+    },
+    {
+      "id": "01a29a0f-37ca-7054-b4bb-5a5a1eaf5187",
+      "fnv": 1994400845,
+      "u1": 1829298250,
+      "u2": 2236057821
+    },
+    {
+      "id": "01a29a29-c13f-72bf-8a72-83865a254e3f",
+      "fnv": 3873827668,
+      "u1": 248748286,
+      "u2": 1902738936
+    }
+  ],
+  "texts": [
+    {
+      "text": "",
+      "fnv": 2166136261
+    },
+    {
+      "text": "a",
+      "fnv": 3826002220
+    },
+    {
+      "text": "foobar",
+      "fnv": 3214735720
+    },
+    {
+      "text": "tilth",
+      "fnv": 3924357930
+    },
+    {
+      "text": "ü日本",
+      "fnv": 43796294
+    },
+    {
+      "text": "🌱",
+      "fnv": 1020440063
+    }
+  ],
+  "hash32": [
+    {
+      "a": 0,
+      "b": 0,
+      "hash": 2926543089
+    },
+    {
+      "a": 0,
+      "b": 1,
+      "hash": 2692512407
+    },
+    {
+      "a": 1,
+      "b": 0,
+      "hash": 2385989600
+    },
+    {
+      "a": 1,
+      "b": 2,
+      "hash": 3893269270
+    },
+    {
+      "a": 4294967295,
+      "b": 4294967295,
+      "hash": 2410515554
+    },
+    {
+      "a": 2166136261,
+      "b": 1,
+      "hash": 2562338701
+    },
+    {
+      "a": 2166136261,
+      "b": 2,
+      "hash": 1666400004
+    },
+    {
+      "a": 123456789,
+      "b": 987654321,
+      "hash": 3646620923
+    },
+    {
+      "a": 2654435769,
+      "b": 0,
+      "hash": 0
+    },
+    {
+      "a": 42,
+      "b": 7,
+      "hash": 3398028609
+    }
+  ],
+  "hours": [
+    {"totalS": 0, "animals": [], "decor": []},
+    {"totalS": 3599, "animals": [], "decor": []},
+    {"totalS": 3600, "animals": ["snail"], "decor": []},
+    {"totalS": 17999, "animals": ["snail"], "decor": []},
+    {"totalS": 18000, "animals": ["snail", "butterfly"], "decor": []},
+    {"totalS": 35999, "animals": ["snail", "butterfly"], "decor": []},
+    {"totalS": 36000, "animals": ["snail", "butterfly", "rabbit"], "decor": []},
+    {"totalS": 71999, "animals": ["snail", "butterfly", "rabbit"], "decor": []},
+    {"totalS": 72000, "animals": ["snail", "butterfly", "rabbit", "bird"], "decor": []},
+    {"totalS": 107999, "animals": ["snail", "butterfly", "rabbit", "bird"], "decor": []},
+    {"totalS": 108000, "animals": ["snail", "butterfly", "rabbit", "bird"], "decor": ["bench"]},
+    {"totalS": 143999, "animals": ["snail", "butterfly", "rabbit", "bird"], "decor": ["bench"]},
+    {"totalS": 144000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench"]},
+    {"totalS": 179999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench"]},
+    {"totalS": 180000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern"]},
+    {"totalS": 215999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern"]},
+    {"totalS": 216000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern", "fence"]},
+    {"totalS": 251999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern", "fence"]},
+    {"totalS": 252000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern", "fence", "pond"]},
+    {"totalS": 269999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat"], "decor": ["bench", "lantern", "fence", "pond"]},
+    {"totalS": 270000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond"]},
+    {"totalS": 287999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond"]},
+    {"totalS": 288000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond", "birdbath"]},
+    {"totalS": 323999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond", "birdbath"]},
+    {"totalS": 324000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive"]},
+    {"totalS": 359999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive"]},
+    {"totalS": 360000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive"]},
+    {"totalS": 395999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive"]},
+    {"totalS": 396000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2"]},
+    {"totalS": 431999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2"]},
+    {"totalS": 432000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3"]},
+    {"totalS": 467999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3"]},
+    {"totalS": 468000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4"]},
+    {"totalS": 503999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4"]},
+    {"totalS": 504000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5"]},
+    {"totalS": 539999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5"]},
+    {"totalS": 540000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6"]},
+    {"totalS": 575999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6"]},
+    {"totalS": 576000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7"]},
+    {"totalS": 611999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7"]},
+    {"totalS": 612000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8"]},
+    {"totalS": 647999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8"]},
+    {"totalS": 648000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9"]},
+    {"totalS": 683999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9"]},
+    {"totalS": 684000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10"]},
+    {"totalS": 719999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10"]},
+    {"totalS": 720000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11"]},
+    {"totalS": 755999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11"]},
+    {"totalS": 756000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12"]},
+    {"totalS": 791999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12"]},
+    {"totalS": 792000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13"]},
+    {"totalS": 827999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13"]},
+    {"totalS": 828000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14"]},
+    {"totalS": 863999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14"]},
+    {"totalS": 864000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14", "lantern-15"]},
+    {"totalS": 899999, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14", "lantern-15"]},
+    {"totalS": 900000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14", "lantern-15", "lantern-16"]},
+    {"totalS": 3600000, "animals": ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], "decor": ["bench", "lantern", "fence", "pond", "birdbath", "beehive", "lantern-2", "lantern-3", "lantern-4", "lantern-5", "lantern-6", "lantern-7", "lantern-8", "lantern-9", "lantern-10", "lantern-11", "lantern-12", "lantern-13", "lantern-14", "lantern-15", "lantern-16"]}
+  ]
+}

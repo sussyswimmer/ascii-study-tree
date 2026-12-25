@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "breakMinutes": 10,
+  "slipMinutes": 1,
+  "visitors": [
+    { "id": "gold-hare", "name": "Gold hare", "afterMinutes": 120, "luck": 2, "plants": 3, "hours": 24,
+      "look": {
+        "gait": "hop", "scale": 1.25, "speed": 0.6, "foot": 0.13, "rows": 14, "bright": 1.1, "glow": 0.26, "side": 0.8,
+        "colors": {
+          "fur": ["#8a4a00", "#f0a000", "#ffc81a", "#ffe870"],
+          "belly": ["#c88a10", "#ffe070", "#fff6c0"],
+          "ear": ["#c06a10", "#ffb040", "#ffe0a0"],
+          "tip": ["#e0b040", "#fff0b0", "#ffffff"],
+          "scut": ["#b8b8c8", "#ffffff", "#ffffff"],
+          "eye": ["#0a0600", "#2a1a08"],
+          "glow": ["#6a3c00", "#e09a00", "#ffd040"],
+          "mote": ["#ffb820", "#ffe890", "#ffffff"]
+        }
+      }
+    },
+    { "id": "silver-fox", "name": "Silver fox", "afterMinutes": 180, "luck": 3, "plants": 3, "hours": 24,
+      "look": {
+        "gait": "walk", "scale": 1.4, "speed": 0.5, "foot": 0.15, "rows": 14, "bright": 1.1, "glow": 0.26,
+        "colors": {
+          "fur": ["#2a5594", "#6aa4dc", "#b8dcfc", "#f4faff"],
+          "belly": ["#8ea4c0", "#e6f0ff", "#ffffff"],
+          "sock": ["#0e1830", "#26385e", "#4a6494"],
+          "eye": ["#3a2a00", "#ffc020", "#fff0a0"],
+          "glow": ["#0e2a50", "#3a80d0", "#9ad0ff"],
+          "mote": ["#60b0ff", "#c8ecff", "#ffffff"]
+        }
+      }
+    },
+    { "id": "white-stag", "name": "White stag", "afterMinutes": 240, "luck": 4, "plants": 3, "hours": 24,
+      "look": {
+        "gait": "walk", "scale": 0.95, "speed": 0.32, "foot": 0.2, "rows": 17, "bright": 1.1, "glow": 0.22,
+        "colors": {
+          "fur": ["#98a4c8", "#e2e8fa", "#ffffff", "#ffffff"],
+          "antler": ["#8a5a10", "#f0b830", "#ffe070", "#fff4c0"],
+          "hoof": ["#0c0c14", "#2a2a3a"],
+          "glow": ["#3a4466", "#a8b8e0", "#f0f4ff"],
+          "mote": ["#ffe9a0", "#ffffff", "#ffffff"]
+        }
+      }
+    }
+  ]
+}

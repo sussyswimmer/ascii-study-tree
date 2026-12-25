@@ -18,7 +18,9 @@
         "height": 720,
         "minWidth": 760,
         "minHeight": 520,
-        "center": true
+        "center": true,
+        "visible": false,
+        "backgroundColor": "#000000"
       }
     ],
     "security": {
@@ -35,6 +37,13 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
   }
 }
