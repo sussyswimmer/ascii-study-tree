@@ -7,16 +7,21 @@
 // study on its own) leaves the composer as it is, with a quiet "Tracking" line over it; Start still works, and closes the auto session.
 // P7: the Start/Stop hotkey shows between the question and Start, and while a session runs before Stop, while it is set and works (spec 2.8), and
 // "tilth://compose" (the tray, a hotkey or the widget asking for the composer) puts the caret in the question, whatever else is open.
+// A session can be locked to a link (spec 2.16): the button beside the question opens its slip, and while a locked session runs one line says how it stands
+// (link.tsx).
 // Where no site can be blocked (a Mac that does not let Tilth read window titles, with Lock-in and Tracking on), one quiet slip over the composer
 // says so, before Start and while a session the user started runs (blocking.tsx).
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Garden, Session, Stopped, Subject } from "../state/store";
+import type { Garden, LinkState, Session, Stopped, Subject } from "../state/store";
 import { store } from "../state/store";
 import { attempt, Dot, Icon, useColor } from "./bits";
 import { BlockCue } from "./blocking";
 import { LuckySlip } from "./lucky";
 import { type BlockingInput, blockingOf } from "./blocking-rules";
+import { LinkCue, LinkSlip } from "./link";
+import { useLink } from "./link-life";
+import { isLocked, linkButton, NOT_A_LINK, readLink } from "./link-rules";
 import "./settings.css";
 import { useDesktop } from "./settings-desktop";
 import { ariaShortcut, composerHotkey, runKeyFits } from "./settings-rules";
@@ -59,14 +64,19 @@ export function Composer({ garden, settled, onStopped }: { garden: Garden; settl
     if (inside.current) document.querySelector<HTMLElement>(".composer")?.focus({ preventScroll: true });
   }, [manual]);
   // The Start/Stop hotkey as the desktop has it now: "" while it is unset or does not work, and then nothing shows.
-  const hotkey = composerHotkey(useDesktop().desktop?.hotkeys);
+  const hotkeys = useDesktop().desktop?.hotkeys;
+  const hotkey = composerHotkey(hotkeys);
+  const link = useLink();
+  /** The link to lock the next session to, as typed, and whether any page of its site counts. In this page's memory, until a Start here takes it. */
+  const [address, setAddress] = useState("");
+  const [whole, setWhole] = useState(false);
   // Asked for from outside the page: the caret goes to the question, or with a session running to the bar itself (not to Stop: the keys of the hotkey
   // that asked may still be down). A card or the sidebar may be open; neither holds focus back.
   useEffect(() => {
     let off: (() => void) | undefined;
     let gone = false;
     store
-      .onCompose(() => (document.querySelector<HTMLElement>(".composer input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true }))
+      .onCompose(() => (document.querySelector<HTMLElement>(".composer-box input") ?? document.querySelector<HTMLElement>(".composer"))?.focus({ preventScroll: true }))
       .then(
         (stop) => (gone ? stop() : (off = stop)),
         (e: unknown) => console.error("Tilth: the composer cannot hear when it is asked for.", e),
@@ -78,7 +88,7 @@ export function Composer({ garden, settled, onStopped }: { garden: Garden; settl
   }, []);
   const blocking = blockingOf(garden);
   if (open?.source === "manual") {
-    return <Running garden={garden} session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} settled={settled} hotkey={hotkey} onStopped={onStopped} />;
+    return <Running garden={garden} session={open} subject={subject} tracking={garden.tracker.on && garden.tracker.available} blocking={blocking} settled={settled} hotkey={hotkey} link={link} missed={readLink(address) !== null} onStopped={onStopped} />;
   }
   return (
     <Picker
@@ -90,6 +100,12 @@ export function Composer({ garden, settled, onStopped }: { garden: Garden; settl
       blocking={blocking}
       settled={settled}
       hotkey={hotkey}
+      link={link}
+      unlocks={hotkeys?.find((h) => h.action === "link")?.keys ?? ""}
+      address={address}
+      setAddress={setAddress}
+      whole={whole}
+      setWhole={setWhole}
     />
   );
 }
@@ -108,6 +124,12 @@ function Picker({
   blocking,
   settled,
   hotkey,
+  link,
+  unlocks,
+  address,
+  setAddress,
+  whole,
+  setWhole,
 }: {
   /** For the line about a lucky visitor that is here. */
   garden: Garden;
@@ -120,6 +142,13 @@ function Picker({
   blocking: Blocks;
   settled: boolean;
   hotkey: string;
+  link: LinkState | undefined;
+  /** The hotkey that lets go of a link. */
+  unlocks: string;
+  address: string;
+  setAddress(address: string): void;
+  whole: boolean;
+  setWhole(whole: boolean): void;
 }) {
   const [text, setText] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
@@ -129,6 +158,9 @@ function Picker({
   const [busy, setBusy] = useState(false);
   /** A pick said aloud: it shows on the chip and leaves the box empty, so nothing else would tell a screen reader it was taken. */
   const [said, setSaid] = useState("");
+  const [linkOpen, setLinkOpen] = useState(false);
+  const linkBtn = useRef<HTMLButtonElement>(null);
+  const toLock = readLink(address);
   const input = useRef<HTMLInputElement>(null);
   const form = useRef<HTMLFormElement>(null);
 
@@ -147,7 +179,7 @@ function Picker({
   const showList = listOpen && options.length > 0;
   const activeAt = Math.min(active, options.length - 1);
   /** A garden nobody has studied in yet says how to begin, until something is typed or picked. */
-  const fresh = !grown && !target && text === "" && !showList && error === "" && !tracking;
+  const fresh = !grown && !target && text === "" && !showList && !linkOpen && error === "" && !tracking;
   const hasLive = subjects.some((s) => !s.archived);
 
   const choose = async (option: Option): Promise<void> => {
@@ -177,9 +209,12 @@ function Picker({
 
   const start = async (id: string): Promise<void> => {
     setBusy(true);
-    const ok = await attempt(() => store.startSession(id), setError);
+    const ok = await attempt(() => store.startSession(id, toLock, whole), setError);
     setBusy(false);
     if (ok) {
+      setAddress("");
+      setWhole(false);
+      setLinkOpen(false);
       setText("");
       setPicked(null);
       setListOpen(false);
@@ -189,11 +224,19 @@ function Picker({
   const submit = (): void => {
     if (busy) return;
     setError("");
+    // Never a session that only looks locked: what was typed as a link has to be one.
+    if (address.trim() !== "" && toLock === null) {
+      setLinkOpen(true);
+      setListOpen(false);
+      setError(NOT_A_LINK);
+      return;
+    }
     if (target) {
       void start(target.id);
       return;
     }
     // Nothing to start yet: show the list to pick from (or to add the name typed).
+    setLinkOpen(false);
     setListOpen(true);
     setActive(0);
     input.current?.focus();
@@ -216,7 +259,7 @@ function Picker({
         if (!(e.relatedTarget instanceof Node && form.current?.contains(e.relatedTarget))) setListOpen(false);
       }}
     >
-      {tracking && !showList && (
+      {tracking && !showList && !linkOpen && (
         <p class="tracking" role="status">
           <span class="tracking-mark" aria-hidden="true">
             {"\u25cf"}
@@ -275,6 +318,7 @@ function Picker({
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => {
               input.current?.focus();
+              setLinkOpen(false);
               setListOpen(true);
               setActive(0);
             }}
@@ -314,17 +358,19 @@ function Picker({
             setText(value);
             setSaid("");
             setPicked(null);
+            setLinkOpen(false);
             setListOpen(true);
             setActive(0);
             setError("");
           }}
           onFocus={() => {
-            if (text !== "" && !chosen) setListOpen(true);
+            if (text !== "" && !chosen && !linkOpen) setListOpen(true);
           }}
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               if (!showList) {
+                setLinkOpen(false);
                 setListOpen(true);
                 setActive(e.key === "ArrowDown" ? 0 : options.length - 1);
               } else setActive((activeAt + (e.key === "ArrowDown" ? 1 : -1) + options.length) % options.length);
@@ -342,21 +388,59 @@ function Picker({
             }
           }}
         />
-        {hotkey && (
-          // For the eye; Start carries it for screen readers (aria-keyshortcuts).
+        <button
+          ref={linkBtn}
+          type="button"
+          class={toLock !== null ? "link-btn set" : "link-btn"}
+          aria-expanded={linkOpen}
+          aria-label={linkButton(address)}
+          title={linkButton(address)}
+          onClick={() => {
+            setListOpen(false);
+            setError("");
+            setLinkOpen(!linkOpen);
+          }}
+        >
+          <Icon name="link" />
+        </button>
+        {hotkey && address === "" && (
+          // Not beside a link: the hotkey starts without it. For the eye; Start carries it for screen readers (aria-keyshortcuts).
           <kbd class="composer-key" aria-hidden="true" title={`${hotkey} starts or stops a session from anywhere on this computer.`}>
             {hotkey}
           </kbd>
         )}
-        <button type="submit" class="btn-start" disabled={busy} aria-keyshortcuts={ariaShortcut(hotkey)}>
+        <button type="submit" class="btn-start" disabled={busy} aria-keyshortcuts={address === "" ? ariaShortcut(hotkey) : undefined}>
           Start
         </button>
       </div>
+      {linkOpen && (
+        <LinkSlip
+          link={link}
+          keys={unlocks}
+          text={address}
+          whole={whole}
+          error={error}
+          onText={(value) => {
+            setAddress(value);
+            setError("");
+          }}
+          onWhole={setWhole}
+          onClose={() => {
+            setLinkOpen(false);
+            setError("");
+            linkBtn.current?.focus({ preventScroll: true });
+          }}
+          onLeave={() => {
+            setLinkOpen(false);
+            setError("");
+          }}
+        />
+      )}
       {/* Quiet: only while nothing else speaks over the composer. */}
-      <BlockCue blocking={blocking} settled={settled} busy={showList || fresh || error !== "" || tracking !== undefined} />
+      <BlockCue blocking={blocking} settled={settled} busy={showList || linkOpen || fresh || error !== "" || tracking !== undefined} />
       {/* A lucky visitor that is here (spec 2.15), as quiet: with none here this adds nothing. */}
-      <LuckySlip garden={garden} secs={null} busy={showList || fresh || error !== "" || tracking !== undefined} />
-      {error && (
+      <LuckySlip garden={garden} secs={null} busy={showList || linkOpen || fresh || error !== "" || tracking !== undefined} />
+      {error && !linkOpen && (
         <p class="composer-error" id="composer-error" role="alert">
           {error}
         </p>
@@ -398,6 +482,8 @@ function Running({
   blocking,
   settled,
   hotkey,
+  link,
+  missed,
   onStopped,
 }: {
   /** For the line about lucky visitors. */
@@ -408,6 +494,9 @@ function Running({
   blocking: Blocks;
   settled: boolean;
   hotkey: string;
+  link: LinkState | undefined;
+  /** Whether a link still waits at the composer: this session was started from elsewhere, without it. */
+  missed: boolean;
   onStopped(text: string, stopped: Stopped): void;
 }) {
   const [now, setNow] = useState(() => store.now());
@@ -522,7 +611,8 @@ function Running({
           Stop
         </button>
       </div>
-      <BlockCue blocking={blocking} settled={settled} busy={error !== ""} />
+      <LinkCue link={error === "" ? link : undefined} missed={missed} />
+      <BlockCue blocking={blocking} settled={settled} busy={error !== "" || isLocked(link)} />
       {/* How far the next lucky visitor is, or that one is here (spec 2.15): only in a session the user started. */}
       <LuckySlip garden={garden} secs={secs} busy={error !== ""} />
       {!counting && <p class="unseen">This session counts from 10 minutes.</p>}

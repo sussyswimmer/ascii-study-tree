@@ -393,7 +393,7 @@ async function drive(): Promise<void> {
   assert.deepEqual(after.subjects.map((s) => s.name).sort(), ["Chinese B", "Economics"]);
   assert.equal(after.openSession, null, "the session left open was closed");
   assert.equal((await mainWindow()).visible, false, "a hidden start shows no window");
-  assert.deepEqual((await desktop()).hotkeys.map((h) => [h.keys, h.problem]), [["Ctrl+Alt+G", null], ["", null], ["Ctrl+Alt+W", null]]);
+  assert.deepEqual((await desktop()).hotkeys.map((h) => [h.keys, h.problem]), [["Ctrl+Alt+G", null], ["", null], ["Ctrl+Alt+W", null], ["Ctrl+Alt+Shift+U", null]]);
   ok("after Quit and a hidden start the garden and the hotkeys are as they were");
   await main.call("quit_app").catch(() => null);
 }

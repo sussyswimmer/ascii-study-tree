@@ -65,11 +65,12 @@ export function sectionAt(tops: readonly number[], view: { scrollTop: number; ma
 
 // ---- hotkeys ----
 
-export const HOTKEY_NAMES: Readonly<Record<HotkeyAction, string>> = { toggle: "Start/Stop focus", open: "Open garden", widget: "Toggle widget" };
+export const HOTKEY_NAMES: Readonly<Record<HotkeyAction, string>> = { toggle: "Start/Stop focus", open: "Open garden", widget: "Toggle widget", link: "Unlock the link" };
 export const HOTKEY_NOTES: Readonly<Record<HotkeyAction, string>> = {
   toggle: "Starts the subject you studied last, or stops the session.",
   open: "Brings this window forward.",
   widget: "Shows or hides the small window.",
+  link: "In a session locked to a link: lets it go, or locks it again.",
 };
 export const HOTKEY_UNSET = "Not set";
 export const RECORD_HINT = "Press the keys. Escape cancels.";

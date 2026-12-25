@@ -390,7 +390,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
 
   useEffect(() => {
     if (!focusComposer.current || onboarding || !arrived) return;
-    const target = document.querySelector<HTMLElement>(".composer input, .composer button");
+    const target = document.querySelector<HTMLElement>(".composer-box input, .composer-box button");
     if (!target) return;
     focusComposer.current = false;
     if (!(document.activeElement instanceof HTMLElement) || document.activeElement === document.body) target.focus();
@@ -469,7 +469,7 @@ function Stage({ host, garden, motion, reload, panel, setPanel, openSubject, arr
       .onCompose(() => {
         // What was asked for cannot wait for the garden's opening: it ends, and the shell is there to take the keyboard.
         host.skipOpening();
-        if (!covered.current) document.querySelector<HTMLElement>(".composer input, .composer button")?.focus();
+        if (!covered.current) document.querySelector<HTMLElement>(".composer-box input, .composer-box button")?.focus();
       })
       .then(
         (stop) => (gone ? stop() : (off = stop)),

@@ -170,7 +170,7 @@ import {
   weighInbox,
   weighRuns,
 } from "./engine-rules.ts";
-import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, MOVE_FIRST, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
+import { checkHotkey, DESKTOP_SWITCHES, desktopFrom, hotkeyKey, isOwnSetting, linkKeys, MOVE_FIRST, NO_AUTOSTART, QUIET_KEY, WIDGET_KEY } from "./desktop-rules.ts";
 import { type Import, type ImportRow, isDeviceSetting, KEY_MAX, readImport, SETTINGS_MAX, summaryOf, VALUE_MAX } from "./import-rules.ts";
 import { cleanSetting } from "./settings-rules.ts";
 import { type Had, hadFrom, SEEN, whatsNew } from "./seen-rules.ts";
@@ -191,6 +191,8 @@ import type {
   InboxEvent,
   InboxSession,
   Kind,
+  LinkAction,
+  LinkState,
   LockinEvent,
   Plant,
   Planted,
@@ -264,6 +266,8 @@ export interface DevStoreOptions {
   /** P7: the made-up desktop: a tray icon (default true), an installed copy that can open at login (default true), and a Mac (default false). P8: whether
    * that Mac lets Tilth read window titles (default "on"), and whether its copy is in a folder that stays (default true). */
   desktop?: { tray?: boolean; installed?: boolean; mac?: boolean; titles?: Titles; titlesList?: TitlesList; stays?: boolean };
+  /** Whether a browser with Tilth's extension answers as the store opens, so that a session can be locked to a link (spec 2.16). Default false. */
+  link?: boolean;
   /** P8: starts the app again: the browser reloads the page. Left out, nothing happens. */
   restart?: () => void;
 }
@@ -453,6 +457,11 @@ const NOT_IN_INBOX = "That session is not in the inbox.";
 const PICK_SUBJECT = "Pick a subject first.";
 const ACTION_ERROR = "Unknown action.";
 const ARCHIVED = "That subject is archived.";
+/** What linklock.rs says of a link. */
+const NOT_A_LINK = "That is not a link.";
+const LINK_NOT_READY = "Tilth's extension is not in the browser yet.";
+const NO_LINK_LOCK = "No session is locked to a link.";
+const LINK_OFF: Readonly<LinkState> = { phase: "off", browser: null, away: false, stuck: false, lost: false, returns: 0, keys: "" };
 const DEVICE_KEY = "device_id";
 /** stats.rs BAD_FILE_NAME, and the names save_csv takes. */
 const FILE_NAME_ERROR = "Not a valid file name.";
@@ -491,6 +500,9 @@ export class DevStore implements Store {
   private readonly changedListeners = new Set<(event: object) => void>();
   private readonly editedListeners = new Set<(event: object) => void>();
   private readonly settingsListeners = new Set<(event: object) => void>();
+  private readonly linkListeners = new Set<(link: LinkState) => void>();
+  /** The link lock as linklock.rs has it, with the extension made up. */
+  private link: LinkState = { ...LINK_OFF };
   /** P8: what macOS says of the permission; null when this is no Mac. */
   private titlesReadable: boolean | null;
   private readonly restart: () => void;
@@ -544,6 +556,7 @@ export class DevStore implements Store {
     const titles = options.desktop?.titles ?? "on";
     this.titlesReadable = mac ? titles === "on" : null;
     this.restart = options.restart ?? (() => {});
+    if (options.link) this.link = { ...LINK_OFF, browser: "Google Chrome" };
     this.trouble = options.trouble ?? null;
     this.tag = Array.from(this.random(4), (v) => v.toString(16).padStart(2, "0")).join("");
     try {
@@ -875,7 +888,9 @@ export class DevStore implements Store {
     this.edited();
   }
 
-  async startSession(subjectId: string): Promise<Session> {
+  async startSession(subjectId: string, link?: string | null, whole?: boolean): Promise<Session> {
+    // As linklock.rs prepare: before anything is started. Whether the whole site counts is the extension's to know.
+    const keys = link === undefined || link === null ? null : this.linkReady(link, whole);
     this.ready();
     const before = this.openRow();
     if (before && before.source === "manual") throw new Error("A session is already running.");
@@ -896,6 +911,11 @@ export class DevStore implements Store {
     this.lockin = newLockin();
     this.save();
     this.own(row.id);
+    if (keys !== null) {
+      this.linkIs({ ...LINK_OFF, browser: this.link.browser, phase: "waiting", keys });
+      // The made-up browser opens the link at once.
+      this.linkIs({ phase: "on" });
+    }
     this.emit(this.changedListeners, {}, "changed");
     return this.sessionNow(row);
   }
@@ -919,6 +939,7 @@ export class DevStore implements Store {
     const planted = this.closeManual(open, "stop", now);
     this.letGo();
     this.save();
+    if (this.link.phase !== "off") this.linkIs({ ...LINK_OFF, browser: this.link.browser });
     if (planted) {
       for (const listener of this.plantedListeners) {
         try {
@@ -1373,6 +1394,54 @@ export class DevStore implements Store {
 
   async quitApp(): Promise<void> {
     console.info("Tilth dev store: the app would quit here.");
+  }
+
+  // ---- a session locked to a link (spec 2.16), with a made-up browser ----
+
+  private linkReady(link: string, _whole?: boolean): string {
+    if (!/^https?:\/\/\S+$/.test(link.trim()) || link.trim().length > 4000) throw new Error(NOT_A_LINK);
+    if (this.link.browser === null) throw new Error(LINK_NOT_READY);
+    return linkKeys(this.db.settings, this.system.mac);
+  }
+
+  async getLink(): Promise<LinkState> {
+    return { ...this.link };
+  }
+
+  async linkDo(action: LinkAction): Promise<LinkState> {
+    if (this.link.phase === "off") throw new Error(NO_LINK_LOCK);
+    if (action === "relock" && this.link.phase === "unlocked") this.turnLink();
+    else if (action === "back" && this.link.away) this.linkIs({ away: false, returns: this.link.returns + 1 });
+    else if (action === "here" && this.link.phase === "waiting") this.linkIs({ phase: "on", stuck: false });
+    return { ...this.link };
+  }
+
+  /** The files it would write are the app's own. The browser comes with linkBrowser. */
+  async setUpLink(): Promise<void> {
+    if (!this.system.stays) throw new Error(MOVE_FIRST);
+  }
+
+  onLink(handler: (link: LinkState) => void): Promise<() => void> {
+    return this.listen(this.linkListeners, handler);
+  }
+
+  /** Dev only: the hotkey that unlocks the link, or locks it again. */
+  turnLink(): void {
+    if (this.link.phase === "off") return;
+    this.linkIs(this.link.phase === "unlocked" ? { phase: this.link.browser === null ? "waiting" : "on" } : { phase: "unlocked", away: false, stuck: false });
+  }
+
+  /** Dev only: a browser with the extension comes (by name) or goes (null). */
+  linkBrowser(name: string | null): void {
+    const locked = this.link.phase !== "off";
+    const phase = this.link.phase === "on" && name === null ? "waiting" : this.link.phase === "waiting" && name !== null ? "on" : this.link.phase;
+    this.linkIs({ browser: name, phase, lost: locked && name === null, away: false, stuck: false });
+  }
+
+  /** Dev only: any state of the lock, to look at. */
+  linkIs(patch: Partial<LinkState>): void {
+    this.link = { ...this.link, ...patch };
+    this.emit(this.linkListeners, { ...this.link }, "link");
   }
 
   /** P8: no page can ask macOS for anything, so nothing changes. */

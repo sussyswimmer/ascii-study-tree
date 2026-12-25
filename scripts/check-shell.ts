@@ -11,7 +11,7 @@
 // And whether blocking can work as things stand, the one sentence that says why not, and when the composer says so too (blocking-rules.ts).
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   addable,
   addDraftSection,
@@ -1704,7 +1704,7 @@ import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotke
   assert.equal(ariaShortcut("Ctrl+Win+Up"), "Control+Meta+ArrowUp");
   assert.equal(ariaShortcut("F8"), "F8");
   assert.equal(ariaShortcut(""), undefined, "no attribute for no hotkey");
-  assert.deepEqual(Object.keys(HOTKEY_NAMES), [...HOTKEY_ACTIONS], "a name for each of the store's three hotkeys");
+  assert.deepEqual(Object.keys(HOTKEY_NAMES), [...HOTKEY_ACTIONS], "a name for each of the store's hotkeys");
   // The store's refusal names the other action by the name its row has here.
   const uses = (name: string): RegExp => new RegExp(`^Error: ${name.replace("/", "\\/")} already uses it\\.$`);
   assert.throws(() => checkHotkey({}, "open", "Ctrl+Alt+G", false), uses(HOTKEY_NAMES.toggle));
@@ -1722,7 +1722,7 @@ import { checkHotkey, checkQuiet, desktopFrom, HOTKEY_ACTIONS, hotkeyRows, hotke
   assert.throws(() => checkHotkey({}, "open", "Shift+Opt+2", true), /^Error: On this keyboard it types \u20ac\.$/);
   for (const keys of ["Cmd+Opt+K", "Ctrl+Opt+G", "Ctrl+G", "Cmd+Shift+G", "Opt+Space", "Opt+F5", "F5"]) assert.equal(checkHotkey({}, "open", keys, true), keys, keys);
   assert.equal(checkHotkey({}, "open", "Alt+G", false), "Alt+G");
-  assert.deepEqual(hotkeyRows({ "hotkey.open": "Opt+G" }, true).map((h) => h.problem), [null, "On this keyboard it types \u00a9.", null], "one saved before says why at launch");
+  assert.deepEqual(hotkeyRows({ "hotkey.open": "Opt+G" }, true).map((h) => h.problem), [null, "On this keyboard it types \u00a9.", null, null], "one saved before says why at launch");
   const typedByOpt = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].flatMap((c) => [macTypes(`Opt+${c}`), macTypes(`Opt+Shift+${c}`)]);
   assert.ok(typedByOpt.every((c) => c !== null && [...c].length === 1), "each letter and digit types one character, with Shift and without");
   ok("on a Mac a letter or digit with Opt alone is no hotkey, and the row says what it types");
@@ -1934,6 +1934,8 @@ import { hotkeyTrouble, IMPORT_IDLE, importEscape, importKept, type ImportStage,
   assert.deepEqual(hotkeyTrouble(true, TAKEN, TAKEN), { error: "", problem: "", retry: false }, "recording: the row says only what to press");
   // The rows a launch leaves in trouble all keep their way out, whatever the store answers to a retry.
   for (const row of hotkeyRows({ "hotkey.toggle": "Ctrl+Alt+P", "hotkey.open": "Ctrl+Alt+P", "hotkey.widget": "Ctrl+Comma" }, false)) {
+    // The link's keys are tried only when a session is locked.
+    if (row.action === "link") continue;
     assert.ok(row.problem !== null);
     let said = "";
     try {
@@ -3072,12 +3074,15 @@ import type { Rarity as LuckyRarity } from "../src/state/types.ts";
   assert.doesNotMatch(css, /color-mix|@container/, "nothing Safari 16.0 lacks");
   assert.equal(composer.split("<LuckySlip ").length - 1, 2, "the composer shows it in the timer bar and at the picker");
   assert.match(composer, /<LuckySlip garden=\{garden\} secs=\{secs\} busy=\{error !== ""\} \/>/, "in the timer bar it gives way to an error");
-  assert.match(composer, /<LuckySlip garden=\{garden\} secs=\{null\} busy=\{showList \|\| fresh \|\| error !== "" \|\| tracking !== undefined\} \/>/, "at the picker it is quiet while anything else speaks there");
+  assert.match(composer, /<LuckySlip garden=\{garden\} secs=\{null\} busy=\{showList \|\| linkOpen \|\| fresh \|\| error !== "" \|\| tracking !== undefined\} \/>/, "at the picker it is quiet while anything else speaks there");
   assert.ok(readFileSync(new URL("../src/ui/panels.tsx", import.meta.url), "utf8").includes("<LuckyPart garden={garden} head={luckyHead} />"), "the Collection has the part");
   const shellPage = readFileSync(new URL("../src/ui/shell.tsx", import.meta.url), "utf8");
   assert.ok(shellPage.includes("visitNotes(before, garden.visit)") && shellPage.includes("luckyPlantNote(p) ?? plantNote(p)"), "the shell queues the notes");
   // The rule that hides the line under the blocking cue outweighs the one that lays it out (an id each, and more behind it).
   assert.match(readFileSync(new URL("../src/ui/lucky.css", import.meta.url), "utf8"), /#shell \.composer:has\(\.block-cue\) \.lucky \{\s*display: none;/, "the blocking cue has the place");
+  // So has the line of a session locked to a link (2.16): it says the way out.
+  const linkCss = readFileSync(new URL("../src/ui/link.css", import.meta.url), "utf8");
+  assert.match(linkCss, /#shell \.composer:has\(\.link-cue\) \.lucky \{\s*display: none;/, "the link lock's line has the place");
   // With nothing being studied the clock alone ends a visitor's stay and a stretch, so the garden is read again.
   const leaves = { visitor: "gold-hare", arrivedAt: 0, leavesAt: 1000, plantsLeft: 2, luck: 2 };
   assert.deepEqual([999, 1000].map((now) => L.visitDue({ visit: leaves, stretchS: 0, openSession: null }, now)), [false, true]);
@@ -3102,6 +3107,97 @@ import type { Rarity as LuckyRarity } from "../src/state/types.ts";
   showing = queueNote(showing, "The silver fox has gone.", 3, { visit: true });
   assert.deepEqual(showing.map((x) => x.text), [hare, "The silver fox has gone."], "nor does a coming wait behind once it has gone");
   console.log("  ok  lucky visitors: a visitor's note still waiting gives way to the next; the one showing stays");
+}
+
+// ---- A session locked to a link (src/ui/link-rules.ts, 2.16) ----
+import * as K from "../src/ui/link-rules.ts";
+import { hotkeyRows as rowsOf } from "../src/state/desktop-rules.ts";
+
+{
+  const keys = rowsOf({}, true)[3].keys;
+  assert.equal(keys, "Cmd+Opt+Shift+U");
+  const on = { phase: "on", browser: "Google Chrome", away: false, stuck: false, lost: false, returns: 0, keys } as const;
+  const offNow = { ...on, phase: "off", keys: "" } as const;
+  assert.equal(K.isLocked(undefined), false);
+  assert.equal(K.isLocked(offNow), false);
+  for (const phase of ["waiting", "on", "unlocked"] as const) assert.equal(K.isLocked({ ...on, phase }), true, phase);
+
+  // Before Start: the site is named, never the whole link, and a front page stands for its site.
+  const essay = "docs.google.com/document/d/abc/edit?tab=t.0";
+  assert.equal(K.siteOf(essay), "docs.google.com");
+  assert.equal(K.siteOf("https://www.example.com/a"), "example.com");
+  assert.equal(K.siteOf("essay plan"), "");
+  assert.equal(K.linkButton(""), K.LINK_LABEL);
+  assert.equal(K.linkButton(essay), "Locked to docs.google.com when you start");
+  assert.deepEqual([K.isFront("example.com"), K.isFront("example.com/a"), K.isFront("no")], [true, false, false]);
+  assert.equal(K.linkNote("essay plan", false, keys), K.NOT_A_LINK);
+  assert.ok(K.linkNote(essay, false, keys).startsWith("This page and those under it count."));
+  assert.ok(K.linkNote(essay, true, keys).startsWith("Any page of docs.google.com counts."));
+  assert.ok(K.linkNote("example.com", false, keys).startsWith("Any page of example.com counts."));
+  for (const text of ["", essay]) assert.ok(K.linkNote(text, false, keys).endsWith(`until you press ${keys} or stop the session.`), "the way out is said before Start");
+  assert.ok(K.linkNote("", false, "").endsWith("until you stop the session."));
+
+  // While it runs: one thing to do at most, and unlocking is never a button.
+  const said = [
+    { ...on },
+    { ...on, returns: 1 },
+    { ...on, returns: 3 },
+    { ...on, phase: "unlocked" as const },
+    { ...on, phase: "waiting" as const },
+    { ...on, phase: "waiting" as const, stuck: true },
+    { ...on, phase: "waiting" as const, lost: true, browser: null },
+  ];
+  const lines = said.map(K.linkLine);
+  assert.deepEqual(lines.map((l) => l.button?.action ?? null), [null, null, null, "relock", "here", "here", null]);
+  assert.deepEqual(lines.map((l) => l.tone), ["held", "held", "held", "open", "wait", "wait", "wait"]);
+  assert.equal(lines[0].text, `Locked to your link. ${keys} unlocks.`);
+  assert.ok(lines[1].text.endsWith("Brought back once.") && lines[2].text.endsWith("Brought back 3 times."));
+  assert.equal(K.linkSaid(said[0]), K.linkSaid(said[2]), "being brought back is not read out each time");
+  assert.equal(K.linkSaid(offNow), "");
+  for (const l of lines) assert.ok(l.short.length <= 24, `"${l.short}" fits the widget`);
+
+  const words = [
+    ...lines.flatMap((l) => [l.text, l.short, l.button?.text ?? "Stop", l.button?.short ?? "Stop"]),
+    ...["", essay, "example.com", "no"].flatMap((t) => [K.linkNote(t, false, keys), K.linkNote(t, true, ""), K.linkButton(t)]),
+    ...K.SET_UP.steps, K.SET_UP.why, K.SET_UP.waits, K.SET_UP.button, K.readySaid("Brave"), K.BACK_TO_LINK, K.OVERLAY_RULE, K.overlayKeys(keys), K.STOP_FOCUS, K.STOP_MARK,
+  ];
+  for (const text of words) {
+    assert.match(text, /^[\x20-\x7e]+$/, `"${text}"`);
+    assert.doesNotMatch(text, /n't|--/, `"${text}"`);
+  }
+  // The slip names the folder the app shows, and the overlay's corner says what the widget's does.
+  assert.ok(K.SET_UP.steps.some((s) => s.includes(/const FOLDER: &str = "([^"]+)"/.exec(readFileSync(new URL("../src-tauri/src/linksetup.rs", import.meta.url), "utf8"))![1])));
+  assert.ok(readFileSync(new URL("../overlay.html", import.meta.url), "utf8").includes(`${K.STOP_MARK}</span>${K.STOP_FOCUS}</button>`));
+  ok("a locked session says how it stands and which keys let go, with one thing to do at most");
+}
+
+
+// ---- One set of tokens (spec 2.9): a stylesheet that names a token nobody sets draws nothing there, and says nothing ----
+{
+  const src = new URL("../src/", import.meta.url);
+  const sheets = readdirSync(src, { recursive: true, encoding: "utf8" })
+    .filter((f) => f.endsWith(".css"))
+    .map((f) => [f, readFileSync(new URL(f.replaceAll("\\", "/"), src), "utf8").replace(/\/\*[\s\S]*?\*\//g, "")] as const);
+  assert.ok(sheets.length >= 10 && sheets.some(([f]) => f === "tokens.css"), "the stylesheets are found");
+  const setIn = (css: string): string[] => [...css.matchAll(/(?<![\w-])(--[\w-]+)\s*:/g)].map((m) => m[1]);
+  // --c and --ci are a subject's colour and the ink on it, set from code (bits.tsx useColor).
+  const known = new Set([...sheets.flatMap(([, css]) => setIn(css)), "--c", "--ci"]);
+  for (const [file, css] of sheets) {
+    for (const [, token, after] of css.matchAll(/var\((--[\w-]+)\s*([,)])/g)) assert.ok(after === "," || known.has(token), `${file} names ${token}, which nothing sets`);
+  }
+  // The widget and the overlay load tokens.css and their own sheet alone.
+  const tokens = setIn(sheets.find(([f]) => f === "tokens.css")![1]);
+  for (const page of ["widget.css", "overlay.css"]) {
+    const css = sheets.find(([f]) => f === page)![1];
+    const here = new Set([...tokens, ...setIn(css), "--c", "--ci"]);
+    for (const [, token, after] of css.matchAll(/var\((--[\w-]+)\s*([,)])/g)) assert.ok(after === "," || here.has(token), `${page} names ${token}, which it does not load`);
+  }
+  // Night is drawn with a ruler: the only circles are a subject's dot and badge and what is made of them, and type is never heavier than its font goes.
+  for (const [file, css] of sheets) {
+    for (const [, weight] of css.matchAll(/font(?:-weight)?:\s*([89]\d\d)\b/g)) assert.fail(`${file} asks for type at ${weight}; IBM Plex Sans goes to 700`);
+    for (const [, shadow] of css.matchAll(/box-shadow:\s*([^;]+);/g)) assert.doesNotMatch(shadow, /\b0 [1-9]\d*px [1-9]\d*px\b/, `${file} casts a shadow: ${shadow}`);
+  }
+  ok("every token a stylesheet names is set, the widget and the overlay name only what they load, and nothing casts a shadow");
 }
 
 console.log("check:shell passed");

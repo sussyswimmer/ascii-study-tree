@@ -78,8 +78,9 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use crate::classify::{Sample, State, normalize_app};
+use crate::classify::{Class, Sample, State, normalize_app};
 use crate::commands::{AppState, now_ms};
+use crate::linklock;
 use crate::lockin;
 use crate::mac;
 
@@ -124,6 +125,20 @@ pub struct Look {
     pub window: Option<Window>,
     /// Seconds since the last keyboard or mouse input; None when it could not be read.
     pub idle_s: Option<i64>,
+    /// In a session locked to a link (linklock.rs), whether the user is on it. None when the lock
+    /// has no say.
+    pub on_link: Option<bool>,
+}
+
+/// The app in front, for the link lock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Front {
+    /// A locked screen, a sleeping display, or no window.
+    Nobody,
+    /// One of Tilth's own windows.
+    Own,
+    /// `app` is the rule key (`classify::normalize_app`).
+    Other { pid: i64, app: String },
 }
 
 /// What `Sampler::step` did with a look.
@@ -172,7 +187,11 @@ impl Sampler {
         }
         self.last_look = Some(now);
 
-        let Look { window, idle_s } = look;
+        let Look {
+            window,
+            idle_s,
+            on_link,
+        } = look;
         // Found only by a look that can become a sample: a window and the idle time both read.
         // Where idle can never be read (Linux with no DISPLAY, e.g. Wayland on KWin or
         // Hyprland), no look ever could, so the tracker stays unavailable and a manual session
@@ -252,7 +271,7 @@ impl Sampler {
         };
         // Classed here, outside the lock; only the class goes on.
         let class = match state.classifier() {
-            Ok(classifier) => classifier.classify(&sample),
+            Ok(classifier) => by_link(classifier.classify(&sample), on_link),
             Err(e) => {
                 eprintln!("tilth: the rules could not be read: {e}");
                 return Stepped::Skipped;
@@ -274,6 +293,18 @@ impl Sampler {
 }
 
 const ON_MAC: bool = cfg!(target_os = "macos");
+
+/// A sample in a session locked to a link: on it is study and away from it is distracted, whatever
+/// the rules say of the app or the page. No rule brought the user there, so none is named and no
+/// blocked attempt is written. Idle stays idle.
+fn by_link(class: Class, on_link: Option<bool>) -> Class {
+    match on_link {
+        Some(_) if class.state == State::Idle => class,
+        Some(true) => Class::of(State::Study),
+        Some(false) => Class::of(State::Distract),
+        None => class,
+    }
+}
 
 /// Whether an app is the system's lock screen, which is in front like any other: Windows' own, or a
 /// Mac's login window and screen saver.
@@ -306,7 +337,53 @@ pub fn read_system() -> Look {
     std::panic::catch_unwind(read_system_unguarded).unwrap_or(Look {
         window: None,
         idle_s: None,
+        on_link: None,
     })
+}
+
+/// The app in front, for the link lock (linklock.rs), which asks more often than the tracker while
+/// the user is away from the link. Notes where its window is, for the overlay's monitor. No title
+/// leaves this file.
+pub fn front() -> Front {
+    std::panic::catch_unwind(front_unguarded).unwrap_or(Front::Nobody)
+}
+
+#[cfg(target_os = "macos")]
+fn front_unguarded() -> Front {
+    objc2::rc::autoreleasepool(|_| {
+        let windows = mac::windows();
+        if mac::away() || mac::display_asleep() || mac::saver_up(&windows) {
+            return Front::Nobody;
+        }
+        let Some((pid, app)) = mac::front_app() else {
+            return Front::Nobody;
+        };
+        let rect = mac::working_window(&windows, pid).map(|(rect, _)| rect);
+        front_of(pid, &app, pid == i64::from(std::process::id()), rect)
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn front_unguarded() -> Front {
+    front_window().map_or(Front::Nobody, |(pid, window)| {
+        front_of(pid, &window.app, window.own, window.rect)
+    })
+}
+
+fn front_of(pid: i64, app: &str, own: bool, rect: Option<Rect>) -> Front {
+    if own {
+        return Front::Own;
+    }
+    if is_lock_screen(app, ON_MAC) {
+        return Front::Nobody;
+    }
+    if let Some(rect) = rect {
+        lockin::note_foreground(rect);
+    }
+    Front::Other {
+        pid,
+        app: normalize_app(app),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -318,6 +395,7 @@ fn read_system_unguarded() -> Look {
             return Look {
                 window: None,
                 idle_s,
+                on_link: None,
             };
         }
         let front = match front_window() {
@@ -352,7 +430,11 @@ fn read_system_unguarded() -> Look {
             }
             window
         });
-        Look { window, idle_s }
+        Look {
+            window,
+            idle_s,
+            on_link: None,
+        }
     })
 }
 
@@ -366,7 +448,11 @@ fn read_system_unguarded() -> Look {
     } else {
         None
     };
-    Look { window, idle_s }
+    Look {
+        window,
+        idle_s,
+        on_link: None,
+    }
 }
 
 /// The foreground window as active-win-pos-rs gives it, after its process.
@@ -502,7 +588,10 @@ pub fn spawn(app: AppHandle) -> Tracker {
                     continue;
                 }
             }
-            let look = read_system();
+            let look = Look {
+                on_link: linklock::where_is(&app),
+                ..read_system()
+            };
             // Told to stop during the look: a quit may have given up waiting and saved the last
             // tick already.
             if !matches!(wait.try_recv(), Err(TryRecvError::Empty)) {
@@ -564,6 +653,7 @@ mod tests {
         Look {
             window,
             idle_s: Some(idle_s),
+            on_link: None,
         }
     }
 
@@ -634,6 +724,7 @@ mod tests {
         let unread = || Look {
             window: window("notes", "x"),
             idle_s: None,
+            on_link: None,
         };
         let mut now = T0;
         state.start(&subject, now, Instant::now()).unwrap();
@@ -696,6 +787,7 @@ mod tests {
         let unread = Look {
             window: window("notes", "x"),
             idle_s: None,
+            on_link: None,
         };
         assert_eq!(sampler.step(unread, now, &state), Stepped::Skipped);
         assert_eq!(samples(&heard), ["neutral"; 4]);

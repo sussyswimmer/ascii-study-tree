@@ -357,7 +357,7 @@
   -webkit-user-select: none;
 }
 
-#shell .composer input:not(:placeholder-shown) ~ .composer-key {
+#shell .composer-box input:not(:placeholder-shown) ~ .composer-key {
   display: none;
 }
 

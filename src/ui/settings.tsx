@@ -466,10 +466,10 @@ function SwitchRow(p: { id: string; label: string; note: string; on: boolean; di
 
 // ---- Hotkeys ----
 
-const NO_ERRORS: Readonly<Record<HotkeyAction, string>> = { toggle: "", open: "", widget: "" };
+const NO_ERRORS: Readonly<Record<HotkeyAction, string>> = { toggle: "", open: "", widget: "", link: "" };
 
 /**
- * The three hotkeys (spec 2.8): each row's button shows its keys and records new ones. Press it, then the keys: they are saved when the main key is let
+ * The hotkeys (spec 2.8): each row's button shows its keys and records new ones. Press it, then the keys: they are saved when the main key is let
  * go. Escape, the field's Cancel, a press anywhere else and the window losing focus all drop the recording, and the field's Clear unsets the hotkey. A refusal is said on the
  * row in the store's words and the old keys keep working. Keys that are saved but did not register at launch say so, with a way to try them again.
  */
@@ -535,7 +535,7 @@ function Hotkeys({ desktop, set, say }: { desktop: Desktop; set(desktop: Desktop
     if (busy.current) return;
     fail(action, "");
     try {
-      // The system keeps Tilth's own hotkeys from the page, so all three are let go while one is recorded.
+      // The system keeps Tilth's own hotkeys from the page, so all of them are let go while one is recorded.
       await store.recordHotkey(true);
     } catch (e) {
       fail(action, words(e));

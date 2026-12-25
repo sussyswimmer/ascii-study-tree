@@ -184,6 +184,29 @@ export interface LockinEvent {
   goalLeftS: number;
 }
 
+/** Where a session locked to a link stands (spec 2.16): "off" with none, "waiting" until the link shows, "on", or "unlocked" by the hotkey. */
+export type LinkPhase = "off" | "waiting" | "on" | "unlocked";
+
+/** getLink, and the payload of "tilth://link", sent whenever any of it changes. The link itself is never sent back to a page. */
+export interface LinkState {
+  phase: LinkPhase;
+  /** The browser whose extension answers, by name ("Google Chrome"); null when none does, and then no session can be locked. */
+  browser: string | null;
+  /** The overlay covers the app the user is away in. */
+  away: boolean;
+  /** Waiting, because the link kept leading somewhere else. */
+  stuck: boolean;
+  /** Waiting for the browser to come back. */
+  lost: boolean;
+  /** Times the user was brought back this session. */
+  returns: number;
+  /** The hotkey that unlocks and locks again, as saved; "" with no locked session. */
+  keys: string;
+}
+
+/** "relock" after an unlock, "back" goes to the link, "here" makes the page in front in the browser the link while it waits. Unlocking is the hotkey's alone. */
+export type LinkAction = "relock" | "back" | "here";
+
 /** The payload of "tilth://inbox": the inbox's size, sent when it changes. */
 export interface InboxEvent {
   count: number;
@@ -326,7 +349,7 @@ export interface StatsSession {
 // ---- P7 ----
 
 /** What a global hotkey does, in the order Settings lists them. */
-export type HotkeyAction = "toggle" | "open" | "widget";
+export type HotkeyAction = "toggle" | "open" | "widget" | "link";
 
 export interface Hotkey {
   action: HotkeyAction;
@@ -342,7 +365,7 @@ export interface Desktop {
   tray: boolean;
   /** `move` (P8, a Mac; sent only when true): not available until Tilth is moved to Applications. */
   autostart: { on: boolean; available: boolean; move?: boolean };
-  /** toggle, open, widget, in that order. */
+  /** toggle, open, widget, link, in that order. */
   hotkeys: Hotkey[];
   widgetOn: boolean;
   closeToTray: boolean;
@@ -428,7 +451,7 @@ export interface Store {
    * gaps. An unknown, deleted or repeated id fails the whole call and changes nothing.
    */
   reorder(kind: Kind, ids: string[], sectionId?: string | null): Promise<void>;
-  startSession(subjectId: string): Promise<Session>;
+  startSession(subjectId: string, link?: string | null, whole?: boolean): Promise<Session>;
   stopSession(): Promise<Stopped>;
   getSettings(): Promise<Record<string, string>>;
   /**
@@ -479,6 +502,14 @@ export interface Store {
   resolveInbox(id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null): Promise<Resolved>;
   /** The overlay's buttons: "back" (Back to work) or "allow5" (Allow 5 min). Nothing happens when it is not showing. */
   lockinRespond(action: "back" | "allow5"): Promise<void>;
+  /** The link the open session is locked to, as far as a page may know of it. */
+  getLink(): Promise<LinkState>;
+  /** Fails with "No session is locked to a link." when none is. An action that does not fit the phase does nothing. */
+  linkDo(action: LinkAction): Promise<LinkState>;
+  /** Writes the browser extension's folder, tells the browsers of this user who answers it, and shows the folder. `browser` is set once it was loaded. */
+  setUpLink(): Promise<void>;
+  /** "tilth://link". Resolves to the function that stops listening. */
+  onLink(handler: (link: LinkState) => void): Promise<() => void>;
   /** "tilth://sample". Resolves to the function that stops listening. */
   onSample(handler: (sample: SampleEvent) => void): Promise<() => void>;
   /** "tilth://lockin". Resolves to the function that stops listening. */
@@ -504,7 +535,7 @@ export interface Store {
    */
   setHotkey(action: HotkeyAction, keys: string): Promise<Desktop>;
   /**
-   * True as Settings starts to record a hotkey, false when that is cancelled. The system keeps the keys of Tilth's own hotkeys from the page, so all three
+   * True as Settings starts to record a hotkey, false when that is cancelled. The system keeps the keys of Tilth's own hotkeys from the page, so all of them
    * are let go meanwhile. setHotkey ends the recording too, saved or refused, and so does the window losing focus.
    */
   recordHotkey(on: boolean): Promise<void>;

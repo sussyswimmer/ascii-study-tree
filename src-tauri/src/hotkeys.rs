@@ -1,8 +1,9 @@
-//! Global hotkeys (CLAUDE.md 2.8 "Hotkeys"): Start/Stop focus, Open garden and Toggle widget.
+//! Global hotkeys (CLAUDE.md 2.8 "Hotkeys"): Start/Stop focus, Open garden, Toggle widget, and in a
+//! session locked to a link the one that unlocks it (2.16).
 //!
 //! Two halves:
 //! - **Pure**: what a hotkey's text may be (`parse`), how it is written on each system
-//!   (`Keys::text`), and the table of the three actions with the order a change goes through
+//!   (`Keys::text`), and the table of the four actions with the order a change goes through
 //!   (`Table::change`, `Table::load`). The system and the save are passed in, so the tests fake
 //!   them.
 //! - **The system**: `Plugin`, over tauri-plugin-global-shortcut. Its calls hop to the main
@@ -26,6 +27,8 @@
 //! - The system keeps a held combination from every window, Tilth's own page included, so all of
 //!   them are let go while Settings records one (`Table::pause`) and taken back after
 //!   (`Table::resume`).
+//! - The link's is held only while a session is locked to one (`Table::want_link`), so that it takes
+//!   nothing from other apps the rest of the time. A change to it is still tried with the system.
 
 use serde::Serialize;
 use tauri::{AppHandle, Wry};
@@ -40,14 +43,18 @@ pub enum Action {
     Toggle,
     Open,
     Widget,
+    /// Lets go of the link a session is locked to, or takes hold of it again.
+    Link,
 }
 
-pub const ACTIONS: [Action; 3] = [Action::Toggle, Action::Open, Action::Widget];
+pub const ACTIONS: [Action; 4] = [Action::Toggle, Action::Open, Action::Widget, Action::Link];
 
 /// The settings that hold the hotkeys start with this. They change through `set_hotkey` only.
 pub const KEY_PREFIX: &str = "hotkey.";
 
 pub const BAD_ACTION: &str = "That is not a hotkey Tilth has.";
+/// Why no session can be locked to a link.
+pub const NO_LINK_KEYS: &str = "It has no keys.";
 /// The system refused the combination because another app holds it.
 pub const TAKEN: &str = "Another app is using it.";
 /// The system refused it for another reason.
@@ -64,6 +71,7 @@ impl Action {
             "toggle" => Ok(Action::Toggle),
             "open" => Ok(Action::Open),
             "widget" => Ok(Action::Widget),
+            "link" => Ok(Action::Link),
             _ => Err(BAD_ACTION.to_string()),
         }
     }
@@ -74,6 +82,7 @@ impl Action {
             Action::Toggle => "hotkey.toggle",
             Action::Open => "hotkey.open",
             Action::Widget => "hotkey.widget",
+            Action::Link => "hotkey.link",
         }
     }
 
@@ -83,6 +92,7 @@ impl Action {
             Action::Toggle => "Start/Stop focus",
             Action::Open => "Open garden",
             Action::Widget => "Toggle widget",
+            Action::Link => "Unlock the link",
         }
     }
 
@@ -91,6 +101,9 @@ impl Action {
         match self {
             Action::Toggle if cfg!(target_os = "macos") => "Cmd+Opt+G",
             Action::Toggle => "Ctrl+Alt+G",
+            // Three modifiers, so that nobody unlocks by accident.
+            Action::Link if cfg!(target_os = "macos") => "Cmd+Opt+Shift+U",
+            Action::Link => "Ctrl+Alt+Shift+U",
             Action::Open | Action::Widget => "",
         }
     }
@@ -270,10 +283,12 @@ pub struct Row {
     paused: Option<Keys>,
 }
 
-/// The three hotkeys as they stand.
+/// The hotkeys as they stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
-    rows: [Row; 3],
+    rows: [Row; 4],
+    /// Whether a session is locked to a link, so that its hotkey is to be held.
+    link: bool,
 }
 
 impl Default for Table {
@@ -287,13 +302,56 @@ impl Default for Table {
                 held: None,
                 paused: None,
             }),
+            link: false,
         }
     }
 }
 
 impl Table {
-    pub fn rows(&self) -> &[Row; 3] {
+    pub fn rows(&self) -> &[Row; 4] {
         &self.rows
+    }
+
+    /// Whether the system is to hold this one now.
+    fn wanted(&self, action: Action) -> bool {
+        action != Action::Link || self.link
+    }
+
+    /// Holds the link's hotkey, or lets it go. Gives its keys, or why there are none that work, and
+    /// then nothing is held.
+    pub fn want_link(&mut self, system: &impl System, on: bool) -> Result<String, String> {
+        self.link = on;
+        let row = &mut self.rows[Action::Link.index()];
+        if !on {
+            row.paused = None;
+            if let Some(held) = row.held.take() {
+                system.unregister(held);
+            }
+            return Ok(row.keys.clone());
+        }
+        if row.held.is_none() && row.paused.is_none() {
+            let tried = match parse(&row.keys) {
+                Some(keys) => match self.owner(keys, Action::Link) {
+                    Some(other) => Err(taken_by(other)),
+                    None => system.register(Action::Link, keys).map(|()| keys),
+                },
+                None => Err(NO_LINK_KEYS.to_string()),
+            };
+            let row = &mut self.rows[Action::Link.index()];
+            match tried {
+                Ok(keys) => {
+                    row.held = Some(keys);
+                    row.problem = None;
+                }
+                Err(problem) => {
+                    self.link = false;
+                    // Unset is not a problem of the row's.
+                    row.problem = (!row.keys.is_empty()).then(|| problem.clone());
+                    return Err(problem);
+                }
+            }
+        }
+        Ok(self.rows[Action::Link.index()].keys.clone())
     }
 
     /// The other action that has these keys.
@@ -322,6 +380,7 @@ impl Table {
                 None => (None, Some(BAD_KEYS.to_string())),
                 Some(keys) => match self.owner(keys, action) {
                     Some(other) => (None, Some(taken_by(other))),
+                    None if !self.wanted(action) => (None, None),
                     None => match system.register(action, keys) {
                         Ok(()) => (Some(keys), None),
                         Err(problem) => (None, Some(problem)),
@@ -367,9 +426,16 @@ impl Table {
         if let Some(old) = held.filter(|h| keys != Some(*h)) {
             system.unregister(old);
         }
+        // Tried with the system, and not needed yet.
+        let keep = keys.filter(|_| self.wanted(action));
+        if keep.is_none()
+            && let Some(fresh) = fresh
+        {
+            system.unregister(fresh);
+        }
         let row = &mut self.rows[action.index()];
         row.keys = text;
-        row.held = keys;
+        row.held = keep;
         row.problem = None;
         row.paused = None;
         Ok(())
@@ -1121,7 +1187,62 @@ mod tests {
         assert_eq!(system.holds()[0].0, Action::Toggle);
         assert_eq!(table.rows()[0].keys, Action::Toggle.default_keys());
         assert_eq!(table.rows()[1].keys, "");
+        // The link's shows its keys and leaves them to other apps until a session is locked.
+        assert_eq!(table.rows()[3].keys, Action::Link.default_keys());
         assert!(table.rows().iter().all(|r| r.problem.is_none()));
+    }
+
+    #[test]
+    fn the_links_is_held_only_while_a_session_is_locked() {
+        let system = Fake {
+            elsewhere: vec!["Ctrl+Alt+T"],
+            ..Fake::default()
+        };
+        let links = |system: &Fake| {
+            let mut held = system.holds();
+            held.retain(|(action, _)| *action == Action::Link);
+            held.into_iter().map(|(_, keys)| keys).collect::<Vec<_>>()
+        };
+        let mut table = Table::default();
+        table.load(&system, |_| None);
+        let keys = table.want_link(&system, true).unwrap();
+        assert_eq!(keys, Action::Link.default_keys());
+        assert_eq!(links(&system).len(), 1);
+        // Asked twice, it is held once.
+        table.want_link(&system, true).unwrap();
+        // Settings records another during the session, and it takes the place of this one.
+        table.pause(&system);
+        assert!(system.holds().is_empty());
+        let saved = |_: &str| Ok(());
+        table
+            .change(&system, Action::Link, "Ctrl+Alt+L", saved)
+            .unwrap();
+        table.resume(&system);
+        assert_eq!(links(&system), ["Ctrl+Alt+L"]);
+        table.want_link(&system, false).unwrap();
+        assert!(links(&system).is_empty());
+        // Changed with no session: tried, saved and let go again.
+        let e = table.change(&system, Action::Link, "Ctrl+Alt+T", saved);
+        assert_eq!(e.unwrap_err(), TAKEN);
+        table
+            .change(&system, Action::Link, "Ctrl+Alt+M", saved)
+            .unwrap();
+        assert!(links(&system).is_empty());
+        let e = table.change(&system, Action::Open, "Ctrl+Alt+M", saved);
+        assert_eq!(e.unwrap_err(), "Unlock the link already uses it.");
+        // With no keys, no session can be locked.
+        table.change(&system, Action::Link, "", saved).unwrap();
+        assert_eq!(table.want_link(&system, true).unwrap_err(), NO_LINK_KEYS);
+        assert!(!table.link);
+        assert_eq!(table.rows()[3].problem, None);
+        // Nor with keys another app has, which is found out only then.
+        table.load(&system, |key| {
+            (key == "hotkey.link").then(|| "Ctrl+Alt+T".to_string())
+        });
+        assert_eq!(table.rows()[3].problem, None);
+        assert_eq!(table.want_link(&system, true).unwrap_err(), TAKEN);
+        assert_eq!(table.rows()[3].problem.as_deref(), Some(TAKEN));
+        assert!(links(&system).is_empty());
     }
 
     #[test]
@@ -1311,6 +1432,7 @@ mod tests {
                 { "action": "toggle", "keys": "", "problem": null },
                 { "action": "open", "keys": "", "problem": null },
                 { "action": "widget", "keys": "", "problem": null },
+                { "action": "link", "keys": "", "problem": null },
             ])
         );
     }

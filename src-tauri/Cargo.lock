@@ -4353,6 +4353,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
+ "tokio",
  "user-idle",
  "uuid",
  "windows-sys 0.61.2",

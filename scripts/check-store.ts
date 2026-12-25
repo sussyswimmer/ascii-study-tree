@@ -87,7 +87,7 @@ import {
   speciesOf,
   unlockOrder,
 } from "../src/state/plant-rules.ts";
-import type { Desktop, Goal, InboxAction, Kind, LockinEvent, Planted, Rule, RuleInput, SampleEvent, Session, Store, Tick, WhatsNew } from "../src/state/types.ts";
+import type { Desktop, Goal, InboxAction, Kind, LinkState, LockinEvent, Planted, Rule, RuleInput, SampleEvent, Session, Store, Tick, WhatsNew } from "../src/state/types.ts";
 import { alternatives, appKey, type Classed, classify, cmpText, inRuleOrder, type MatchOn, patternMatches, type RuleKind, type RuleLike, rulesInForce, type Sample } from "../src/state/classify.ts";
 import {
   addClock,
@@ -3726,7 +3726,7 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual(first, {
     tray: true,
     autostart: { on: false, available: true },
-    hotkeys: [{ action: "toggle", keys: "Ctrl+Alt+G", problem: null }, { action: "open", keys: "", problem: null }, { action: "widget", keys: "", problem: null }],
+    hotkeys: [{ action: "toggle", keys: "Ctrl+Alt+G", problem: null }, { action: "open", keys: "", problem: null }, { action: "widget", keys: "", problem: null }, { action: "link", keys: "Ctrl+Alt+Shift+U", problem: null }],
     widgetOn: false,
     closeToTray: true,
     notify: { plant: true, goal: true, streak: true, quiet: "22:00-08:00" },
@@ -3744,8 +3744,8 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   await store.setHotkey("toggle", "Ctrl+Alt+G");
   assert.equal((await store.setHotkey("toggle", " ")).hotkeys[0].keys, "");
   await store.setHotkey("open", "Ctrl+Alt+G");
-  assert.deepEqual((await open(disk).getDesktop()).hotkeys.map((h) => h.keys), ["", "Ctrl+Alt+G", "Ctrl+Alt+W"], "kept over a restart");
-  assert.deepEqual(hotkeyRows({ "hotkey.toggle": "Alt+Tab", "hotkey.open": "ctrl+j", "hotkey.widget": "Ctrl+J" }, false).map((r) => r.problem), ["Another app is using it.", null, "Open garden already uses it."], "refused at launch: saved, with its problem");
+  assert.deepEqual((await open(disk).getDesktop()).hotkeys.map((h) => h.keys), ["", "Ctrl+Alt+G", "Ctrl+Alt+W", "Ctrl+Alt+Shift+U"], "kept over a restart");
+  assert.deepEqual(hotkeyRows({ "hotkey.toggle": "Alt+Tab", "hotkey.open": "ctrl+j", "hotkey.widget": "Ctrl+J" }, false).map((r) => r.problem), ["Another app is using it.", null, "Open garden already uses it.", null], "refused at launch: saved, with its problem");
 
   // Switches and quiet hours go through setSetting; hotkeys and the widget do not.
   heard.length = 0;
@@ -3779,6 +3779,50 @@ const saying = (run: Promise<unknown>, words: string, what: string): Promise<voi
   assert.deepEqual((await image.getDesktop()).autostart, { on: false, available: false, move: true });
   await saying(image.setAutostart(true), MOVE_FIRST, "still on its disk image");
   assert.deepEqual((await openWith(new Fake(), { desktop: { stays: false } }).getDesktop()).autostart, { on: false, available: true });
+
+  // A session locked to a link (2.16): only with a browser that answers and keys that let go, refused before anything starts, and over with the session.
+  {
+    const disk = new Fake();
+    const bare = open(disk);
+    const subject = await bare.createSubject("Essay", null);
+    const page = "https://example.com/essay";
+    await saying(bare.startSession(subject.id, page), "Tilth's extension is not in the browser yet.", "no browser answers");
+    assert.equal((await bare.getGarden()).openSession, null, "nothing was started");
+    const locked = openWith(disk, { link: true });
+    const states: LinkState[] = [];
+    const unhearLink = await locked.onLink((state) => states.push(state));
+    const rest = { browser: "Google Chrome", away: false, stuck: false, lost: false, returns: 0 };
+    assert.deepEqual(await locked.getLink(), { ...rest, phase: "off", keys: "" });
+    await saying(locked.linkDo("back"), "No session is locked to a link.", "nothing to go back to");
+    for (const bad of ["", "essay", "javascript:alert(1)", "https://a b"]) await saying(locked.startSession(subject.id, bad), "That is not a link.", bad);
+    // Its keys have to work, or there would be no way out but Stop.
+    await locked.setHotkey("link", "");
+    await saying(locked.startSession(subject.id, page), "The hotkey that unlocks the link does not work. It has no keys. Set another in Settings.", "no keys");
+    await locked.setHotkey("link", "Ctrl+Alt+Shift+U");
+    assert.equal((await locked.getGarden()).openSession, null, "a refused link starts no session");
+    await locked.startSession(subject.id, page, true);
+    assert.deepEqual(states.at(-1), { ...rest, phase: "on", keys: "Ctrl+Alt+Shift+U" });
+    // The hotkey lets go, and only it: no action a page has does.
+    for (const action of ["back", "here", "relock"] as const) assert.equal((await locked.linkDo(action)).phase, "on", action);
+    locked.turnLink();
+    assert.equal((await locked.getLink()).phase, "unlocked");
+    assert.equal((await locked.linkDo("relock")).phase, "on");
+    locked.linkBrowser(null);
+    assert.deepEqual(await locked.getLink(), { ...rest, browser: null, lost: true, phase: "waiting", keys: "Ctrl+Alt+Shift+U" });
+    locked.linkBrowser("Brave");
+    assert.equal((await locked.getLink()).phase, "on");
+    locked.linkIs({ away: true });
+    assert.deepEqual([(await locked.linkDo("back")).away, (await locked.getLink()).returns], [false, 1]);
+    await locked.stopSession();
+    assert.deepEqual(states.at(-1), { ...rest, browser: "Brave", phase: "off", keys: "" }, "Stop ends the lock");
+    // The next session is an ordinary one, and no saved row ever held the link.
+    await locked.startSession(subject.id);
+    assert.equal((await locked.getLink()).phase, "off");
+    await locked.stopSession();
+    unhearLink();
+    assert.ok(![...disk.map.values()].some((text) => text.includes("example.com")), "the link is written down nowhere");
+    ok("a session can be locked to a link: refused without a browser or keys, let go by the hotkey alone, over with the session, and never saved");
+  }
 
   // Start and Stop from outside the page: the last manual subject still live, else the composer.
   heard.length = 0;

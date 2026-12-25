@@ -45,6 +45,7 @@ use crate::desktop;
 use crate::engine::Source;
 use crate::growth;
 use crate::import;
+use crate::linklock;
 use crate::mac;
 use crate::seen::{self, WhatsNew};
 use crate::stats::{self, StatsData};
@@ -789,8 +790,21 @@ pub fn start_session(
     app: AppHandle,
     state: State<'_, AppState>,
     subject_id: String,
+    link: Option<String>,
+    whole: Option<bool>,
 ) -> Res<Session> {
-    let started = state.start(&subject_id, now_ms(), Instant::now())?;
+    let lock = link
+        .map(|link| linklock::prepare(&app, &link))
+        .transpose()?;
+    let started = state.start(&subject_id, now_ms(), Instant::now());
+    match (lock, &started) {
+        (Some(lock), Ok(session)) => {
+            linklock::begin(&app, &session.id, lock, whole.unwrap_or(false));
+        }
+        (Some(_), Err(_)) => linklock::not_begun(&app),
+        (None, _) => {}
+    }
+    let started = started?;
     desktop::session_changed(&app);
     Ok(started)
 }
@@ -807,6 +821,7 @@ pub fn stop_session(app: AppHandle, state: State<'_, AppState>) -> Res<StopResul
 /// widget.
 pub fn stop_and_tell(app: &AppHandle, state: &AppState) -> Res<StopResult> {
     let (result, tick, goal) = state.stop(now_ms(), Instant::now())?;
+    linklock::end(app);
     emit_tick(app, tick, goal);
     if let Some(planted) = &result.planted {
         TauriSink(app.clone()).emit(&Event::Planted(planted.clone()));

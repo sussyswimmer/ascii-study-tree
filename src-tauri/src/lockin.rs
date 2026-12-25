@@ -2,6 +2,9 @@
 //! shows and hides (`db::Event::Lockin`, only for a DISTRACT sample in a manual session, decision
 //! 44); this file puts a window up or takes it down to match.
 //!
+//! It shows for a second reason too: in a session locked to a link, over an app that keeps the user
+//! from it (`cover_for_link`, linklock.rs). The page says which.
+//!
 //! `OverlaySink` wraps the window's event sink: a lock-in event first goes to the overlay thread
 //! (show or hide), then to every window as `tilth://lockin`, like any other event.
 //!
@@ -66,17 +69,38 @@ fn foreground() -> Option<Rect> {
     *FOREGROUND.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the overlay is wanted, for a blocked app or for a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Order {
-    Show,
-    Hide,
+    Rule(bool),
+    Link(bool),
+}
+
+/// The way to the overlay thread, once it runs.
+static ORDERS: Mutex<Option<Sender<Order>>> = Mutex::new(None);
+
+fn order(order: Order) {
+    if let Some(orders) = &*ORDERS.lock().unwrap_or_else(|e| e.into_inner()) {
+        let _ = orders.send(order);
+    }
+}
+
+/// Puts the overlay up over an app that keeps the user from their link, or takes it down.
+pub fn cover_for_link(on: bool) {
+    order(Order::Link(on));
+}
+
+/// Whether the overlay is what the user is in: a click brings it to the front, except on a Mac.
+pub fn in_front(app: &AppHandle) -> bool {
+    app.webview_windows().iter().any(|(label, window)| {
+        label.starts_with(LABEL_PREFIX) && crate::desktop::is_foreground(window)
+    })
 }
 
 /// The sink for the app: lock-in events show or hide the overlay, then every event goes on to
 /// `inner` (the windows).
 pub struct OverlaySink {
     inner: Box<dyn EventSink>,
-    orders: Mutex<Sender<Order>>,
 }
 
 impl OverlaySink {
@@ -84,26 +108,15 @@ impl OverlaySink {
     pub fn new(app: AppHandle, inner: Box<dyn EventSink>) -> OverlaySink {
         let (orders, rx) = mpsc::channel();
         std::thread::spawn(move || run(app, rx));
-        OverlaySink {
-            inner,
-            orders: Mutex::new(orders),
-        }
+        *ORDERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(orders);
+        OverlaySink { inner }
     }
 }
 
 impl EventSink for OverlaySink {
     fn emit(&self, event: &Event) {
         if let Event::Lockin(lockin) = event {
-            let order = if lockin.show {
-                Order::Show
-            } else {
-                Order::Hide
-            };
-            let _ = self
-                .orders
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .send(order);
+            order(Order::Rule(lockin.show));
         }
         self.inner.emit(event);
     }
@@ -126,8 +139,9 @@ pub fn drawn(window: &WebviewWindow) {
     let _ = window;
 }
 
-/// The overlay thread: keeps a window up from Show to Hide, over the app in front meanwhile.
+/// The overlay thread: keeps a window up while it is wanted, over the app in front meanwhile.
 fn run(app: AppHandle, orders: Receiver<Order>) {
+    let (mut for_rule, mut for_link) = (false, false);
     let mut wanted = false;
     let mut label = String::new();
     let mut made: u64 = 0;
@@ -144,11 +158,12 @@ fn run(app: AppHandle, orders: Receiver<Order>) {
             orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match order {
-            Ok(Order::Show) => (wanted, told) = (true, false),
-            Ok(Order::Hide) => wanted = false,
+            Ok(Order::Rule(on)) => (for_rule, told) = (on, false),
+            Ok(Order::Link(on)) => (for_link, told) = (on, false),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        wanted = for_rule || for_link;
         match app.get_webview_window(&label) {
             Some(window) if !wanted => {
                 if let Err(e) = window.destroy() {

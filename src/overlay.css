@@ -131,6 +131,35 @@ button:focus-visible {
   outline-offset: 3px;
 }
 
+/* A session locked to a link: the way out stands in the corner, under Tilth's mark. A ruled box as the others are, on the sheet's own ground. */
+button.corner {
+  position: fixed;
+  z-index: 1;
+  top: 22px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  background-color: var(--ground);
+  font-weight: 600;
+}
+
+/* Over the ground, not in place of it. */
+button.corner:hover {
+  background-color: var(--raise);
+}
+
+.mark {
+  color: var(--ink);
+  font: 16px/1 var(--mono);
+  letter-spacing: -1px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
 .note {
   min-height: 1.5em;
   margin-top: 10px;

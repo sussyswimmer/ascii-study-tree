@@ -12,6 +12,9 @@
 // P8 adds a Mac: askTitles and restartApp, Garden.tracker.titles, Desktop.mac, and the event "tilth://settings". In a plain browser ?mac shows one (as does a
 // browser on a Mac), and with it ?titles=off or ?titles=lost the permission for window titles never given, or taken back, and ?stays=0 a copy still to be moved
 // to Applications; restartApp reloads the page. With ?dev, window.__tilth.menuSettings() sends what the app's menu does.
+// A session can be locked to a link (spec 2.16): getLink, linkDo, setUpLink and "tilth://link". No page can hold anyone anywhere, so in a plain browser the
+// extension is made up: ?link=ready has it answer, and with ?dev window.__tilth.linkBrowser("Brave") lets it come and linkBrowser(null) go, turnLink() is the
+// hotkey, and linkIs({ away: true }) shows any other state.
 // P6 adds getStats, exportJson and saveCsv. In a plain browser the two exports are downloads (a Blob), and with ?dev window.__tilth.demoStats(days, seed)
 // fills an empty dev store with a made-up history to look at.
 //
@@ -34,6 +37,8 @@ import type {
   InboxEvent,
   InboxSession,
   Kind,
+  LinkAction,
+  LinkState,
   LockinEvent,
   Planted,
   Recover,
@@ -69,6 +74,8 @@ export const PLANTED_EVENT = "tilth://planted";
 export const SAMPLE_EVENT = "tilth://sample";
 /** P5: the lock-in overlay shows or hides. */
 export const LOCKIN_EVENT = "tilth://lockin";
+/** Where a session locked to a link stands (spec 2.16). */
+export const LINK_EVENT = "tilth://link";
 /** P5: the Review inbox's size changed. */
 export const INBOX_EVENT = "tilth://inbox";
 /** P7: the desktop settings changed; the payload is all of them. */
@@ -126,8 +133,8 @@ class TauriStore implements Store {
   reorder(kind: Kind, ids: string[], sectionId?: string | null): Promise<void> {
     return call("reorder", { kind, ids, sectionId: sectionId ?? null });
   }
-  startSession(subjectId: string): Promise<Session> {
-    return call("start_session", { subjectId });
+  startSession(subjectId: string, link?: string | null, whole?: boolean): Promise<Session> {
+    return call("start_session", { subjectId, link: link ?? null, whole: whole ?? false });
   }
   stopSession(): Promise<Stopped> {
     return call("stop_session");
@@ -179,6 +186,18 @@ class TauriStore implements Store {
   }
   lockinRespond(action: "back" | "allow5"): Promise<void> {
     return call("lockin_respond", { action });
+  }
+  getLink(): Promise<LinkState> {
+    return call("get_link");
+  }
+  linkDo(action: LinkAction): Promise<LinkState> {
+    return call("link_do", { action });
+  }
+  setUpLink(): Promise<void> {
+    return call("set_up_link");
+  }
+  async onLink(handler: (link: LinkState) => void): Promise<() => void> {
+    return listen<LinkState>(LINK_EVENT, (event) => handler(event.payload));
   }
   getStats(): Promise<StatsData> {
     return call("get_stats");
@@ -314,6 +333,7 @@ function makeDevStore(): DevStore {
       titlesList: list === "control" || list === "override" ? list : "accessibility",
       stays: flags.get("stays") !== "0",
     },
+    link: flags.get("link") === "ready",
     restart: () => window.location.reload(),
   };
   try {
@@ -385,7 +405,7 @@ export const store: Client = {
   deleteSubject: after((id: string) => backend.deleteSubject(id)),
   mergeSubjects: after((fromId: string, intoId: string) => backend.mergeSubjects(fromId, intoId)),
   reorder: after((kind: Kind, ids: string[], sectionId?: string | null) => backend.reorder(kind, ids, sectionId)),
-  startSession: after((subjectId: string) => backend.startSession(subjectId)),
+  startSession: after((subjectId: string, link?: string | null, whole?: boolean) => backend.startSession(subjectId, link, whole)),
   stopSession: after(() => backend.stopSession()),
   getSettings: () => backend.getSettings(),
   // A weekday's goal changes today's goal and maybe its streak day, and animals.max the garden's animalsMax, so the garden is read again after them; other
@@ -407,6 +427,10 @@ export const store: Client = {
   // Planting credits points and plants a plant, and every action can change the inbox's count: the garden reads again.
   resolveInbox: after((id: string, action: InboxAction, subjectId?: string | null, splitAt?: number | null) => backend.resolveInbox(id, action, subjectId, splitAt)),
   lockinRespond: (action) => backend.lockinRespond(action),
+  getLink: () => backend.getLink(),
+  linkDo: (action) => backend.linkDo(action),
+  setUpLink: () => backend.setUpLink(),
+  onLink: (handler) => backend.onLink(handler),
   getStats: () => backend.getStats(),
   exportJson: () => backend.exportJson(),
   saveCsv: (name, text) => backend.saveCsv(name, text),
@@ -480,6 +504,9 @@ if (devStore && typeof window !== "undefined" && new URLSearchParams(window.loca
     },
     shown: (shown: boolean): void => dev.shown(shown),
     menuSettings: (): void => dev.menuSettings(),
+    linkBrowser: (name: string | null): void => dev.linkBrowser(name),
+    turnLink: (): void => dev.turnLink(),
+    linkIs: (patch: Partial<LinkState>): void => dev.linkIs(patch),
   };
   let held: object = { ...tracker };
   Object.defineProperty(window, "__tilth", {

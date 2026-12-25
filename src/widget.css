@@ -183,6 +183,78 @@ body {
   outline-offset: -2px;
 }
 
+/* A session locked to a link: the way out, in the same corner and always lit, and at the picture's foot how the lock stands. */
+#widget .w-stop {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px 0 9px;
+  border: 1px solid var(--edge-line);
+  border-radius: var(--r-ctl);
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 120ms, border-color 120ms;
+}
+
+#widget .w-stop:hover {
+  border-color: var(--ink-2);
+  background: var(--raise);
+}
+
+#widget .w-stop[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.w-stop-mark {
+  color: var(--ink);
+  font: 12px/1 var(--mono);
+  letter-spacing: -1px;
+}
+
+.w-lock {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 6px;
+  border-radius: var(--r-ctl);
+  background: var(--ground);
+  color: var(--ink);
+  font-size: 11.5px;
+  pointer-events: none;
+}
+
+.w-lock .ico {
+  width: 12px;
+  height: 12px;
+}
+
+.w-lock.wait .ico {
+  color: var(--warn);
+}
+
+.w-lock.open .ico {
+  color: var(--ink-3);
+}
+
+.w-lock span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- The bar: one more row of glyphs, the first line of the label ---------- */
 
 /* 36 cells of 6 px, between the same margins as the words: a session's focused, idle and distracted time, or today against its goal. The label
@@ -349,7 +421,7 @@ body {
 }
 
 /* Motion paused, or the system asking for less: nothing fades. */
-:root[data-still] :is(.w-tool, .w-go) {
+:root[data-still] :is(.w-tool, .w-go, .w-stop) {
   transition: none;
 }
 

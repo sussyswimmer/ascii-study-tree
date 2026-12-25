@@ -317,7 +317,7 @@
   outline-offset: 1px;
 }
 
-:is(.field, .inline input, .onboard input, .composer input)::placeholder {
+:is(.field, .inline input, .onboard input, .composer-box input)::placeholder {
   color: var(--ink-3);
   opacity: 1;
 }
@@ -1472,7 +1472,7 @@ select.field,
 }
 
 /* The box keeps room for its whole question; a long name on the chip gives way to it. */
-.composer input {
+.composer-box input {
   flex: 1 0 22ch;
   min-width: 0;
   height: 40px;
@@ -1484,7 +1484,7 @@ select.field,
   font-weight: 400;
 }
 
-.composer input:focus-visible {
+.composer-box input:focus-visible {
   outline: none;
 }
 

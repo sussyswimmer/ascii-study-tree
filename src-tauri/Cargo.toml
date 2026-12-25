@@ -28,6 +28,12 @@ uuid = { version = "1.29", features = ["v7", "v4"] }
 # local YYYY-MM-DD, and std has no time zones). "clock" brings `Local`; nothing else is needed.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 
+# The link lock (2.16, linkpipe.rs and nativehost.rs): the socket or named pipe between the app and the
+# copy of it a browser starts, read and written at the same time. std has no named pipes, and a pipe
+# opened as a file on Windows blocks its writes while it is read. Already in the build, at this
+# version, through tauri, whose own runtime runs it.
+tokio = { version = "1", features = ["io-std", "io-util", "net", "rt", "sync", "time"] }
+
 # Desktop only: the plugin does not build for mobile targets.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5"
@@ -79,10 +85,11 @@ xcb = { version = "1.7", features = ["randr"] }
 # runs, called directly so that launch at login is always for this user alone (desktop.rs
 # login_entry): the plugin has no way to say so. windows-sys asks the keyboard layouts whether a
 # Ctrl+Alt hotkey types a character there (hotkeys.rs typed_by), and which programs have a window
-# (apps.rs): its features beyond the keyboard's are for that.
+# (apps.rs): its features beyond the keyboard's are for that. The registry's is for telling browsers
+# about the link lock's host (linksetup.rs).
 [target.'cfg(windows)'.dependencies]
 auto-launch = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Unix only: turns SIGTERM and SIGINT into a normal quit, so the last tick is counted
 # (lib.rs quit_on_signals). On Linux it is already built for the single-instance plugin.

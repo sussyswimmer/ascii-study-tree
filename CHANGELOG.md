@@ -1,5 +1,35 @@
 # Changelog
 
+## Three branches made one (2026-12-25)
+
+The Mac port, the lucky visitors with the near-black shell, and the link lock were built side by side. They are now one branch and one build. Where they met:
+- **The link lock wears the near-black look.** It was drawn for the light green shell, and nine of its colours no longer existed: Stop focus on the widget and the overlay would have had no ground and no edge.
+- **One line over the timer bar.** The link lock's line and the lucky visitor's countdown stood in the same place. In a locked session the lock's line shows. The visitor still comes, and its luck still works.
+- `check:shell` now refuses a colour that no style sheet sets, so a look can no longer be changed under a screen without anyone being told.
+- In the spec, lucky visitors stay 2.15 and decision 51, and the link lock is 2.16 and decision 54.
+
+Demo: `npm run dev`, then `?dev&link=ready`: lock a session, and the hare's line gives way; `__tilth.linkIs({ phase: "off" })` brings it back.
+
+## Lock a session to a link (2026-12-24)
+
+At the owner's request, a session can be locked to one page. Press the link button beside "What are you studying?", paste a link and press Start. Another tab, another page or another app, and Tilth brings you back.
+- **Two ways out**: `Cmd+Opt+Shift+U` (`Ctrl+Alt+Shift+U` on Windows) unlocks the link and locks it again, and **Stop focus** in the top right corner of the widget ends the session. The keys can be changed in Settings.
+- **An app that keeps the front** is covered by the overlay, with the way back to the link.
+- **It takes a small browser extension** in Chrome, Edge or Brave, added by hand once. The link slip shows the folder and the three steps.
+- A pop-up the page opens, such as a sign-in, counts as the page. What you typed in a page is still there when Tilth brings you back to it.
+- **Whole site** lets any page of the site count, for sites that give each question its own address.
+- Time on the link counts as study, and time away as distracted. The link is kept in memory only and is gone with the session.
+- One new direct dependency, `tokio`, which Tauri already brings. `npm run check:link` holds what counts as the link.
+
+Demo: `npm run dev`, then `?dev&link=ready`: the link button, paste a link, Start. `__tilth.turnLink()` is the hotkey.
+
+Known limits:
+- Tried with the real app and a real Chromium on Linux, and by script only: nobody has used it on their own Mac or on Windows yet. On that Linux screen the browser was back about 1 s after another app came up.
+- Safari and Firefox cannot be locked.
+- Until the extension is in the Chrome Web Store, the browser's Developer mode has to stay on, and the browser may remind you of that.
+- After Tilth starts, the browser can take up to half a minute to answer.
+- On Windows no program may take the front from behind, so there the overlay covers the other app until you press Back to your link.
+
 ## The shell joins the garden's night (2026-12-24)
 
 The owner found that light green panels on a black garden looked machine-made. The shell is now one near-black world with it (decision 53, spec 2.9).
