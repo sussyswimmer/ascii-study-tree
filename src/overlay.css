@@ -97,6 +97,12 @@ button {
   transition: background-color 120ms, border-color 120ms;
 }
 
+/* With one answer (a session locked to a link) it is as wide, and stands where, Back to work does beside the other. */
+.actions:has(> [hidden]) > button {
+  flex: 0 1 auto;
+  min-width: calc(50% - 5px);
+}
+
 button:hover {
   background-color: var(--hover);
   border-color: var(--ink-2);

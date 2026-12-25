@@ -637,7 +637,7 @@ tilth/
       mac.rs                # P8: a Mac's window-title permission and the front window's title (Accessibility), App Nap, lock screen and idle time, starting again (the decisions are pure and tested everywhere)
       appkit.rs             # P8, macOS only: Dock icon, windows that never take the keyboard, full screen, notifications
       desktop.rs            # P7: the desktop's state, commands and events; close to tray, --hidden, launch at login, the 20:00 check; one worker thread talks to the window system
-      hotkeys.rs, tray.rs, widget.rs, notify.rs # P7: the three hotkeys, the tray icon and menu, the widget's window, what is notified and when
+      hotkeys.rs, tray.rs, widget.rs, notify.rs # P7: the hotkeys (a fourth, 2.16), the tray icon and menu, the widget's window, what is notified and when
       backup.rs, import.rs, seen.rs # P7: backups and recovery, reading an export back, what's new since last seen
     migrations/*.sql        # 001 init, 002 one open session, 003 session_days, 004_plants.sql (P4 unique indexes), 005_detection.sql (rules `flag` and `sort`, sessions `last_study_at`), 006_block_responses.sql (blocks `responded_at`)
     tests/fixtures/p4-rolls.json # roll vectors either side of every cut, read by plants.rs's tests and check:store

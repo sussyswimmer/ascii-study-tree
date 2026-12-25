@@ -110,6 +110,18 @@
   line-height: 1.45;
 }
 
+/* The slip stands on its foot, so a note that grew would push the field up as it is typed in. The note under the field keeps room for two lines. */
+.link-row + .link-note {
+  min-height: 38px;
+  line-height: 19px;
+}
+
+.link-row + .link-note.bad {
+  min-height: 0;
+  margin-bottom: 8px;
+  line-height: 18px;
+}
+
 .link-steps {
   display: grid;
   gap: 4px;
