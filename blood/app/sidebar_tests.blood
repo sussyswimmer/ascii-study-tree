@@ -650,6 +650,57 @@ test "Tab stops at the window's controls alone, from Open sidebar to Start, and 
 
 priv fn live_count(r: Rig) -> u64 { rules.shell.lists(r.world.garden.sections, r.world.garden.subjects).live.len() }
 
+test "a card has the keyboard as it opens, and gives it back where it was as it closes" {
+    let r = rig()
+    r.settle()
+    let cards: Vec<Rail> = [.Inbox, .Stats, .Collection, .Rules, .Settings]
+    // Stats has its ranges before its Close.
+    let titles = ["Close Review inbox", "", "Close Collection", "Close Rules", "Close Settings"]
+    for i in 0..cards.len() {
+        r.focus(app.sidebar_rail.id_of(cards[i]))
+        r.key(.Enter)
+        r.show()
+        assert r.s.card_open()
+        assert r.w.focused() == r.s.card_id()
+        r.key(.Tab)
+        r.show()
+        assert r.say(r.w.focused()).contains(titles[i])
+        r.key(.Escape)
+        r.show()
+        assert !r.s.card_open()
+        assert r.w.focused() == app.sidebar_rail.id_of(cards[i])
+        assert r.w.focus_visible()
+    }
+}
+
+test "a card closed with the pointer gives the keyboard back without a ring" {
+    let r = rig()
+    r.settle()
+    r.focus(rail_button("settings"))
+    r.key(.Enter)
+    r.show()
+    r.press(app.settings.close_id())
+    r.show()
+    assert !r.s.card_open()
+    assert r.w.focused() == rail_button("settings")
+    assert !r.w.focus_visible()
+}
+
+test "a card opened from a sidebar that has gone gives the keyboard to the subject's badge" {
+    let r = rig()
+    r.key_open()
+    r.focus(row_main_id(r.s, "sub-1"))
+    r.key(.Enter)
+    r.wait(400)
+    r.show()
+    assert r.s.panel == app.Panel.Subject("sub-1")
+    assert !r.s.sidebar.is_open()
+    r.key(.Escape)
+    r.show()
+    assert !r.s.card_open()
+    assert r.w.focused() == disc_id("sub-1")
+}
+
 test "Tab goes through every badge of the rail, and back, scrolling the list as it goes" {
     let r = rig()
     let like = r.world.garden.subjects[0].clone()

@@ -1,0 +1,68 @@
+/// Where the keyboard is when a card beside the garden opens and closes. The card has it as it opens, so the first Tab reaches its
+/// Close. When it closes with the keyboard in it, the keyboard goes back to what had it before; where that is gone, to the button that
+/// opens the card, in the rail or in the sidebar.
+namespace app.card_focus
+
+/// What is kept between turns.
+pub struct State {
+    /// What had the keyboard before the card opened.
+    pub from: ui.Id = ui.Id.none()
+    /// Whether the keyboard was in the open card when the window was last looked at, and whether the pointer had put it where it was.
+    pub inside: bool = false
+    pub by_hand: bool = false
+    /// Who gets the keyboard if the card closes now. None while something else has it.
+    pub back: ui.Id = ui.Id.none()
+    /// Who was just given it by a press of the pointer, which shows no ring.
+    pub quiet: ui.Id = ui.Id.none()
+}
+
+/// A card opened: it gets the keyboard. Another card's place in the window is no place to go back to.
+pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.card_focus.inside { s.card_focus.from = s.focus_seen }
+    s.card_focus.back = ui.Id.none()
+    cmds.focus(s.card_id())
+}
+
+/// The card closed.
+pub fn closed(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let to = s.card_focus.back
+    s.card_focus.back = ui.Id.none()
+    s.card_focus.inside = false
+    if to.is_none() { return }
+    if s.card_focus.by_hand { s.card_focus.quiet = to }
+    cmds.focus(to)
+}
+
+/// After a turn of the window: notes where the keyboard is, and who gets it if the card closes now.
+pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>) {
+    let at = w.focused()
+    if !s.card_focus.quiet.is_none() && at == s.card_focus.quiet {
+        w.eph.pointer_focus = true
+        s.card_focus.quiet = ui.Id.none()
+    }
+    s.card_focus.by_hand = w.eph.pointer_focus
+    if s.panel is .None { return }
+    s.card_focus.inside = app.kit.inside(w, at, s.card_id())
+    s.card_focus.back = if s.card_focus.inside || at.is_none() || at == picture() { way_back(s, w) } else { ui.Id.none() }
+}
+
+priv fn way_back(s: app.State, w: ui.Scene<app.Msg>) -> ui.Id {
+    // Its button in the rail, or its entry where the sidebar lies over the rail.
+    let (button, entry): (app.sidebar.Rail, str) = match s.panel {
+        .Inbox => (.Inbox, "inbox")
+        .Stats => (.Stats, "stats")
+        .Collection => (.Collection, "collection")
+        .Rules => (.Rules, "rules")
+        .Settings => (.Settings, "settings")
+        .Subject(id) => (.Subject(id.clone()), "home")
+        .None => return ui.Id.none()
+    }
+    let ways = [s.card_focus.from, app.sidebar_rail.id_of(button), app.sidebar.opener_id(), app.sidebar.nav_id(entry), app.sidebar.nav_id("home")]
+    for id in ways {
+        if !id.is_none() && id != picture() && w.control(id) is .Some(_) { return id }
+    }
+    ui.Id.none()
+}
+
+/// The garden's picture hears the keys when it was pressed, but it is no place for the keyboard to be.
+priv fn picture() -> ui.Id { ui.key("root").child("picture") }

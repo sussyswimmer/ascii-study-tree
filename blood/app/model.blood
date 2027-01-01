@@ -189,6 +189,8 @@ pub struct State {
     /// Where Tab and Shift+Tab go from it, where the window's own order would stop at something that is no control.
     pub tab_on: ui.Id = ui.Id.none()
     pub tab_back: ui.Id = ui.Id.none()
+    /// Where it goes as the card opens and closes.
+    pub card_focus: app.card_focus.State = app.card_focus.State {}
 
     // ---- the screens ----
     /// The kit's gallery, shown with --gallery.
