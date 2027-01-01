@@ -137,6 +137,18 @@ test "a line with no end is refused, and half a line is none" {
         half.close()
         let none: Vec<Event> = [.Opened(2), .Closed(2)]
         assert events(mut server, 2, mut clock) == none
+
+        // One that said its line and left before it was let in is heard, and the next is let in as ever.
+        let .Some(brief) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        brief.going.push_str("all of it\n")
+        assert brief.send()
+        brief.close()
+        let heard: Vec<Event> = [.Opened(3), .Line(3, "all of it"), .Closed(3)]
+        assert events(mut server, 3, mut clock) == heard
+        let .Some(next) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        let after: Vec<Event> = [.Opened(4)]
+        assert events(mut server, 1, mut clock) == after
+        next.close()
         server.close()
     }
 }

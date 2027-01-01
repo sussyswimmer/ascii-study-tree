@@ -28,7 +28,11 @@ static int prepare(int fd) {
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return -1;
 #ifdef SO_NOSIGPIPE
-    int on = 1;
+    // A caller's socket has this from the one that listens. It is looked at first, because macOS sets nothing (EINVAL) on one whose other side has hung up.
+    int on = 0;
+    socklen_t size = sizeof on;
+    if (getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, &size) == 0 && on) return 0;
+    on = 1;
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) < 0) return -1;
 #endif
     return 0;
@@ -63,12 +67,16 @@ int64_t tilth_link_listen(const uint8_t *name, size_t len) {
 }
 
 int64_t tilth_link_accept(int64_t ear) {
-    int fd;
-    do fd = accept(fd_of(ear), NULL, NULL);
-    while (fd < 0 && errno == EINTR);
-    if (fd < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED ? 0 : failed(-1);
-    if (prepare(fd) < 0) return failed(fd);
-    return (int64_t)fd + 1;
+    for (;;) {
+        int fd;
+        do fd = accept(fd_of(ear), NULL, NULL);
+        while (fd < 0 && errno == EINTR);
+        if (fd < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED ? 0 : failed(-1);
+        if (prepare(fd) == 0) return (int64_t)fd + 1;
+        if (errno != EINVAL) return failed(fd);
+        // This one called and has gone. The next may still be there.
+        close(fd);
+    }
 }
 
 void tilth_link_deafen(int64_t ear) { close(fd_of(ear)); }
