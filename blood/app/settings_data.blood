@@ -161,6 +161,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Choose => {
             if blocked(s) != "" { return }
             if !(s.settings.data.stage is .Idle(_, _)) { return }
+            // What the last file came to goes as soon as another is asked for.
+            s.settings.data.stage = rules.settings_ui.ImportStage.idle()
             s.ask(.Settings, "pick", .PickImport)
         }
         .Cancel => {
@@ -209,7 +211,7 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
                     s.ask(.Settings, "check", .CheckImport { text })
                 }
                 .Good(_) => ()
-                .Bad(_) => s.settings.data.stage = .Idle(.Some(rules.settings_ui.IMPORT_UNREADABLE), false)
+                .Bad(why) => s.settings.data.stage = .Idle(.Some(why), false)
             }
         }
         "check" => {

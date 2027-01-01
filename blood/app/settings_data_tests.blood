@@ -80,18 +80,21 @@ test "settings import says why a file is refused" {
     d.good(mut b, check)
     assert app.settings.reads(d, app.settings.slip_of(5, "import-said"), "notes.json: That file is not a Tilth export.")
     assert !app.settings.there(d, at.child("ask"))
-    // Nothing picked: nothing changes.
+    // Asking for another file takes those words away, and they stay away when nothing is picked.
     d.press(mut b, choose)
     let _ = b.s.take_asks()
+    assert !app.settings.there(d, app.settings.slip_of(5, "import-said"))
     app.on(mut b.s, .Answered { who: .Settings, tag: "pick", answer: .Good(.Done) }, mut cmds)
     d.show(mut b)
-    assert app.settings.reads(d, app.settings.slip_of(5, "import-said"), "notes.json: That file is not a Tilth export.")
-    // A file that cannot be read.
-    d.press(mut b, choose)
-    let _ = b.s.take_asks()
-    app.on(mut b.s, .Answered { who: .Settings, tag: "pick", answer: .Bad("no") }, mut cmds)
-    d.show(mut b)
-    assert app.settings.reads(d, app.settings.slip_of(5, "import-said"), rules.settings_ui.IMPORT_UNREADABLE)
+    assert !app.settings.there(d, app.settings.slip_of(5, "import-said"))
+    // A file that cannot be had: the reason is shown as it was given, with the file's name where it has one.
+    for why in ["notes.json: ${rules.settings_ui.IMPORT_UNREADABLE}", "big.json: ${rules.portable.TOO_BIG}", app.slow.NO_DIALOG] {
+        d.press(mut b, choose)
+        let _ = b.s.take_asks()
+        app.on(mut b.s, .Answered { who: .Settings, tag: "pick", answer: .Bad(why.clone()) }, mut cmds)
+        d.show(mut b)
+        assert app.settings.reads(d, app.settings.slip_of(5, "import-said"), why)
+    }
     // The store refuses the import itself: the question stays, with its words, to be tried again or cancelled.
     b.hold = false
     d.press(mut b, choose)
