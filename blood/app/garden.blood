@@ -9,6 +9,15 @@
 ///   escape
 ///   heard()                        how many hands it has been given, so a test can tell
 ///
+/// And what the cards, the notes and the tour ask of it, in the same points:
+///
+///   tree_boxes(swept), foot_box()  where the tree and the first plants are drawn, so a card can keep off them
+///   cell_units()                   world units one glyph cell spans at the opening view
+///   frame_tree()                   back to the tree, no closer than the opening view
+///   show(garden, wall_ms)          the garden as the store reads it, each time it is read
+///   celebrate(), rain()            a session ended; today's goal was met
+///   replay(), opening(), skip()    the opening: play it again, where it stands for the shell, end it now
+///
 /// Until the renderer draws the garden here, the picture is a test pattern of glyph cells that moves and answers every hand.
 namespace app.garden
 
@@ -152,6 +161,54 @@ pub fn Picture.escape(mut p: Picture) {
     p.ring_age = 1000.0
     p.touched()
 }
+
+/// Where the tree is drawn, as small boxes: trunk, limbs, leaves and labels. `swept`: over the whole idle drift, so a card placed once stays clear.
+/// None before the picture has a size.
+pub fn Picture.tree_boxes(p: Picture, swept: bool) -> Vec<rules.visits.Box> {
+    let out: Vec<rules.visits.Box> = []
+    if p.w == 0 || p.h == 0 { return out }
+    let (w, h) = (p.w.to_f64() / p.scale.to_f64(), p.h.to_f64() / p.scale.to_f64())
+    let slack = if swept { 16.0 } else { 0.0 }
+    out.push(rules.visits.Box { x: w * 0.5 - 8.0, y: h * 0.35, w: 16.0, h: h * 0.3 })
+    out.push(rules.visits.Box { x: w * 0.5 - h * 0.22 - slack, y: h * 0.14, w: h * 0.44 + 2.0 * slack, h: h * 0.28 })
+    out
+}
+
+/// The ground round the trunk's foot, where the first plants stand.
+pub fn Picture.foot_box(p: Picture) -> Option<rules.visits.Box> {
+    if p.w == 0 || p.h == 0 { return .None }
+    let (w, h) = (p.w.to_f64() / p.scale.to_f64(), p.h.to_f64() / p.scale.to_f64())
+    .Some(rules.visits.Box { x: w * 0.5 - h * 0.25, y: h * 0.6, w: h * 0.5, h: h * 0.14 })
+}
+
+/// World units one glyph cell spans at the opening view, for a branch's growth in cells. 0 before the picture has a size.
+pub fn Picture.cell_units(p: Picture) -> f64 { if p.w == 0 { 0.0 } else { 0.18 } }
+
+/// The tree as a garden opens with it: back at the tree, and no closer than the opening view. The turn the user chose is kept.
+pub fn Picture.frame_tree(mut p: Picture) {
+    if p.dist < 1.0 { p.dist = 1.0 }
+    p.home()
+}
+
+/// The garden as the store reads it, and the wall clock in ms. Called after every reading.
+pub fn Picture.show(mut p: Picture, g: rules.Garden, wall_ms: i64) {
+    let _ = (g.seed, wall_ms)
+    p.stale = true
+}
+
+/// A session ended: the animals run a little way and come back.
+pub fn Picture.celebrate(mut p: Picture) { p.stale = true }
+/// Today's goal was met: a light rain.
+pub fn Picture.rain(mut p: Picture) { p.stale = true }
+/// Shows the garden growing in again.
+pub fn Picture.replay(mut p: Picture) { p.stale = true }
+/// Where the shell stands in the garden's opening.
+pub fn Picture.opening(p: Picture) -> rules.host.OpeningState {
+    let _ = p.stale
+    .Done
+}
+/// Ends the opening now.
+pub fn Picture.skip(mut p: Picture) { p.stale = true }
 
 priv fn Picture.touched(mut p: Picture) {
     p.heard += 1
