@@ -371,7 +371,10 @@ priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, tu
 
 /// Marks the garden seen as it is now.
 priv fn mark(mut k: app.keeper.Keeper, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio } {
-    try { store.seen.mark(mut k.home.garden, now.ms)? } catch { e => said("the garden was not marked seen", e) }
+    try {
+        k.home.ready()?
+        store.seen.mark(mut k.home.garden, now.ms)?
+    } catch { e => said("the garden was not marked seen", e) }
 }
 
 // ---- for the loop ----

@@ -24,6 +24,7 @@ pub fn Track.look(mut t: Track, mut k: app.keeper.Keeper, on_link: Option<bool>,
     }
     store.settings.set_titles_readable(mut k.home.garden, if mac { .Some(desk.titles_allowed()) } else { .None })
     let by = try {
+        k.home.ready()?
         if !store.settings.tracker_on(mut k.home.garden)? {
             t.stay_awake(store.live.open_session_row(mut k.home.garden)?.is_some())
             t.sampler.pause()

@@ -76,6 +76,7 @@ priv fn send(text: str) -> bool needs { std.sys.Stdio, desk.Sys } {
 /// The first time the window is closed to the tray, says so. In quiet hours it waits for a later close.
 priv fn tell_hidden(mut k: app.keeper.Keeper, prefs: rules.desktop.Prefs, minute: i64, now: i64, mac: bool) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     try {
+        k.home.ready()?
         if store.settings.value(mut k.home.garden, TOLD_KEY)?.is_some() || !prefs.allows(.Hidden, minute, false) { return }
         if send(rules.desktop.hidden_text(mac)) { store.settings.put_tx(mut k.home.garden, TOLD_KEY, "1", now)? }
     } catch { e => said("the note about the tray", e) }
@@ -85,6 +86,7 @@ priv fn tell_hidden(mut k: app.keeper.Keeper, prefs: rules.desktop.Prefs, minute
 pub fn streak_risk(mut k: app.keeper.Keeper, g: rules.Garden, prefs: rules.desktop.Prefs, today: str, minute: i64, now: i64) -> Option<str> needs { std.sys.Fs } fails { rules.names.Refused } {
     // Just past midnight the garden is still yesterday's until it is read again.
     if g.today.date != today || !prefs.risk_time(minute, today, .None) { return .None }
+    k.home.ready()?
     if !prefs.risk_time(minute, today, store.settings.value(mut k.home.garden, RISK_KEY)?) { return .None }
     let .Some(text) = rules.desktop.risk_text(g.today.focused_s, g.today.goal_s, g.streak.current, g.streak.freeze_left) else { return .None }
     store.settings.put_tx(mut k.home.garden, RISK_KEY, today, now)?

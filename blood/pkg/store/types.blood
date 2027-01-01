@@ -71,6 +71,10 @@ pub struct Memory {
 
 pub linear struct Store {
     db: bsqlite.Database
+    /// The file it is in; none for a garden in memory.
+    path: Option<str> = .None
+    /// The connection was given up, and the file could not be opened again yet (`store.schema.mend`).
+    lost: bool = false
     device_id: str
     zone: base.zone.Zone
     memory: store.Memory

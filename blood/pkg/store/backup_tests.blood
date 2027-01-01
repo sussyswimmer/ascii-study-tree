@@ -750,3 +750,104 @@ test "a garden is copied as it reads when a crash came as it left its write-ahea
         std.test.assert_eq("the first step that fails", sweep.first_bad(), (0u64, false))
     }
 }
+
+// ---- a disk that fills up ----
+
+/// What the disk refuses: nothing, every write, the next flush alone, or every file that is opened.
+@derive(Copy, std.Eq)
+priv enum Trouble { None, Full, Flush, Shut }
+
+priv shareable service Disk {
+    fn set(t: Trouble)
+    fn is(t: Trouble) -> bool
+}
+
+priv layer Disk.Made: Disk {
+    let now: std.sync.Shared<std.sync.Mutex<Trouble>> = std.sync.Shared.new_mutex(Trouble.None)
+    fn set(t: Trouble) { now.with_mutex { n => n = t } }
+    fn is(t: Trouble) -> bool { now.with_mutex { n => n == t } }
+}
+
+priv layer Fs.Filling: std.sys.Fs needs { std.sys.Fs, Disk } {
+    // Every write has to come by here.
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if Disk.is(.Shut) { fail std.sys.io(.Other { code: std.os.EIO }, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if Disk.is(.Full) { fail std.sys.io(.Other { code: std.os.ENOSPC }, "") }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if Disk.is(.Flush) {
+            Disk.set(.None)
+            fail std.sys.io(.Other { code: std.os.EIO }, "")
+        }
+        std.sys.Fs.sync(fd, how)?
+    }
+    ..
+}
+
+/// A minute of the open session, or why it was not saved.
+priv fn minute(mut h: Home, secs: i64, now: i64) -> str needs { std.sys.Fs } {
+    try {
+        h.ready()?
+        "${store.sessions.tick(mut h.garden, secs, now)?.tick.focused_s}"
+    } catch { e => if e.message.starts_with("The garden could not be saved or read (") { "not saved" } else { e.message } }
+}
+
+test "a full disk costs nothing once there is room again" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        provide { Disk.Made } {
+            provide { Fs.Filling } {
+                let h = Home.open(temp.path(), utc(), T0)?
+                defer h.close()
+                let id = store.subjects.create_subject(mut h.garden, "Econ", .None, .None, T0)?.id.clone()
+                let _ = store.sessions.start_session(mut h.garden, id, T0)?
+                std.test.assert_eq("before", minute(mut h, 60, T0 + 60000), "60")
+                let device = h.garden.device_id.clone()
+                Disk.set(.Full)
+                std.test.assert_eq("full", minute(mut h, 60, T0 + 120000), "not saved")
+                assert h.garden.db.is_poisoned()
+                std.test.assert_eq("still full", minute(mut h, 120, T0 + 180000), "not saved")
+                // The file cannot be opened again yet either, and each minute tries.
+                Disk.set(.Shut)
+                std.test.assert_eq("shut", minute(mut h, 180, T0 + 240000), "not saved")
+                std.test.assert_eq("still shut", minute(mut h, 240, T0 + 300000), "not saved")
+                assert h.garden.lost
+                Disk.set(.None)
+                // The open session goes on, and the minutes that were not saved come with this one.
+                std.test.assert_eq("room again", minute(mut h, 300, T0 + 360000), "360")
+                assert !h.garden.lost && !h.garden.db.is_poisoned() && h.garden.device_id == device
+                assert h.garden.number("PRAGMA synchronous", [])? == 2 && h.garden.number("PRAGMA foreign_keys", [])? == 1
+                let stopped = store.sessions.stop_session(mut h.garden, 400, T0 + 760000)?.stopped.clone()
+                assert stopped.counted && stopped.session.focused_s == 760
+            }
+        }
+    }
+}
+
+test "a save whose flush failed is not lost, and not counted twice" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        provide { Disk.Made } {
+            provide { Fs.Filling } {
+                let h = Home.open(temp.path(), utc(), T0)?
+                defer h.close()
+                Disk.set(.Flush)
+                let made = try store.subjects.create_subject(mut h.garden, "Econ", .None, .None, T0)
+                assert made is .Err(_) && h.garden.db.is_poisoned()
+                h.ready()?
+                // The rows are in the file or they are not; the garden works either way.
+                let first = subjects_of(mut h.garden)?
+                assert first == "Econ" || first == ""
+                let _ = store.subjects.create_subject(mut h.garden, "Math", .None, .None, T0 + 1)?
+                std.test.assert_eq("both", subjects_of(mut h.garden)?, if first == "" { "Math" } else { "Econ,Math" })
+            }
+        }
+    }
+}

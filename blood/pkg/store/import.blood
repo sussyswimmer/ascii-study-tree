@@ -92,7 +92,7 @@ pub fn look(text: str, zone: base.zone.Zone, now: i64) -> rules.ImportSummary ne
 }
 
 /// Checks an export for the panel and says what is in it. Changes nothing.
-pub fn check_import(h: store.backup.Home, text: str, now: i64) -> rules.ImportSummary needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+pub fn check_import(mut h: store.backup.Home, text: str, now: i64) -> rules.ImportSummary needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
     h.ready()?
     look(text, h.garden.zone, now)?
 }

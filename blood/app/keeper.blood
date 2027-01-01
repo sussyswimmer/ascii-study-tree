@@ -125,6 +125,7 @@ pub fn Keeper.sample(mut k: Keeper, class: rules.classify.Class, now: Now) needs
 /// Whether the system gives windows and idle time to look at.
 pub fn Keeper.available(mut k: Keeper, yes: bool, now: Now) needs { std.sys.Fs } fails { rules.names.Refused } {
     store.settings.set_tracker_available(mut k.home.garden, yes)
+    k.home.ready()?
     k.sync(now)?
 }
 

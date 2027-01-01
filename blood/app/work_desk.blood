@@ -279,7 +279,7 @@ priv fn in_settings(ask: Ask) -> bool {
 
 /// Answers those. The garden is read again after it, so its settings are the new ones.
 pub fn Work.carry_kept(mut w: Work, mut k: app.keeper.Keeper, mut d: Outside, mut s: State, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
-    if !k.is_open() { return .Bad(store.backup.SHUT) }
+    try { k.home.ready()? } catch { e => return .Bad(e.message) }
     match ask {
         .SetWidget { on } => {
             try { store.settings.put_tx(mut k.home.garden, rules.desktop.WIDGET_KEY, if on { "1" } else { "0" }, s.wall_ms)? } catch { e => return .Bad(e.message) }

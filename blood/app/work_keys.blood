@@ -27,6 +27,7 @@ pub fn Outside.change_key(mut d: Outside, mut k: app.keeper.Keeper, action: rule
     try {
         d.hotkeys.change(action, typed, { ask => desk.hotkey(ask) }, { text =>
             try {
+                k.home.ready()?
                 store.settings.put_tx(mut k.home.garden, key, text, now)?
                 .None
             } catch { e => .Some(e.message) }

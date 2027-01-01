@@ -252,7 +252,7 @@ test "a garden goes out and comes back whole" {
             for (key, value) in own { store.settings.put_tx(mut h.garden, key, value, 0)? }
             store.settings.set_tracker_available(mut h.garden, true)
             old = h.garden.device_id.clone()
-            let inside = check_import(h, text, now)?
+            let inside = check_import(mut h, text, now)?
             assert inside.subjects == 1 && inside.sessions == 1
             // Checking changed nothing.
             assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine"
@@ -347,7 +347,7 @@ test "an open session stands in the way" {
         let _ = store.sessions.start_session(mut h.garden, econ, T0)?
         assert told(mut h, text, T0) == "Stop the session first."
         // Checking it is no harm.
-        let _ = check_import(h, text, T0)?
+        let _ = check_import(mut h, text, T0)?
         let _ = store.sessions.stop_session(mut h.garden, 0, T0)?
         store.settings.set_tracker_available(mut h.garden, true)
         sample(mut h.garden, .Study, .None, T0 + 1000)?
@@ -477,7 +477,7 @@ test "while the garden is shut nothing is checked or imported" {
         defer store.backup.Home.close(move h)
         assert h.shut is .Some(_)
         assert told(mut h, "{}", T0) == store.backup.SHUT
-        let refused = try { let _ = check_import(h, good()?, T0)?; "done" } catch { rules.names.Refused { message } => message.clone(), _ => ? }
+        let refused = try { let _ = check_import(mut h, good()?, T0)?; "done" } catch { rules.names.Refused { message } => message.clone(), _ => ? }
         assert refused == store.backup.SHUT
     }
 }
@@ -584,7 +584,7 @@ test "a busy year is imported in good time" {
         defer store.backup.Home.close(move h)
         let slow = base.yardstick.slowness_now()
         let t0 = std.sys.Clock.now()
-        let inside = check_import(h, text, T0)?
+        let inside = check_import(mut h, text, T0)?
         assert inside.sessions == 2
         let t1 = std.sys.Clock.now()
         import(mut h, text, T0)?

@@ -36,6 +36,7 @@ pub fn open(path: str, zone: base.zone.Zone, now: i64) -> store.Store needs { st
     let start = random_start()?
     let db = bsqlite.Database.open_rw(path) catch { e => fail open_failed(e) }
     let s = store.over(move db, zone, start)
+    s.path = .Some(path.clone())
     try { prepare(mut s, now)? } catch {
         rules.names.Refused { message } => {
             let said = message.clone()
@@ -63,6 +64,14 @@ pub fn open_in_memory(zone: base.zone.Zone, now: i64) -> store.Store needs { std
 
 /// Makes an open database a garden that is ready to use: the pragmas, every migration it has not had, its device id, and its rule seeds.
 pub fn prepare(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    connect(mut s)?
+    migrate_to(mut s, SCHEMA)?
+    set_device(mut s, now)?
+    seed(mut s, now)?
+}
+
+/// The pragmas that each connection to a garden is given.
+priv fn connect(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
     s.db.set_busy_timeout(std.time.seconds(5))
     pragma(mut s, "PRAGMA foreign_keys = ON")?
     // The first read of the file. A newer garden is refused before anything is written to it, its journal mode included.
@@ -70,9 +79,27 @@ pub fn prepare(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.
     pragma(mut s, "PRAGMA journal_mode = WAL")?
     // A save is on the disk once it is said to be. On a Mac the database would otherwise leave that to the next checkpoint, and a power cut would take it.
     pragma(mut s, "PRAGMA synchronous = FULL")?
-    migrate_to(mut s, SCHEMA)?
-    set_device(mut s, now)?
-    seed(mut s, now)?
+}
+
+/// Opens the garden's file again after the database gave its connection up. It does so when a save could not be written, on a full disk for one, and refuses
+/// everything from then on. What the store knows beside its rows stays, so the open session goes on. Called before each command, and does nothing while the
+/// connection is good; one that cannot be opened fails the command, and the next one tries again. Never inside a transaction.
+///
+/// Where a save's rows were written and only the flush failed, they are there after all, and the memory is a step behind them. Each step reads the rows first.
+pub fn mend(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !s.lost && !s.db.is_poisoned() { return }
+    let .Some(path) = s.path.clone() else { return }
+    s.lost = true
+    // The old one is closed first: Windows lets nothing else open the file before that.
+    let none = bsqlite.Database.open_memory_rw() catch { e => fail store.db_failed(e) }
+    bsqlite.Database.close(std.mem.replace(mut s.db, move none))
+    // The whole file was read through when it was first opened, and only this connection has written to it since.
+    let again = bsqlite.Database.open_rw_trusted(path) catch { e => fail store.db_failed(e) }
+    bsqlite.Database.close(std.mem.replace(mut s.db, move again))
+    // A file that went missing opens as an empty one, and nothing is to be written to that.
+    if version(mut s)? != SCHEMA { fail store.refused("The garden's file is missing.") }
+    connect(mut s)?
+    s.lost = false
 }
 
 priv fn pragma(mut s: store.Store, sql: str) needs { std.sys.Fs } fails { rules.names.Refused } {

@@ -534,8 +534,12 @@ pub fn Home.open(dir: str, zone: base.zone.Zone, now: i64) -> store.backup.Home 
     }
 }
 
-/// Fails with "The garden is not open." while there is none.
-pub fn Home.ready(h: store.backup.Home) fails { rules.names.Refused } { if h.shut is .Some(_) { fail store.refused(SHUT) } }
+/// Makes sure of the garden before a command: fails with "The garden is not open." while there is none, and opens its file again when the last save broke the
+/// connection to it (`store.schema.mend`).
+pub fn Home.ready(mut h: store.backup.Home) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if h.shut is .Some(_) { fail store.refused(SHUT) }
+    store.schema.mend(mut h.garden)?
+}
 
 /// Puts `new` in the garden's place, tells it what the system told the old one, closes the old one, and says that another garden is open.
 pub fn Home.replace(mut h: store.backup.Home, move new: store.Store) needs { std.sys.Fs } {
