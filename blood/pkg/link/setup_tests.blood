@@ -120,6 +120,20 @@ test "both Tilths know the same browsers" {
     }
 }
 
+test "what takes this Tilth off takes its own notes with it, and none of the other's" {
+    provide { std.sys.Host } {
+        let setup = std.sys.Fs.read_text("packaging/windows/setup.nsi")?
+        assert setup.contains("!define ID \"$HOST_NAME\"")
+        assert setup.contains("!define LOGIN \"${desk.folders.APP_NAME}\"")
+        for key in keys() { assert setup.contains("DeleteRegKey HKCU \"$key\\$${ID}\"") }
+        assert !setup.contains("com.tilth.app\"") && !setup.contains("com.tilth.app\\")
+        let remove = std.sys.Fs.read_text("packaging/linux/install.sh")?
+        assert remove.contains("id=\"$HOST_NAME\"")
+        assert remove.contains("/autostart/${desk.folders.APP_NAME}.desktop")
+        assert remove.contains("for b in ${std.text.join(browsers(false), " ")}; do")
+    }
+}
+
 test "the extension and the app agree" {
     provide { std.sys.Host } {
         // What is carried is what the folder has, but for this Tilth's own key and host: a line each.
