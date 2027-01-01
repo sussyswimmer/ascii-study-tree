@@ -227,6 +227,24 @@ test "the rail names the opener and each subject, and shows a subject's short na
     assert d.w == 44.0 && d.h == app.theme.ROW_H && d.x == 4.0
 }
 
+test "a name beside the rail is written in every script it has" {
+    let r = rig()
+    let .Some(g) = r.s.read else {
+        assert false
+        return
+    }
+    for x in mut g.subjects { if x.id == "sub-1" { x.name = "বাংলা 中文" } }
+    r.s.read = .Some(g)
+    r.show()
+    let (x, y) = r.mid(disc_id("sub-1"))
+    r.move_to(x, y)
+    let words = app.over_at("nav-over").child("tip").child("slip").child("words")
+    assert r.there(words)
+    // Windows and a Mac find the typefaces by themselves.
+    let parts = words.index(0)
+    std.test.assert_eq("two parts", r.there(parts.child("part0")) && r.there(parts.child("part1")), std.os.target() == .Linux)
+}
+
 test "the pointer resting on the rail opens the sidebar after the wait, and leaving it closes it after the grace" {
     let r = rig()
     r.move_to(26.0, 400.0)

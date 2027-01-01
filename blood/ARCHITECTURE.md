@@ -79,7 +79,7 @@ Ask the tools first: `blood guide <topic>`, `blood map --sig 'ui.View.row*'`, `b
 - `v.key` shortcuts work with a button focused, not with a field. `draw` must be pure. State changed outside a `Scene` is not redrawn in tests.
 - Names can be in any script, and Tilth's typefaces hold Latin, Greek and Cyrillic alone. Anything a person typed is written with `app.faces.write`, `write_box` or `write_name`
   and measured with `app.faces.width`, in a style from `app.faces.styled` or `of`. On Linux that takes an installed typeface of the name's script, since ui writes a run in one
-  typeface; Windows and a Mac find theirs by themselves. `app.order` puts a name with Arabic or Hebrew in the order ui needs. Without a typeface for a script its letters are boxes.
+  typeface, and a name in several scripts is a row of runs (`app.order.parted`), broken at the `room` it is given; Windows and a Mac find theirs by themselves. `app.order` puts a name with Arabic or Hebrew in the order ui needs. Without a typeface for a script its letters are boxes.
 - The garden and the charts are pixels of Tilth's own, so there `desk.words` has the system draw a run into a mask, and `scene.ink` lays it into its cells by its measured size.
 - How a screen is written is shown by `app/gallery.blood`, and how it asks for things by the next section.
 

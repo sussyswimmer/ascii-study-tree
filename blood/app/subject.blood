@@ -133,11 +133,11 @@ priv fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str) {
 }
 
 /// A quiet sentence.
-priv fn note(mut v: ui.View<Msg>, key: str, words: str, lead: f32, under: f32, color: ui.Color) {
+priv fn note(mut v: ui.View<Msg>, key: str, words: str, lead: f32, under: f32, color: ui.Color, room: f32 = 0.0) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if lead > 0.0 { v.spacer("lead", .Fill, .Fixed(lead)) }
         let st = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5), color), words))
-        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st, room)
         if under > 0.0 { v.spacer("under", .Fill, .Fixed(under)) }
     }
 }
@@ -221,7 +221,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             v.describe_label(x.name)
         }
     }, { mut v =>
-        note(mut v, "sub", sub_line(s, x), 0.0, 12.0, app.theme.ink2())
+        note(mut v, "sub", sub_line(s, x), 0.0, 12.0, app.theme.ink2(), room)
         fact(mut v, "hours", "Hours studied", scene.labels.hours_text(x.points.to_f64()))
         fact(mut v, "week", "This week", scene.labels.hours_text(x.minutes7d.to_f64()))
         fact(mut v, "last", "Last studied", rules.shell.ago_text(x.last_studied_at, s.wall_ms, s.zone))
@@ -255,7 +255,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
                 app.kit.rule(mut v, "rule")
                 v.spacer("air", .Fill, .Fixed(14.0))
                 let st = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.5), app.theme.ink()), x.name))
-                app.faces.write_box(mut v, "ask", "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings.", .Fill, .Hug, st)
+                app.faces.write_box(mut v, "ask", "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings.", .Fill, .Hug, st, room)
                 v.spacer("under", .Fill, .Fixed(12.0))
                 v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     app.kit.button_esc(mut v, "delete", "Delete", app.kit.Btn { kind: .Strong }, Msg.Delete, Msg.Keep)

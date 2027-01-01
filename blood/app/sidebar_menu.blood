@@ -342,12 +342,12 @@ priv fn error_h(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) -> f32 
     if words == "" { 0.0 } else { lines_in(mut v, words, app.theme.prose(app.theme.T_SMALL), width - 38.0) * app.theme.T_SMALL * 1.45 + 24.0 }
 }
 
-priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str) {
+priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, width: f32) {
     if words == "" { return }
     let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 8.0 } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
         let st = v.style(app.faces.styled(app.theme.text(note_font(), app.theme.ink2()), words))
-        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st, width - 24.0)
     }
 }
 
@@ -412,7 +412,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         app.kit.MenuMore { min_w: wide, extra_h: extra },
         { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
             let _ = w
-            draw_note(mut v, "ask", asked)
+            draw_note(mut v, "ask", asked, inside)
             if colour { swatches(mut v, list, at) }
         },
         { (mut v: ui.View<app.sidebar.Msg>, i: u64) -> () =>
@@ -420,7 +420,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         },
         { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
             let _ = w
-            draw_note(mut v, "note", told)
+            draw_note(mut v, "note", told, inside)
             if wrong != "" {
                 let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
                 v.col("wrong", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => app.kit.problem(mut v, "slip", wrong) }

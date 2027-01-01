@@ -170,9 +170,9 @@ priv fn groove_line() -> ui.Color { ui.Color.from_rgb(0x858585u32, 1.0) }
 priv fn small_font() -> ui.Font { app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5) }
 
 /// A quiet sentence of a form.
-priv fn note(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
+priv fn note(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color, room: f32 = 0.0) {
     let st = v.style(app.faces.styled(app.theme.text(small_font(), color), words))
-    app.faces.write_box(mut v, key, words, .Fill, .Hug, st)
+    app.faces.write_box(mut v, key, words, .Fill, .Hug, st, room)
 }
 
 /// How wide a small button with this word is.
@@ -347,7 +347,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
         if item.mode is .Plant {
             more(mut v) { mut v =>
                 let archived_name = if subject is .Some(sub) { if sub.archived { sub.name.clone() } else { "" } } else { "" }
-                note(mut v, "ask", if archived_name != "" { "$archived_name is archived. Plant it as:" } else { "Which subject was this?" }, app.theme.ink3())
+                note(mut v, "ask", if archived_name != "" { "$archived_name is archived. Plant it as:" } else { "Which subject was this?" }, app.theme.ink3(), form_w)
                 v.spacer("ask-under", .Fill, .Fixed(8.0))
                 picker(mut v, id, "Plant as", pick, live, menu_open, form_w)
                 foot(mut v, id, "Plant", .Primary, item.busy || pick == "")
@@ -384,7 +384,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                             }
                             v.spacer("ends-under", .Fill, .Fixed(8.0))
                             let st = v.style(app.faces.styled(app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink()), words))
-                            app.faces.write_box(mut v, "preview", words, .Fill, .Hug, st)
+                            app.faces.write_box(mut v, "preview", words, .Fill, .Hug, st, form_w)
                             v.spacer("preview-under", .Fill, .Fixed(8.0))
                             note(mut v, "rule", "A part under 10 focused minutes is discarded.", app.theme.ink3())
                             foot(mut v, id, "Split", .Primary, item.busy)

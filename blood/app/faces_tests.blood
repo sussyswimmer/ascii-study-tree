@@ -70,3 +70,25 @@ test "faces: every script gets a typeface, whatever is installed" {
         }
     }
 }
+
+/// The parts of words, each with the script whose typeface it is written in, or "own".
+fn told(words: str) -> str {
+    let out: Vec<str> = []
+    for p in parts(words, false, of_on(app.theme.semi(14.0), words, true)) {
+        let face = p.1.face
+        out.push("${p.0}:${if face < FIRST { if face == app.theme.SANS_SEMI { "own" } else { "light" } } else { "${(face - FIRST) / 2}${if (face - FIRST) % 2 == 1 { "" } else { "light" }}" }}")
+    }
+    std.text.join(out, "|")
+}
+
+test "faces: a name in two scripts is written in a typeface for each, as heavy as it was asked for" {
+    let bengali = asked("বাংলা")
+    let thai = asked("ไทย")
+    let arabic = asked("كتاب")
+    for words in ["বাংলা 中文", "हिन्दी 한국어", "ภาษาไทย 日本語", "中文 한국어", "كتاب 中文", "中文 বাংলা কলা"] { std.test.assert_eq(words, mixed(words), true) }
+    for words in ["", "Economics", "中文 B", "日本の数学", "বাংলা 2।", "✏️ বাংলা", "كتاب، ١٢", "한국어 B", "Русский 中文"] { std.test.assert_eq(words, mixed(words), false) }
+    std.test.assert_eq("bengali", told("বাংলা 中文"), "বাংলা :$bengali|中文:$HAN")
+    std.test.assert_eq("thai", told("ภาษาไทย 日本語の B"), "ภาษาไทย :$thai|日本語の :$KANA|B:own")
+    std.test.assert_eq("korean", told("中文 한국어"), "中文 :$HAN|한국어:$HANGUL")
+    std.test.assert_eq("arabic", told("中文 كتاب"), "中文 :$HAN|كتاب:$arabic")
+}

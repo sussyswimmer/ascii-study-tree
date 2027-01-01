@@ -203,9 +203,8 @@ fn before(line: str, pieces: Vec<Piece>, k: u64) -> u32 {
     if cp == 0 { 0 } else { over(line, pieces[k + 1], cp) }
 }
 
-/// A line for a window that sets its run from right to left once its first letter does.
-fn first_line(line: str, turn: bool) -> str {
-    let pieces = seen(line, turn)
+/// Pieces of a line for a window that sets their run from right to left once its first letter does.
+fn first_run(line: str, pieces: [Piece]) -> str {
     let out: Vec<str> = []
     let turned = false
     let found = false
@@ -270,9 +269,36 @@ fn laid_on(words: str, way: Way, own: bool) -> str {
     let lines: Vec<str> = []
     for line in words.split("\n") {
         let turn = own && starts_rtl(line)
-        lines.push(if way == .First { first_line(line, turn) } else { left_line(line, turn) })
+        lines.push(if way == .First { first_run(line, seen(line, turn)) } else { left_line(line, turn) })
     }
     std.text.join(lines, "\n")
+}
+
+/// A line in parts, each in letters of one kind as `kind` tells it of a character, in the order in which they stand from left to right and each as `laid` would
+/// give it. What is of no kind (0), such as a space, goes with what stands to its left.
+pub fn parted(line: str, own: bool, kind: |u32| -> u8) -> Vec<(str, u8)> {
+    let pieces = seen(line, own && starts_rtl(line))
+    let out: Vec<(str, u8)> = []
+    let from: u64 = 0
+    let now: u8 = 0
+    for i in 0..=pieces.len() {
+        let next = if i < pieces.len() { kind(pieces[i].cp) } else { 0u8 }
+        if i < pieces.len() && (next == 0 || now == 0 || next == now) {
+            if now == 0 { now = next }
+            continue
+        }
+        if i > from { out.push((part_run(line, pieces[from..i]), now)) }
+        from = i
+        now = next
+    }
+    out
+}
+
+fn part_run(line: str, pieces: [Piece]) -> str {
+    for p in pieces { if rtl(p.cp) || (p.cp >= 0x06f0 && p.cp <= 0x06f9) { return first_run(line, pieces) } }
+    let out: Vec<str> = []
+    for p in pieces { if p.level % 2 == 1 && mirrored(p.cp) is .Some(m) { out.push(std.text.from_scalar(m)) } else { out.push("${line[p.from..p.to]}") } }
+    std.text.join(out, "")
 }
 
 /// Words as this system's window has to be given them. Words without a right-to-left letter are given as they are.

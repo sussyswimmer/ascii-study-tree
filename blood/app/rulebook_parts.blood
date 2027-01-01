@@ -336,7 +336,7 @@ pub fn led<Msg>(mut v: ui.View<Msg>, key: str, spec: Led) {
         }
         if after != "" {
             let st = v.style(app.faces.styled(app.theme.text(spec.rest_font, spec.rest_ink), after))
-            app.faces.write_box(mut v, "after", after, .Fill, .Hug, st)
+            app.faces.write_box(mut v, "after", after, .Fill, .Hug, st, spec.room)
             v.decorative()
         }
     }

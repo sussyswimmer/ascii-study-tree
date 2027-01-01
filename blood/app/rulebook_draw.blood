@@ -206,10 +206,10 @@ priv fn verdict(mut v: ui.View<Msg>, key: str, state: Option<rules.SampleState>,
     }
 }
 
-priv fn plain_line(mut v: ui.View<Msg>, key: str, words: str) {
+priv fn plain_line(mut v: ui.View<Msg>, key: str, words: str, room: f32) {
     let size = app.theme.T_BODY
     let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: size * 1.5, trim_line_height: false, ..app.theme.prose(size) }, app.theme.ink2()), words))
-    app.faces.write_box(mut v, key, words, .Fill, .Hug, st)
+    app.faces.write_box(mut v, key, words, .Fill, .Hug, st, room)
 }
 
 priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
@@ -240,7 +240,7 @@ priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
                         app.rulebook_parts.lead_line(mut v, "says", "${x.verdict}.", x.detail, inner_w)
                         if x.more is .Some(more) {
                             gap(mut v, "more-gap", 4.0)
-                            plain_line(mut v, "more", more)
+                            plain_line(mut v, "more", more, inner_w)
                         }
                         if x.meant is .Some(a) {
                             gap(mut v, "meant-gap", 8.0)
@@ -248,7 +248,7 @@ priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
                         }
                     }
                     .None => {
-                        plain_line(mut v, "says", TRY_APP_EMPTY)
+                        plain_line(mut v, "says", TRY_APP_EMPTY, inner_w)
                         v.describe_live_polite()
                     }
                 }
@@ -265,11 +265,11 @@ priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
                         app.rulebook_parts.lead_line(mut v, "says", "${x.verdict}.", x.detail, inner_w)
                         if caveat != "" {
                             gap(mut v, "more-gap", 4.0)
-                            plain_line(mut v, "more", caveat)
+                            plain_line(mut v, "more", caveat, inner_w)
                         }
                     }
                     .None => {
-                        plain_line(mut v, "says", TRY_TITLE_EMPTY)
+                        plain_line(mut v, "says", TRY_TITLE_EMPTY, inner_w)
                         v.describe_live_polite()
                     }
                 }
@@ -414,6 +414,9 @@ priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: boo
                 let what = what_text(r)
                 let on = r.enabled
                 let label = r.label.clone()
+                // The row holds the grip and the box, the name, the tag, Edit and Delete, 6 apart.
+                let small = app.theme.medium(app.theme.T_SMALL)
+                let label_w = room - 44.0 - v.measure_text(rules.shell_detect.match_text(r.match_on), small) - 16.0 - v.measure_text(EDIT, small) - 22.0 - 28.0 - 18.0 - 1.0
                 v.stack("on", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     let action = v.scope_id().child("action")
                     app.rulebook_parts.tick_action(mut v, r.label, on, ListMsg.Toggle(id.clone()))
@@ -427,7 +430,7 @@ priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: boo
                         }
                         app.rulebook_parts.tick(mut v, "box", on, action)
                         let name = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }, if on { app.theme.ink() } else { app.theme.ink3() }), label))
-                        app.faces.write_box(mut v, "label", label, .Fill, .Hug, name)
+                        app.faces.write_box(mut v, "label", label, .Fill, .Hug, name, label_w)
                     }
                 }
                 app.kit.tag(mut v, "tag", rules.shell_detect.match_text(r.match_on))

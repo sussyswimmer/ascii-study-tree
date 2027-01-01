@@ -216,11 +216,11 @@ priv fn odd(length: f32) -> f32 { if std.i64.rem_floor(length.to_i64(), 2) == 1 
 priv fn top(by: f32) -> ui.Insets { ui.Insets { left: 0.0, right: 0.0, top: by, bottom: 0.0 } }
 
 /// One of the sheet's lines of words.
-priv fn words(mut v: ui.View<Msg>, key: str, text: str, above: f32, font: ui.Font, line: f32, ink: ui.Color) {
+priv fn words(mut v: ui.View<Msg>, key: str, text: str, above: f32, font: ui.Font, line: f32, ink: ui.Color, wide: f32) {
     let room = v.style(ui.Style { pad: top(above) })
     v.col(key, ui.Box { style: room, w: .Fill, h: .Hug }) { mut v =>
         let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..font }, ink), text))
-        app.faces.write_box(mut v, "words", text, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", text, .Fill, .Hug, st, wide)
     }
 }
 
@@ -252,8 +252,8 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
                 app.kit.text(mut v, "title", TITLE, app.theme.text(title, app.theme.ink()))
                 v.describe_heading()
                 v.request_a11y_focus(s.overlay.shows)
-                words(mut v, "rule", rule, 10.0, app.theme.medium(T_PAGE), LINE_RULE, app.theme.ink())
-                words(mut v, "goal", goal, 6.0, app.theme.mono(T_GOAL), LINE_GOAL, app.theme.ink2())
+                words(mut v, "rule", rule, 10.0, app.theme.medium(T_PAGE), LINE_RULE, app.theme.ink(), inner_w(s.overlay.w))
+                words(mut v, "goal", goal, 6.0, app.theme.mono(T_GOAL), LINE_GOAL, app.theme.ink2(), inner_w(s.overlay.w))
                 let answers = v.style(ui.Style { pad: top(29.0) })
                 if wide {
                     v.row("actions", ui.Box { style: answers, w: .Fill, h: .Hug, gap: BUTTON_GAP }) { mut v =>

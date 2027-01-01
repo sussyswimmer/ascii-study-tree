@@ -76,7 +76,61 @@ fn of_on(font: ui.Font, words: str, linux: bool) -> ui.Font {
     ui.Font { face: FIRST + (i * 2 + heavy).to_u8(), ..font }
 }
 
-/// The same font in the typeface that these words need. Words are measured and drawn in what this gives.
+/// What a part of a line is written in: nothing of its own, Tilth's own typeface, one that the window finds for it, or from `KINDS` on a script's.
+const ANY: u8 = 0
+const OWN: u8 = 1
+const FOUND: u8 = 2
+const KINDS: u8 = 3
+
+/// The kind of a character. Chinese letters among Japanese ones are Japanese (`kana`).
+fn kind(cp: u32, kana: bool) -> u8 {
+    if cp == 0x20 || cp == 0xa0 { return ANY }
+    if cp < 0x0530 { return OWN }
+    // Signs that several scripts share: India's two full stops, and Arabic's comma, marks and stroke.
+    if cp == 0x0964 || cp == 0x0965 || cp == 0x060c || cp == 0x061b || cp == 0x061f || cp == 0x0640 { return ANY }
+    if held(SCRIPTS[HANGUL], cp) || (cp >= 0x3130 && cp <= 0x318f) { return KINDS + HANGUL.to_u8() }
+    if held(SCRIPTS[KANA], cp) { return KINDS + KANA.to_u8() }
+    if held(SCRIPTS[HAN], cp) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xff65) { return KINDS + (if kana { KANA } else { HAN }).to_u8() }
+    for i in 3..SCRIPTS.len() { if held(SCRIPTS[i], cp) { return KINDS + i.to_u8() } }
+    // Armenian, Georgian and others with no typeface of their own here.
+    if ui.tokens.bidi_class(cp) == ui.tokens.BIDI_L && cp < 0x10000 { FOUND } else { OWN }
+}
+
+/// Whether one typeface is not enough for these words, as in "বাংলা 中文".
+fn mixed(words: str) -> bool {
+    let first: u8 = ANY
+    for cp: u32 in words.chars() {
+        if cp < 0x0530 { continue }
+        let k = kind(cp, false)
+        if k == ANY || k == OWN { continue }
+        // Japanese is written in Chinese letters too.
+        let k = if k == KINDS + KANA.to_u8() { KINDS + HAN.to_u8() } else { k }
+        if first == ANY { first = k } else if first != k { return true }
+    }
+    false
+}
+
+fn here_mixed(words: str) -> bool {
+    match std.os.target() {
+        .Linux => mixed(words)
+        _ => false
+    }
+}
+
+/// A line in parts of one typeface each, and that typeface. `font` is the one that `of` gives for all of it.
+fn parts(line: str, own: bool, font: ui.Font) -> Vec<(str, ui.Font)> {
+    let kana = false
+    for cp: u32 in line.chars() { if held(SCRIPTS[KANA], cp) { kana = true } }
+    let heavy: u8 = if font.face == app.theme.SANS_SEMI || (font.face >= FIRST && (font.face - FIRST) % 2 == 1) { 1 } else { 0 }
+    let plain: u8 = if font.face < FIRST { font.face } else if heavy == 1 { app.theme.SANS_SEMI } else { app.theme.SANS }
+    let out: Vec<(str, ui.Font)> = []
+    for p in app.order.parted(line, own, { cp => kind(cp, kana) }) {
+        out.push((p.0.clone(), ui.Font { face: if p.1 < KINDS { plain } else { FIRST + (p.1 - KINDS) * 2 + heavy }, ..font }))
+    }
+    out
+}
+
+/// The same font in the typeface that these words need. Words are measured and drawn in what this gives, and where one typeface is not enough in several.
 pub fn of(font: ui.Font, words: str) -> ui.Font {
     match std.os.target() {
         .Linux => of_on(font, words, true)
@@ -88,28 +142,100 @@ pub fn of(font: ui.Font, words: str) -> ui.Font {
 pub fn styled(style: ui.Style, words: str) -> ui.Style { ui.Style { font: of(style.font, words), ..style } }
 
 /// Words in a style made for them, in the order the window needs. A screen reader is told the words themselves.
-pub fn write<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.StyleId) {
-    let run = app.order.laid(words)
-    v.text(key, run, style)
-    if run != words { v.describe_label(words) }
-}
+pub fn write<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.StyleId) { put(mut v, key, words, false, .Hug, .Hug, style, 0.0) }
 
 /// A name by itself in its row, which starts at the right when its first letter is Arabic or Hebrew.
-pub fn write_name<Msg>(mut v: ui.View<Msg>, key: str, name: str, style: ui.StyleId) {
-    let run = app.order.laid_name(name)
-    v.text_box(key, run, .Fill, .Hug, style)
-    if run != name { v.describe_label(name) }
+pub fn write_name<Msg>(mut v: ui.View<Msg>, key: str, name: str, style: ui.StyleId) { put(mut v, key, name, true, .Fill, .Hug, style, 0.0) }
+
+/// Words in a box of a width, where they wrap. Right-to-left words that wrap keep their order only within a line. `room` is how wide a box that fills its place
+/// is: words in letters of several scripts are broken to it, and without it they stand in one line and are cut at its end.
+pub fn write_box<Msg>(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, room: f32 = 0.0) {
+    put(mut v, key, words, false, w, h, style, if h is .Fixed(_) { 0.0 } else if w is .Fixed(wide) { wide } else { room })
 }
 
-/// Words in a box of a width, where they wrap. Right-to-left words that wrap keep their order only within a line.
-pub fn write_box<Msg>(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
-    let run = app.order.laid(words)
+fn put<Msg>(mut v: ui.View<Msg>, key: str, words: str, own: bool, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, room: f32) {
+    if here_mixed(words) {
+        put_parts(mut v, key, words, own, w, h, style, room)
+        return
+    }
+    let run = if own { app.order.laid_name(words) } else { app.order.laid(words) }
     v.text_box(key, run, w, h, style)
     if run != words { v.describe_label(words) }
 }
 
-/// How wide words are when `write` writes them, in the typeface they need in place of `plain`.
-pub fn width<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font) -> f32 { v.measure_text(app.order.laid(words), of(plain, words)) }
+/// The window writes a run in one typeface, so each part is a run of its own, side by side on one baseline.
+fn put_parts<Msg>(mut v: ui.View<Msg>, key: str, words: str, own: bool, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, room: f32) {
+    let look = v.lookup_style(style)
+    let font = look.font
+    let side: ui.Justify = match look.text_align ?? font.align {
+        .Center => .Center
+        .Right => .End
+        _ => .Start
+    }
+    let lines = broken(mut v, words, font, room)
+    let tall: ui.Sizing = if font.line_height > 0.0 { .Fixed(font.line_height) } else { .Hug }
+    let whole = if w is .Fill && room <= 0.0 { v.style(ui.Style { clip_children: true, ..look }) } else { style }
+    v.col(key, ui.Box { style: whole, w, h }) { mut v =>
+        v.describe_label(words)
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box { w: if w is .Hug { .Hug } else { .Fill }, h: tall, align: .Baseline, justify: side }) { mut v =>
+                v.decorative()
+                let of_line = parts(lines[i], own, font)
+                for k in 0..of_line.len() {
+                    let st = v.style(ui.Style {
+                        font: ui.Font { align: .Left, ..of_line[k].1 }, color: look.color, hover_color: look.hover_color, pressed_color: look.pressed_color
+                        inherit_hover: look.inherit_hover, text_trim: look.text_trim
+                    })
+                    // As wide as its letters, so it never gives way to the next and wraps.
+                    v.text_box("part$k", of_line[k].0, .Fixed(v.measure_text(of_line[k].0, of_line[k].1) + 0.5), .Hug, st)
+                }
+            }
+        }
+    }
+}
+
+/// The lines of words in letters of several scripts in a width, 0 for one line: broken at spaces, and inside a word that is too long for a line.
+fn broken<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> Vec<str> {
+    if room <= 0.0 { return [words.clone()] }
+    let lines: Vec<str> = []
+    for whole in words.split("\n") {
+        let line = ""
+        for word in whole.split(" ") {
+            let next = if line == "" { word.clone() } else { "$line $word" }
+            if parts_w(mut v, next, font) <= room {
+                line = next
+                continue
+            }
+            if line != "" { lines.push(line) }
+            line = ""
+            let at: u64 = 0
+            while at < word.len() {
+                let end = std.text.next_grapheme(word, at)
+                let more = "$line${word[at..end]}"
+                if line != "" && parts_w(mut v, more, font) > room {
+                    lines.push(line)
+                    line = "${word[at..end]}"
+                } else {
+                    line = more
+                }
+                at = end
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+fn parts_w<Msg>(mut v: ui.View<Msg>, line: str, font: ui.Font) -> f32 {
+    let sum: f32 = 0.0
+    for p in parts(line, false, font) { sum += v.measure_text(p.0, p.1) }
+    sum
+}
+
+/// How wide words are when `write` writes them, in the typefaces they need in place of `plain`.
+pub fn width<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font) -> f32 {
+    if here_mixed(words) { parts_w(mut v, words, plain) } else { v.measure_text(app.order.laid(words), of(plain, words)) }
+}
 
 /// Adds the scripts' typefaces to Tilth's own. A script with none on this computer gets those too, so the rest of a name keeps its look.
 pub fn add(mut fonts: ui.app.FontSet) needs { desk.Sys } {

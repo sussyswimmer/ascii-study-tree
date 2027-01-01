@@ -78,6 +78,23 @@ test "order: a name by itself starts at the side its first letter asks for" {
     std.test.assert_eq("no letter", laid_on("12", .Left, true), "12")
 }
 
+/// The parts of a line with the kind of each: 1 Arabic, 2 Chinese, 3 Latin, and a space of none.
+fn told(line: str, own: bool) -> str {
+    let out: Vec<str> = []
+    for p in parted(line, own, { cp => if cp == 0x20 { 0u8 } else if cp >= 0x0600 && cp <= 0x06ff { 1u8 } else if cp >= 0x4e00 { 2u8 } else { 3u8 } }) { out.push("${p.1}<${p.0}>") }
+    std.text.join(out, "")
+}
+
+test "order: a name in two kinds of letters is in parts that stand from left to right, each in the order the window needs" {
+    std.test.assert_eq("plain", told("中文 B 中", false), "2<中文 >3<B >2<中>")
+    std.test.assert_eq("spaces first", told("  中 B", false), "2<  中 >3<B>")
+    std.test.assert_eq("empty", told("", true), "")
+    // The Arabic part is given from its right end; the space beside it goes with what stands to its left.
+    std.test.assert_eq("arabic last", told("中文 كتاب", false), "2<中文 >1<كتاب>")
+    std.test.assert_eq("arabic first, by itself", told("كتاب 中文", true), "2<中文 >1<كتاب>")
+    std.test.assert_eq("arabic first, in a sentence", told("كتاب 中文", false), "1<${laid_on("كتاب ", .First, false)}>2<中文>")
+}
+
 test "order: Persian digits with no letter before them stay in order" {
     // The window takes them for Arabic and sets them from right to left, so they are given from their last.
     std.test.assert_eq("alone", laid_on("۱۲", .First, false), "۲${APART}۱")
