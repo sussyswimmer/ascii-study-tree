@@ -37,7 +37,8 @@ jobs:
       matrix:
         include:
           - { name: Linux, on: ubuntu-24.04 }
-          - { name: macOS, on: macos-15 }
+          # Blood's own tools on a Mac are for Apple silicon only. GitHub gave no machine with macOS 15, the oldest Blood builds for, in three tries.
+          - { name: macOS, on: macos-latest }
     env:
       # Only whether the keys are there, not the keys: those go to the one step that needs them.
       SIGN: ${{ secrets.APPLE_CERTIFICATE != '' && github.event_name != 'pull_request' && matrix.name == 'macOS' }}
