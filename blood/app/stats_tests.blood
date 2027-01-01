@@ -242,6 +242,42 @@ test "Stats: beside the pinned sidebar in the smallest window the lines over the
     assert (wide.w - narrow.w - 4.0).abs() < 0.1
 }
 
+test "Stats: a list of subjects longer than the window ends inside it, and the keys and the wheel reach its last entry" {
+    let (s, d) = open_at(760.0, 520.0)
+    let .Some(data) = s.stats.data else { assert false; return }
+    let more = data.clone()
+    for i in 0..30 {
+        let one = more.subjects[0].clone()
+        one.id = "more-$i"
+        one.name = "Mathematics: Analysis and Approaches $i"
+        more.subjects.push(one)
+    }
+    s.stats.data = .Some(move more)
+    d.press(mut s, app.stats_frame.select_id(s, .Subject))
+    let n = app.stats.menu_items(s, .Subject).len()
+    assert s.stats.menu.open && n > 30
+    let panel = over().child("menu").child("frame").child("panel")
+    let .Some(p) = d.w.rect_of(panel) else { assert false; return }
+    assert p.y >= 7.0 && p.y + p.h <= 513.0
+    // The names are cut to the room there is for them, so none goes on to a second line.
+    let .Some(words) = d.w.rect_of(panel.index(1).child("face").child("words")) else { assert false; return }
+    assert words.w == app.kit.MENU_MAX_W - app.kit.MENU_INSET
+    d.key(mut s, .End)
+    let .Some(last) = d.w.rect_of(item_id(n - 1)) else { assert false; return }
+    assert last.y >= p.y && last.y + last.h <= p.y + p.h
+    d.key(mut s, .Home)
+    assert d.w.scroll_of(panel) == 0.0
+    // The wheel moves the list and the keys stay where they were; nothing pulls it back.
+    for _ in 0..40 { d.w.input_with(mut s, .Wheel { x: p.x + 40.0, y: p.y + 200.0, dy: 120.0, dx: 0.0 }, draw_it, drive) }
+    d.turn(mut s)
+    let .Some(end) = d.w.rect_of(item_id(n - 1)) else { assert false; return }
+    assert end.y + end.h <= p.y + p.h
+    let want = s.stats.choices.subjects[n - 2].id.clone()
+    d.click(mut s, end.x + 20.0, end.y + 10.0)
+    assert !s.stats.menu.open
+    assert s.stats.shown.subject_id == .Some(want)
+}
+
 test "Stats: the smallest window and smaller ones keep every control in the card and the keyboard free" {
     // Smaller than the window can be made: nothing is asked of it but to lay out and draw.
     for size in [[520.0f32, 360.0f32], [400.0f32, 300.0f32], [300.0f32, 200.0f32], [120.0f32, 90.0f32]] {

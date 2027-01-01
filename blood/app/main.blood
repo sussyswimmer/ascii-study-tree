@@ -137,6 +137,7 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
         s.panel_seen = s.panel.clone()
         if w.scroll_of(body) != 0.0 && w.set_host_scroll(body, 0.0, .Settled, t_ns) { side = true }
     }
+    if s.follow_menu(mut w, t_ns) { side = true }
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
     if app.inbox.follow(mut s, mut w, t_ns) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) { return true }
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }
@@ -152,6 +153,18 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, t_ns) || side }
     if !s.card_open() { return side }
     app.kit.panel_reveal(mut w, s.card_id(), given, t_ns) || side
+}
+
+/// A menu too long for the window keeps the entry the keys are on in sight. Only one is open at a time.
+priv fn State.follow_menu(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    if s.sidebar.menu_keys.follow(mut w, app.sidebar.menu_id(), t_ns) { return true }
+    if s.onboarding.menu.follow(mut w, over_at("onboarding").child("menu"), t_ns) { return true }
+    match s.panel {
+        .Inbox => s.inbox.menu.follow(mut w, over_at("inbox-over").child("menu"), t_ns)
+        .Stats => s.stats.menu.follow(mut w, over_at("stats-over").child("menu"), t_ns)
+        .Rules => s.rulebook.menu.follow(mut w, app.rulebook.over().child("menu"), t_ns)
+        _ => false
+    }
 }
 
 /// Whether a card stands at the top right.

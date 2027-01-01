@@ -515,6 +515,12 @@ test "an open menu takes the keys and the pointer: arrows move, Enter chooses, E
     p.press(mut t, act("more"))
     p.press(mut t, item(1))
     assert t.menu.open && t.chosen is .None
+    // Nor does a press between its entries and its edge close it.
+    let .Some(edge) = p.w.rect_of(item(0)) else { assert false; return }
+    p.w.input_with(mut t, .Down { x: edge.x - 3.0, y: edge.y + 10.0 }, draw, on)
+    p.w.input_with(mut t, .Up { x: edge.x - 3.0, y: edge.y + 10.0 }, draw, on)
+    p.show(t)
+    assert t.menu.open && t.chosen is .None
     p.press(mut t, item(0))
     assert t.chosen == .Some(0) && !t.menu.open
 
