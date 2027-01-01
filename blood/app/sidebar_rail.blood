@@ -34,13 +34,27 @@ pub fn released_on(e: ui.DragEvent) -> bool {
     e.x >= e.rect.x && e.x < e.rect.x + e.rect.w && e.y >= e.rect.y && e.y < e.rect.y + e.rect.h
 }
 
+/// The rail buttons before and after one, where Tab has to be told of them.
+pub struct Near { pub back: Option<app.sidebar.Rail> = .None, pub on: Option<app.sidebar.Rail> = .None }
+
+/// What stands before and after `i` among the rail's `live` badges: past the last is Settings, and before the first is Rules.
+priv fn near(g: rules.Garden, live: [u64], i: u64) -> Near {
+    Near {
+        back: .Some(if i == 0 { .Rules } else { .Subject(g.subjects[live[i - 1]].id.clone()) })
+        on: .Some(if i + 1 < live.len() { .Subject(g.subjects[live[i + 1]].id.clone()) } else { .Settings })
+    }
+}
+
 /// A rail button's hands: the keyboard presses it, and the pointer presses, pulls the sidebar out of it, or lets go on it.
-/// Its press, focus and name are "b" / "action"; `face` draws what it shows, told whether it is lit.
-priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Rail, current: bool, h: f32, face: |mut ui.View<app.sidebar.Msg>, bool| -> ()) {
+/// Its press, focus and name are "b" / "action"; `face` draws what it shows, told whether it is lit. `near` is where Tab goes from it, back
+/// and on, where the window's own order would pass by the badges that are scrolled out of sight.
+priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Rail, near: Near, current: bool, h: f32, face: |mut ui.View<app.sidebar.Msg>, bool| -> ()) {
     v.stack("b", ui.Box { w: .Fixed(BUTTON_W), h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, app.sidebar.Msg.RailKey(what.clone()))
+        if near.back is .Some(to) { v.on_key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.RailTab(to.clone())) }
+        if near.on is .Some(to) { v.on_key(.Tab, ui.Mods {}, app.sidebar.Msg.RailTab(to.clone())) }
         v.on_input_masked(ui.InputMask.of(.Move).with(.Leave), hover)
         v.on_drag({ (e: ui.DragEvent) -> Option<app.sidebar.Msg> =>
             match e.kind {
@@ -61,10 +75,10 @@ priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Ra
 }
 
 /// The rail's entry for a card: its icon, lit while its card is open, with a mark at the rail's edge then.
-priv fn entry(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which: app.kit.Icon, what: app.sidebar.Rail, current: bool, h: f32) {
+priv fn entry(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which: app.kit.Icon, what: app.sidebar.Rail, near: Near, current: bool, h: f32) {
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            button(mut v, label, what, current, h, { mut v, lit => app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() }) })
+            button(mut v, label, what, near, current, h, { mut v, lit => app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() }) })
         }
         if current { edge_mark(mut v) }
     }
@@ -98,6 +112,7 @@ priv fn list(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden) {
     let has_sections = g.sections.len() > 0
     let running = app.sidebar.running(g)
     let first = true
+    let at: u64 = 0
     for gr in l.groups {
         if gr.section is .None && gr.subjects.len() == 0 { continue }
         let name = match gr.section { .Some(i) => g.sections[i].id.clone(), .None => "" }
@@ -121,10 +136,12 @@ priv fn list(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden) {
             let x = g.subjects[i].clone()
             let current = s.panel == app.Panel.Subject(x.id.clone())
             let now = running == .Some(x.id.clone())
+            let beside = near(g, l.live, at)
+            at += 1
             v.stack("d:${x.id}", ui.Box { w: .Fill, h: .Fixed(app.theme.ROW_H) }) { mut v =>
                 v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                     let label = if now { "${x.name}, studying now" } else { x.name.clone() }
-                    button(mut v, label, .Subject(x.id.clone()), current, app.theme.ROW_H, { mut v, lit => badge(mut v, x, current, now, lit) })
+                    button(mut v, label, .Subject(x.id.clone()), beside, current, app.theme.ROW_H, { mut v, lit => badge(mut v, x, current, now, lit) })
                 }
                 if current { edge_mark(mut v) }
             }
@@ -222,10 +239,10 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
             v.col("goal", ui.Box { style: goal, w: .Fill, h: .Fixed(app.theme.GOAL_H), align: .Center }) { mut v =>
                 if s.read is .Some(g) { app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, app.sidebar.RAIL_CELLS).to_f64(), app.sidebar.RAIL_CELLS.to_u64()) }
             }
-            entry(mut v, "home", "Back to the tree", .Garden, .Home, false, h)
+            entry(mut v, "home", "Back to the tree", .Garden, .Home, Near {}, false, h)
             let waiting = if s.read is .Some(g) { g.inbox_count } else { 0 }
             v.stack("inbox-slot", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-                entry(mut v, "inbox", app.sidebar_side.inbox_label(waiting), .Inbox, .Inbox, s.panel is .Inbox, h)
+                entry(mut v, "inbox", app.sidebar_side.inbox_label(waiting), .Inbox, .Inbox, Near {}, s.panel is .Inbox, h)
                 if waiting > 0 {
                     let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } })
                     v.row("badge", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
@@ -235,9 +252,13 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                     }
                 }
             }
-            entry(mut v, "stats", "Stats", .Stats, .Stats, s.panel is .Stats, h)
-            entry(mut v, "collection", "Collection", .Collection, .Collection, s.panel is .Collection, h)
-            entry(mut v, "rules", "Rules", .Rules, .Rules, s.panel is .Rules, h)
+            entry(mut v, "stats", "Stats", .Stats, .Stats, Near {}, s.panel is .Stats, h)
+            entry(mut v, "collection", "Collection", .Collection, .Collection, Near {}, s.panel is .Collection, h)
+            // Tab from either side of the list comes to its nearest end, wherever it is scrolled to.
+            let live: Vec<u64> = if s.read is .Some(g) { rules.shell.lists(g.sections, g.subjects).live } else { [] }
+            let first: Option<app.sidebar.Rail> = if s.read is .Some(g) { if live.len() > 0 { .Some(.Subject(g.subjects[live[0]].id.clone())) } else { .None } } else { .None }
+            let last: Option<app.sidebar.Rail> = if s.read is .Some(g) { if live.len() > 0 { .Some(.Subject(g.subjects[live[live.len() - 1]].id.clone())) } else { .None } } else { .None }
+            entry(mut v, "rules", "Rules", .Rules, .Rules, Near { on: first }, s.panel is .Rules, h)
             v.spacer("air", .Fill, .Fixed(8.0))
             let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
             v.rect("rule", ui.Box { style: line, w: .Fixed(20.0), h: .Fixed(1.0) })
@@ -271,7 +292,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                     }
                 }
             }
-            entry(mut v, "settings", "Settings", .Settings, .Settings, s.panel is .Settings, h)
+            entry(mut v, "settings", "Settings", .Settings, .Settings, Near { back: last }, s.panel is .Settings, h)
         }
         // The hairline that parts the rail from the garden, drawn on the rail's own last point.
         v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -298,7 +319,7 @@ priv fn name_of(s: app.State, what: app.sidebar.Rail) -> str {
     }
 }
 
-priv fn id_of(what: app.sidebar.Rail) -> ui.Id {
+pub fn id_of(what: app.sidebar.Rail) -> ui.Id {
     match what {
         .Opener => app.sidebar.opener_id()
         .Home => app.sidebar.rail_button("home")

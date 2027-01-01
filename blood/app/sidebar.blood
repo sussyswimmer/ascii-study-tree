@@ -250,6 +250,8 @@ pub enum Msg {
     // ---- the rail ----
     /// A rail button from the keyboard.
     RailKey(Rail)
+    /// Tab on a rail button beside or in its list: the keyboard goes to this one, which may be scrolled out of sight.
+    RailTab(Rail)
     /// A press on the rail went down, moved far enough right to pull the sidebar out, and came up (on what it went down on, or elsewhere).
     RailDown { what: Rail, x: f32 }
     /// A press on the rail went far enough to the right: the pointer is here.
@@ -570,6 +572,7 @@ pub fn slide_snap(mut s: app.State) {
 priv fn act(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move m {
         .RailKey(what) => go(mut s, what, mut cmds)
+        .RailTab(to) => focus_to(mut s, app.sidebar_rail.id_of(to), mut cmds)
         .RailDown { what, x } => {
             // The sidebar has come out over this button, and the click was made before a frame showed it: it means the button, and counts
             // at once, because the button is gone before the press comes up.

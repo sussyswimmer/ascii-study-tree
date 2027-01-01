@@ -629,6 +629,34 @@ test "the room the sidebar takes: the composer narrows, and shifts right only wh
     assert side_shift(true, 1400.0) == 0.0
 }
 
+test "Tab goes through every badge of the rail, and back, scrolling the list as it goes" {
+    let r = rig()
+    let like = r.world.garden.subjects[0].clone()
+    for i in 0..12 { r.world.garden.subjects.push(rules.Subject { id: "more-$i", name: "More $i", sort: 100 + i.to_i64(), ..like.clone() }) }
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.settle()
+    let l = rules.shell.lists(r.world.garden.sections, r.world.garden.subjects)
+    assert l.live.len() > 12
+    r.focus(rail_button("rules"))
+    for i in l.live {
+        r.key(.Tab)
+        r.show()
+        assert r.w.focused() == disc_id(r.world.garden.subjects[i].id)
+    }
+    r.key(.Tab)
+    r.turn()
+    assert r.w.focused() == rail_button("settings")
+    for k in 0..l.live.len() {
+        r.key_with(.Tab, ui.Mods { shift: true })
+        r.show()
+        assert r.w.focused() == disc_id(r.world.garden.subjects[l.live[l.live.len() - 1 - k]].id)
+    }
+    r.key_with(.Tab, ui.Mods { shift: true })
+    r.turn()
+    assert r.w.focused() == rail_button("rules")
+}
+
 test "the keyboard comes to the rail once, at its head, and a press on the rail's bare ground presses nothing" {
     let r = rig()
     r.key(.Tab)
