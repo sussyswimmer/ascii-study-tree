@@ -586,6 +586,7 @@ priv fn act(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             feed(mut s, .Press(t), t, mut cmds)
         }
         .RailPull { x, y } => {
+            if s.sidebar.pulled { return }
             // A press holds the pointer, so the hover rules have not heard it move: they are told where it is.
             let t = now_ms(mut s, 0)
             s.sidebar.x = x
@@ -751,6 +752,8 @@ priv fn watch(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 priv fn pull(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     if s.sidebar.pulled { return }
     s.sidebar.pulled = true
+    // The button that was pulled goes as the sidebar comes, so the window may never say that it was let go: the press ends here.
+    s.sidebar.rail_down = .None
     let t = now_ms(mut s, 0)
     feed(mut s, .Open(t), t, mut cmds)
 }

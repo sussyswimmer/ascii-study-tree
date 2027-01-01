@@ -388,6 +388,22 @@ test "a drag out from the window's left edge pulls the sidebar open" {
     assert r.there(side_id())
 }
 
+test "a sidebar dragged out closes when the pointer leaves it, with the button up or still down" {
+    for let_go in [true, false] {
+        let r = rig()
+        r.input(.Down { x: 2.0, y: 500.0 })
+        r.input(.Move { x: 30.0, y: 500.0 })
+        r.wait(200)
+        r.input(.Move { x: 33.0, y: 500.0 })
+        if let_go { r.input(.Up { x: 33.0, y: 500.0 }) }
+        r.wait(600)
+        assert r.s.sidebar.is_open()
+        r.move_to(700.0, 300.0)
+        r.wait(rules.shell.CLOSE_AFTER_MS + WATCH_MS + 40)
+        assert !r.s.sidebar.is_open()
+    }
+}
+
 test "from the keyboard: Enter on the mark opens it with focus on the pin, and Escape closes it and gives the focus back" {
     let r = rig()
     r.focus(opener_id())
