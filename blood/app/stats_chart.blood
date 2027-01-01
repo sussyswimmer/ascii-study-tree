@@ -203,8 +203,10 @@ priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>]) {
                 for i in 0..rows[r].len() {
                     let it = rows[r][i]
                     v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: app.stats_page.ITEM_GAP.to_f32(), align: .Center }) { mut v =>
-                        app.kit.text(mut v, "mark", if it.here { "\u{25cf}" } else { "\u{25cb}" }, app.theme.text(app.theme.sans(app.theme.T_BODY), if it.here { app.theme.ink() } else { app.theme.ink3() }))
-                        v.decorative()
+                        v.row("mark", ui.Box { w: .Fixed(app.stats_page.ITEM_MARK.to_f32()), h: .Hug }) { mut v =>
+                            app.kit.text(mut v, "sign", if it.here { "\u{25cf}" } else { "\u{25cb}" }, app.theme.text(app.theme.sans(app.theme.T_BODY), if it.here { app.theme.ink() } else { app.theme.ink3() }))
+                            v.decorative()
+                        }
                         app.kit.text(mut v, "name", it.name, if it.here { app.theme.label() } else { app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()) })
                         app.kit.text(mut v, "note", it.note, app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()))
                     }

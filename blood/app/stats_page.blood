@@ -26,6 +26,8 @@ pub const ITEM_H: f64 = 20.0
 pub const ITEM_GAP_X: f64 = 22.0
 pub const ITEM_GAP_Y: f64 = 8.0
 pub const ITEM_GAP: f64 = 8.0
+/// The place of a list entry's mark. The bundled sans has no such sign, so the system lends one and its width is the system's own.
+pub const ITEM_MARK: f64 = 13.0
 /// A view that has nothing to show: one line with room under it.
 pub const EMPTY_TOP: f64 = 2.0
 pub const EMPTY_H: f64 = 20.0
@@ -225,7 +227,7 @@ pub fn Builder.facts(mut b: Builder, move facts: Vec<Fact>, fonts: Fonts) {
 /// How wide an entry of a list is: its mark, its name and its note.
 pub fn item_w(it: Item, fonts: Fonts) -> f64 {
     let name = if it.here { text_w(fonts.medium, it.name, 14.0) } else { text_w(fonts.sans, it.name, 14.0) }
-    (text_w(fonts.sans, "\u{25cf}", 14.0) + ITEM_GAP + name + ITEM_GAP + text_w(fonts.sans, it.note, 14.0)).ceil()
+    (ITEM_MARK + ITEM_GAP + name + ITEM_GAP + text_w(fonts.sans, it.note, 14.0)).ceil()
 }
 
 pub fn item_rows(move items: Vec<Item>, fonts: Fonts, room: f64) -> Vec<Vec<Item>> {

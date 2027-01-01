@@ -181,6 +181,20 @@ test "Stats: things in a row go to the next line when the row is full" {
     assert app.stats_page.flow([], 10.0, 300.0).len() == 0
 }
 
+test "Stats: the animals take a second row where the system's mark leaves no room for the last" {
+    // The bundled faces have no such mark, so its place is fixed: at the card's widest the owl stands alone, as in the original.
+    provide { std.sys.Host } {
+        let fonts = app.stats.fonts_from("app/fonts")
+        assert fonts.sans is .Some(_)
+        let animals: Vec<app.stats_page.Item> = []
+        for (name, hours) in [("Snail", 1u64), ("Butterfly", 5), ("Rabbit", 10), ("Bird", 20), ("Cat", 40), ("Fox", 75), ("Owl", 100)] {
+            animals.push(app.stats_page.Item { name: name.clone(), here: false, note: "at ${hours}h" })
+        }
+        let rows = app.stats_page.item_rows(move animals, fonts, 806.0)
+        assert rows.len() == 2 && rows[0].len() == 6 && rows[1].len() == 1
+    }
+}
+
 test "Stats: a name too long for its filter is cut with three dots, in any script" {
     let none: Option<scene.font.Font> = .None
     assert app.stats_frame.cut(none, "Economics", 12.5, 200.0) == "Economics"
