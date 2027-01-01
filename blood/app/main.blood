@@ -126,11 +126,13 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     let at = w.focused()
     if at == s.focus_seen { return side }
     s.focus_seen = at
+    let given = at == s.focus_given
+    s.focus_given = ui.Id.none()
     s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
     // Onboarding's rows scroll in a list of their own.
-    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), t_ns) || side }
+    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, t_ns) || side }
     if !s.card_open() { return side }
-    app.kit.panel_reveal(mut w, s.card_id(), t_ns) || side
+    app.kit.panel_reveal(mut w, s.card_id(), given, t_ns) || side
 }
 
 /// Whether a card stands at the top right.
@@ -225,6 +227,22 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
 // ---- what each message does ----
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    let had = cmds.len()
+    take_in(mut s, move m, mut cmds)
+    if cmds.len() > had { note_given(mut s, mut cmds) }
+}
+
+/// Keeps which control the app itself gives the keyboard, so that its card is not scrolled as it is for Tab.
+priv fn note_given(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let all: Vec<ui.Effect<Msg>> = []
+    cmds.drain({ move e => all.push(move e) })
+    for e in move all {
+        if e is .Focus { key } { s.focus_given = key }
+        cmds.push(move e)
+    }
+}
+
+priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
         .Frame => {
             frame(mut s)

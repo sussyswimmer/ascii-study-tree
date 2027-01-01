@@ -833,14 +833,16 @@ pub fn inside<Msg>(w: ui.Scene<Msg>, id: ui.Id, within: ui.Id) -> bool {
 }
 
 /// Brings the control that has the keyboard's focus into sight, when it is in the body of the panel `card` and scrolled out of it.
-/// Called when the focus has moved. True when the body was scrolled.
-pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, t_ns: u64) -> bool {
+/// Called when the focus has moved; `given` says the app moved it and not a key, and then a control in sight stays where it is. True when
+/// the body was scrolled.
+pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, given: bool, t_ns: u64) -> bool {
     let at = w.focused()
     if at.is_none() || !w.focus_visible() { return false }
     let body = card.child("body")
     if !inside(w, at, card) || at == card.child("head").child("close").child("action") { return false }
     let .Some(f) = w.rect_of(at) else { return false }
     let .Some(b) = w.rect_of(body) else { return false }
+    if given && f.y >= b.y && f.y + f.h <= b.y + b.h { return false }
     let now = w.scroll_of(body)
     let to = reveal_to(f, b, now)
     if to == now { return false }

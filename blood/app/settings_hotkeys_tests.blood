@@ -37,8 +37,11 @@ test "settings records a hotkey from the keys pressed" {
     assert b.s.settings.said == "Recording cancelled."
     assert b.w.desktop.hotkeys[1].keys == "Ctrl+Alt+K"
     // The small button clears the hotkey and the keyboard goes to the row's field.
+    // The card stays where it is: the field is in sight already.
+    let was = d.w.scroll_of(app.settings.body_id())
     d.press(mut b, app.settings.small(.Open))
     assert b.w.desktop.hotkeys[1].keys == ""
+    assert d.w.scroll_of(app.settings.body_id()) == was
     assert d.w.focused() == app.settings.rec(.Open)
     assert !app.settings.there(d, app.settings.small(.Open))
 }
@@ -161,4 +164,19 @@ test "settings on a mac says menu bar and shows keys by their mac names" {
     d.press(mut b, app.settings.rec(.Open))
     d.chord(mut b, .Char { ch: 107u32 }, ui.Mods { cmd: true, opt: true })
     assert b.s.settings.hot.rec.shown == "Cmd+Opt+K"
+}
+
+test "settings stays where it is when clearing a hotkey moves the keyboard to its field" {
+    let (d, b) = app.settings.open()
+    let body = app.settings.body_id()
+    d.go(mut b, 2)
+    let was = d.w.scroll_of(body)
+    assert was > 0.0
+    // The first row, just under the card's top once the section is jumped to.
+    d.press(mut b, app.settings.small(.Toggle))
+    assert d.w.focused() == app.settings.rec(.Toggle)
+    assert d.w.scroll_of(body) == was
+    // Tab from there still brings the next control into sight with room around it.
+    d.key(mut b, .Tab)
+    assert d.w.focused() != app.settings.rec(.Toggle)
 }
