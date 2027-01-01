@@ -30,6 +30,8 @@ pub linear struct Work {
     jobs: i64 = 0
     /// None for the sample.
     outside: Option<Outside> = .None
+    /// Whether this is a Mac, where the user has to let Tilth read window titles.
+    mac: bool = false
     track: Track = Track {}
     day: rules.shell_onboard.DayWatch
     /// Whether the window was up at the last pass.
@@ -60,6 +62,10 @@ pub fn Work.open(mut s: State, dir: str) -> Work needs { std.sys.Fs, std.sys.Ran
         s.wait.look = true
         return w
     }
+    // Before the garden is first read, because what it says of window titles comes from the system.
+    let outside = Outside.new()
+    w.mac = outside.mac
+    w.outside = .Some(move outside)
     match move (try app.keeper.open(dir, s.zone, now_of(s))) {
         .Ok(k) => {
             s.recovery = k.recovery()
@@ -68,10 +74,10 @@ pub fn Work.open(mut s: State, dir: str) -> Work needs { std.sys.Fs, std.sys.Ran
         }
         .Err(e) => { s.recovery = .Some(rules.Recovery { kind: .Busy, reason: e.message, backup: .None }) }
     }
-    let outside = Outside.new()
-    outside.tell_screens(mut s)
-    s.link = outside.link_state()
-    w.outside = .Some(move outside)
+    if w.outside is .Some(o) {
+        o.tell_screens(mut s)
+        s.link = o.link_state()
+    }
     w.news.push(.Desktop)
     s.wait.look = true
     s.wait.tick = true
@@ -156,8 +162,7 @@ priv fn Work.with_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, as
     match ask {
         .Look => {
             let on_link: Option<bool> = if w.outside is .Some(o) { o.on_link() } else { .None }
-            let mac = if w.outside is .Some(o) { o.mac } else { false }
-            w.track.look(mut k, on_link, s.overlay_on, mac, now)
+            w.track.look(mut k, on_link, s.overlay_on, w.mac, w.titles(), now)
             w.hear(mut k, mut s, false)
             return .Good(.Done)
         }
@@ -235,7 +240,7 @@ priv fn Work.start_locked(mut w: Work, mut k: app.keeper.Keeper, mut s: State, a
 }
 
 /// Tells on what the store has to tell, in its order, with the garden read again first. `force` reads it even when nothing was told.
-pub fn Work.hear(mut w: Work, mut k: app.keeper.Keeper, mut s: State, force: bool) needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Work.hear(mut w: Work, mut k: app.keeper.Keeper, mut s: State, force: bool) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     let events = store.take_events(mut k.home.garden)
     if events.is_empty() && !force { return }
     w.reread(mut k, mut s)
@@ -266,13 +271,17 @@ pub fn Work.hear(mut w: Work, mut k: app.keeper.Keeper, mut s: State, force: boo
     w.news.push(.Read)
 }
 
+/// Whether the system lets Tilth read window titles now. None where nobody has to be asked.
+priv fn Work.titles(w: Work) -> Option<bool> needs { desk.Sys } { if w.mac { .Some(desk.titles_allowed()) } else { .None } }
+
 /// Reads the garden again into the state and the picture. A garden that is shut is none; one that fails to be read stays as it was.
-priv fn Work.reread(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn Work.reread(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     if !k.is_open() {
         s.read = .None
         s.sample = .None
         return
     }
+    store.settings.set_titles_readable(mut k.home.garden, w.titles())
     let g = try { k.garden(now_of(s))? } catch { e => {
         said("the garden was not read", e)
         return
@@ -341,7 +350,7 @@ pub fn Work.finish(mut w: Work, mut s: State, move d: app.slow.Done) needs { std
 // ---- what goes by itself ----
 
 /// Looks at what changes with time alone: the window coming up and going away, the day, the time zone, a visitor whose stay is over.
-pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio } {
+pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     let opening = s.garden.opening()
     if opening != s.opening {
         s.opening = opening
@@ -361,7 +370,7 @@ pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio } 
     }
 }
 
-priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, turned: bool) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, turned: bool) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     let now = now_of(s)
     let due = if w.passed_at is .Some(at) { now.mono_ms - at >= 1000 } else { true }
     if !turned && !due { return }

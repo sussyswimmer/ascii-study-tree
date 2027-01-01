@@ -77,8 +77,28 @@ test "desktop: a Mac's garden is asked back each time it is opened, because Cmd+
     }
 }
 
+test "desktop: the garden says what the system lets Tilth read from its first reading on" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("titles")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // Only a Mac can have said no, and no look has been taken yet.
+        let wanted: rules.Titles = if desk.titles_allowed() { .On } else { .Off }
+        assert s.read is .Some(g) && g.tracker.titles == wanted
+
+        // With Tracking off nothing else would have the garden read again, so each reading asks. Where the system says yes, that is kept.
+        as_mac(mut w)
+        let _ = asked(mut w, mut s, .Set { key: "tracker.on", value: "0" })
+        let _ = asked(mut w, mut s, .SetWidget { on: true })
+        assert s.read is .Some(g) && g.tracker.titles == wanted && g.settings.contains_str(rules.engine.TITLES_KEY) == desk.titles_allowed()
+        w.close(s)
+    }
+}
+
 /// The work as it is on a Mac, as far as it goes by that alone.
 priv fn as_mac(mut w: Work) {
+    w.mac = true
     let held = std.mem.take(mut w.outside)
     let .Some(d) = move held else { return }
     d.mac = true

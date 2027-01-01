@@ -15,14 +15,15 @@ pub fn Track.stay_awake(mut t: Track, on: bool) needs { desk.Sys } {
     desk.stay_awake(on)
 }
 
-/// One look. `on_link` says whether the user is at the link a session is locked to, when one is; `overlay_up` whether the lock-in overlay stands.
-pub fn Track.look(mut t: Track, mut k: app.keeper.Keeper, on_link: Option<bool>, overlay_up: bool, mac: bool, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+/// One look. `on_link` says whether the user is at the link a session is locked to, when one is; `overlay_up` whether the lock-in overlay stands; `titles`
+/// whether the system lets window titles be read, where it has to be asked.
+pub fn Track.look(mut t: Track, mut k: app.keeper.Keeper, on_link: Option<bool>, overlay_up: bool, mac: bool, titles: Option<bool>, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
     if !k.is_open() {
         t.stay_awake(false)
         t.sampler.pause()
         return
     }
-    store.settings.set_titles_readable(mut k.home.garden, if mac { .Some(desk.titles_allowed()) } else { .None })
+    store.settings.set_titles_readable(mut k.home.garden, titles)
     let by = try {
         k.home.ready()?
         if !store.settings.tracker_on(mut k.home.garden)? {
