@@ -65,15 +65,11 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             waking_keys(mut v, ui.Mods { shift: true })
             return
         }
-        // The shell is in but the garden still settles, or grows again under it: a letter ends that too.
-        if s.garden.in_opening() {
-            ending_keys(mut v, ui.Mods {})
-            ending_keys(mut v, ui.Mods { shift: true })
-        }
         let come = s.garden.shares()
         // Onboarding has the window to itself: nothing else of the shell is drawn while it is up.
         if s.onboarding.up {
             v.scope("onboarding", { (move m: app.onboarding.Msg) -> Msg => Msg.Onboarding(move m) }, { mut c => app.onboarding.draw_over(s, mut c) })
+            if s.garden.can_end() { spare_keys(s, mut v, true) }
             return
         }
         // The what's-new card lies on the garden, under every other part of the shell.
@@ -105,6 +101,11 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         }
         if over { draw_foot(s, mut v, lead, come.composer) }
         draw_over(s, mut v)
+        // The shell is in but the garden still settles, or grows again under it: a key that nothing else has a use for ends that too.
+        if s.garden.can_end() {
+            paging_keys(s, mut v)
+            spare_keys(s, mut v, false)
+        }
     }
 }
 
@@ -140,6 +141,8 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }
     let at = w.focused()
     if at == s.focus_seen { return side }
+    // While nothing has the keyboard, Enter and Space end an opening, so the window is drawn again.
+    if at.is_none() != s.focus_seen.is_none() && s.garden.can_end() { side = true }
     s.focus_seen = at
     let given = at == s.focus_given
     s.focus_given = ui.Id.none()

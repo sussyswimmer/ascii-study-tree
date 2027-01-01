@@ -134,6 +134,8 @@ pub struct State {
     pub now_ns: u64 = 0
     pub frame_ns: u64 = 0
     pub press: Option<Press> = .None
+    /// What the window's last turn left of a hand on the shell, while the opening plays (hands.blood).
+    pub ears: Ears = Ears {}
     /// Whether closing the garden's window hides it (a tray icon is up) or quits.
     pub close_hides: bool = false
     pub quit: bool = false

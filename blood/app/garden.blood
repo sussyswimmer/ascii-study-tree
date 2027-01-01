@@ -559,6 +559,9 @@ pub fn Picture.opening(p: Picture) -> rules.host.OpeningState { if p.playing is 
 /// Whether an opening or a Replay growth is owed or under way: a key, a press or the wheel ends either.
 pub fn Picture.in_opening(p: Picture) -> bool { !(p.playing is .None) }
 
+/// Whether there is an opening or a Replay growth to end: none once it has been asked to.
+pub fn Picture.can_end(p: Picture) -> bool { if p.playing is .Some(o) { o.skip_at is .None } else { false } }
+
 /// How far the shell's parts and the garden's name have arrived.
 pub fn Picture.shares(p: Picture) -> app.garden_opening.Shares {
     let .Some(o) = p.playing else { return app.garden_opening.Shares {} }

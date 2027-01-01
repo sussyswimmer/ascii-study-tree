@@ -49,6 +49,95 @@ priv fn ending_keys(mut v: ui.View<Msg>, mods: ui.Mods) {
     for ch in 0u32..10u32 { v.key(.Char { ch: 48u32 + ch }, mods, .Hand(.Wake)) }
 }
 
+/// The keys that no part of the shell has a use for, while the garden still settles or grows again under it: what is typed where there is
+/// no field, the function keys, and every key held with Ctrl, Alt, Cmd or Win. They lie over everything, a card with the window to itself
+/// too, and a field that is typed in still takes its own first. Drawn last. `paging`: the plain keys of `paging_keys` lie there as well.
+priv fn spare_keys(s: State, mut v: ui.View<Msg>, paging: bool) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("ears", ui.Box { style: over, w: .Fixed(0.0), h: .Fixed(0.0) }) { mut v =>
+        v.decorative()
+        if paging { paging_keys(s, mut v) }
+        for shift in [false, true] {
+            typed(mut v, ui.Mods { shift })
+            v.key(.Insert, ui.Mods { shift }, .Hand(.Wake))
+            // The letters of the other alphabets that keyboards type: accented Latin, Greek, Cyrillic, Hebrew and Arabic.
+            for ch in 0xA1u32..0x180u32 { v.key(.Char { ch }, ui.Mods { shift }, .Hand(.Wake)) }
+            for ch in 0x384u32..0x460u32 { v.key(.Char { ch }, ui.Mods { shift }, .Hand(.Wake)) }
+            for ch in 0x5D0u32..0x5EBu32 { v.key(.Char { ch }, ui.Mods { shift }, .Hand(.Wake)) }
+            for ch in 0x621u32..0x64Bu32 { v.key(.Char { ch }, ui.Mods { shift }, .Hand(.Wake)) }
+            for held in [ui.Mods { cmd: true }, ui.Mods { opt: true }, ui.Mods { ctrl: true }, ui.Mods { cmd: true, opt: true }] {
+                let mods = ui.Mods { shift, ..held }
+                typed(mut v, mods)
+                for k in [ui.KeyIn.Tab, .Enter, .Escape, .Backspace, .Space, .Insert, .Delete, .Home, .End, .PageUp, .PageDown, .Left, .Right, .Up, .Down] {
+                    v.key(k, mods, .Hand(.Wake))
+                }
+            }
+        }
+    }
+}
+
+/// The printed keys of a plain keyboard, and the function keys.
+priv fn typed(mut v: ui.View<Msg>, mods: ui.Mods) {
+    for ch in 33u32..127u32 { v.key(.Char { ch }, mods, .Hand(.Wake)) }
+    for n in 1u8..13u8 { v.key(.F { n }, mods, .Hand(.Wake)) }
+}
+
+/// The plain keys that a card may scroll by. Drawn after every card, so an open one has them first.
+priv fn paging_keys(s: State, mut v: ui.View<Msg>) {
+    for shift in [false, true] {
+        for k in [ui.KeyIn.Backspace, .Delete, .End, .PageUp, .PageDown] { v.key(k, ui.Mods { shift }, .Hand(.Wake)) }
+        // Enter and Space belong to the control that has the keyboard.
+        if s.focus_seen.is_none() {
+            v.key(.Enter, ui.Mods { shift }, .Hand(.Wake))
+            v.key(.Space, ui.Mods { shift }, .Hand(.Wake))
+        }
+    }
+}
+
+/// A number no press has.
+const ARMED: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// What the window's last turn left of a hand on it, so the next turn can tell whether there was another: a press or a wheel that a part of
+/// the shell took, and a key that did something there.
+@derive(Copy)
+pub struct Ears {
+    /// An opening that could be ended was under way at the last look.
+    on: bool = false
+    /// What `Scene.key_handled` was left at. Every key sets it anew.
+    rest: bool = false
+    /// The window's number for a press stands at ARMED.
+    armed: bool = false
+    click_ns: u64 = 0
+    clicks: u32 = 0
+    /// When the wheel last turned over the shell, in seconds.
+    wheel: f64 = -1.0
+}
+
+/// Looks at the garden's window after a turn of the loop. A key, a press or the wheel that went to the shell ends the opening too, and
+/// what it went to has had it. True when it ended one.
+pub fn State.listen(mut s: State, mut w: ui.Scene<Msg>) -> bool {
+    let was = s.ears
+    let c = w.eph.input_clicks
+    let on = s.garden.can_end()
+    // While the shell is not in, nothing can take a key, so one that did nothing is heard too, whichever it was.
+    let rest = on && s.garden.opening() is .Wait
+    let wheel = match w.eph.wheel_kind { .Notched { at } => at, .Precise { at } => at, .Idle => was.wheel }
+    // A press puts the window's number for a press back to 0, and it stands at ARMED until then, which shows even a click whose press and
+    // release came in one turn. So does a window that lost the pointer, and then the pointer is away and nothing is held.
+    let pressed = was.armed && w.eph.grip_serial != ARMED && (!w.eph.press.is_none() || !(w.eph.pointer is .Away))
+    let armed = on && w.eph.grip is .None && w.eph.press.is_none()
+    if armed { w.eph.grip_serial = ARMED } else if w.eph.grip_serial == ARMED { w.eph.grip_serial = 0 }
+    let next = Ears { on, rest, armed, click_ns: if c.has_last { c.last_ns } else { was.click_ns }, clicks: if c.has_last { c.count } else { was.clicks }, wheel }
+    let hand = pressed || next.click_ns != was.click_ns || next.clicks != was.clicks || next.wheel != was.wheel || w.key_handled != was.rest
+    w.key_handled = rest
+    s.ears = next
+    // What began this opening (a press on Replay growth, say) is no wish to end it.
+    if !(on && was.on && hand) { return false }
+    s.garden.skip()
+    s.owed = true
+    true
+}
+
 /// One tick of the frame timer: time passes in the picture, and a frame is painted if one is owed.
 priv fn frame(mut s: State) {
     let dt: f64 = if s.frame_ns == 0 || s.now_ns <= s.frame_ns { 0.0 } else { (s.now_ns - s.frame_ns).to_f64() / 1000000000.0 }

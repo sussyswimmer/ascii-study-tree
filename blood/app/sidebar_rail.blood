@@ -168,7 +168,7 @@ priv fn hover(move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> {
 /// The ground hears the pointer as a button does, and keeps the wheel from the garden behind the rail.
 priv fn ground_hover(move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> {
     match e.kind {
-        .Wheel { dx: _, dy: _, precise: _ } => .Take
+        .Wheel { dx: _, dy: _, precise: _ } => .Send(.Rolled)
         _ => hover(move e)
     }
 }

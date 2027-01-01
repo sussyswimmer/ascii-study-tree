@@ -258,6 +258,8 @@ pub enum Msg {
     /// The pointer over the rail or the sidebar, and leaving one of them.
     Pointer { x: f32, y: f32, at_ns: u64 }
     Left { rail: bool, x: f32, y: f32, at_ns: u64 }
+    /// The wheel over the rail: it turns nothing there, and ends an opening as it does anywhere.
+    Rolled
     /// The time a wait of the hover rules was set for has come.
     Due(i64)
     /// The moment in which a click still means the rail is over, and a press in that moment.
@@ -622,6 +624,12 @@ priv fn act(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             if rail && !s.sidebar.is_open() && x >= 0.0 && x < app.theme.RAIL && y >= 0.0 && y < s.room.h { return }
             let t = now_ms(mut s, at_ns)
             feed(mut s, .Leave(t), t, mut cmds)
+        }
+        .Rolled => {
+            if s.garden.can_end() {
+                s.garden.skip()
+                s.owed = true
+            }
         }
         .Due(due) => {
             if due != s.sidebar.due { return }
