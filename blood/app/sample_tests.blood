@@ -60,3 +60,11 @@ test "each moment of the sample is one the state shows" {
         assert told || w.garden != before || w.link.phase != .Off
     }
 }
+
+test "told to quit, the sample ends the app as a real garden does" {
+    let (s, w) = stage(.None)
+    let news: Vec<app.News> = []
+    assert !s.quit
+    assert w.carry(mut s, .Quit, mut news) is .Good(.Done)
+    assert s.quit
+}

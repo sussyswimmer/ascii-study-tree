@@ -613,6 +613,7 @@ pub fn World.show(w: World, mut s: app.State) {
 
 /// Does one thing and shows what came of it. A look is a minute of study, so a session of the sample moves while it is watched.
 pub fn World.carry(mut w: World, mut s: app.State, move ask: app.Ask, mut news: Vec<app.News>) -> app.Answer {
+    if ask is .Quit { s.quit = true }
     let look = ask is .Look
     if look && w.garden.open_session is .None { return .Good(.Done) }
     let quiet = reads_only(ask)
