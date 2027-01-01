@@ -142,6 +142,8 @@ test "settings closed during an import waits for it and tells of it next time" {
     // Another card takes Settings' place while a garden is imported, and the import fails: Settings says so when it is next opened.
     b.hold = false
     d.send(mut b, .Close)
+    // The imported garden has settings of its own: motion is paused again, so a jump lands at once.
+    b.s.still = true
     let cmds = ui.Cmds.new<app.Msg>()
     app.on(mut b.s, .Open(.Settings), mut cmds)
     app.settings.carry(mut b, mut cmds)

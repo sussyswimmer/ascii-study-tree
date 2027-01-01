@@ -172,6 +172,8 @@ pub struct State {
     // ---- the card ----
     /// The card beside the garden.
     pub panel: Panel = .None
+    /// The card as it was after the last turn.
+    pub panel_seen: Panel = .None
     /// Where the keyboard's focus was when the card was last looked at, so a control it moves to is brought into sight once.
     pub focus_seen: ui.Id = ui.Id.none()
     /// The control the app itself last gave the keyboard, until it is looked at.

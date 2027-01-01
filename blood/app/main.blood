@@ -120,6 +120,12 @@ pub fn State.card_id(s: State) -> ui.Id { card_at(if s.gallery_on { "gallery" } 
 /// True when the card's body moved.
 pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
     let side = app.sidebar.seen(mut s, mut w, t_ns)
+    if s.panel != s.panel_seen {
+        // A card that was put away opens at its top the next time. One kind of card keeps one place, whoever's it is.
+        let body = card_at(s.panel_seen.scope()).child("card").child("body")
+        s.panel_seen = s.panel.clone()
+        if w.scroll_of(body) != 0.0 && w.set_host_scroll(body, 0.0, .Settled, t_ns) { side = true }
+    }
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
     if app.inbox.follow(mut s, mut w, t_ns) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) { return true }
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }

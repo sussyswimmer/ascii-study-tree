@@ -373,3 +373,20 @@ test "settings shows what the store said to something with no row of its own" {
     assert reads(d, in_id().child("problem").child("body").child("words"), "The garden is not open.")
     assert b.s.panel is .Settings
 }
+
+test "settings opens at its top again, however far down it was left" {
+    let (d, b) = open()
+    d.go(mut b, 7)
+    assert d.w.scroll_of(body_id()) > 0.0
+    d.tell(mut b, .Open(.Inbox))
+    d.tell(mut b, .Open(.Settings))
+    assert b.s.panel is .Settings
+    assert d.w.scroll_of(body_id()) == 0.0
+    d.go(mut b, 7)
+    d.tell(mut b, .Open(.None))
+    d.tell(mut b, .Open(.Settings))
+    assert d.w.scroll_of(body_id()) == 0.0
+    // And its sections can be jumped to as before.
+    d.go(mut b, 5)
+    assert d.w.scroll_of(body_id()) > 100.0
+}
