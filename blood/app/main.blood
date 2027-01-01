@@ -243,7 +243,8 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                     if !s.close_garden() { cmds.quit() } else if !s.shown { s.garden.away() }
                 }
                 .Widget => s.ask(.Shell, "", .SetWidget { on: false })
-                .Overlay => { s.overlay_on = false }
+                // It covers what the user is kept from, so Alt+F4 does not take it away.
+                .Overlay => {}
             }
         }
         .Hand(h) => {

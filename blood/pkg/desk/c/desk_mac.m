@@ -129,6 +129,11 @@ int32_t tilth_desk_wait_fd(void) { return -1; }
 // way out still shows.
 static __weak NSWindow *leaves_full;
 
+// The window on its way into full screen, which takes no other switch until it is there, and whether
+// it is to come out again then.
+static __weak NSWindow *enters_full;
+static bool out_once_in;
+
 // What AppKit calls: the menus, the notifications, the Dock and a window out of full screen.
 @interface TilthDeskListener : NSObject <NSUserNotificationCenterDelegate>
 @end
@@ -156,6 +161,22 @@ static __weak NSWindow *leaves_full;
         (void)[delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:any];
     }
     push(TILTH_EVENT_SHOW, 0);
+}
+
+- (void)tilthEntersFull:(NSNotification *)note {
+    enters_full = note.object;
+    out_once_in = false;
+    // One that never says it is there may be asked out as any other.
+    later(3.0, ^{ enters_full = nil; });
+}
+
+- (void)tilthEnteredFull:(NSNotification *)note {
+    enters_full = nil;
+    if (!out_once_in) return;
+    out_once_in = false;
+    NSWindow *w = note.object;
+    // In a turn of its own, because AppKit is still in the middle of the way in.
+    later(0.1, ^{ if (w.styleMask & NSWindowStyleMaskFullScreen) [w toggleFullScreen:nil]; });
 }
 
 - (void)tilthLeavesFull:(NSNotification *)note {
@@ -417,7 +438,7 @@ int32_t tilth_desk_own(void) {
         if (!w) return 0;
         int32_t how = TILTH_OWN_THERE;
         if (w.miniaturized) how |= TILTH_OWN_MINIMIZED;
-        if ((w.styleMask & NSWindowStyleMaskFullScreen) || w == leaves_full) how |= TILTH_OWN_FULL;
+        if ((w.styleMask & NSWindowStyleMaskFullScreen) || w == leaves_full || w == enters_full) how |= TILTH_OWN_FULL;
         return how;
     }
 }
@@ -426,8 +447,12 @@ int32_t tilth_desk_set_own(int32_t how) {
     @autoreleasepool {
         NSWindow *w = main_window();
         if (!w) return 0;
-        // It is a switch: one that is leaving already would be sent back in.
-        if ((how & TILTH_OWN_LEAVE_FULL) && (w.styleMask & NSWindowStyleMaskFullScreen) && w != leaves_full) [w toggleFullScreen:nil];
+        // It is a switch: one that is leaving already would be sent back in, and one still on its way in
+        // does not hear it.
+        if (how & TILTH_OWN_LEAVE_FULL) {
+            if (w == enters_full) out_once_in = true;
+            else if ((w.styleMask & NSWindowStyleMaskFullScreen) && w != leaves_full) [w toggleFullScreen:nil];
+        }
         if (how & TILTH_OWN_RAISE) {
             if (w.miniaturized) [w deminiaturize:nil];
             [w makeKeyAndOrderFront:nil];
@@ -1231,6 +1256,8 @@ static void settle(void) {
                                                        forEventClass:kCoreEventClass
                                                           andEventID:kAEReopenApplication];
         NSNotificationCenter *told = NSNotificationCenter.defaultCenter;
+        [told addObserver:listener() selector:@selector(tilthEntersFull:) name:NSWindowWillEnterFullScreenNotification object:nil];
+        [told addObserver:listener() selector:@selector(tilthEnteredFull:) name:NSWindowDidEnterFullScreenNotification object:nil];
         [told addObserver:listener() selector:@selector(tilthLeavesFull:) name:NSWindowWillExitFullScreenNotification object:nil];
         [told addObserver:listener() selector:@selector(tilthLeftFull:) name:NSWindowDidExitFullScreenNotification object:nil];
     }

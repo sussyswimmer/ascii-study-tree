@@ -417,7 +417,7 @@ test "a new size or scale gives the picture new room and owes a frame" {
     assert s.garden.width() == 1600u32 && s.room.w == 800.0
 }
 
-test "closing the garden's window quits, or hides it where a tray icon is up; the other windows just go" {
+test "closing the garden's window quits, or hides it where a tray icon is up; the overlay stays" {
     let s = fresh()
     let cmds = ui.Cmds.new<Msg>()
     s.widget_on = true
@@ -426,7 +426,7 @@ test "closing the garden's window quits, or hides it where a tray icon is up; th
     app.on(mut s, .Closed(.Overlay), mut cmds)
     // The widget's own close is a setting, so the work turns it off.
     assert s.take_asks()[0].ask == Ask.SetWidget { on: false }
-    assert !s.overlay_on && !s.quit && cmds.is_empty()
+    assert s.overlay_on && !s.quit && cmds.is_empty()
     s.close_hides = true
     app.on(mut s, .Closed(.Garden), mut cmds)
     assert !s.shown && !s.quit && cmds.is_empty() && !s.ticking()
