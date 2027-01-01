@@ -372,3 +372,38 @@ test "a menu the pointer opens lights no entry until a key moves in it, and one 
     assert !r.s.sidebar.menu_quiet
     assert r.say(item(0)) == "Start, button, selected"
 }
+
+fn face(r: app.sidebar.Rig, subject: str) -> ui.Id { app.sidebar.row_id(r.s, subject).child("main").child("face").child("name") }
+fn head(section: str) -> ui.Id { app.sidebar.group_id(section).child("head").child("main").child("face").child("name") }
+
+test "a long name is cut to one line in its row, in its section's head and in the menus" {
+    let r = app.sidebar.rig()
+    let long = "Extended Essay Research Methodology Club"
+    for x in mut r.world.garden.subjects { if x.id == "sub-2" { x.name = long.clone() } }
+    for x in mut r.world.garden.sections { if x.id == "sec-2" { x.name = long.clone() } }
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.key_open()
+    let (.Some(short), .Some(cut)) = (r.w.rect_of(face(r, "sub-1")), r.w.rect_of(face(r, "sub-2"))) else {
+        assert false
+        return
+    }
+    assert cut.h == short.h && cut.w == short.w
+    // The whole name is still read out.
+    assert r.say(app.sidebar.row_main_id(r.s, "sub-2")).starts_with("${long}, ")
+    let (.Some(one), .Some(two)) = (r.w.rect_of(head("sec-1")), r.w.rect_of(head("sec-2"))) else {
+        assert false
+        return
+    }
+    assert one.h == two.h
+    open_for(mut r, "sub-1")
+    choose(mut r, "Merge into...")
+    let list = labels(r)
+    assert list.contains(long)
+    let tall: Vec<f32> = []
+    for i in 0..list.len() {
+        if r.w.rect_of(panel().index(i).child("face").child("words")) is .Some(b) { tall.push(b.h) }
+    }
+    assert tall.len() == list.len()
+    for h in tall { assert h == tall[0] }
+}
