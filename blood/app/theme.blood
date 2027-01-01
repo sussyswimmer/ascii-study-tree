@@ -316,14 +316,22 @@ pub fn problem() -> ui.Style { ui.Style { bg: .Some(warn_ground()), color: .Some
 pub const FONT_FILES: [str; 4] = ["IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf", "JetBrainsMono-Regular.ttf"]
 pub const FONT_FACES: [u8; 4] = [SANS, SANS_MEDIUM, SANS_SEMI, MONO]
 
-/// The folders the typefaces may be in, first choice first: the one TILTH_FONTS names, `fonts` beside the program, and `app/fonts` or `fonts`
+/// Where an installed Tilth has its typefaces: `fonts` beside the program, and in a Mac's app `Contents/Resources/fonts`, because only programs
+/// may lie beside one there.
+pub fn fonts_beside(program: str) -> Vec<str> {
+    let flavor = std.path.host_flavor()
+    let .Some(dir) = std.path.parent_view_in(flavor, program) else { return [] }
+    let dirs: Vec<str> = [std.path.join_in(flavor, dir, "fonts")]
+    if dir.ends_with("/Contents/MacOS") { dirs.push("${dir[..dir.len() - 5]}Resources/fonts") }
+    dirs
+}
+
+/// The folders the typefaces may be in, first choice first: the one TILTH_FONTS names, those of an installed Tilth, and `app/fonts` or `fonts`
 /// under the folder the program was started in.
 pub fn font_dirs(from_env: Option<str>, program: Option<str>) -> Vec<str> {
     let dirs: Vec<str> = []
     if from_env is .Some(dir) && dir != "" { dirs.push(dir.clone()) }
-    if program is .Some(path) {
-        if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(dir) { dirs.push(std.path.join_in(std.path.host_flavor(), dir, "fonts")) }
-    }
+    if program is .Some(path) { for dir in fonts_beside(path) { dirs.push(dir.clone()) } }
     dirs.push("app/fonts")
     dirs.push("fonts")
     dirs

@@ -124,9 +124,10 @@ pub fn Work.go_out(mut w: Work, mut s: State, dir: str) needs { std.sys.Env, std
 
 /// Whether Tilth is installed: its typefaces lie beside the program then. One that is only built has them elsewhere, and never registers itself with the system.
 priv fn beside_its_fonts(exe: str) -> bool needs { std.sys.Fs } {
-    let flavor = std.path.host_flavor()
-    let near = std.path.join_in(flavor, std.path.join_in(flavor, (std.path.parent_view_in(flavor, exe) ?? "").to_owned(), "fonts"), app.theme.FONT_FILES[0])
-    (try std.sys.Fs.stat(near)).is_ok()
+    for dir in app.theme.fonts_beside(exe) {
+        if (try std.sys.Fs.stat(std.path.join_in(std.path.host_flavor(), dir, app.theme.FONT_FILES[0]))).is_ok() { return true }
+    }
+    false
 }
 
 /// A turn of the loop: what the system said, and each part looking after itself. What they want of the garden is asked for and done in the same turn.

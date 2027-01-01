@@ -1,6 +1,7 @@
 #!/bin/sh
 # Linux only: fetches wgpu-native, which Blood's window package draws with, and makes the clang
-# wrapper that BLOOD_CC has to name. Prints the wrapper's path.
+# wrapper that BLOOD_CC has to name. Prints the wrapper's path. A program built with it looks for
+# wgpu-native in `lib` beside itself first, which is where the package has it (packaging/linux/pack.sh).
 #   usage: BLOOD_CC="$(sh tools/linux-wgpu.sh [FOLDER])" blood build app -o tilth
 set -eu
 prefix="${1:-${XDG_DATA_HOME:-$HOME/.local/share}/wgpu-native-29}"
@@ -25,7 +26,7 @@ fi
 mkdir -p "$prefix/bin"
 cat > "$prefix/bin/wgpu-clang" <<W
 #!/bin/sh
-exec $clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "\$@"
+exec $clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,'\$ORIGIN/lib' -Wl,-rpath,"$prefix/lib" "\$@"
 W
 chmod +x "$prefix/bin/wgpu-clang"
 echo "$prefix/bin/wgpu-clang"

@@ -67,6 +67,8 @@ test "the typefaces are looked for where the program is" {
     let dirs = font_dirs(.Some("/opt/faces"), .Some("/usr/lib/tilth/tilth"))
     let beside = std.path.join_in(std.path.host_flavor(), "/usr/lib/tilth", "fonts")
     assert dirs.len() == 4 && dirs[0] == "/opt/faces" && dirs[1] == beside && dirs[2] == "app/fonts" && dirs[3] == "fonts"
+    let bundled = fonts_beside("/Applications/Tilth (Blood).app/Contents/MacOS/tilth")
+    assert bundled.len() == 2 && bundled[1] == "/Applications/Tilth (Blood).app/Contents/Resources/fonts"
     let plain = font_dirs(.None, .None)
     assert plain.len() == 2 && plain[0] == "app/fonts"
     assert font_dirs(.Some(""), .None).len() == 2
