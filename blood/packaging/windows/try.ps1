@@ -51,6 +51,12 @@ function Run([string]$file, [string]$arguments) { (Start-Process $file $argument
 function Tilths { @(Get-Process -Name $name -ErrorAction SilentlyContinue) }
 function Shown { @(Tilths | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "Tilth" }).Count -gt 0 }
 function Value([string]$key, [string]$value) { (Get-Item $key -ErrorAction SilentlyContinue)?.GetValue($value) }
+# Tilth keeps its garden's file locked for as long as it has it open, so a window over an unlocked file is its page for a garden that will not open.
+function Held {
+  $f = [System.IO.File]::Open($garden, "Open", "Read", "ReadWrite, Delete")
+  try { $f.Lock(0x40000000, 1); $f.Unlock(0x40000000, 1); $false } catch [System.IO.IOException] { $true } finally { $f.Dispose() }
+}
+# Only while Tilth is not running. Read after a crash, the garden has a -shm beside it from then on, as from any program that looks at it.
 function Seed { $s = python -I $look seed $garden; if ($LASTEXITCODE -ne 0) { Fail "The garden cannot be read." }; $s }
 
 # 1. Install, silently and with no administrator.
@@ -90,6 +96,7 @@ Until "the window shows" 60 { Shown }
 Until "the garden is on disk" 30 { Test-Path $garden }
 Start-Sleep 12
 if (-not (Shown)) { Fail "Tilth closed within 12 s of starting." }
+if (-not (Held)) { Fail "Tilth does not have its garden open." }
 Shot "first-start"
 Start-Process $exe
 Start-Sleep 5
@@ -101,6 +108,7 @@ $seed = Seed
 Start-Process $exe "--hidden"
 Start-Sleep 12
 if ((Tilths).Count -ne 1) { Fail "Started with --hidden, it ended." }
+if (-not (Held)) { Fail "The garden does not open after a crash and a look at it from outside." }
 if (Shown) { Fail "Started with --hidden, it shows its window." }
 Ok "--hidden stays hidden"
 Start-Process $exe
@@ -121,8 +129,8 @@ if ((Value $logins[0] "Tilth Blood") -ne $login -or $null -eq (Value $logins[1] 
 Ok "the upgrade keeps launch at login"
 Start-Process $exe
 Until "the upgraded one shows its window" 60 { Shown }
-if ((Seed) -ne $seed) { Fail "An upgrade changed the garden." }
-Ok "the upgrade keeps the garden"
+Start-Sleep 5
+if (-not (Held)) { Fail "The garden does not open after an upgrade." }
 
 # 6. Uninstall it while it runs, silently: what is its own goes, the garden and the other Tilth's entries stay.
 foreach ($b in $browsers) { foreach ($id in "com.tilth.app.blood", "com.tilth.app") { New-Item "$b\$id" -Force | Out-Null } }
@@ -147,7 +155,8 @@ function Uninstalled {
 Run (Join-Path $folder "uninstall.exe") "/S" | Out-Null
 Uninstalled
 if (-not (Test-Path $garden)) { Fail "Uninstalling deleted the garden." }
-Ok "uninstalled, and the garden is still there"
+if ((Seed) -ne $seed) { Fail "This is not the garden that was there before the upgrade." }
+Ok "the upgrade and the uninstaller keep the garden"
 
 # 7. Once more by hand, with the box ticked.
 if ((Run $Setup "/S") -ne 0) { Fail "It does not install again." }
