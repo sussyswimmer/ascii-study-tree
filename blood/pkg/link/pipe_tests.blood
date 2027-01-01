@@ -1,5 +1,10 @@
 namespace link.pipe
 
+// A folder whose name is short enough for a socket in it: a Mac takes 103 letters, and its own folder for such things uses up most of them.
+priv fn near() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { std.test.TempDir.with_prefix("link")? } else { std.test.TempDir.new_in("/tmp", "link")? }
+}
+
 // Steps until `n` events have come, or too long has passed.
 priv fn events(mut server: Server, n: u64, mut clock: i64) -> Vec<Event> needs { link.Sys, std.sys.Clock, std.sys.Stdio } {
     let out: Vec<Event> = []
@@ -25,7 +30,7 @@ priv fn hear(mut w: Wire) -> Option<str> needs { link.Sys, std.sys.Clock } {
 
 test "lines go both ways, and a hang-up is heard" {
     provide { link.Sys, std.sys.Host } {
-        let temp = std.test.TempDir.with_prefix("link")?
+        let temp = near()?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let dir = temp.path().clone()
         assert link.pipe.connect(dir) is .None
@@ -58,7 +63,7 @@ test "lines go both ways, and a hang-up is heard" {
 
 test "when Tilth goes, the other side hears it, and what was said before still arrives" {
     provide { link.Sys, std.sys.Host } {
-        let temp = std.test.TempDir.with_prefix("link")?
+        let temp = near()?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let server = link.pipe.listen(temp.path())?
         let .Some(w) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
@@ -76,14 +81,16 @@ test "when Tilth goes, the other side hears it, and what was said before still a
 
 test "two browsers at once are kept apart, and a long answer goes as it is taken" {
     provide { link.Sys, std.sys.Host } {
-        let temp = std.test.TempDir.with_prefix("link")?
+        let temp = near()?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let server = link.pipe.listen(temp.path())?
-        let .Some(a) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
-        let .Some(b) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
         let clock: i64 = 0
-        let both: Vec<Event> = [.Opened(1), .Opened(2)]
-        assert events(mut server, 2, mut clock) == both
+        let (first, second): (Vec<Event>, Vec<Event>) = ([.Opened(1)], [.Opened(2)])
+        let .Some(a) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        // On Windows the next one waits until this one was let in, and here both sides run on one thread.
+        assert events(mut server, 1, mut clock) == first
+        let .Some(b) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        assert events(mut server, 1, mut clock) == second
         // More than a socket holds: nothing waits, and nothing is lost.
         let long = std.text.repeat("x", 60000)
         for _ in 0..20 { server.say(2, long) }
@@ -106,7 +113,7 @@ test "two browsers at once are kept apart, and a long answer goes as it is taken
 
 test "a line with no end is refused, and half a line is none" {
     provide { link.Sys, std.sys.Host } {
-        let temp = std.test.TempDir.with_prefix("link")?
+        let temp = near()?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let server = link.pipe.listen(temp.path())?
         let .Some(w) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
@@ -149,7 +156,7 @@ test "the longest line there is passes, and what is not UTF-8 does not" {
 test "only this user may call, and a socket left by a crash is in nobody's way" {
     if std.os.target() is .Windows { return }
     provide { link.Sys, std.sys.Host } {
-        let temp = std.test.TempDir.with_prefix("link")?
+        let temp = near()?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let name = name_for(false, temp.path())
         assert name.ends_with("/link.sock")
