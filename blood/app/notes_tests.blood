@@ -286,6 +286,29 @@ test "notes wait while the opening plays and while the window is out of sight, a
     assert h.text == "Planted a clover."
 }
 
+test "a note that comes under onboarding waits for its end, and its time starts there" {
+    let (s, _) = app.sample.stage(.None)
+    s.onboarding.decided = true
+    s.onboarding.wanted = true
+    s.onboarding.up = true
+    let held = tell(mut s, .Planted(a_plant("o", "clover", .Common, false, 1)))
+    assert waits(held) == 0
+    assert head(s) is .None
+    assert texts(s) == ["Planted a clover."]
+    // What onboarding does as it ends.
+    s.onboarding.wanted = false
+    s.onboarding.up = false
+    let cmds = ui.Cmds.new<app.Msg>()
+    tend(mut s, mut cmds)
+    assert waits(cmds) == (FADE_STEPS + 1).to_u64()
+    let .Some(h) = head(s) else { assert false; return }
+    assert h.text == "Planted a clover."
+    // Asked again while it stands, it starts no second clock.
+    let again = ui.Cmds.new<app.Msg>()
+    tend(mut s, mut again)
+    assert waits(again) == 0
+}
+
 test "while the shell has not arrived the top line is not drawn" {
     let (s, _) = app.sample.stage(.None)
     s.opening = .Wait
