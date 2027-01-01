@@ -1,0 +1,9 @@
+/// The garden on disk: migrations, sessions, rules, the inbox, backups, import and export, on SQLite.
+Package {
+    name: "store"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "base" }, Dep { name: "assets" }, Dep { name: "rules" },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] },
+    ]
+}
