@@ -1,0 +1,57 @@
+namespace app.settings_trash
+
+test "settings brings back what was removed" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 7)
+    let at = app.settings.block_id(7)
+    let latin = app.settings_trash.restore_id(at, "sub-9")
+    assert app.settings.said(d, latin) == "Restore subject Latin, button"
+    assert app.settings.reads(d, at.child("rows").child("sub-9").child("row").child("name").child("name"), "Latin")
+    // Refused: the row stays and the words stand under the list.
+    b.hold = true
+    d.press(mut b, latin)
+    let asked = d.refuse(mut b, "The garden is not open.")
+    assert asked[0].ask == app.Ask.Restore { kind: .Subjects, id: "sub-9" }
+    assert app.settings.there(d, latin)
+    assert app.settings.reads(d, at.child("error").child("body").child("words"), "The garden is not open.")
+    b.hold = false
+    d.press(mut b, latin)
+    assert !app.settings.there(d, latin)
+    assert app.settings.reads(d, at.child("none"), "Nothing here.")
+    assert !app.settings.there(d, at.child("error"))
+    let back = false
+    for sub in b.w.garden.subjects { if sub.id == "sub-9" { back = true } }
+    assert back
+}
+
+test "settings lists sections, subjects and rules that were removed, newest first" {
+    let (d, b) = app.settings.open()
+    let now = b.s.wall_ms
+    b.w.trash.sections.push(rules.Deleted { row: rules.Section { id: "sec-9", name: "Kỳ thi tốt nghiệp trung học phổ thông", sort: 9 }, deleted_at: now - 1000 })
+    let gone = b.w.rulebook[b.w.rulebook.len() - 2].clone()
+    b.w.trash.rules.push(rules.Deleted { row: gone.clone(), deleted_at: now - 500 })
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .News(.Read), mut cmds)
+    app.settings.carry(mut b, mut cmds)
+    d.show(mut b)
+    d.go(mut b, 7)
+    let all = app.settings_trash.items(b.s.settings.trash.trash.clone() ?? b.w.trash.clone())
+    assert all.len() == 3
+    assert all[0].id == gone.id && all[1].id == "sec-9" && all[2].id == "sub-9"
+    let at = app.settings.block_id(7)
+    assert app.settings.said(d, app.settings_trash.restore_id(at, gone.id)) == "Restore Economics rule: macro, micro, IS-LM, button"
+    assert app.settings.said(d, app.settings_trash.restore_id(at, "sec-9")) == "Restore section Kỳ thi tốt nghiệp trung học phổ thông, button"
+    // A long name is cut on its line, still named in full, and keeps its button in the card.
+    assert app.settings.said(d, at.child("rows").child("sec-9").child("row").child("name").child("name")) == "Kỳ thi tốt nghiệp trung học phổ thông, text"
+    let .Some(card) = d.w.rect_of(app.settings.card_id()) else { assert false; return }
+    let .Some(btn) = d.w.rect_of(app.settings_trash.restore_id(at, "sec-9")) else { assert false; return }
+    assert btn.x + btn.w <= card.x + card.w - 16.0
+    // The keyboard goes to the row that takes a restored one's place.
+    d.press(mut b, app.settings_trash.restore_id(at, gone.id))
+    assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")
+    assert !app.settings.there(d, app.settings_trash.restore_id(at, gone.id))
+    d.press(mut b, app.settings_trash.restore_id(at, "sub-9"))
+    assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")
+    d.press(mut b, app.settings_trash.restore_id(at, "sec-9"))
+    assert app.settings.reads(d, at.child("none"), "Nothing here.")
+}

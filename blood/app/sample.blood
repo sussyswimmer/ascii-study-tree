@@ -402,6 +402,11 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
             if key == "animals.max" { w.garden.animals_max = rules.plants.parse_animals_max(rules.plants.animal_catalog(), value) ?? 3 }
             if rules.streak.goal_weekday(key) is .Some(day) { w.garden.goals[day.to_u64()] = rules.streak.parse_goal(value) ?? 0 }
             if key == "tracker.on" { w.garden.tracker.on = value == "1" }
+            if key == "notify.plant" { w.desktop.notify.plant = value == "1" }
+            if key == "notify.goal" { w.desktop.notify.goal = value == "1" }
+            if key == "notify.streak" { w.desktop.notify.streak = value == "1" }
+            if key == rules.desktop.QUIET_KEY { w.desktop.notify.quiet = value.clone() }
+            if key == rules.desktop.CLOSE_KEY { w.desktop.close_to_tray = value == "1" }
             w.garden.settings.insert(key, value)
             .Good(.Done)
         }
@@ -411,6 +416,8 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
             let back: Vec<rules.Subject> = []
             for d in w.trash.subjects { if d.row.id == id { back.push(d.row.clone()) } }
             for d in w.trash.rules { if d.row.id == id { w.rulebook.push(d.row.clone()) } }
+            for d in w.trash.sections { if d.row.id == id { w.garden.sections.push(d.row.clone()) } }
+            w.trash.sections.retain(|d| d.row.id != id)
             w.trash.subjects.retain(|d| d.row.id != id)
             w.trash.rules.retain(|d| d.row.id != id)
             for s in back { w.garden.subjects.push(s.clone()) }

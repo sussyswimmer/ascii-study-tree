@@ -256,6 +256,12 @@ pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
     v.decorative()
 }
 
+/// The same at another size, for a control smaller than the icon's own.
+pub fn icon_sized<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_path(mut c, which.path(), size / 24.0, which.stroke() * size / 24.0, ink) }
+    v.decorative()
+}
+
 /// A square button that holds one icon and is named by `label`. `on` shows it held down (a pin that is set).
 /// Its focus and its action are on the child "action".
 pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, move msg: Msg) {
@@ -335,6 +341,18 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move ms
         .Quiet => app.theme.button_quiet(h)
     }
     word_button(mut v, key, label, label, spec.w, h, look, spec.disabled, move msg)
+}
+
+/// A button whose name for a screen reader says more than its word ("Choose a file to import").
+pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, spec: Btn, move msg: Msg) {
+    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
+    let look = match spec.kind {
+        .Plain => app.theme.button(h)
+        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
+        .Strong => app.theme.button_strong(h)
+        .Quiet => app.theme.button_quiet(h)
+    }
+    word_button(mut v, key, word, label, spec.w, h, look, spec.disabled, move msg)
 }
 
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
@@ -488,6 +506,9 @@ priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: boo
     }
     word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, move msg)
 }
+
+/// One button of a stepper on its own, for a stepper with a field between its buttons.
+pub fn step_button<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, move msg: Msg) { step(mut v, key, sign, label, can, move msg) }
 
 // ---- segments ----
 

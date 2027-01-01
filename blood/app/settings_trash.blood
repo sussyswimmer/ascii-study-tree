@@ -1,0 +1,157 @@
+/// The Recently removed section of Settings: the sections, subjects and rules that were deleted, newest first, each with one button that
+/// brings it back. Nothing is ever deleted for good, so this is the whole of the trash.
+namespace app.settings_trash
+
+pub struct State {
+    /// None until it is first read.
+    pub trash: Option<rules.Trash> = .None
+    /// Why it could not be read, or a row not brought back.
+    pub error: str = ""
+}
+
+/// One row: what was deleted, and how it reads.
+pub struct Item {
+    pub kind: rules.Kind
+    pub id: str
+    pub name: str
+    /// A subject's colour.
+    pub color: Option<str>
+    pub text: rules.shell_detect.TrashText
+    pub deleted_at: i64
+}
+
+/// The trash as one list, newest first.
+pub fn items(t: rules.Trash) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for d in t.sections {
+        out.push(Item { kind: .Sections, id: d.row.id.clone(), name: d.row.name.clone(), color: .None, text: rules.shell_detect.trash_text(.Sections, d.row.name, .None, .None), deleted_at: d.deleted_at })
+    }
+    for d in t.subjects {
+        out.push(Item { kind: .Subjects, id: d.row.id.clone(), name: d.row.name.clone(), color: .Some(d.row.color.clone()), text: rules.shell_detect.trash_text(.Subjects, d.row.name, .None, .None), deleted_at: d.deleted_at })
+    }
+    for d in t.rules {
+        out.push(Item { kind: .Rules, id: d.row.id.clone(), name: d.row.label.clone(), color: .None, text: rules.shell_detect.trash_text(.Rules, d.row.label, .Some(d.row.kind), .Some(d.row.pattern.clone())), deleted_at: d.deleted_at })
+    }
+    out.sort_by({ a, b => b.deleted_at.cmp(a.deleted_at) })
+    out
+}
+
+/// `text` as it fits in `room` on one line: whole, or cut with an ellipsis at its end. "" when there is no room for any of it.
+priv fn cut(mut v: ui.View<app.settings.Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if text == "" || v.measure_text(text, font) <= room { return text.clone() }
+    let marks: Vec<u32> = []
+    for c: u32 in text.chars() { marks.push(c) }
+    let lo = 0u64
+    let hi = marks.len()
+    let best = ""
+    for _ in 0..24 {
+        if lo >= hi { break }
+        let mid = (lo + hi + 1) / 2
+        let parts: Vec<str> = []
+        for k in 0..mid { parts.push(std.text.from_scalar(marks[k])) }
+        let tried = "${std.text.join(parts, "").trim_end()}\u{2026}"
+        if v.measure_text(tried, font) <= room {
+            lo = mid
+            best = tried
+        } else { hi = mid - 1 }
+    }
+    best
+}
+
+/// A row's Restore button.
+pub fn restore_id(block: ui.Id, id: str) -> ui.Id { block.child("rows").child(id).child("row").child("restore").child("action") }
+
+/// The first control of the section: the first row's button.
+pub fn first(s: app.State, block: ui.Id) -> Option<ui.Id> {
+    let .Some(t) = s.settings.trash.trash else { return .None }
+    let all = items(t)
+    if all.len() == 0 { return .None }
+    .Some(restore_id(block, all[0].id))
+}
+
+pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    let st = s.settings.trash
+    let vp = v.vp()
+    // What a row has for its words: the card's width less its padding, the dot, the button and the gaps between them.
+    let card = app.theme.panel_w(vp.w, false).min((vp.w - app.theme.RAIL - 32.0).max(120.0))
+    let room = card - 32.0 - 10.0 - 20.0 - (v.measure_text("Restore", app.theme.medium(app.theme.T_SMALL)).ceil() + 22.0)
+    if st.trash is .Some(t) {
+        let all = items(t)
+        if all.len() == 0 {
+            v.spacer("none-air", .Fill, .Fixed(2.0))
+            app.kit.text(mut v, "none", "Nothing here.", app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+        } else {
+            v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in 0..all.len() { item_row(mut v, all[i], i > 0, room) }
+            }
+        }
+    }
+    if st.error != "" {
+        v.spacer("air", .Fill, .Fixed(10.0))
+        app.kit.problem(mut v, "error", st.error)
+    }
+}
+
+priv fn item_row(mut v: ui.View<app.settings.Msg>, it: Item, ruled: bool, room: f32) {
+    v.col(it.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if ruled { app.kit.rule(mut v, "rule") }
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0) })
+        v.row("row", ui.Box { style: pad, w: .Fill, h: .Hug, min_h: if ruled { 41.0 } else { 42.0 }, gap: 10.0, align: .Center }) { mut v =>
+            match it.color {
+                .Some(c) => app.kit.dot(mut v, "dot", c)
+                .None => app.kit.ring(mut v, "dot")
+            }
+            let font = ui.Font { line_height: app.theme.T_BODY * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }
+            // One line: a long name is cut before the word that says what it is, and a keyword rule's words give way first.
+            let kind_w = v.measure_text(it.text.kind, font)
+            let name_w = v.measure_text(it.name, font)
+            let name = cut(mut v, it.name, font, room - kind_w)
+            let words = if name == it.name { cut(mut v, it.text.words, font, room - kind_w - name_w) } else { "" }
+            v.row("name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                app.kit.text(mut v, "name", name, app.theme.text(font, app.theme.ink()))
+                v.describe_label(it.name)
+                if it.text.kind != "" { app.kit.text(mut v, "kind", it.text.kind, app.theme.text(font, app.theme.ink3())) }
+                if words != "" {
+                    app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink2()))
+                    v.describe_label(it.text.words)
+                }
+            }
+            app.kit.button_named(mut v, "restore", "Restore", it.text.restore, app.kit.Btn { small: true }, app.settings.Msg.Restore(it.id.clone()))
+        }
+    }
+}
+
+/// Brings a row back. The keyboard goes to the row that takes its place: the one after it, else the one before, else the button just
+/// above the section.
+pub fn restore(mut s: app.State, id: str, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(t) = s.settings.trash.trash.clone() else { return }
+    let all = items(t)
+    let block = app.settings.block_id(7)
+    for i in 0..all.len() {
+        if all[i].id != id { continue }
+        s.settings.trash.error = ""
+        s.ask(.Settings, "restore:${id}", .Restore { kind: all[i].kind, id: id.clone() })
+        if i + 1 < all.len() { cmds.focus(restore_id(block, all[i + 1].id)) } else if i > 0 { cmds.focus(restore_id(block, all[i - 1].id)) } else {
+            cmds.focus(app.settings.block_id(6).child("tour").child("ctl").child("show").child("action"))
+            s.settings.spoken += 1
+            s.settings.spoken_at = 7
+        }
+        return
+    }
+}
+
+/// The answers: "trash", and "restore:<id>".
+pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    match move a {
+        .Good(.Trash(t)) => {
+            s.settings.trash.trash = .Some(t)
+            if p[0] == "trash" { s.settings.trash.error = "" }
+        }
+        .Good(_) => {
+            // It is back: the list is read again, with the row gone from it at once.
+            if p[0] == "restore" && s.settings.live { s.ask(.Settings, "trash", .Trash) }
+        }
+        .Bad(why) => s.settings.trash.error = why
+    }
+}

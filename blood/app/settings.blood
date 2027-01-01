@@ -1,53 +1,694 @@
-/// The Settings card (spec 2.11).
+/// Settings (spec 2.11): the card beside the garden where the garden's own choices are made. It is long, so an index stays under its head,
+/// one word a section: a click or Enter brings that section to the top, and the section in sight is lit. Each setting is saved as it is
+/// changed. A value being saved shows at once and goes back if it was refused, with the store's words in the row it belongs to.
+///
+/// The sections are drawn by the parts: `app.settings_goals` (Daily goal), this file (Garden, Tour), `app.settings_hotkeys`,
+/// `app.settings_desk` (Desktop, Notifications), `app.settings_data` (Your data) and `app.settings_trash` (Recently removed).
+///
+/// `watch` is called with the window's scene after each turn of the loop: where the sections lie and which control has the keyboard
+/// are known only there. It marks the index, carries out a jump, and ends a recording the keyboard has left.
 namespace app.settings
 
-pub struct State {
-    /// What went wrong last, in a plain sentence; "" when nothing did.
-    pub problem: str = ""
+/// A value that shows at once while it is being saved. `value` is what the user chose and the store has not yet answered for.
+pub struct Held {
+    pub value: Option<i64> = .None
+    /// The number of the last change sent, and how many answers are still to come.
+    pub sent: u64 = 0
+    pub pending: u64 = 0
+    /// What the store said to the last change, when it refused it.
+    pub error: str = ""
 }
 
-pub fn State.new() -> State { State {} }
+pub fn Held.shown(h: Held, real: i64) -> i64 { h.value ?? real }
+
+/// A change goes out: it shows at once. `n` tells its answer from an older one's.
+pub fn Held.send(mut h: Held, next: i64, n: u64) {
+    h.value = .Some(next)
+    h.sent = n
+    h.pending += 1
+    h.error = ""
+}
+
+/// The answer to change `n`. Only the last change's refusal takes the value back.
+pub fn Held.heard(mut h: Held, n: u64, bad: Option<str>) {
+    if h.pending > 0 { h.pending -= 1 }
+    match bad {
+        .Some(why) => {
+            if n == h.sent {
+                h.value = .None
+                h.error = why.clone()
+            }
+        }
+        .None => { if h.pending == 0 { h.value = .None } }
+    }
+}
+
+/// The switches of the Desktop and Notifications sections.
+@derive(Copy, Eq, Show)
+pub enum Sw { Login, Widget, Tray, Plant, Goal, Streak, Quiet }
+
+pub fn Sw.ix(w: Sw) -> u64 {
+    match w { .Login => 0, .Widget => 1, .Tray => 2, .Plant => 3, .Goal => 4, .Streak => 5, .Quiet => 6 }
+}
+
+pub fn Sw.word(w: Sw) -> str {
+    match w { .Login => "login", .Widget => "widget", .Tray => "tray", .Plant => "plant", .Goal => "goal", .Streak => "streak", .Quiet => "quiet" }
+}
+
+pub fn Sw.from(word: str) -> Option<Sw> {
+    match word {
+        "login" => .Some(.Login), "widget" => .Some(.Widget), "tray" => .Some(.Tray), "plant" => .Some(.Plant),
+        "goal" => .Some(.Goal), "streak" => .Some(.Streak), "quiet" => .Some(.Quiet), _ => .None,
+    }
+}
+
+/// A key that scrolls the card.
+@derive(Copy, Eq, Show)
+pub enum Nudge { Up, Down, PageUp, PageDown, Home, End }
+
+pub struct State {
+    /// What the store said to something asked here that has no row of its own; "" when nothing went wrong.
+    pub problem: str = ""
+    pub goals: app.settings_goals.State
+    pub animals: Held
+    /// One for each `Sw`.
+    pub sw: Vec<Held>
+    pub quiet: app.settings_desk.Quiet
+    pub hot: app.settings_hotkeys.State
+    pub data: app.settings_data.State
+    pub trash: app.settings_trash.State
+    /// Numbers the changes sent, over every opening of the card, so a late answer is never taken for a newer change's.
+    pub serial: u64 = 0
+    /// Whether the card is up and has not been left.
+    pub live: bool = false
+    /// The section the index marks, the one it keeps marked (a jump, or where the keyboard is; -1 for none), and one to jump to.
+    pub at: i64 = 0
+    pub held: i64 = -1
+    pub jump: i64 = -1
+    /// Where the body glides to after a jump, and when it was last moved.
+    pub glide: Option<f32> = .None
+    pub glide_ns: u64 = 0
+    /// How far the body is scrolled, as last seen.
+    pub scroll: f32 = 0.0
+    pub nudge: Option<Nudge> = .None
+    /// Whether the keyboard's focus is in the card, so its arrows scroll the card and not the garden.
+    pub keys: bool = false
+    pub focus_seen: ui.Id
+    /// The card is scrolling to the control that took the keyboard.
+    pub following: bool = false
+    /// The heading a screen reader is sent to after a jump, and a number that rises with each.
+    pub spoken_at: u64 = 0
+    pub spoken: u64 = 0
+    /// Rises each time the tour is asked for again. The returning visits show the tour when it does.
+    pub tour_asked: u64 = 0
+    /// The line said to a screen reader.
+    pub said: str = ""
+    /// When the widget was last turned on here, in ms, and whether it has failed to come up since.
+    pub widget_asked: Option<i64> = .None
+    /// Close was asked while a garden was being imported: the card goes when the import has gone well.
+    pub closing: bool = false
+}
+
+pub fn State.new() -> State {
+    let sw: Vec<Held> = []
+    for _ in 0..7 { sw.push(Held {}) }
+    State {
+        goals: app.settings_goals.State.new(), animals: Held {}, sw, quiet: app.settings_desk.Quiet {}, hot: app.settings_hotkeys.State.new(),
+        data: app.settings_data.State.new(), trash: app.settings_trash.State {}, focus_seen: ui.Id.none(),
+    }
+}
+
+/// The next change's number.
+pub fn State.next(mut st: State) -> u64 {
+    st.serial += 1
+    st.serial
+}
 
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    Escape
+    /// An index word was pressed.
+    Jump(u64)
+    /// A key along the index: the keyboard goes to the word in this row with this number.
+    Along(u64, u64)
+    /// Tab off the index: into the section it marks, or back to Close.
+    Into(u64)
+    Back
+    Nudge(Nudge)
+    Goals(app.settings_goals.Msg)
+    /// One animal fewer or more.
+    Animals(i64)
+    Motion
+    Replay
+    Hot(app.settings_hotkeys.Msg)
+    Flip(Sw)
+    Quiet(app.settings_desk.QuietMsg)
+    Data(app.settings_data.Msg)
+    Tour
+    Restore(str)
 }
 
-/// The card was just opened: asks for what it shows.
+/// The keys of the sections' blocks, in the order of `rules.settings_ui.sections()`.
+pub const KEYS: [str; 8] = ["goal", "garden", "hotkeys", "desktop", "notify", "data", "tour", "trash"]
+
+/// The card, and the column its sections are in.
+pub fn card_id() -> ui.Id { app.card_at("settings").child("card") }
+pub fn body_id() -> ui.Id { card_id().child("body") }
+pub fn in_id() -> ui.Id { body_id().child("in") }
+pub fn block_id(i: u64) -> ui.Id { in_id().child(KEYS[i]) }
+pub fn close_id() -> ui.Id { card_id().child("head").child("close").child("action") }
+/// An index word: they wrap, so a word is known by its row as well.
+pub fn jump_id(row: u64, i: u64) -> ui.Id { card_id().child("index").index(row).index(i).child("b") }
+
+priv const JUMP_H: f32 = 26.0
+priv const JUMP_GAP: f32 = 2.0
+
+/// The first control of section `i`, where Tab goes from the index. None where a section has nothing to press.
+priv fn first_in(s: app.State, i: u64) -> Option<ui.Id> {
+    let at = block_id(i)
+    let desk = !(s.desktop.desktop is .None)
+    match i {
+        0 => .Some(app.settings_goals.first(at))
+        1 => .Some(at.child("animals").child("ctl").child("n").child("less").child("action"))
+        2 => if desk { app.settings_hotkeys.first(s, at) } else { .None }
+        3 => if desk { .Some(app.settings_desk.switch_id(at, .Login)) } else { .None }
+        4 => if desk { .Some(app.settings_desk.switch_id(at, .Plant)) } else { .None }
+        5 => .Some(app.settings_data.export_id(at))
+        6 => .Some(at.child("tour").child("ctl").child("show").child("action"))
+        _ => app.settings_trash.first(s, at)
+    }
+}
+
+/// Settings came up. What an earlier opening left is put away, and what the card shows is read.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = cmds.len()
-    s.settings.problem = ""
+    leave(mut s)
+    s.settings.live = true
+    s.settings.at = 0
+    s.settings.held = -1
+    s.settings.scroll = 0.0
+    s.ask(.Settings, "trash", .Trash)
+    if s.desktop.desktop is .None { s.ask(.Settings, "desktop", .Desktop) }
+    app.settings_data.opened(mut s, mut cmds)
+}
+
+/// The card is gone, by its own Close or because another took its place. A recording ends and the hotkeys come back, a question an
+/// import asked is dropped, and what was typed and not saved is forgotten. An import under way is kept, to be told of when it ends.
+pub fn leave(mut s: app.State) {
+    if !s.settings.live { return }
+    if !(s.settings.hot.live is .None) { s.ask(.Settings, "hot:rec:off", .RecordHotkey { on: false }) }
+    let kept = rules.settings_ui.import_kept(std.mem.replace(mut s.settings.data.stage, rules.settings_ui.ImportStage.idle()))
+    let serial = s.settings.serial
+    let tour = s.settings.tour_asked
+    let spoken = s.settings.spoken
+    let quiet_last = s.settings.quiet.last.clone()
+    s.settings = State.new()
+    s.settings.serial = serial
+    s.settings.tour_asked = tour
+    s.settings.spoken = spoken
+    s.settings.quiet.last = quiet_last
+    s.settings.data.stage = move kept
+}
+
+priv fn jump_font(on: bool) -> ui.Font { if on { app.theme.semi(app.theme.T_SMALL) } else { app.theme.medium(app.theme.T_SMALL) } }
+
+/// The index's words in rows: as many to a row as fit in `room`.
+priv fn index_rows(mut v: ui.View<Msg>, at: i64, room: f32) -> Vec<Vec<u64>> {
+    let secs = rules.settings_ui.sections()
+    let rows: Vec<Vec<u64>> = []
+    let row: Vec<u64> = []
+    let x: f32 = 0.0
+    for i in 0..secs.len() {
+        let w = v.measure_text(secs[i].short, jump_font(i.to_i64() == at)).ceil() + 16.0
+        if row.len() > 0 && x + JUMP_GAP + w > room {
+            rows.push(row.clone())
+            row = []
+            x = 0.0
+        }
+        x += if row.len() > 0 { JUMP_GAP + w } else { w }
+        row.push(i)
+    }
+    if row.len() > 0 { rows.push(row.clone()) }
+    rows
+}
+
+/// How tall the index is with `rows` rows: its words, the air under them and its rule.
+priv fn index_h(rows: u64) -> f32 {
+    let n = rows.to_f32()
+    n * JUMP_H + (if rows > 0 { (n - 1.0) * JUMP_GAP } else { 0.0 }) + 8.0 + 1.0
+}
+
+/// Which row each word is in.
+priv fn row_of(rows: Vec<Vec<u64>>, i: u64) -> u64 {
+    for r in 0..rows.len() {
+        for j in rows[r] { if j == i { return r } }
+    }
+    0
+}
+
+/// One word of the index. The marked one is in inverse video and is the one a screen reader is told is current.
+priv fn jump_word(s: app.State, mut v: ui.View<Msg>, rows: Vec<Vec<u64>>, i: u64) {
+    let secs = rules.settings_ui.sections()
+    let n = secs.len().to_i64()
+    let on = i.to_i64() == s.settings.at
+    v.stack_ix(i, ui.Box { w: .Hug, h: .Fixed(JUMP_H) }) { mut v =>
+        let id = v.scope_id().child("b")
+        let st = v.style(ui.Style {
+            focus_for: id
+            pad: ui.Insets.zero()
+            radius: app.theme.R_CTL
+            bg: .Some(if on { app.theme.accent() } else { ui.Color.clear() })
+            hover_bg: .Some(if on { app.theme.accent() } else { app.theme.hover() })
+            pressed_bg: .Some(if on { app.theme.accent() } else { app.theme.press() })
+        })
+        v.button_box("b", "", .Fill, .Fill, st, Msg.Jump(i))
+        v.describe_label(secs[i].title)
+        if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        for key in ["ArrowRight", "ArrowLeft", "Home", "End"] {
+            if rules.shell_stats.step_tab(i.to_i64(), n, key) is .Some(to) {
+                let j = to.to_u64()
+                let k: ui.KeyIn = match key { "ArrowRight" => .Right, "ArrowLeft" => .Left, "Home" => .Home, _ => .End }
+                v.on_key(k, ui.Mods {}, Msg.Along(row_of(rows, j), j))
+            }
+        }
+        // The index is one stop: Tab leaves it for the section it marks, and Shift and Tab for Close.
+        let marked = if s.settings.at >= 0 { s.settings.at.to_u64() } else { 0 }
+        if first_in(s, marked) is .Some(_) { v.on_key(.Tab, ui.Mods {}, Msg.Into(marked)) }
+        v.on_key(.Tab, ui.Mods { shift: true }, Msg.Back)
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let lit = on || v.is_hovered(id)
+            let ink = if on { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink2() }
+            app.kit.text(mut v, "word", secs[i].short, app.theme.text(jump_font(on), ink))
+        }
+    }
+}
+
+/// A section: its heading, ruled off from the one above, and what `body` draws under it.
+priv fn block(s: app.State, mut v: ui.View<Msg>, i: u64, body: |mut ui.View<Msg>| -> ()) {
+    let sec = rules.settings_ui.sections()[i]
+    v.col(KEYS[i], ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if i > 0 {
+            v.spacer("lead", .Fill, .Fixed(18.0))
+            app.kit.rule(mut v, "rule")
+        }
+        v.spacer("air", .Fill, .Fixed(14.0))
+        app.kit.text(mut v, "heading", sec.title, app.theme.strong())
+        v.describe_heading()
+        if s.settings.spoken_at == i { v.request_a11y_focus(s.settings.spoken) }
+        // A section that opens with a line about itself holds that line a little closer.
+        v.spacer("under", .Fill, .Fixed(if i == 2 { 4.0 } else { 6.0 }))
+        body(mut v)
+    }
+}
+
+/// A quiet line under a section's rows.
+pub fn note(mut v: ui.View<Msg>, key: str, words: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("air", .Fill, .Fixed(8.0))
+        app.kit.text(mut v, "words", words, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+    }
+}
+
+/// What the store said to a change, under the row it was made in.
+pub fn refused(mut v: ui.View<Msg>, key: str, words: str) {
+    if words == "" { return }
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("air", .Fill, .Fixed(2.0))
+        app.kit.problem(mut v, "slip", words)
+        v.spacer("under", .Fill, .Fixed(2.0))
+    }
+}
+
+/// What went wrong, on the warm ground with its bar, as wide as its words. `live` has it read out when it comes.
+pub fn slip(mut v: ui.View<Msg>, key: str, words: str, max_w: f32, live: bool) {
+    let font = app.theme.prose(app.theme.T_SMALL)
+    let wide = (v.measure_text(words, font).ceil() + 1.0).min(max_w - 22.0)
+    let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
+    v.row(key, ui.Box { style: ground, w: .Hug, h: .Hug }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+        v.decorative()
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+        v.col("body", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v =>
+            let st = v.style(app.theme.text(font, app.theme.ink()))
+            v.text_box("words", words, .Fixed(wide), .Hug, st)
+            if live { v.describe_live_polite() }
+        }
+    }
+}
+
+/// The room a section's rows have: the card's width less its padding.
+pub fn content_w(mut v: ui.View<Msg>) -> f32 {
+    let vp = v.vp()
+    app.theme.panel_w(vp.w, false).min((vp.w - app.theme.RAIL - 32.0).max(120.0)) - 32.0
+}
+
+/// A setting's name and its note, on the lines the card's running words keep.
+priv fn row_text(mut v: ui.View<Msg>, label: str, note: str) {
+    v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        app.kit.text(mut v, "label", label, app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }, app.theme.ink()))
+        if note != "" { app.kit.text(mut v, "note", note, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3())) }
+    }
+}
+
+/// One setting: its name and note on the left, its control on the right, as `app.kit.set_row` has them. When the store refused a
+/// change, its words stand under the control, and the two take a line of their own under the setting's name.
+pub fn row(mut v: ui.View<Msg>, key: str, label: str, note: str, error: str, control: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
+    if error == "" {
+        v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 44.0, gap: 14.0, align: .Center }) { mut v =>
+            row_text(mut v, label, note)
+            v.row("ctl", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
+        }
+        return
+    }
+    let room = content_w(mut v)
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        row_text(mut v, label, note)
+        v.col("ctl", ui.Box { w: .Hug, h: .Hug, align: .End }) { mut v =>
+            control(mut v)
+            v.spacer("air", .Fixed(0.0), .Fixed(12.0))
+            slip(mut v, "error", error, room, true)
+        }
+    }
+}
+
+/// The desktop is not read yet, or could not be. Three sections wait on it and each shows why; only the first has it read out.
+pub fn waiting(s: app.State, mut v: ui.View<Msg>, say: bool) {
+    if s.desktop.failed == "" { return }
+    v.spacer("failed-air", .Fill, .Fixed(if say { 10.0 } else { 4.0 }))
+    if say { app.kit.problem(mut v, "failed", s.desktop.failed) } else {
+        let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
+        v.row("failed", ui.Box { style: ground, w: .Fill, h: .Hug }) { mut v =>
+            let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+            v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+            v.decorative()
+            let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+            v.col("body", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                app.kit.text(mut v, "words", s.desktop.failed, app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink()))
+            }
+        }
+    }
 }
 
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Settings", wide: false, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
+    let vp = v.vp()
+    let st = s.settings
+    let room = (vp.w - app.theme.RAIL - 32.0).max(120.0)
+    let w = app.theme.panel_w(vp.w, false).min(room)
+    let rows = index_rows(mut v, st.at, w - 24.0)
+    let card = v.style(ui.Style { pad: ui.Insets.all(1.0), ..app.theme.card() })
+    v.col("card", ui.Box { style: card, w: .Fixed(w + 2.0), h: .Hug }) { mut v =>
+        v.describe_dialog()
+        v.describe_label("Settings")
+        v.key(.Escape, ui.Mods {}, Msg.Escape)
+        if st.keys {
+            v.key(.Up, ui.Mods {}, Msg.Nudge(.Up))
+            v.key(.Down, ui.Mods {}, Msg.Nudge(.Down))
+            v.key(.PageUp, ui.Mods {}, Msg.Nudge(.PageUp))
+            v.key(.PageDown, ui.Mods {}, Msg.Nudge(.PageDown))
+            v.key(.Home, ui.Mods {}, Msg.Nudge(.Home))
+            v.key(.End, ui.Mods {}, Msg.Nudge(.End))
+        }
+        let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 6.0, right: 8.0, bottom: 0.0 } })
+        v.row("head", ui.Box { style: head, w: .Fill, h: .Fixed(app.kit.PANEL_HEAD_H - 1.0), gap: 8.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "title", "Settings", ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
+            v.describe_heading()
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.icon_button(mut v, "close", "Close Settings", .Close, false, Msg.Close)
+        }
+        app.kit.rule2(mut v, "rule")
+        let bar = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 8.0 } })
+        v.col("index", ui.Box { style: bar, w: .Fill, h: .Hug, gap: JUMP_GAP }) { mut v =>
+            v.describe_label("Sections of Settings")
+            for r in 0..rows.len() {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(JUMP_H), gap: JUMP_GAP }) { mut v =>
+                    for i in rows[r] { jump_word(s, mut v, rows, i) }
+                }
+            }
+        }
+        app.kit.rule(mut v, "index-rule")
+        let foot = 88.0 + index_h(rows.len())
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: app.kit.panel_body_max(vp.h, s.card_top(), foot) }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 16.0 } })
+            v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                block(s, mut v, 0) { mut v => app.settings_goals.draw(s, mut v) }
+                block(s, mut v, 1) { mut v => garden(s, mut v) }
+                block(s, mut v, 2) { mut v => app.settings_hotkeys.draw(s, mut v) }
+                block(s, mut v, 3) { mut v => app.settings_desk.desktop(s, mut v) }
+                block(s, mut v, 4) { mut v => app.settings_desk.notify(s, mut v) }
+                block(s, mut v, 5) { mut v => app.settings_data.draw(s, mut v) }
+                block(s, mut v, 6) { mut v =>
+                    row(mut v, "tour", "Show the tour again", "Four short steps around the garden.", "") { mut v =>
+                        app.kit.button(mut v, "show", "Show", app.kit.Btn { small: true }, Msg.Tour)
+                    }
+                }
+                block(s, mut v, 7) { mut v => app.settings_trash.draw(s, mut v) }
+                if st.problem != "" {
+                    v.spacer("problem-air", .Fill, .Fixed(10.0))
+                    app.kit.problem(mut v, "problem", st.problem)
+                }
+            }
+        }
+    }
+    app.kit.solid(mut v)
+}
+
+/// The Garden section: how many animals roam, whether anything moves, and the growth once more.
+priv fn garden(s: app.State, mut v: ui.View<Msg>) {
+    let .Some(g) = s.read else { return }
+    let limit = rules.shell_collection.animals_limit()
+    let n = s.settings.animals.shown(g.animals_max)
+    row(mut v, "animals", "Animals on screen", "At most this many roam at once, up to ${limit}. 0 shows none.", s.settings.animals.error) { mut v =>
+        v.row("n", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            app.kit.step_button(mut v, "less", "-", "One animal fewer", rules.shell_collection.can_step_animals(n, -1, limit), Msg.Animals(-1))
+            let figure = v.style(app.theme.text(app.theme.centered(app.theme.mono(13.0)), app.theme.ink()))
+            v.text_box("value", "${n}", .Fixed(28.0), .Hug, figure)
+            v.describe_label("Animals on screen: ${n}")
+            v.describe_live_polite()
+            app.kit.step_button(mut v, "more", "+", "One animal more", rules.shell_collection.can_step_animals(n, 1, limit), Msg.Animals(1))
+        }
+    }
+    let why = if s.calm { "Motion is paused because your system asks for reduced motion." } else { "Leaves, animals and the camera hold still." }
+    row(mut v, "motion", "Pause motion", why, "") { mut v =>
+        app.kit.switch(mut v, "switch", "Pause motion", s.still || s.calm, s.calm, Msg.Motion)
+    }
+    if !s.still && !s.calm {
+        row(mut v, "replay", "Replay growth", "Watch the garden grow in again.", "") { mut v =>
+            app.kit.button(mut v, "go", "Replay", app.kit.Btn { small: true }, Msg.Replay)
+        }
     }
 }
 
-/// What lies over everything while the card is open: its menus.
+/// Nothing of Settings lies over the garden's window but its card.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.settings.problem
+    let _ = s.settings.live
     let _ = v.vp()
 }
 
+/// Says a line to a screen reader, through the window's one quiet line.
+pub fn say(mut s: app.State, words: str) {
+    s.settings.said = words.clone()
+    app.notes.say(mut s, words)
+}
+
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.settings.problem
     match move m {
-        .Close => cmds.send(app.Msg.Close)
+        .Close => close(mut s, mut cmds)
+        .Escape => {
+            if !app.settings_data.escape(mut s, mut cmds) { close(mut s, mut cmds) }
+        }
+        .Jump(i) => {
+            s.settings.held = i.to_i64()
+            s.settings.at = i.to_i64()
+            s.settings.jump = i.to_i64()
+            s.settings.spoken += 1
+            s.settings.spoken_at = i
+        }
+        .Along(row, i) => cmds.focus(jump_id(row, i))
+        .Into(i) => { if first_in(s, i) is .Some(id) { cmds.focus(id) } }
+        .Back => cmds.focus(close_id())
+        .Nudge(n) => s.settings.nudge = .Some(n)
+        .Goals(g) => app.settings_goals.on(mut s, move g, mut cmds)
+        .Animals(delta) => {
+            let .Some(g) = s.read else { return }
+            let now = s.settings.animals.shown(g.animals_max)
+            if rules.shell_collection.step_animals(now, delta, rules.shell_collection.animals_limit()) is .Some(next) {
+                let n = s.settings.next()
+                s.settings.animals.send(next, n)
+                s.ask(.Settings, "animals:${n}", .Set { key: rules.settings.ANIMALS_MAX_KEY, value: "${next}" })
+            }
+        }
+        .Motion => { if !s.calm { cmds.send(app.Msg.Still(!s.still)) } }
+        .Replay => { if !s.still && !s.calm { s.garden.replay() } }
+        .Hot(h) => app.settings_hotkeys.on(mut s, move h, mut cmds)
+        .Flip(w) => app.settings_desk.flip(mut s, w, mut cmds)
+        .Quiet(q) => app.settings_desk.on_quiet(mut s, move q, mut cmds)
+        .Data(d) => app.settings_data.on(mut s, move d, mut cmds)
+        .Tour => {
+            s.settings.tour_asked += 1
+            close(mut s, mut cmds)
+        }
+        .Restore(id) => app.settings_trash.restore(mut s, id, mut cmds)
     }
 }
 
-/// What came of an Ask made with `s.ask(.Settings, tag, …)`.
-pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.settings.problem = why }
+/// Close. While a garden is being imported the card waits for it: it goes if the import went well, and stays to say why if not.
+priv fn close(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.settings.data.stage is .Importing(_) {
+        s.settings.closing = true
+        return
+    }
+    leave(mut s)
+    cmds.send(app.Msg.Close)
 }
 
-/// Something happened of its own accord. Heard whether the card is open or not.
+/// The parts of a tag: "goal:3:17" is the answer to change 17 of row 3.
+priv fn parts(tag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in tag.split(":") { out.push(p.clone()) }
+    out
+}
+
+priv fn number(text: str) -> u64 { (std.text.parse_i64(text) ?? 0).to_u64() }
+
+/// What came of an Ask made with `s.ask(.Settings, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let p = parts(tag)
+    let bad: Option<str> = match a { .Bad(why) => .Some(why.clone()), .Good(_) => .None }
+    match p[0] {
+        "goal" => { if p.len() == 3 { app.settings_goals.answer(mut s, number(p[1]), number(p[2]), bad) } }
+        "animals" => { if p.len() == 2 { s.settings.animals.heard(number(p[1]), bad) } }
+        "sw" => {
+            if p.len() == 3 && Sw.from(p[1]) is .Some(w) { s.settings.sw[w.ix()].heard(number(p[2]), bad) }
+            if move a is .Good(.Desktop(d)) { s.desktop.hear(move d) }
+        }
+        "quiet" => { if p.len() == 2 { app.settings_desk.quiet_answer(mut s, number(p[1]), bad) } }
+        "hot" => app.settings_hotkeys.answer(mut s, p, move a, mut cmds)
+        "desktop" => {
+            match move a {
+                .Good(.Desktop(d)) => s.desktop.first(move d)
+                .Good(_) => ()
+                .Bad(why) => s.desktop.failed_read(why)
+            }
+        }
+        "trash" | "restore" => app.settings_trash.answer(mut s, p, move a, mut cmds)
+        _ => app.settings_data.answer(mut s, p, move a, mut cmds)
+    }
+}
+
+/// Something happened of its own accord.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
+    match n {
+        .Read => {
+            if s.settings.live { s.ask(.Settings, "trash", .Trash) }
+            app.settings_desk.read(mut s)
+        }
+        .Another => {
+            if s.settings.live { s.ask(.Settings, "trash", .Trash) }
+            app.settings_goals.another(mut s)
+            app.settings_desk.read(mut s)
+        }
+        .Desktop => app.settings_desk.read(mut s)
+        _ => ()
+    }
     let _ = cmds.len()
-    let _ = s.settings.problem
+}
+
+/// After a turn of the window. True when the card is to be drawn again.
+pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    if !(s.panel is .Settings) {
+        let was = s.settings.live || s.settings.keys
+        if s.settings.live { leave(mut s) }
+        s.settings.keys = false
+        return was
+    }
+    let card = card_id()
+    let body = body_id()
+    let .Some(b) = w.rect_of(body) else { return false }
+    let .Some(inner) = w.rect_of(in_id()) else { return false }
+    let changed = false
+    let at = w.focused()
+    let moved = at != s.settings.focus_seen
+    s.settings.focus_seen = at
+    let keys = !at.is_none() && app.kit.inside(w, at, card)
+    if keys != s.settings.keys {
+        s.settings.keys = keys
+        changed = true
+    }
+    if app.settings_hotkeys.watch(mut s, w) { changed = true }
+    let max = (inner.h - b.h).max(0.0)
+    let now = w.scroll_of(body)
+    // A control that takes the keyboard is brought into sight, and that scroll is not the user's own.
+    if moved && keys { s.settings.following = true } else if now == s.settings.scroll { s.settings.following = false }
+    let by_hand = now != s.settings.scroll && !s.settings.following && s.settings.glide is .None
+    let to = now
+    if s.settings.nudge is .Some(n) {
+        s.settings.nudge = .None
+        s.settings.glide = .None
+        to = match n {
+            .Up => now - 40.0, .Down => now + 40.0, .PageUp => now - (b.h - 40.0).max(40.0), .PageDown => now + (b.h - 40.0).max(40.0),
+            .Home => 0.0, .End => max,
+        }
+        by_hand = true
+    }
+    if by_hand {
+        s.settings.held = -1
+        s.settings.glide = .None
+    }
+    // Focus in a section marks it: with the keyboard, that is where you are.
+    if moved && keys {
+        for i in 0..8 {
+            if app.kit.inside(w, at, block_id(i)) { s.settings.held = i.to_i64() }
+        }
+    }
+    if s.settings.jump >= 0 {
+        let i = s.settings.jump.to_u64()
+        s.settings.jump = -1
+        if w.rect_of(block_id(i)) is .Some(r) {
+            // The section's rule comes to rest a point above the index's own, so one line shows there, not two.
+            let goal = if i == 0 { 0.0 } else { now + (r.y + 18.0) - b.y + 1.0 }
+            s.settings.glide = .Some(goal.max(0.0).min(max))
+            s.settings.glide_ns = t_ns
+        }
+    }
+    if s.settings.glide is .Some(goal) {
+        let dt = if t_ns > s.settings.glide_ns { (t_ns - s.settings.glide_ns).to_f64() / 1000000000.0 } else { 0.0 }
+        s.settings.glide_ns = t_ns
+        let rest = goal - now
+        // It eases most of the way in a fifth of a second, and goes straight there when nothing may move.
+        let share = if s.still || s.calm { 1.0 } else { (1.0 - (0.0 - dt * 18.0).exp()).to_f32() }
+        to = if rest.abs() <= 0.75 || share >= 1.0 { goal } else { now + rest * share }
+        if to == goal { s.settings.glide = .None }
+    }
+    let limit = if to < 0.0 { 0.0 } else { to }
+    if limit != now {
+        let _ = w.set_host_scroll(body, limit, .Settled, t_ns)
+        changed = true
+    }
+    let seen = w.scroll_of(body)
+    if seen != s.settings.scroll {
+        s.settings.scroll = seen
+        changed = true
+    }
+    // The mark follows the scroll, unless a jump or the keyboard holds it.
+    let mark = s.settings.held
+    if mark < 0 {
+        let tops: Vec<f64> = []
+        for i in 0..8 {
+            let .Some(r) = w.rect_of(block_id(i)) else { return changed }
+            let lead: f32 = if i > 0 { 18.0 } else { 0.0 }
+            tops.push((r.y + lead - b.y + seen).to_f64() + 1000.0)
+        }
+        // The rule counts from the card's top: the index's foot stands in for it, a fixed way down.
+        let view = rules.settings_ui.CardView { scroll_top: seen.to_f64(), max: max.to_f64(), height: b.h.to_f64() + 1000.0, head: 1000.0 }
+        mark = rules.settings_ui.section_at(tops, view)
+    }
+    if mark >= 0 && mark != s.settings.at {
+        s.settings.at = mark
+        changed = true
+    }
+    changed
 }

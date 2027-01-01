@@ -1,0 +1,54 @@
+namespace app.settings_goals
+
+test "settings daily goal is stepped, typed, and goes back when it is refused" {
+    let (d, b) = app.settings.open()
+    assert app.settings.said(d, app.settings.day(0, "less")) == "15 minutes less on Monday, button"
+    assert app.settings.said(d, app.settings.day(6, "more")) == "15 minutes more on Sunday, button"
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, 2:00"
+    assert app.settings.said(d, app.settings.goal_field(6)) == "Goal for Sunday, text field, 1:00"
+    assert app.settings.reads(d, app.settings.block_id(0).child("how").child("words"), "Type minutes or h:mm. 0 is a rest day.")
+    assert app.settings.reads(d, app.settings.block_id(0).child("freeze").child("words"), rules.shell_onboard.freeze_text(1))
+    // Today is named as today.
+    let today = (base.zone.weekday_of((b.s.read.clone() ?? b.w.garden.clone()).today.date) - 1).to_u64()
+    assert app.settings.said(d, app.settings.block_id(0).child("days").index(today).child("row").child("day").child("name")) == "${rules.shell_onboard.WEEKDAYS_LONG[today]}, today, text"
+    // A step is saved at once.
+    d.press(mut b, app.settings.day(0, "more"))
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, 2:15"
+    assert (b.s.read.clone() ?? b.w.garden.clone()).goals[0] == 135
+    // One the store refuses shows at once and goes back, with the store's words in its row.
+    b.hold = true
+    d.press(mut b, app.settings.day(1, "less"))
+    assert app.settings.said(d, app.settings.goal_field(1)) == "Goal for Tuesday, text field, 1:45"
+    let asked = d.refuse(mut b, "The garden is not open.")
+    assert asked.len() == 1 && asked[0].ask == app.settings.set("goal.2", "105") && asked[0].who == app.For.Settings
+    assert app.settings.said(d, app.settings.goal_field(1)) == "Goal for Tuesday, text field, 2:00"
+    assert app.settings.reads(d, app.settings.goal_wrong(1), "The garden is not open.")
+    b.hold = false
+    // Typed as minutes or h:mm, saved on Enter.
+    d.focus(mut b, app.settings.goal_field(2))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "90")
+    d.key(mut b, .Enter)
+    assert app.settings.said(d, app.settings.goal_field(2)) == "Goal for Wednesday, text field, 1:30"
+    assert b.w.garden.goals[2] == 90
+    // What is no goal says so and saves nothing. Escape drops it and leaves the card open.
+    d.focus(mut b, app.settings.goal_field(3))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "soon")
+    d.key(mut b, .Enter)
+    assert app.settings.there(d, app.settings.goal_wrong(3))
+    assert b.w.garden.goals[3] == 120
+    d.key(mut b, .Escape)
+    assert !app.settings.there(d, app.settings.goal_wrong(3))
+    assert app.settings.said(d, app.settings.goal_field(3)) == "Goal for Thursday, text field, 2:00"
+    assert b.s.panel is .Settings
+    // 0 is a rest day, and a rest day cannot be stepped lower.
+    d.focus(mut b, app.settings.goal_field(5))
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "0")
+    d.focus(mut b, app.settings.goal_field(6))
+    assert app.settings.said(d, app.settings.goal_field(5)) == "Goal for Saturday, text field, Rest day"
+    assert app.settings.said(d, app.settings.day(5, "less")) == "15 minutes less on Saturday, button, dimmed"
+    d.press(mut b, app.settings.day(5, "less"))
+    assert b.w.garden.goals[5] == 0
+}

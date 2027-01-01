@@ -1,0 +1,107 @@
+namespace app.settings_desk
+
+test "settings desktop switches show at once and go back when refused" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 3)
+    assert app.settings.said(d, app.settings.sw(3, .Login)) == "Launch at login, switch, checked"
+    assert app.settings.said(d, app.settings.sw(3, .Widget)) == "Widget, switch"
+    assert app.settings.said(d, app.settings.sw(3, .Tray)) == "Close to the tray, switch, checked"
+    assert app.settings.reads(d, app.settings.note_of(3, "widget"), rules.settings_ui.WIDGET_NOTE)
+    assert app.settings.reads(d, app.settings.note_of(3, "tray"), rules.settings_ui.close_note(true))
+    d.press(mut b, app.settings.sw(3, .Login))
+    assert !b.w.desktop.autostart.on
+    assert app.settings.said(d, app.settings.sw(3, .Login)) == "Launch at login, switch"
+    d.press(mut b, app.settings.sw(3, .Widget))
+    assert b.w.desktop.widget_on
+    d.press(mut b, app.settings.sw(3, .Tray))
+    assert !b.w.desktop.close_to_tray
+    assert app.settings.reads(d, app.settings.note_of(3, "tray"), rules.settings_ui.close_note(false))
+    b.hold = true
+    d.press(mut b, app.settings.sw(3, .Login))
+    assert app.settings.said(d, app.settings.sw(3, .Login)) == "Launch at login, switch, checked"
+    let asked = d.refuse(mut b, "Tilth could not change that.")
+    assert asked[0].ask == app.Ask.SetAutostart { on: true }
+    assert app.settings.said(d, app.settings.sw(3, .Login)) == "Launch at login, switch"
+    assert app.settings.reads(d, app.settings.row_error(3, "login"), "Tilth could not change that.")
+    b.hold = false
+    // A widget that is off again right after it was turned on could not open.
+    d.press(mut b, app.settings.sw(3, .Widget))
+    d.press(mut b, app.settings.sw(3, .Widget))
+    b.w.desktop.widget_on = false
+    b.w.show(mut b.s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .News(.Desktop), mut cmds)
+    d.show(mut b)
+    assert app.settings.reads(d, app.settings.row_error(3, "widget"), rules.settings_ui.WIDGET_FAILED)
+    // Where the system cannot, the switch is off and says so.
+    b.w.desktop.tray = false
+    b.w.desktop.autostart = rules.Autostart { on: false, available: false }
+    b.w.show(mut b.s)
+    d.show(mut b)
+    assert app.settings.said(d, app.settings.sw(3, .Tray)) == "Close to the tray, switch, dimmed"
+    assert app.settings.reads(d, app.settings.note_of(3, "tray"), rules.mac.no_tray_note(false))
+    assert app.settings.said(d, app.settings.sw(3, .Login)) == "Launch at login, switch, dimmed"
+    assert app.settings.reads(d, app.settings.note_of(3, "login"), rules.mac.autostart_note(false, false, false, false))
+    b.hold = true
+    d.press(mut b, app.settings.sw(3, .Tray))
+    assert b.s.take_asks().len() == 0
+}
+
+test "settings notifications and quiet hours" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 4)
+    assert app.settings.said(d, app.settings.sw(4, .Plant)) == "A plant is planted, switch, checked"
+    assert app.settings.said(d, app.settings.sw(4, .Goal)) == "Today's goal is met, switch, checked"
+    assert app.settings.said(d, app.settings.sw(4, .Streak)) == "Streak at risk, switch, checked"
+    assert app.settings.said(d, app.settings.sw(4, .Quiet)) == "Quiet hours, switch, checked"
+    assert app.settings.reads(d, app.settings.note_of(4, "streak"), rules.settings_ui.STREAK_NOTE)
+    d.press(mut b, app.settings.sw(4, .Plant))
+    assert !b.w.desktop.notify.plant
+    let from = app.settings_desk.time_id(false)
+    let to = app.settings_desk.time_id(true)
+    assert app.settings.said(d, from) == "Quiet hours start, text field, 22:00"
+    assert app.settings.said(d, to) == "Quiet hours end, text field, 08:00"
+    assert app.settings.reads(d, app.settings.block_id(4).child("aside"), rules.settings_ui.quiet_aside("22:00", "08:00"))
+    // A time typed as 23 is saved as 23:00.
+    d.focus(mut b, from)
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "23")
+    d.key(mut b, .Enter)
+    assert b.w.desktop.notify.quiet == "23:00-08:00"
+    assert app.settings.said(d, from) == "Quiet hours start, text field, 23:00"
+    // What is no time says so under the fields, saves nothing, and Escape drops it.
+    d.focus(mut b, to)
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "late")
+    d.key(mut b, .Enter)
+    assert app.settings.reads(d, app.settings.slip_of(4, "times-error"), rules.settings_ui.QUIET_TYPED_ERROR)
+    assert !app.settings.there(d, app.settings.block_id(4).child("aside"))
+    assert b.w.desktop.notify.quiet == "23:00-08:00"
+    d.key(mut b, .Escape)
+    assert !app.settings.there(d, app.settings.slip_of(4, "times-error"))
+    assert app.settings.said(d, to) == "Quiet hours end, text field, 08:00"
+    assert b.s.panel is .Settings
+    // Leaving the field saves what was typed.
+    d.focus(mut b, to)
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "7:30")
+    d.focus(mut b, app.settings.sw(4, .Quiet))
+    assert b.w.desktop.notify.quiet == "23:00-07:30"
+    // Off, the two times go. On again, they are the ones there were.
+    d.press(mut b, app.settings.sw(4, .Quiet))
+    assert b.w.desktop.notify.quiet == ""
+    assert !app.settings.there(d, from)
+    assert app.settings.said(d, app.settings.sw(4, .Quiet)) == "Quiet hours, switch"
+    d.press(mut b, app.settings.sw(4, .Quiet))
+    assert b.w.desktop.notify.quiet == "23:00-07:30"
+    assert app.settings.there(d, from)
+    // The store refuses the times: its words stand under them.
+    b.hold = true
+    d.focus(mut b, from)
+    d.chord(mut b, .Char { ch: 97u32 }, ui.Mods { cmd: true })
+    d.type(mut b, "21")
+    d.key(mut b, .Enter)
+    let asked = d.refuse(mut b, "The garden is not open.")
+    assert asked[0].ask == app.settings.set("notify.quiet", "21:00-07:30")
+    assert app.settings.reads(d, app.settings.slip_of(4, "times-error"), "The garden is not open.")
+}

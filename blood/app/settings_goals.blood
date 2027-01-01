@@ -1,0 +1,164 @@
+/// The Daily goal section of Settings (spec 2.5): one row a weekday, its goal typed as minutes or h:mm, or stepped a quarter of an hour at
+/// a time. 0 is a rest day. A change shows at once and is saved; one the store refuses goes back, with the store's words under the row.
+namespace app.settings_goals
+
+/// One weekday's row.
+pub struct Row {
+    pub held: app.settings.Held
+    /// What is typed in the field and not yet saved.
+    pub typed: Option<str> = .None
+    /// Why what was typed is no goal.
+    pub wrong: str = ""
+}
+
+pub struct State {
+    /// Monday first.
+    pub rows: Vec<Row>
+}
+
+pub fn State.new() -> State {
+    let rows: Vec<Row> = []
+    for _ in 0..7 { rows.push(Row { held: app.settings.Held {} }) }
+    State { rows }
+}
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// A quarter of an hour less or more on a day.
+    Step(u64, i64)
+    Type(u64, str)
+    /// Enter, or the field was left: what is typed is saved.
+    Commit(u64)
+    /// Escape: what is typed and what was said of it are dropped.
+    Drop(u64)
+}
+
+/// The most that may be typed.
+priv const TYPED_MAX: u64 = 12
+priv const STEP_MIN: i64 = 15
+
+/// The first control of the section.
+pub fn first(block: ui.Id) -> ui.Id { block.child("days").index(0).child("row").child("less").child("action") }
+/// A day's field.
+pub fn field_id(block: ui.Id, day: u64) -> ui.Id { block.child("days").index(day).child("row").child("in") }
+
+/// A day's goal as the row shows it.
+priv fn shown(s: app.State, day: u64) -> i64 {
+    let real = if s.read is .Some(g) && day < g.goals.len() { g.goals[day] } else { 0 }
+    s.settings.goals.rows[day].held.shown(real)
+}
+
+pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    let .Some(g) = s.read else { return }
+    let today = (base.zone.weekday_of(g.today.date) - 1).to_u64()
+    v.col("days", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        for day in 0..7 { day_row(s, mut v, day, day == today) }
+    }
+    app.settings.note(mut v, "how", "Type minutes or h:mm. 0 is a rest day.")
+    app.settings.note(mut v, "freeze", rules.shell_onboard.freeze_text(g.streak.freeze_left))
+}
+
+priv fn day_row(s: app.State, mut v: ui.View<app.settings.Msg>, day: u64, today: bool) {
+    let row = s.settings.goals.rows[day]
+    let minutes = shown(s, day)
+    let long = rules.shell_onboard.WEEKDAYS_LONG[day]
+    let wrong = if row.wrong != "" { row.wrong.clone() } else { row.held.error.clone() }
+    v.col_ix(day, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        // With its error under it a row is as tall as the two, and no taller.
+        v.row("row", ui.Box { w: .Fill, h: .Hug, min_h: if wrong != "" { 32.0 } else { 38.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.col("day", ui.Box { w: .Fixed(34.0), h: .Hug }) { mut v =>
+                let face = if today { app.theme.text(app.theme.semi(app.theme.T_BODY), app.theme.ink()) } else { app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink2()) }
+                app.kit.text(mut v, "name", rules.shell_onboard.WEEKDAYS_SHORT[day], face)
+                v.describe_label(if today { "${long}, today" } else { long.clone() })
+                if today {
+                    // The day it is: its name underlined in the garden's green.
+                    v.spacer("gap", .Fixed(0.0), .Fixed(3.0))
+                    let line = v.style(ui.Style { bg: .Some(app.theme.leaf()) })
+                    v.rect("line", ui.Box { style: line, w: .Fixed(v.measure_text(rules.shell_onboard.WEEKDAYS_SHORT[day], app.theme.semi(app.theme.T_BODY)).ceil()), h: .Fixed(1.0) })
+                    v.decorative()
+                }
+            }
+            if today {
+                app.kit.text(mut v, "today", "today", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink()))
+                v.decorative()
+            }
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.step_button(mut v, "less", "-", "15 minutes less on ${long}", rules.shell_onboard.can_step(minutes, -STEP_MIN), app.settings.Msg.Goals(.Step(day, -STEP_MIN)))
+            let st = v.style(ui.Style {
+                pad: ui.Insets.xy(6.0, 0.0)
+                font: app.theme.centered(app.theme.mono(13.0))
+                border: .Some(if wrong != "" { app.theme.warn() } else { app.theme.edge_line() })
+                ..app.theme.field()
+            })
+            let text = row.typed.clone() ?? rules.shell_onboard.goal_text(minutes)
+            v.field("in", "", text, ui.FieldSpec { w: .Fixed(68.0), h: .Fixed(32.0), style: st }) { move t => app.settings.Msg.Goals(.Type(day, move t)) }
+            v.describe_label("Goal for ${long}")
+            v.on_key(.Enter, ui.Mods {}, app.settings.Msg.Goals(.Commit(day)))
+            // Escape drops an edit and no more. With nothing to drop it is the card's.
+            if !(row.typed is .None) || row.wrong != "" { v.on_key(.Escape, ui.Mods {}, app.settings.Msg.Goals(.Drop(day))) }
+            let edited = !(row.typed is .None)
+            v.on_input_masked(ui.InputMask.of(.Blur)) { move ev =>
+                if ev.kind is .Blur && edited { .Send(app.settings.Msg.Goals(.Commit(day))) } else { .Pass }
+            }
+            app.kit.step_button(mut v, "more", "+", "15 minutes more on ${long}", rules.shell_onboard.can_step(minutes, STEP_MIN), app.settings.Msg.Goals(.Step(day, STEP_MIN)))
+        }
+        if wrong != "" {
+            v.spacer("air", .Fill, .Fixed(2.0))
+            v.row("wrong", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v =>
+                app.kit.text(mut v, "words", wrong, app.theme.text(app.theme.righted(app.theme.prose(app.theme.T_SMALL)), app.theme.ink()))
+                v.describe_live_polite()
+            }
+        }
+    }
+}
+
+/// Saves a day's goal: it shows at once.
+priv fn save(mut s: app.State, day: u64, minutes: i64) {
+    let n = s.settings.next()
+    s.settings.goals.rows[day].held.send(minutes, n)
+    s.settings.goals.rows[day].wrong = ""
+    s.ask(.Settings, "goal:${day}:${n}", .Set { key: rules.streak.goal_key(day.to_i64()), value: "${minutes}" })
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    match move m {
+        .Step(day, delta) => {
+            if day >= 7 { return }
+            if rules.shell_onboard.step_press(shown(s, day), delta) is .Some(next) {
+                s.settings.goals.rows[day].typed = .None
+                save(mut s, day, next)
+            }
+        }
+        .Type(day, text) => {
+            if day >= 7 || std.text.char_count(text) > TYPED_MAX { return }
+            s.settings.goals.rows[day].typed = .Some(text)
+        }
+        .Commit(day) => {
+            if day >= 7 { return }
+            let .Some(typed) = s.settings.goals.rows[day].typed.clone() else { return }
+            match rules.shell_onboard.parse_goal(typed) {
+                .Ok(minutes) => {
+                    s.settings.goals.rows[day].typed = .None
+                    s.settings.goals.rows[day].wrong = ""
+                    if minutes != shown(s, day) { save(mut s, day, minutes) }
+                }
+                .Err(why) => s.settings.goals.rows[day].wrong = why
+            }
+        }
+        .Drop(day) => {
+            if day >= 7 { return }
+            s.settings.goals.rows[day].typed = .None
+            s.settings.goals.rows[day].wrong = ""
+            s.settings.goals.rows[day].held.error = ""
+        }
+    }
+}
+
+/// The store's answer to change `n` of a day.
+pub fn answer(mut s: app.State, day: u64, n: u64, bad: Option<str>) {
+    if day < 7 { s.settings.goals.rows[day].held.heard(n, bad) }
+}
+
+/// Another garden is here: nothing typed for the old one stands.
+pub fn another(mut s: app.State) { s.settings.goals = State.new() }

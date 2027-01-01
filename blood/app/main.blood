@@ -42,8 +42,11 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         v.describe_image("The garden")
         v.on_input(hand)
         // The garden's keys. A field that is being typed in and a menu that is open take theirs first, and so does an open card its Escape.
-        garden_keys(mut v, ui.Mods {})
-        garden_keys(mut v, ui.Mods { shift: true })
+        // With the keyboard in Settings the arrows scroll that card.
+        if !s.settings.keys {
+            garden_keys(mut v, ui.Mods {})
+            garden_keys(mut v, ui.Mods { shift: true })
+        }
         if !s.card_open() { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
 
         v.row("left", ui.Box { w: .Fill, h: .Fill }) { mut v =>

@@ -1,0 +1,164 @@
+namespace app.settings_hotkeys
+
+test "settings records a hotkey from the keys pressed" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    assert app.settings.reads(d, app.settings.block_id(2).child("lede"), "They work anywhere on this computer while Tilth runs.")
+    assert app.settings.said(d, app.settings.rec(.Toggle)) == "${rules.settings_ui.recorder_label(.Toggle, "Ctrl+Alt+G", false)}, button"
+    assert app.settings.said(d, app.settings.rec(.Open)) == "${rules.settings_ui.recorder_label(.Open, "", false)}, button"
+    assert app.settings.reads(d, app.settings.hot_part(.Toggle, "note"), rules.settings_ui.hotkey_note(.Toggle))
+    assert app.settings.said(d, app.settings.small(.Toggle)) == "Clear the hotkey for Start/Stop focus, button"
+    // An unset row has nothing to clear.
+    assert !app.settings.there(d, app.settings.small(.Open))
+    d.press(mut b, app.settings.rec(.Open))
+    assert b.s.settings.hot.live == .Some(.Open)
+    assert d.w.focused() == app.settings.rec(.Open)
+    assert app.settings.said(d, app.settings.rec(.Open)) == "${rules.settings_ui.recorder_label(.Open, "", true)}, button, selected"
+    assert app.settings.reads(d, app.settings.hot_part(.Open, "note"), rules.settings_ui.RECORD_HINT)
+    assert app.settings.said(d, app.settings.small(.Open)) == "Cancel recording, button"
+    assert b.s.settings.said == "Recording the hotkey for Open garden. Press the keys, or Escape to cancel."
+    // It is said through the window's quiet line, which a screen reader hears and nobody sees.
+    assert b.s.notes.said == "Recording the hotkey for Open garden. Press the keys, or Escape to cancel."
+    // The keys show as they go down and are saved when they are let go.
+    let held = ui.Mods { cmd: true, opt: true }
+    d.chord(mut b, .Char { ch: 107u32 }, held)
+    assert b.s.settings.hot.rec.shown == "Ctrl+Alt+K"
+    assert b.s.settings.hot.live == .Some(.Open)
+    d.send(mut b, .Hot(.Key { down: false, key: "k", code: "KeyK", mods: app.settings_hotkeys.mod_bits(held, false), repeat: false }))
+    assert b.s.settings.hot.live is .None
+    assert b.w.desktop.hotkeys[1].keys == "Ctrl+Alt+K"
+    assert app.settings.said(d, app.settings.rec(.Open)) == "${rules.settings_ui.recorder_label(.Open, "Ctrl+Alt+K", false)}, button"
+    assert b.s.settings.said == rules.settings_ui.hotkey_said(.Open, "Ctrl+Alt+K")
+    // Escape cancels a recording and leaves the card open.
+    d.press(mut b, app.settings.rec(.Open))
+    d.key(mut b, .Escape)
+    assert b.s.settings.hot.live is .None
+    assert b.s.panel is .Settings
+    assert b.s.settings.said == "Recording cancelled."
+    assert b.w.desktop.hotkeys[1].keys == "Ctrl+Alt+K"
+    // The small button clears the hotkey and the keyboard goes to the row's field.
+    d.press(mut b, app.settings.small(.Open))
+    assert b.w.desktop.hotkeys[1].keys == ""
+    assert d.w.focused() == app.settings.rec(.Open)
+    assert !app.settings.there(d, app.settings.small(.Open))
+}
+
+test "settings hotkey recording ends when the keyboard leaves it" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    b.hold = true
+    d.press(mut b, app.settings.rec(.Toggle))
+    let asked = b.s.take_asks()
+    assert asked.len() == 1 && asked[0].ask == app.Ask.RecordHotkey { on: true }
+    assert b.s.settings.hot.live is .None
+    d.good(mut b, asked)
+    assert b.s.settings.hot.live == .Some(.Toggle)
+    // Pressing the field again stops it: the hotkeys Tilth let go of come back.
+    d.press(mut b, app.settings.rec(.Toggle))
+    assert b.s.settings.hot.live is .None
+    let back = b.s.take_asks()
+    assert back.len() == 1 && back[0].ask == app.Ask.RecordHotkey { on: false }
+    b.hold = false
+    // Two modifiers that come and go with no key: the row says another program may hold the combination.
+    d.press(mut b, app.settings.rec(.Toggle))
+    d.send(mut b, .Hot(.Mods(3u8)))
+    assert b.s.settings.hot.rec.shown == "Ctrl+Alt+"
+    d.send(mut b, .Hot(.Mods(0u8)))
+    assert b.s.settings.hot.rec.missed
+    assert app.settings.reads(d, app.settings.hot_part(.Toggle, "note"), rules.settings_ui.RECORD_MISSED)
+    // Tab moves on and the recording ends.
+    d.key(mut b, .Tab)
+    assert b.s.settings.hot.live is .None
+    assert d.w.focused() != app.settings.rec(.Toggle)
+    // The small button pressed while it records cancels, and does not clear.
+    d.press(mut b, app.settings.rec(.Toggle))
+    assert b.s.settings.hot.live == .Some(.Toggle)
+    d.press(mut b, app.settings.small(.Toggle))
+    assert b.s.settings.hot.live is .None
+    assert b.w.desktop.hotkeys[0].keys == "Ctrl+Alt+G"
+    assert d.w.focused() == app.settings.rec(.Toggle)
+    // The window loses the keyboard: the row says why nothing came of the keys.
+    d.press(mut b, app.settings.rec(.Toggle))
+    b.s.room.focused = false
+    d.show(mut b)
+    assert b.s.settings.hot.live is .None
+    assert app.settings.reads(d, app.settings.hot_part(.Toggle, "error").child("slip").child("body").child("words"), rules.settings_ui.RECORD_LOST)
+    b.s.room.focused = true
+    // The store refuses to let the hotkeys go: the row says so and nothing records.
+    b.hold = true
+    d.send(mut b, .Hot(.Begin(.Link)))
+    let _ = d.refuse(mut b, "The garden is not open.")
+    assert b.s.settings.hot.live is .None
+    assert app.settings.reads(d, app.settings.hot_part(.Link, "error").child("slip").child("body").child("words"), "The garden is not open.")
+    // The card is closed while a row records: the hotkeys come back.
+    b.hold = false
+    d.press(mut b, app.settings.rec(.Toggle))
+    assert b.s.settings.hot.live == .Some(.Toggle)
+    b.hold = true
+    d.send(mut b, .Close)
+    let last = b.s.take_asks()
+    assert last.len() == 1 && last[0].ask == app.Ask.RecordHotkey { on: false }
+    assert b.s.panel is .None
+}
+
+test "settings hotkeys that do not work say why and can be tried again" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    assert app.settings.reads(d, app.settings.hot_part(.Widget, "problem").child("slip").child("body").child("words"), "Another app is using it.")
+    let again = app.settings_hotkeys.again_id(app.settings.block_id(2), .Widget)
+    assert app.settings.said(d, again) == "Try Ctrl+Alt+W again for Toggle widget, button"
+    // Tried again and refused again: the row keeps its words and its button, and a screen reader is told once more.
+    b.hold = true
+    d.press(mut b, again)
+    let asked = d.refuse(mut b, "Another app is using it.")
+    assert asked[0].ask == app.Ask.SetHotkey { action: .Widget, keys: "Ctrl+Alt+W" }
+    assert app.settings.there(d, again)
+    assert !app.settings.there(d, app.settings.hot_part(.Widget, "error"))
+    assert b.s.settings.said == rules.settings_ui.retry_said(.Widget, "Ctrl+Alt+W", "Another app is using it.")
+    // New keys refused: the store's words stand in the row, and the old keys stay.
+    b.hold = false
+    d.press(mut b, app.settings.rec(.Toggle))
+    b.hold = true
+    d.chord(mut b, .F { n: 5u8 }, ui.Mods {})
+    d.send(mut b, .Hot(.Key { down: false, key: "F5", code: "F5", mods: 0u8, repeat: false }))
+    let set_to = d.refuse(mut b, "Toggle widget already uses it.")
+    assert set_to[0].ask == app.Ask.SetHotkey { action: .Toggle, keys: "F5" }
+    assert app.settings.reads(d, app.settings.hot_part(.Toggle, "error").child("slip").child("body").child("words"), "Toggle widget already uses it.")
+    assert b.w.desktop.hotkeys[0].keys == "Ctrl+Alt+G"
+    // Tried again and it works: the problem goes, and the keyboard is on the row's field.
+    b.hold = false
+    d.press(mut b, again)
+    assert !app.settings.there(d, app.settings.hot_part(.Widget, "problem"))
+    assert d.w.focused() == app.settings.rec(.Widget)
+}
+
+test "settings names keys as the rules read them" {
+    assert app.settings_hotkeys.key_names(.Char { ch: 103u32 }) == .Some(("g", "KeyG"))
+    assert app.settings_hotkeys.key_names(.Char { ch: 71u32 }) == .Some(("G", "KeyG"))
+    assert app.settings_hotkeys.key_names(.Char { ch: 7u32 }) == .Some(("g", "KeyG"))
+    assert app.settings_hotkeys.key_names(.Char { ch: 49u32 }) == .Some(("1", "Digit1"))
+    assert app.settings_hotkeys.key_names(.Char { ch: 93u32 }) == .Some(("]", ""))
+    assert app.settings_hotkeys.key_names(.Up) == .Some(("ArrowUp", "ArrowUp"))
+    assert app.settings_hotkeys.key_names(.F { n: 12u8 }) == .Some(("F12", "F12"))
+    assert app.settings_hotkeys.key_names(.Space) == .Some((" ", "Space"))
+    // Off a Mac the window's Cmd is the Ctrl key; on one, Cmd is Cmd.
+    assert app.settings_hotkeys.mod_bits(ui.Mods { cmd: true, shift: true }, false) == 5u8
+    assert app.settings_hotkeys.mod_bits(ui.Mods { cmd: true, opt: true }, true) == 10u8
+    assert app.settings_hotkeys.mod_bits(ui.Mods { ctrl: true }, false) == 8u8
+}
+
+test "settings on a mac says menu bar and shows keys by their mac names" {
+    let (d, b) = app.settings.open()
+    b.w.desktop = app.sample.a_desktop(true)
+    b.s.desktop = rules.host.DesktopSeen.new(true)
+    b.w.desktop.hotkeys[0] = rules.Hotkey { action: .Toggle, keys: "Cmd+Alt+G", problem: .None }
+    b.w.show(mut b.s)
+    d.show(mut b)
+    d.go(mut b, 3)
+    assert app.settings.said(d, app.settings.sw(3, .Tray)) == "Close to the menu bar, switch, checked"
+    assert app.settings.reads(d, app.settings.note_of(3, "login"), rules.mac.autostart_note(true, false, true, true))
+    d.go(mut b, 2)
+    d.press(mut b, app.settings.rec(.Open))
+    d.chord(mut b, .Char { ch: 107u32 }, ui.Mods { cmd: true, opt: true })
+    assert b.s.settings.hot.rec.shown == "Cmd+Opt+K"
+}

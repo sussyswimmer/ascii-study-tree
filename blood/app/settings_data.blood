@@ -1,0 +1,261 @@
+/// The Your data section of Settings (spec 2.11 "Import"): Export everything, and Import. Import takes a file, says what is in it, and
+/// asks before it replaces the garden here: nothing changes until Replace is pressed. While a session is open it is refused, and the
+/// question says so beside its answers. Escape on the question takes the question back and leaves Settings open.
+namespace app.settings_data
+
+pub struct State {
+    /// Where an import stands. It outlives the card: one that is replacing the garden when Settings closes is told of when it opens next.
+    pub stage: rules.settings_ui.ImportStage
+    /// The text of the file that is being checked.
+    pub text: str = ""
+    /// An export is being written, and what the last one came to.
+    pub saving: bool = false
+    pub saved: str = ""
+    pub save_failed: bool = false
+}
+
+pub fn State.new() -> State { State { stage: rules.settings_ui.ImportStage.idle() } }
+
+@derive(Eq, Show)
+pub enum Msg { Export, Choose, Cancel, Replace }
+
+priv fn block() -> ui.Id { app.settings.block_id(5) }
+pub fn export_id(block: ui.Id) -> ui.Id { block.child("export").child("ctl").child("go").child("action") }
+pub fn choose_id(block: ui.Id) -> ui.Id { block.child("import").child("ctl").child("choose").child("action") }
+pub fn cancel_id(block: ui.Id) -> ui.Id { block.child("ask").child("actions").child("cancel").child("action") }
+pub fn replace_id(block: ui.Id) -> ui.Id { block.child("ask").child("actions").child("replace").child("action") }
+
+priv fn small_line() -> ui.Font { app.theme.prose(app.theme.T_SMALL) }
+
+/// Why an import cannot start now; "" when it can.
+priv fn blocked(s: app.State) -> str {
+    let .Some(g) = s.read else { return "" }
+    match g.open_session {
+        .Some(o) => rules.settings_ui.import_blocked(.Some(o.source))
+        .None => rules.settings_ui.import_blocked(.None)
+    }
+}
+
+/// A reason with a quiet bar at its left.
+priv fn why(mut v: ui.View<app.settings.Msg>, key: str, words: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(app.theme.ink4()) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+        v.decorative()
+        let st = v.style(app.theme.text(small_line(), app.theme.ink2()))
+        v.text_box("words", words, .Fill, .Hug, st)
+    }
+}
+
+/// A line that says how something went: plain, or on the warm ground when it went wrong.
+priv fn said(mut v: ui.View<app.settings.Msg>, key: str, words: str, failed: bool) {
+    if words == "" { return }
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if failed { app.kit.problem(mut v, "slip", words) } else {
+            let st = v.style(app.theme.text(small_line(), app.theme.ink2()))
+            v.text_box("words", words, .Fill, .Hug, st)
+            v.describe_live_polite()
+        }
+        v.spacer("under", .Fill, .Fixed(8.0))
+    }
+}
+
+pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
+    let d = s.settings.data
+    let stop = blocked(s)
+    let asking = d.stage is .Asking(_, _) || d.stage is .Importing(_)
+    let busy = d.stage is .Reading(_) || d.stage is .Importing(_)
+    app.settings.row(mut v, "export", "Export everything", "Your whole garden as one file, in your Downloads folder.", "") { mut v =>
+        app.kit.button_named(mut v, "go", "Export", "Export everything", app.kit.Btn { small: true, disabled: d.saving }, app.settings.Msg.Data(.Export))
+    }
+    said(mut v, "export-said", d.saved, d.save_failed)
+    app.settings.row(mut v, "import", "Import", rules.settings_ui.IMPORT_NOTE, "") { mut v =>
+        app.kit.button_named(mut v, "choose", "Choose a file", "Choose a file to import", app.kit.Btn { small: true, disabled: stop != "" || busy || asking }, app.settings.Msg.Data(.Choose))
+    }
+    if stop != "" && !asking {
+        why(mut v, "blocked", stop)
+        v.spacer("blocked-under", .Fill, .Fixed(8.0))
+    }
+    match d.stage {
+        .Reading(name) => said(mut v, "import-said", "Checking ${name}.", false)
+        .Importing(_) => said(mut v, "import-said", "Importing. The garden here is backed up first.", false)
+        .Idle(error, done) => {
+            match error {
+                .Some(words) => said(mut v, "import-said", words, true)
+                .None => { if done { said(mut v, "import-said", rules.settings_ui.IMPORT_DONE, false) } }
+            }
+        }
+        .Asking(_, _) => ()
+    }
+    let chosen: Option<rules.settings_ui.Chosen> = match d.stage { .Asking(c, _) => .Some(c.clone()), .Importing(c) => .Some(c.clone()), _ => .None }
+    let refused: str = match d.stage { .Asking(_, e) => e.clone() ?? "", _ => "" }
+    let .Some(c) = chosen else { return }
+    let importing = d.stage is .Importing(_)
+    v.spacer("ask-air", .Fill, .Fixed(4.0))
+    let box = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line()) })
+    v.col("ask", ui.Box { style: box, w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label("Import ${c.name}")
+        let name = v.style(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.semi(app.theme.T_BODY) }, app.theme.ink()))
+        v.text_box("name", c.name, .Fill, .Hug, name)
+        v.spacer("a", .Fill, .Fixed(2.0))
+        let holds = v.style(app.theme.text(small_line(), app.theme.ink2()))
+        v.text_box("holds", rules.settings_ui.import_text(c.summary), .Fill, .Hug, holds)
+        v.spacer("b", .Fill, .Fixed(8.0))
+        let asks = v.style(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, app.theme.ink()))
+        v.text_box("asks", rules.settings_ui.IMPORT_ASK, .Fill, .Hug, asks)
+        if refused != "" {
+            v.spacer("c", .Fill, .Fixed(8.0))
+            app.kit.problem(mut v, "refused", refused)
+        }
+        if stop != "" {
+            v.spacer("d", .Fill, .Fixed(8.0))
+            why(mut v, "why", stop)
+        }
+        v.spacer("e", .Fill, .Fixed(10.0))
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .End }) { mut v =>
+            app.kit.button(mut v, "cancel", "Cancel", app.kit.Btn { kind: .Quiet, small: true, disabled: importing }, app.settings.Msg.Data(.Cancel))
+            app.kit.button(mut v, "replace", "Replace this garden", app.kit.Btn { kind: .Strong, small: true, disabled: importing || stop != "" }, app.settings.Msg.Data(.Replace))
+        }
+    }
+}
+
+/// Settings came up. An import that ended while it was closed left its news here: it is brought into sight, and the keyboard with it.
+pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.settings.data.stage == rules.settings_ui.ImportStage.idle() { return }
+    s.settings.jump = 5
+    s.settings.held = 5
+    s.settings.at = 5
+    s.settings.spoken += 1
+    s.settings.spoken_at = 5
+    cmds.focus(if s.settings.data.stage is .Asking(_, _) { cancel_id(block()) } else { choose_id(block()) })
+}
+
+/// Escape in the card. True when the import took it: the question is taken back, or the garden is being replaced and the card stays.
+pub fn escape(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
+    match rules.settings_ui.import_escape(s.settings.data.stage) {
+        .Cancel => {
+            cancel(mut s, mut cmds)
+            true
+        }
+        .Hold => true
+        .Pass => false
+    }
+}
+
+/// The question goes, and the keyboard is back on the button that began it.
+priv fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    s.settings.data.stage = rules.settings_ui.ImportStage.idle()
+    s.settings.data.text = ""
+    cmds.focus(choose_id(block()))
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    match move m {
+        .Export => {
+            if s.settings.data.saving { return }
+            s.settings.data.saving = true
+            s.settings.data.saved = ""
+            s.settings.data.save_failed = false
+            s.ask(.Settings, "export", .ExportJson)
+        }
+        .Choose => {
+            if blocked(s) != "" { return }
+            if !(s.settings.data.stage is .Idle(_, _)) { return }
+            s.ask(.Settings, "pick", .PickImport)
+        }
+        .Cancel => {
+            if s.settings.data.stage is .Asking(_, _) { cancel(mut s, mut cmds) }
+        }
+        .Replace => {
+            if blocked(s) != "" { return }
+            let stage = std.mem.replace(mut s.settings.data.stage, rules.settings_ui.ImportStage.idle())
+            match move stage {
+                .Asking(c, _) => {
+                    let text = c.text.clone()
+                    s.settings.data.stage = .Importing(move c)
+                    s.ask(.Settings, "import", .ImportJson { text })
+                }
+                other => s.settings.data.stage = other
+            }
+        }
+    }
+}
+
+/// The answers: "export", "pick", "check" and "import".
+pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    match p[0] {
+        "export" => {
+            s.settings.data.saving = false
+            match move a {
+                .Good(.Path(where)) => s.settings.data.saved = rules.shell_stats.saved_text(where)
+                .Good(_) => ()
+                .Bad(why) => {
+                    s.settings.data.saved = why
+                    s.settings.data.save_failed = true
+                }
+            }
+        }
+        "pick" => {
+            // The card closed meanwhile, or another file is already on its way: the question is not kept for later.
+            if !s.settings.live || !(s.settings.data.stage is .Idle(_, _)) { return }
+            match move a {
+                .Good(.File { name, text }) => {
+                    if text.len() > rules.portable.MAX_BYTES {
+                        s.settings.data.stage = .Idle(.Some("${name}: ${rules.portable.TOO_BIG}"), false)
+                        return
+                    }
+                    s.settings.data.stage = .Reading(name)
+                    s.settings.data.text = text.clone()
+                    s.ask(.Settings, "check", .CheckImport { text })
+                }
+                .Good(_) => ()
+                .Bad(_) => s.settings.data.stage = .Idle(.Some(rules.settings_ui.IMPORT_UNREADABLE), false)
+            }
+        }
+        "check" => {
+            let stage = std.mem.replace(mut s.settings.data.stage, rules.settings_ui.ImportStage.idle())
+            let text = std.mem.take(mut s.settings.data.text)
+            match move stage {
+                .Reading(name) => {
+                    // The card closed meanwhile: the question is not kept for later.
+                    if !s.settings.live { return }
+                    match move a {
+                        .Good(.Import(summary)) => {
+                            s.settings.data.stage = .Asking(rules.settings_ui.Chosen { name, text, summary }, .None)
+                            // The question takes the keyboard when it comes, so its answers are next.
+                            cmds.focus(cancel_id(block()))
+                        }
+                        .Good(_) => ()
+                        .Bad(why) => s.settings.data.stage = .Idle(.Some("${name}: ${why}"), false)
+                    }
+                }
+                other => s.settings.data.stage = other
+            }
+        }
+        "import" => {
+            let stage = std.mem.replace(mut s.settings.data.stage, rules.settings_ui.ImportStage.idle())
+            match move stage {
+                .Importing(c) => {
+                    match move a {
+                        .Good(_) => {
+                            s.settings.data.stage = .Idle(.None, true)
+                            if s.settings.closing {
+                                app.settings.leave(mut s)
+                                s.settings.data.stage = rules.settings_ui.ImportStage.idle()
+                                cmds.send(app.Msg.Close)
+                            } else if s.settings.live { cmds.focus(choose_id(block())) }
+                        }
+                        .Bad(why) => {
+                            s.settings.closing = false
+                            s.settings.data.stage = .Asking(move c, .Some(why))
+                        }
+                    }
+                }
+                other => s.settings.data.stage = other
+            }
+        }
+        _ => {
+            if move a is .Bad(why) { s.settings.problem = why }
+        }
+    }
+}
