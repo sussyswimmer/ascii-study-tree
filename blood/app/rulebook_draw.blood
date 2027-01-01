@@ -1,0 +1,499 @@
+/// How the Rules card is drawn (see rulebook.blood).
+namespace app.rulebook
+
+pub const DETECTION: str = "Detection"
+pub const TRACKING: str = "Tracking"
+pub const TRACKING_OFF: str = "Off. Nothing is read, and sessions you start count by the clock."
+pub const TRACKING_NONE: str = "Not available on this computer."
+pub const TRACKING_ON: str = "Reads the app in front every 5 seconds. Window titles are never saved."
+pub const IDLE: str = "Idle after"
+pub const IDLE_NOTE: str = "No keys or mouse for this long pauses focus. 30 s to 30 min."
+pub const IDLE_LESS: str = "30 seconds less"
+pub const IDLE_MORE: str = "30 seconds more"
+/// How wide the stepper's side of the row is: its value said another way, and what is wrong with what was typed, go under it.
+pub const IDLE_W: f32 = 170.0
+/// The least room a setting's words keep beside its control.
+pub const SET_WORDS: f32 = 140.0
+pub const LOCKIN: str = "Lock-in during sessions you start"
+pub const LOCKIN_NOTE: str = "A blocked app brings up \"Your tree is waiting\" over it."
+pub const MINIMUM: str = "Minimum session"
+pub const MINIMUM_NOTE: str = "Shorter ones are not counted."
+pub const MINIMUM_VALUE: str = "10 minutes"
+pub const TRY: str = "Try a title"
+pub const TRY_TITLE_HINT: str = "A window title"
+pub const TRY_TITLE_LABEL: str = "A window title to try"
+pub const TRY_APP_LABEL: str = "An app to try"
+pub const TRY_AS: str = "Try it as"
+pub const TRY_MANUAL: str = "In a session you start"
+pub const TRY_TITLE_EMPTY: str = "Type a title to see how it would count."
+pub const TRY_APP_EMPTY: str = "Choose an app to see how it would count."
+pub const TRY_NOTE: str = "What you type here stays on this screen. It is never saved."
+pub const FOOT: str = "Keyword rules that sort study to a subject are in each subject's panel."
+pub const EDIT: str = "Edit"
+
+/// The words of one of the two lists.
+pub struct ListText { title: str, lede: str, add: str, empty: str }
+
+pub fn list_text(kind: rules.RuleKind) -> ListText {
+    if kind == .Block {
+        ListText { title: "Blocklist", lede: "These count as distracted, and bring up lock-in.", add: "Add to blocklist", empty: "No blocklist rules." }
+    } else {
+        ListText { title: "Allowlist", lede: "These count as study.", add: "Add to allowlist", empty: "No allowlist rules." }
+    }
+}
+
+/// A list's note: what it is, and how its order is changed.
+pub fn lede(kind: rules.RuleKind, mac: bool) -> str { "${list_text(kind).lede} Drag, or press ${rules.mac.alt_word(mac)} with Up or Down, to change the order." }
+
+/// "Try the app Google Chrome"
+pub fn try_as_app_text(name: str) -> str { "Try the app $name" }
+
+/// What a screen reader is told of a rule's words: "Title matches a or b. Only in sessions you start".
+pub fn what_text(r: rules.Rule) -> str {
+    let words = std.text.join(rules.shell_detect.pattern_words(r.pattern), " or ")
+    let flag = rules.shell_detect.flag_text(r.kind, r.flag)
+    let said = "${rules.shell_detect.match_text(r.match_on)} matches $words"
+    if flag == "" { said } else { "$said. $flag" }
+}
+
+priv fn in_titles(move m: app.rulebook_titles.Msg) -> Msg { Msg.Titles(move m) }
+priv fn in_try(move m: app.rulebook_apps.PickMsg) -> Msg { Msg.TryPick(move m) }
+priv fn in_allow(move m: ListMsg) -> Msg { Msg.List(.Allow, move m) }
+priv fn in_block(move m: ListMsg) -> Msg { Msg.List(.Block, move m) }
+priv fn in_form(move m: app.rulebook_form.FormMsg) -> ListMsg { ListMsg.Form(move m) }
+priv fn in_form_pick(move m: app.rulebook_apps.PickMsg) -> ListMsg { ListMsg.Form(app.rulebook_form.FormMsg.Pick(move m)) }
+priv fn in_menu(m: app.kit.MenuMsg) -> Msg { Msg.Menu(m) }
+priv fn try_typed(move t: str) -> Msg { Msg.TryText(move t) }
+priv fn idle_typed(move t: str) -> Msg { Msg.IdleTyped(move t) }
+
+priv fn idle_left(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Blur => .Send(Msg.IdleBlur)
+        _ => .Pass
+    }
+}
+
+priv fn gap<Msg>(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed(h)) }
+
+/// A part of the card under its own small heading. All but the first are ruled off from what is above them.
+priv fn part<Msg>(mut v: ui.View<Msg>, key: str, heading: str, first: bool, under: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if !first {
+            gap(mut v, "lead", 18.0)
+            app.kit.rule(mut v, "rule")
+            gap(mut v, "air", 14.0)
+        }
+        app.kit.text(mut v, "heading", heading, app.theme.strong())
+        v.describe_heading()
+        gap(mut v, "under", under)
+        body(mut v)
+    }
+}
+
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let room = app.rulebook_parts.body_w(v.vp().w, true)
+    // Escape with the keyboard in a rule's form puts the form away, not the card. Of two bindings for one key the first stands, so
+    // this one comes before the card's own.
+    if s.rulebook.allow.keyed && s.rulebook.allow.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Allow, .Form(.Cancel))) }
+    if s.rulebook.block.keyed && s.rulebook.block.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Block, .Form(.Cancel))) }
+    // Tab to a stop that is out of the card's sight is the card's own (`tab_look`).
+    if !s.rulebook.tab_next.is_none() { v.key(.Tab, ui.Mods {}, Msg.TabTo(true)) }
+    if !s.rulebook.tab_prev.is_none() { v.key(.Tab, ui.Mods { shift: true }, Msg.TabTo(false)) }
+    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: TITLE, wide: true, top: s.card_top() }, Msg.Close) { mut v =>
+        detection(mut v, s, room)
+        try_part(mut v, s, room)
+        if s.rulebook.rules is .Some(_) {
+            list_part(mut v, s, .Allow, room)
+            list_part(mut v, s, .Block, room)
+        }
+        gap(mut v, "foot-gap", 16.0)
+        app.rulebook_parts.note(mut v, "foot", FOOT, app.theme.ink3())
+        if s.rulebook.problem != "" {
+            gap(mut v, "problem-gap", 10.0)
+            app.kit.problem(mut v, "problem", s.rulebook.problem)
+        }
+    }
+}
+
+// ---- the tracker's settings ----
+
+priv fn detection(mut v: ui.View<Msg>, s: app.State, room: f32) {
+    let .Some(g) = s.read else { return }
+    let tracking = g.tracker.on
+    let lockin = rules.engine.switch_on(g.settings, rules.settings.LOCKIN_KEY)
+    part(mut v, "detect", DETECTION, true, 6.0) { mut v =>
+        let says = if !tracking { TRACKING_OFF } else if !g.tracker.available { TRACKING_NONE } else { TRACKING_ON }
+        app.kit.set_row(mut v, "track", TRACKING, says) { mut v => app.kit.switch(mut v, "switch", TRACKING, tracking, false, Msg.Track) }
+        if titles_shown(s) {
+            let open: Option<rules.Source> = match g.open_session { .Some(o) => .Some(o.source), .None => .None }
+            v.scope("titles", in_titles) { mut v => app.rulebook_titles.draw(mut v, "row", s.rulebook.titles, g.tracker.titles, titles_list(s), open) }
+        }
+        idle_row(mut v, s.rulebook.idle, room)
+        app.kit.set_row(mut v, "lockin", LOCKIN, LOCKIN_NOTE) { mut v => app.kit.switch(mut v, "switch", LOCKIN, lockin, false, Msg.Lockin) }
+        app.kit.set_row(mut v, "min", MINIMUM, MINIMUM_NOTE) { mut v => app.kit.set_value(mut v, "value", MINIMUM_VALUE) }
+        if s.rulebook.set_error != "" {
+            gap(mut v, "error-gap", 10.0)
+            app.kit.problem(mut v, "error", s.rulebook.set_error)
+        }
+    }
+}
+
+/// Idle after: m:ss typed, or - and + by 30 s. What was sent shows while it is on its way. The field is "idle" / "ctl" / "col" / "step" / "in".
+/// In a card too narrow for the words and the control side by side, the control goes under the words, at the right.
+priv fn idle_row(mut v: ui.View<Msg>, idle: Idle, room: f32) {
+    if room >= SET_WORDS + 14.0 + IDLE_W {
+        app.kit.set_row(mut v, "idle", IDLE, IDLE_NOTE) { mut v => idle_ctl(mut v, idle) }
+        return
+    }
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
+    v.col("idle", ui.Box { style: st, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            app.kit.text(mut v, "label", IDLE, app.theme.label())
+            app.kit.text(mut v, "note", IDLE_NOTE, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+        }
+        v.row("ctl", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => idle_ctl(mut v, idle) }
+    }
+}
+
+priv fn idle_ctl(mut v: ui.View<Msg>, idle: Idle) {
+    let shown = idle.shown
+    v.col("col", ui.Box { w: .Fixed(IDLE_W), h: .Hug, gap: 2.0, align: .End }) { mut v =>
+        v.row("step", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            app.rulebook_parts.step(mut v, "less", "-", IDLE_LESS, rules.shell_detect.step_idle(shown, -1).is_some(), Msg.IdleStep(-1))
+            let bad = idle.error != ""
+            let st = v.style(ui.Style {
+                pad: ui.Insets.xy(6.0, 0.0)
+                font: app.theme.centered(app.theme.mono(13.0))
+                border: .Some(if bad { app.theme.warn() } else { app.theme.edge_line() })
+                ..app.theme.field()
+            })
+            v.field("in", "", idle.typed ?? rules.shell_detect.idle_field(shown), ui.FieldSpec { w: .Fixed(68.0), h: .Fixed(32.0), style: st }, idle_typed)
+            v.describe_label(IDLE)
+            v.on_input(idle_left)
+            v.on_key(.Enter, ui.Mods {}, Msg.IdleEnter)
+            // With nothing typed and nothing wrong, Escape is the card's.
+            if idle.typed.is_some() || bad { v.on_key(.Escape, ui.Mods {}, Msg.IdleEscape) }
+            app.rulebook_parts.step(mut v, "more", "+", IDLE_MORE, rules.shell_detect.step_idle(shown, 1).is_some(), Msg.IdleStep(1))
+        }
+        let aside = v.style(app.theme.text(app.theme.righted(app.theme.sans(app.theme.T_SMALL)), app.theme.ink3()))
+        v.text("aside", rules.shell_detect.idle_text(shown), aside)
+        v.decorative()
+        if idle.error != "" {
+            let st = v.style(app.theme.text(app.theme.righted(app.theme.sans(app.theme.T_SMALL)), app.theme.ink()))
+            v.text_box("error", idle.error, .Fill, .Hug, st)
+            v.describe_live_polite()
+        }
+    }
+}
+
+// ---- Try a title ----
+
+/// How the typed text would count: the verdict in a word, and a line at the left that only echoes it.
+priv fn verdict(mut v: ui.View<Msg>, key: str, state: Option<rules.SampleState>, body: |mut ui.View<Msg>| -> ()) {
+    let line = match state {
+        .Some(.Study) => app.theme.ink()
+        .Some(.Distract) => app.theme.warn()
+        .Some(_) => app.theme.ink3()
+        .None => app.theme.ink4()
+    }
+    let st = v.style(ui.Style { bg: .Some(app.theme.well()) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 40.0 }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(line) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+        v.decorative()
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 9.0) })
+        v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => body(mut v) }
+    }
+}
+
+priv fn plain_line(mut v: ui.View<Msg>, key: str, words: str) {
+    let size = app.theme.T_BODY
+    let st = v.style(app.theme.text(ui.Font { line_height: size * 1.5, trim_line_height: false, ..app.theme.prose(size) }, app.theme.ink2()))
+    v.text_box(key, words, .Fill, .Hug, st)
+}
+
+priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
+    let t = s.rulebook.try_
+    part(mut v, "try", TRY, false, 6.0) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if t.as_app {
+                v.scope("app", in_try) { mut v =>
+                    app.rulebook_apps.field(mut v, "field", try_see(s.rulebook), app.rulebook_apps.Spec { label: TRY_APP_LABEL, value: t.app_text.clone() })
+                }
+            } else {
+                app.kit.field_keys(mut v, "text", TRY_TITLE_LABEL, t.text, TRY_TITLE_HINT, .Fill, try_typed, .None, .None)
+            }
+            let now: rules.MatchOn = if t.as_app { .App } else { .Title }
+            app.rulebook_parts.choice(mut v, "as", TRY_AS, rules.shell_detect.match_text(now), .Fixed(86.0), Msg.TryAsOpen, Msg.TryAs(.Title), Msg.TryAs(.App))
+        }
+        gap(mut v, "row-gap", 6.0)
+        app.rulebook_parts.check_row(mut v, "manual", TRY_MANUAL, t.manual, Msg.TryManual)
+        gap(mut v, "out-gap", 8.0)
+        // The box is 2 for its line and 12 on each side narrower than the card's words.
+        let inner_w = room - 26.0
+        if t.as_app {
+            let tried = tried_app(s)
+            let state: Option<rules.SampleState> = match tried { .Some(x) => .Some(x.state), .None => .None }
+            verdict(mut v, "out", state) { mut v =>
+                match tried {
+                    .Some(x) => {
+                        app.rulebook_parts.lead_line(mut v, "says", "${x.verdict}.", x.detail, inner_w)
+                        if x.more is .Some(more) {
+                            gap(mut v, "more-gap", 4.0)
+                            plain_line(mut v, "more", more)
+                        }
+                        if x.meant is .Some(a) {
+                            gap(mut v, "meant-gap", 8.0)
+                            app.kit.button(mut v, "meant", app.rulebook_form.meant_text(a.name), app.kit.Btn { small: true }, Msg.TryMeant)
+                        }
+                    }
+                    .None => {
+                        plain_line(mut v, "says", TRY_APP_EMPTY)
+                        v.describe_live_polite()
+                    }
+                }
+            }
+        } else {
+            let tried = tried_title(s)
+            let state: Option<rules.SampleState> = match tried { .Some(x) => .Some(x.state), .None => .None }
+            let titles = match s.read { .Some(g) => g.tracker.titles, .None => rules.Titles.On }
+            let caveat = rules.shell_detect.title_caveat(tried.clone(), titles)
+            let meant = title_meant(s)
+            verdict(mut v, "out", state) { mut v =>
+                match tried {
+                    .Some(x) => {
+                        app.rulebook_parts.lead_line(mut v, "says", "${x.verdict}.", x.detail, inner_w)
+                        if caveat != "" {
+                            gap(mut v, "more-gap", 4.0)
+                            plain_line(mut v, "more", caveat)
+                        }
+                    }
+                    .None => {
+                        plain_line(mut v, "says", TRY_TITLE_EMPTY)
+                        v.describe_live_polite()
+                    }
+                }
+                if meant is .Some(a) {
+                    gap(mut v, "meant-gap", 8.0)
+                    app.kit.button(mut v, "meant", try_as_app_text(a.name), app.kit.Btn { small: true }, Msg.TryAsApp)
+                }
+            }
+        }
+        gap(mut v, "note-gap", 8.0)
+        app.rulebook_parts.note(mut v, "note", TRY_NOTE, app.theme.ink3())
+    }
+}
+
+// ---- the allowlist and the blocklist ----
+
+/// Whether blocking works as things stand, at the head of the Blocklist, and the way to the "Window titles" row.
+/// Its button is "fix" / "action".
+priv fn status_box(mut v: ui.View<Msg>, key: str, b: rules.blocking.Blocking, room: f32) {
+    // Every rule that is on blocks: a full mark. Where some do not, a hollow one: quiet where the user chose it, warm where nobody did.
+    let whole = b.works && !b.cue
+    let unavailable = match b.why { .Some(w) => w == .Unavailable, .None => false }
+    let held = !whole && (b.cue || unavailable)
+    let st = v.style(ui.Style {
+        radius: app.theme.R_CTL
+        border_w: if held { 0.0 } else { 1.0 }
+        border: .Some(if held { ui.Color.clear() } else { app.theme.line() })
+        bg: .Some(if held { app.theme.warn_ground() } else { app.theme.raise() })
+        clip_children: true
+    })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        if held {
+            let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+            v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+            v.decorative()
+        }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: if held { 10.0 } else { 12.0 }, top: 7.0, right: 12.0, bottom: 7.0 } })
+        v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            let size = app.theme.T_SMALL
+            app.rulebook_parts.led(mut v, "says", app.rulebook_parts.Led {
+                lead: if whole { "\u{25cf}" } else { "\u{25cb}" }
+                rest: b.text.clone()
+                said: b.text.clone()
+                lead_font: app.theme.mono(9.0)
+                lead_ink: if whole { app.theme.ink() } else if held { app.theme.warn() } else { app.theme.ink3() }
+                rest_font: ui.Font { line_height: size * 1.45, trim_line_height: false, ..app.theme.prose(size) }
+                rest_ink: if held { app.theme.ink() } else { app.theme.ink2() }
+                gap: 8.0
+                room: room - 24.0
+            })
+            if b.to_titles { app.kit.button(mut v, "fix", rules.blocking.STATUS_FIX, app.kit.Btn { small: true }, Msg.ToTitles) }
+        }
+    }
+}
+
+priv fn list_part(mut v: ui.View<Msg>, s: app.State, kind: rules.RuleKind, room: f32) {
+    let words = list_text(kind)
+    let mine = s.rulebook.mine(kind)
+    part(mut v, list_key(kind), words.title, false, 4.0) { mut v =>
+        app.rulebook_parts.note(mut v, "lede", lede(kind, is_mac(s)), app.theme.ink3())
+        gap(mut v, "lede-gap", 8.0)
+        if kind == .Block {
+            if status(s) is .Some(b) {
+                status_box(mut v, "status", b, room)
+                gap(mut v, "status-gap", 10.0)
+            }
+        }
+        if kind == .Block {
+            v.scope("list", in_block) { mut v => list_body(mut v, s.rulebook.block, kind, mine, s.rulebook.form_apps(kind), room) }
+        } else {
+            v.scope("list", in_allow) { mut v => list_body(mut v, s.rulebook.allow, kind, mine, s.rulebook.form_apps(kind), room) }
+        }
+    }
+}
+
+priv fn list_body(mut v: ui.View<ListMsg>, l: ListState, kind: rules.RuleKind, mine: [rules.Rule], apps: Option<Vec<rules.App>>, room: f32) {
+    let words = list_text(kind)
+    if mine.len() == 0 && !l.adding { app.rulebook_parts.note(mut v, "empty", words.empty, app.theme.ink3()) }
+    // Where the drop mark shows: before this row, or after the last.
+    let before = ""
+    let after = ""
+    let lifted = ""
+    let held = ""
+    if l.drag is .Some(d) {
+        held = d.id.clone()
+        if d.active {
+            lifted = d.id.clone()
+            let others: Vec<str> = []
+            for r in mine { if r.id != d.id { others.push(r.id.clone()) } }
+            if d.index < others.len() { before = others[d.index].clone() } else if others.len() > 0 { after = others[others.len() - 1].clone() }
+        }
+    }
+    v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label(words.title)
+        for r in mine {
+            let editing = match l.editing { .Some(id) => id == r.id, .None => false }
+            if editing {
+                v.col(r.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    app.kit.rule(mut v, "top")
+                    gap(mut v, "over", 13.0)
+                    if l.form is .Some(f) { v.scope("form", in_form) { mut v => app.rulebook_form.draw(mut v, "in", f, apps, words.add) } }
+                    gap(mut v, "under", 13.0)
+                }
+            } else {
+                rule_row(mut v, r, room, r.id == held, r.id == lifted, r.id == before, r.id == after)
+            }
+        }
+    }
+    // What was last done is said from the gap under the rows.
+    app.rulebook_parts.unseen(mut v, "said", l.said, 4.0)
+    if l.adding {
+        gap(mut v, "new-over", 6.0)
+        if l.form is .Some(f) { v.scope("new", in_form) { mut v => app.rulebook_form.draw(mut v, "in", f, apps, words.add) } }
+        gap(mut v, "new-under", 6.0)
+    } else {
+        gap(mut v, "add-gap", 4.0)
+        app.kit.list_row(mut v, "add", words.add, app.kit.Row { pad_left: 11.0, gap: 9.0 }, ListMsg.Add) { mut v =>
+            let ink = app.theme.ink2()
+            v.canvas_static("icon", ui.Size { w: 14.0, h: 14.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Plus.path(), 14.0 / 24.0, 2.2 * 14.0 / 24.0, ink) }
+            let st = v.style(app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink2()))
+            v.text_box("name", words.add, .Fill, .Hug, st)
+        }
+    }
+    if l.error != "" {
+        gap(mut v, "error-gap", 10.0)
+        app.kit.problem(mut v, "error", l.error)
+    }
+}
+
+/// One rule: its grip, whether it is on, its name, what it matches on, Edit and Delete, and under them its words and its flag.
+priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: bool, lifted: bool, mark_before: bool, mark_after: bool) {
+    let id = r.id.clone()
+    v.stack(r.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        let fade = v.style(ui.Style { opacity: if lifted { 0.4 } else { 1.0 } })
+        v.col("line", ui.Box { style: fade, w: .Fill, h: .Hug }) { mut v =>
+            app.kit.rule(mut v, "top")
+            gap(mut v, "over", 7.0)
+            v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                // The grip, the box and the name are one control: a press ticks it, and a press on the grip drags the rule.
+                // The box is told with what the rule matches, as the words under it show.
+                let what = what_text(r)
+                let on = r.enabled
+                let label = r.label.clone()
+                v.stack("on", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    let action = v.scope_id().child("action")
+                    app.rulebook_parts.tick_action(mut v, r.label, on, ListMsg.Toggle(id.clone()))
+                    steps(mut v, id, .On)
+                    v.describe(if on { ui.CHECKED } else { 0u8 }, what)
+                    v.on_input({ (move e: ui.InputEvent) -> ui.Reply<ListMsg> => grip_input(id.clone(), dragged, move e) })
+                    app.rulebook_parts.tick_face(mut v, true, 0.0, 6.0) { mut v =>
+                        v.col("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fixed(24.0), align: .Center, justify: .Center }) { mut v =>
+                            let ink = app.theme.ink3()
+                            v.canvas_static("icon", ui.Size { w: 14.0, h: 14.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Grip.path(), 14.0 / 24.0, 2.8 * 14.0 / 24.0, ink) }
+                        }
+                        app.rulebook_parts.tick(mut v, "box", on, action)
+                        let name = v.style(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }, if on { app.theme.ink() } else { app.theme.ink3() }))
+                        v.text_box("label", label, .Fill, .Hug, name)
+                    }
+                }
+                app.kit.tag(mut v, "tag", rules.shell_detect.match_text(r.match_on))
+                app.rulebook_parts.named_button(mut v, "edit", EDIT, "$EDIT ${r.label}", true, ListMsg.Edit(id.clone())) { mut v => steps(mut v, id, .Edit) }
+                app.rulebook_parts.small_icon_keys(mut v, "del", "Delete ${r.label}", ListMsg.Delete(id.clone())) { mut v => steps(mut v, id, .Del) }
+            }
+            v.row("what", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.decorative()
+                // Under the name: past the grip and the box.
+                v.spacer("in", .Fixed(44.0), .Fixed(0.0))
+                v.col("col", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    gap(mut v, "over", 2.0)
+                    app.rulebook_parts.chips(mut v, "chips", rules.shell_detect.pattern_words(r.pattern), room - 44.0, !r.enabled)
+                    gap(mut v, "under", 2.0)
+                    let flag = rules.shell_detect.flag_text(r.kind, r.flag)
+                    if flag != "" {
+                        gap(mut v, "flag-gap", 2.0)
+                        app.rulebook_parts.note(mut v, "flag", flag, app.theme.ink3())
+                    }
+                }
+            }
+            gap(mut v, "under", 7.0)
+        }
+        if mark_before || mark_after {
+            v.col("mark", ui.Box { w: .Fill, h: .Fill, justify: if mark_after { .End } else { .Start } }) { mut v =>
+                v.decorative()
+                let ink = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+                v.rect("line", ui.Box { style: ink, w: .Fill, h: .Fixed(2.0) })
+            }
+        }
+    }
+}
+
+/// How wide a rule's grip is, at the head of its row.
+pub const GRIP_W: f32 = 14.0
+
+// A press on the grip at the head of a rule's control takes the rule up, and the pointer then carries it until it is let go. A press
+// anywhere else on the control is the control's own. `dragged` is whether this rule is the one taken up.
+priv fn grip_input(id: str, dragged: bool, move e: ui.InputEvent) -> ui.Reply<ListMsg> {
+    let y = e.rect.y + e.y
+    match e.kind {
+        .Down { button: _, clicks: _ } => if e.x <= GRIP_W + 3.0 { .Send(ListMsg.Grab(id.clone(), y)) } else { .Pass }
+        .Move => if dragged { .Send(ListMsg.Drag(y)) } else { .Pass }
+        .Up { button: _ } => if dragged { .Send(ListMsg.Drop) } else { .Pass }
+        .Cancel => if dragged { .Send(ListMsg.Leave) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// Alt with Up or Down on one of a rule's controls moves the rule, and the keyboard stays on that control.
+priv fn steps(mut v: ui.View<ListMsg>, id: str, ctl: Ctl) {
+    v.on_key(.Up, ui.Mods { opt: true }, ListMsg.Step(id.clone(), -1, ctl))
+    v.on_key(.Down, ui.Mods { opt: true }, ListMsg.Step(id.clone(), 1, ctl))
+}
+
+/// What lies over everything while the card is open: the pickers' lists and the menus.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    let r = s.rulebook
+    if r.try_.as_app { v.scope("try", in_try) { mut v => app.rulebook_apps.pop(mut v, "pop", r.try_.pick, try_see(r)) } }
+    if r.allow.form is .Some(f) {
+        if f.match_on == .App { v.scope("allow", in_allow) { mut v => v.scope("form", in_form_pick) { mut v => app.rulebook_apps.pop(mut v, "pop", f.pick, f.see(r.form_apps(.Allow))) } } }
+    }
+    if r.block.form is .Some(f) {
+        if f.match_on == .App { v.scope("block", in_block) { mut v => v.scope("form", in_form_pick) { mut v => app.rulebook_apps.pop(mut v, "pop", f.pick, f.see(r.form_apps(.Block))) } } }
+    }
+    if r.menu.open && r.menu_placed {
+        let label = match r.menu_for { .Match(_) => app.rulebook_form.MATCHES, _ => TRY_AS }
+        app.kit.menu(mut v, "menu", label, "", r.menu, menu_items(r, r.menu_for), in_menu)
+    }
+}

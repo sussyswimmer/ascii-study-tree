@@ -44,6 +44,7 @@ priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
         if s.follow_focus(mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
         if app.settings.watch(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
         if app.stats.follow(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+        if app.rulebook.look(mut s, mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
     }
 }
 

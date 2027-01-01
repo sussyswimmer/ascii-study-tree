@@ -1,0 +1,393 @@
+namespace app.keywords
+
+/// The keyword rules of one subject, mounted as the Subject card mounts them, over a made-up garden. Everything asked is answered in the
+/// turn it was asked in.
+struct Host {
+    k: State
+    s: app.State
+    world: app.sample.World
+    subject: rules.Subject
+    /// What the store says in place of doing anything, when it is to refuse.
+    refuse: str = ""
+}
+
+const ROOM: f32 = 380.0
+
+fn at() -> ui.Id { ui.key("root").child("keywords") }
+
+fn Host.settle(mut h: Host, move first: Todo, mut cmds: ui.Cmds<Msg>) {
+    let todo: Vec<Todo> = [move first]
+    for _ in 0..16 {
+        if todo.len() == 0 { return }
+        let next: Vec<Todo> = []
+        for t in move todo {
+            if t.focus is .Some(id) { cmds.focus(id) }
+            for a in move t.asks {
+                let news: Vec<app.News> = []
+                let changes = !(a.ask is .Rules)
+                let answer = if h.refuse != "" && changes { app.Answer.Bad(h.refuse.clone()) } else { h.world.carry(mut h.s, a.ask, mut news) }
+                assert owns(a.tag)
+                next.push(h.k.answer(a.tag, move answer, at()))
+                for n in move news { next.push(h.k.news(n)) }
+            }
+        }
+        todo = move next
+    }
+}
+
+fn h_draw(h: Host, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("keywords", ui.Box { w: .Fixed(ROOM), h: .Hug }) { mut v => draw(mut v, h.k, h.subject, ROOM) }
+    }
+}
+
+fn h_drive(mut h: Host, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let t = h.k.on(move m, h.subject, at())
+    h.settle(move t, mut cmds)
+    move cmds
+}
+
+struct Seat { w: ui.Scene<Msg>, sh: ui.FakeShell }
+
+fn seat_for(subject_id: str, archived: bool) -> (Host, Seat) {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    let subject = world.garden.subjects[0].clone()
+    for x in world.garden.subjects { if x.id == subject_id { subject = x.clone() } }
+    subject.archived = archived
+    let h = Host { k: State.new(), s: move s, world: move world, subject: move subject }
+    let cmds = ui.Cmds.new<Msg>()
+    let t = h.k.opened()
+    h.settle(move t, mut cmds)
+    let scene = ui.Scene.open<Msg>(4096, 420.0, 400.0)
+    scene.prefer(.Instant)
+    let d = Seat { w: move scene, sh: ui.FakeShell {} }
+    d.turn(mut h)
+    (h, d)
+}
+
+fn seat() -> (Host, Seat) { seat_for("sub-1", false) }
+
+fn Seat.turn(mut d: Seat, mut h: Host) {
+    d.w.invalidate()
+    let _ = d.w.step_with(h, mut d.sh, ui.OutlineText {}, h_draw)
+}
+
+fn Seat.press(mut d: Seat, mut h: Host, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.w.input_with(mut h, .Move { x, y }, h_draw, h_drive)
+    d.w.input_with(mut h, .Down { x, y }, h_draw, h_drive)
+    d.w.input_with(mut h, .Up { x, y }, h_draw, h_drive)
+    d.turn(mut h)
+}
+
+fn Seat.key(mut d: Seat, mut h: Host, key: ui.KeyIn) {
+    d.w.input_with(mut h, .Key { key, mods: ui.Mods {} }, h_draw, h_drive)
+    d.turn(mut h)
+}
+
+fn Seat.shift_tab(mut d: Seat, mut h: Host) {
+    d.w.input_with(mut h, .Key { key: .Tab, mods: ui.Mods { shift: true } }, h_draw, h_drive)
+    d.turn(mut h)
+}
+
+fn Seat.type(mut d: Seat, mut h: Host, text: str) {
+    d.w.input_with(mut h, .Commit { text: text.clone() }, h_draw, h_drive)
+    d.turn(mut h)
+}
+
+fn Seat.wipe(mut d: Seat, mut h: Host, chars: u64) {
+    d.key(mut h, .End)
+    for _ in 0..chars { d.key(mut h, .Backspace) }
+}
+
+fn Seat.focus(mut d: Seat, mut h: Host, id: ui.Id) {
+    d.w.input_with(mut h, .Focus { id }, h_draw, h_drive)
+    d.turn(mut h)
+}
+
+fn Seat.has(d: Seat, id: ui.Id) -> bool { d.w.rect_of(id).is_some() }
+fn Seat.said(d: Seat, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+fn ids(h: Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in h.k.mine(h.subject.id) { out.push(r.id.clone()) }
+    out
+}
+
+/// A rule as the store has it. One it does not have comes back with no id.
+fn stored(h: Host, id: str) -> rules.Rule {
+    for r in h.world.rulebook { if r.id == id { return r.clone() } }
+    rules.Rule { id: "", kind: .Map, match_on: .Title, pattern: "", label: "", subject_id: .None, enabled: false, flag: .None, sort: 0 }
+}
+
+fn kw() -> ui.Id { at().child("kw") }
+fn done_words() -> ui.Id { kw().child("done").child("words") }
+fn note_words() -> ui.Id { kw().child("said") }
+fn error_words() -> ui.Id { kw().child("error").child("body").child("words") }
+fn edit_error() -> ui.Id { row_at(at(), "rule-14").child("error").child("body").child("words") }
+
+test "keyword rules: a subject's rules as rows of chips, each with its box, Edit and Delete" {
+    let (h, d) = seat()
+    assert ids(h) == ["rule-14"]
+    assert d.said(kw().child("heading")).starts_with(HEADING)
+    assert d.said(kw().child("note")).contains(NOTE)
+    assert d.said(on_at(at(), "rule-14")) == "Use macro, micro, IS-LM, switch, checked"
+    assert d.said(edit_at(at(), "rule-14")) == "Edit macro, micro, IS-LM, button"
+    assert d.said(del_at(at(), "rule-14")) == "Delete macro, micro, IS-LM, button"
+    assert d.said(add_field_at(at())).starts_with("New keywords for Economics, separated by commas, text field")
+    assert d.said(add_button_at(at())).contains("dimmed")
+    // A title rule has no tag, and nothing says the rules rest.
+    assert !d.has(row_at(at(), "rule-14").child("row").child("tag"))
+    assert !d.has(kw().child("resting"))
+    // The chips are the words.
+    let chips = row_at(at(), "rule-14").child("row").child("what").child("chips")
+    assert d.has(chips)
+    assert words_of(h.k.mine("sub-1")[0]) == "macro, micro, IS-LM"
+    assert add_label("中文") == "New keywords for 中文, separated by commas"
+}
+
+test "keyword rules: a subject with none shows the field alone, and a subject in another script its own" {
+    let (h, d) = seat_for("sub-2", false)
+    assert ids(h).len() == 0
+    assert d.has(add_field_at(at()))
+    assert d.said(add_field_at(at())).starts_with("New keywords for Mathematics")
+    assert !d.has(row_at(at(), "rule-14"))
+    let (h2, d2) = seat_for("sub-4", false)
+    assert ids(h2) == ["rule-15"]
+    assert d2.said(on_at(at(), "rule-15")) == "Use HSK, 中文, switch, checked"
+}
+
+test "keyword rules: an archived subject's rules rest" {
+    let (h, d) = seat_for("sub-1", true)
+    assert d.said(kw().child("resting")).contains(RESTING)
+    // With no rule there is nothing to rest.
+    let (h2, d2) = seat_for("sub-2", true)
+    assert !d2.has(kw().child("resting"))
+    assert ids(h).len() == 1 && ids(h2).len() == 0
+}
+
+test "keyword rules: the box turns a rule off and on, by pointer and by Space" {
+    let (h, d) = seat()
+    d.press(mut h, on_at(at(), "rule-14"))
+    assert !stored(h, "rule-14").enabled
+    assert d.said(on_at(at(), "rule-14")) == "Use macro, micro, IS-LM, switch"
+    assert d.w.focused() == on_at(at(), "rule-14")
+    d.key(mut h, .Space)
+    assert stored(h, "rule-14").enabled
+    assert d.said(on_at(at(), "rule-14")).ends_with("checked")
+    // What the store refuses is said, and the rule stays as it was.
+    h.refuse = "That rule is not in the garden."
+    d.key(mut h, .Space)
+    assert stored(h, "rule-14").enabled
+    assert d.said(error_words()).contains("That rule is not in the garden.")
+    h.refuse = ""
+    d.key(mut h, .Space)
+    assert !d.has(kw().child("error"))
+}
+
+test "keyword rules: words are edited in place, separated by commas" {
+    let (h, d) = seat()
+    d.press(mut h, edit_at(at(), "rule-14"))
+    // The field takes the row's place and the keyboard, with the words as they are typed.
+    assert d.w.focused() == words_at(at(), "rule-14")
+    assert d.said(words_at(at(), "rule-14")) == "$EDIT_LABEL, text field, macro, micro, IS-LM"
+    assert !d.has(edit_at(at(), "rule-14"))
+    d.type(mut h, ", supply, Macro")
+    d.key(mut h, .Enter)
+    // A word twice in any case is kept once.
+    assert stored(h, "rule-14").pattern == "macro|micro|IS-LM|supply"
+    assert d.w.focused() == edit_at(at(), "rule-14")
+    assert d.said(on_at(at(), "rule-14")) == "Use macro, micro, IS-LM, supply, switch, checked"
+    // Enter with nothing changed, and Escape, put the field away and change nothing.
+    d.key(mut h, .Enter)
+    assert d.w.focused() == words_at(at(), "rule-14")
+    d.key(mut h, .Enter)
+    assert d.w.focused() == edit_at(at(), "rule-14")
+    d.key(mut h, .Enter)
+    d.type(mut h, ", demand")
+    d.key(mut h, .Escape)
+    assert d.w.focused() == edit_at(at(), "rule-14")
+    assert stored(h, "rule-14").pattern == "macro|micro|IS-LM|supply"
+    assert h.k.editing is .None
+}
+
+test "keyword rules: an edit with no word in it, one the store refuses, and leaving the field" {
+    let (h, d) = seat()
+    d.press(mut h, edit_at(at(), "rule-14"))
+    d.wipe(mut h, 40)
+    d.type(mut h, " , ,")
+    d.key(mut h, .Enter)
+    assert d.said(edit_error()).contains(NO_WORD)
+    assert d.w.focused() == words_at(at(), "rule-14")
+    assert stored(h, "rule-14").pattern == "macro|micro|IS-LM"
+    // Typing takes the refusal away.
+    d.type(mut h, "trade")
+    assert !d.has(row_at(at(), "rule-14").child("error"))
+    h.refuse = "That rule is not in the garden."
+    d.key(mut h, .Enter)
+    assert d.said(edit_error()).contains("That rule is not in the garden.")
+    assert d.w.focused() == words_at(at(), "rule-14")
+    assert h.k.editing is .Some(_)
+    // Leaving a field with changes in it keeps it open.
+    d.key(mut h, .Tab)
+    assert d.w.focused() == add_field_at(at())
+    assert h.k.editing is .Some(_)
+    h.refuse = ""
+    d.shift_tab(mut h)
+    assert d.w.focused() == words_at(at(), "rule-14")
+    d.key(mut h, .Enter)
+    assert stored(h, "rule-14").pattern == "trade"
+    // Leaving one with nothing changed, or emptied, puts it away.
+    d.press(mut h, edit_at(at(), "rule-14"))
+    d.key(mut h, .Tab)
+    assert d.w.focused() == add_field_at(at())
+    assert h.k.editing is .None
+    assert d.has(edit_at(at(), "rule-14"))
+    d.press(mut h, edit_at(at(), "rule-14"))
+    d.wipe(mut h, 10)
+    d.press(mut h, add_field_at(at()))
+    assert h.k.editing is .None
+    assert stored(h, "rule-14").pattern == "trade"
+}
+
+test "keyword rules: new words make a title rule named after the subject, without the words it has" {
+    let (h, d) = seat()
+    d.focus(mut h, add_field_at(at()))
+    d.type(mut h, "Macro, elasticity | GDP,")
+    assert !d.said(add_button_at(at())).contains("dimmed")
+    d.key(mut h, .Enter)
+    assert ids(h).len() == 2
+    let id = ids(h)[1].clone()
+    let made = stored(h, id)
+    assert made.pattern == "elasticity|GDP"
+    assert made.kind == .Map && made.match_on == .Title && made.label == "Economics"
+    assert made.subject_id == .Some("sub-1")
+    // The field is emptied, and what was done is said.
+    assert h.k.text == ""
+    assert d.said(done_words()).contains("Added elasticity, GDP.")
+    assert d.said(on_at(at(), id)) == "Use elasticity, GDP, switch, checked"
+    // Words that are all here already make nothing, and stay to be changed.
+    d.type(mut h, "gdp")
+    d.press(mut h, add_button_at(at()))
+    assert ids(h).len() == 2
+    assert h.k.text == "gdp"
+    assert d.said(note_words()).contains("That word is already here.")
+    d.press(mut h, add_field_at(at()))
+    d.wipe(mut h, 3)
+    assert !d.has(note_words())
+    // One that a rule turned off holds says what to do.
+    d.press(mut h, on_at(at(), id))
+    d.focus(mut h, add_field_at(at()))
+    d.type(mut h, "GDP, macro")
+    d.key(mut h, .Enter)
+    assert d.said(note_words()).contains("Those words are already here. Turn their rules on to use them all.")
+    assert ids(h).len() == 2
+    // Nothing typed, or bars and commas alone, asks nothing.
+    d.wipe(mut h, 12)
+    d.type(mut h, " ,| ")
+    assert d.said(add_button_at(at())).contains("dimmed")
+    d.key(mut h, .Enter)
+    assert ids(h).len() == 2
+    assert !d.has(note_words())
+    // What the store refuses is said, and the words stay.
+    d.wipe(mut h, 6)
+    d.type(mut h, "tariff")
+    h.refuse = "The garden is not open."
+    d.key(mut h, .Enter)
+    assert d.said(error_words()).contains("The garden is not open.")
+    assert h.k.text == "tariff"
+    assert ids(h).len() == 2
+    // No more goes in than a rule holds.
+    h.refuse = ""
+    d.type(mut h, "x".repeat(200))
+    let held: u64 = 0
+    for _ in h.k.text.chars() { held += 1 }
+    assert held == MOST
+}
+
+test "keyword rules: deleting sends the keyboard to the rule beside it, then to the field" {
+    let (h, d) = seat()
+    d.focus(mut h, add_field_at(at()))
+    d.type(mut h, "one")
+    d.key(mut h, .Enter)
+    d.type(mut h, "two")
+    d.key(mut h, .Enter)
+    let all = ids(h)
+    assert all.len() == 3
+    // The middle one: the rule after it.
+    d.press(mut h, del_at(at(), all[1]))
+    assert ids(h) == [all[0].clone(), all[2].clone()]
+    assert d.w.focused() == on_at(at(), all[2])
+    assert d.said(done_words()).contains(DELETED)
+    // The last one: the rule before it.
+    d.press(mut h, del_at(at(), all[2]))
+    assert d.w.focused() == on_at(at(), all[0])
+    // A refusal keeps the rule and says why.
+    h.refuse = "That rule is not in the garden."
+    d.press(mut h, del_at(at(), all[0]))
+    assert ids(h).len() == 1
+    assert d.said(error_words()).contains("That rule is not in the garden.")
+    h.refuse = ""
+    // The only one: the field that adds one.
+    d.press(mut h, del_at(at(), all[0]))
+    assert ids(h).len() == 0
+    assert d.w.focused() == add_field_at(at())
+    assert !d.has(kw().child("error"))
+    // It is in the trash, not gone.
+    assert stored(h, all[0]).id == ""
+}
+
+test "keyword rules: every control is reached from the keyboard" {
+    let (h, d) = seat()
+    d.focus(mut h, on_at(at(), "rule-14"))
+    d.key(mut h, .Tab)
+    assert d.w.focused() == edit_at(at(), "rule-14")
+    d.key(mut h, .Tab)
+    assert d.w.focused() == del_at(at(), "rule-14")
+    d.key(mut h, .Tab)
+    assert d.w.focused() == add_field_at(at())
+    // Add is dimmed until there is a word, and then it is the next stop.
+    d.type(mut h, "scarcity")
+    d.key(mut h, .Tab)
+    assert d.w.focused() == add_button_at(at())
+    d.key(mut h, .Enter)
+    assert ids(h).len() == 2
+    d.shift_tab(mut h)
+    d.shift_tab(mut h)
+    assert d.w.focused() == del_at(at(), ids(h)[1])
+    // Edit from the keyboard, and back out.
+    d.shift_tab(mut h)
+    d.key(mut h, .Enter)
+    assert d.w.focused() == words_at(at(), ids(h)[1])
+    d.key(mut h, .Escape)
+    assert d.w.focused() == edit_at(at(), ids(h)[1])
+}
+
+test "keyword rules: a rule on an app says so, and only this subject's rules are here" {
+    let (h, d) = seat()
+    let news: Vec<app.News> = []
+    let _ = h.world.carry(mut h.s, .CreateRule { input: rules.RuleInput { kind: .Map, match_on: .App, pattern: "anki", label: "Economics", subject_id: .Some("sub-1") } }, mut news)
+    let cmds = ui.Cmds.new<Msg>()
+    let t = h.k.news(.Read)
+    h.settle(move t, mut cmds)
+    d.turn(mut h)
+    assert ids(h).len() == 2
+    let id = ids(h)[1].clone()
+    assert d.has(row_at(at(), id).child("row").child("tag"))
+    assert !d.has(row_at(at(), "rule-14").child("row").child("tag"))
+    // The other subject's rule, and the allowlist's, are not.
+    assert !d.has(row_at(at(), "rule-15"))
+    assert !d.has(row_at(at(), "rule-1"))
+    // Opened for another subject, nothing of this one is kept.
+    h.k.text = "half typed"
+    h.k.error = "old"
+    let t2 = h.k.opened()
+    assert t2.asks.len() == 1 && t2.asks[0].tag == "kw-rules"
+    assert h.k.text == "" && h.k.error == "" && h.k.rules is .None
+    // Only tags of its own are its own.
+    assert owns("kw-add") && owns("kw-rules") && !owns("rules") && !owns("save:allow")
+}

@@ -452,6 +452,7 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
             let out: Vec<rules.Rule> = []
             for id in ids { if w.rule_at(id) is .Some(i) { if (try w.rulebook.remove(i)).ok() is .Some(x) { out.push(x.clone()) } } }
             for r in w.rulebook { out.push(r.clone()) }
+            for i in 0..out.len() { out[i].sort = i.to_i64() }
             w.rulebook = out
             .Good(.Done)
         }

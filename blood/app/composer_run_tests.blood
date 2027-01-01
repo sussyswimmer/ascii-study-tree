@@ -363,8 +363,9 @@ test "composer where no site can be blocked a line says so, with the way to Rule
     assert slip(s, g2) is .Block && lucky(s, g2, .None) is .Some(_)
     d.press(mut s, fix)
     assert s.panel is .Rules
+    assert s.rulebook.titles.pointed
     let again = raw(mut s, .Fix)
-    assert again.sent.is_empty()
+    assert again.sent.len() == 1 && again.sent[0] is .Rules(.ToTitles)
     let away = raw(mut s, .HideCue)
     assert away.focus == .Some(field_id()) && s.composer.cue_hidden
     d.show(mut s)

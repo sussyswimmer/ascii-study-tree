@@ -1,0 +1,380 @@
+/// A subject's keyword rules, for the Subject card: titles with any of their words count for the subject, and sort a tracked session to it.
+/// Add, edit as words separated by commas, turn off, delete. It keeps its own state and asks through whoever mounts it:
+///
+///   draw:    v.scope("keywords", wrap) { mut v => app.keywords.draw(mut v, k, subject, room) }   with `at` the id of that scope
+///   on:      k.on(move m, subject, at).run(mut s, .Subject, mut cmds)
+///   answer:  if app.keywords.owns(tag) { k.answer(tag, move a, at).run(mut s, .Subject, mut cmds) }
+///   opened:  k.opened().run(…) when the card opens or shows another subject;  news:  k.news(n).run(…)
+namespace app.keywords
+
+pub const HEADING: str = "Keyword rules"
+pub const NOTE: str = "Titles with any of these words count for this subject."
+pub const RESTING: str = "Resting while the subject is archived."
+pub const EDIT: str = "Edit"
+pub const EDIT_LABEL: str = "Words for this rule, separated by commas"
+pub const ADD: str = "Add"
+pub const ADD_HINT: str = "Words, separated by commas"
+pub const NO_WORD: str = "Type at least one word."
+pub const DELETED: str = "Deleted. You can restore it from Settings."
+/// The most characters a rule's words hold.
+pub const MOST: u64 = rules.engine.RULE_TEXT_MAX
+
+/// The add field's name for a screen reader.
+pub fn add_label(subject: str) -> str { "New keywords for $subject, separated by commas" }
+
+/// A rule's words as they are said: "macro, micro".
+pub fn words_of(r: rules.Rule) -> str { std.text.join(rules.shell_detect.pattern_words(r.pattern), ", ") }
+
+pub struct State {
+    /// Every rule as last read; none until they are.
+    pub rules: Option<Vec<rules.Rule>> = .None
+    pub loading: bool = false
+    /// What is typed into the add field.
+    pub text: str = ""
+    /// The rule whose words are being edited in place, what is typed for it, and what it began as.
+    pub editing: Option<str> = .None
+    pub edit_text: str = ""
+    pub edit_initial: str = ""
+    pub edit_error: str = ""
+    pub edit_busy: bool = false
+    pub error: str = ""
+    /// Why typed words added nothing.
+    pub note: str = ""
+    /// What was last done, for a screen reader.
+    pub said: str = ""
+    /// The words on their way to the store.
+    pub adding: str = ""
+    /// A rule being deleted, and the rules the keyboard tries after it, nearest first.
+    pub gone: str = ""
+    pub after: Vec<str> = []
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Toggle(str)
+    Edit(str)
+    EditText(str)
+    EditSave
+    EditCancel
+    /// The keyboard left the words being edited.
+    EditLeft
+    Delete(str)
+    Text(str)
+    Add
+}
+
+/// Something asked of the store, with the word its answer comes back under.
+pub struct Sent { pub tag: str, pub ask: app.Ask }
+
+/// What is to be done after a message or an answer: things to ask, and where the keyboard goes.
+pub struct Todo {
+    pub asks: Vec<Sent> = []
+    pub focus: Option<ui.Id> = .None
+}
+
+/// Does it: asks in the name of `who`, whose `answer` hands back every tag that `owns` knows.
+pub fn Todo.run(move t: Todo, mut s: app.State, who: app.For, mut cmds: ui.Cmds<app.Msg>) {
+    for a in move t.asks { s.ask(who, a.tag, move a.ask) }
+    if t.focus is .Some(id) { cmds.focus(id) }
+}
+
+/// Whether an answer's tag is one of these.
+pub fn owns(tag: str) -> bool { tag.starts_with("kw-") }
+
+// ---- where things are drawn, under the scope `at` ----
+
+pub fn row_at(at: ui.Id, id: str) -> ui.Id { at.child("kw").child("rows").child(id) }
+pub fn on_at(at: ui.Id, id: str) -> ui.Id { row_at(at, id).child("row").child("on").child("action") }
+pub fn edit_at(at: ui.Id, id: str) -> ui.Id { row_at(at, id).child("row").child("edit").child("action") }
+pub fn del_at(at: ui.Id, id: str) -> ui.Id { row_at(at, id).child("row").child("del").child("action") }
+pub fn words_at(at: ui.Id, id: str) -> ui.Id { row_at(at, id).child("words").child("in") }
+pub fn add_field_at(at: ui.Id) -> ui.Id { at.child("kw").child("add").child("text").child("in") }
+pub fn add_button_at(at: ui.Id) -> ui.Id { at.child("kw").child("add").child("go").child("action") }
+
+/// The subject's keyword rules, in rule order.
+pub fn State.mine(k: State, subject_id: str) -> Vec<rules.Rule> {
+    let out: Vec<rules.Rule> = []
+    let .Some(all) = k.rules else { return out }
+    for r in all {
+        if r.kind != .Map { continue }
+        let here = match r.subject_id { .Some(id) => id == subject_id, .None => false }
+        if here { out.push(r.clone()) }
+    }
+    out.sort_by({ a, b => rules.classify.rule_order(a.sort, a.id, b.sort, b.id) })
+    out
+}
+
+priv fn State.reload(mut k: State, mut t: Todo) {
+    k.loading = true
+    t.asks.push(Sent { tag: "kw-rules", ask: .Rules })
+}
+
+/// The card was opened, or shows another subject: nothing of the last one is kept, and the rules are read.
+pub fn State.opened(mut k: State) -> Todo {
+    k = State {}
+    let t = Todo {}
+    k.reload(mut t)
+    t
+}
+
+priv fn State.done_editing(mut k: State) {
+    k.editing = .None
+    k.edit_text = ""
+    k.edit_initial = ""
+    k.edit_error = ""
+    k.edit_busy = false
+}
+
+priv fn unchanged(k: State) -> bool { rules.classify.trim(k.edit_text) == "" || k.edit_text == k.edit_initial }
+
+/// Takes what the user did. `at` is the id of the scope the rules are drawn in.
+pub fn State.on(mut k: State, move m: Msg, subject: rules.Subject, at: ui.Id) -> Todo {
+    let t = Todo {}
+    let mine = k.mine(subject.id)
+    match move m {
+        .Toggle(id) => {
+            for r in mine {
+                if r.id != id { continue }
+                k.error = ""
+                k.note = ""
+                t.asks.push(Sent { tag: "kw-toggle", ask: .UpdateRule { id: id.clone(), patch: rules.RulePatch { enabled: .Some(!r.enabled) } } })
+            }
+        }
+        .Edit(id) => {
+            for r in mine {
+                if r.id != id { continue }
+                k.done_editing()
+                k.editing = .Some(id.clone())
+                k.edit_text = rules.shell_detect.keyword_text(r.pattern)
+                k.edit_initial = k.edit_text.clone()
+                t.focus = .Some(words_at(at, id))
+            }
+        }
+        .EditText(text) => {
+            k.edit_text = app.rulebook_parts.clip(text, MOST)
+            k.edit_error = ""
+        }
+        .EditSave => {
+            let .Some(id) = k.editing.clone() else { return t }
+            if k.edit_busy { return t }
+            if unchanged(k) {
+                k.done_editing()
+                t.focus = .Some(edit_at(at, id))
+                return t
+            }
+            let pattern = rules.shell_detect.keyword_pattern(k.edit_text, [])
+            if pattern == "" {
+                k.edit_error = NO_WORD
+                return t
+            }
+            k.edit_busy = true
+            t.asks.push(Sent { tag: "kw-edit", ask: .UpdateRule { id, patch: rules.RulePatch { pattern: .Some(pattern) } } })
+        }
+        .EditCancel => {
+            if k.editing.clone() is .Some(id) {
+                k.done_editing()
+                t.focus = .Some(edit_at(at, id))
+            }
+        }
+        .EditLeft => { if k.editing.is_some() && !k.edit_busy && unchanged(k) { k.done_editing() } }
+        .Delete(id) => {
+            let here: Option<u64> = .None
+            for i in 0..mine.len() { if mine[i].id == id { here = .Some(i) } }
+            let .Some(i) = here else { return t }
+            k.error = ""
+            k.note = ""
+            // The keyboard goes to the rule after it, then the ones before, nearest first, then the field to add one.
+            k.after = []
+            for j in (i + 1)..mine.len() { k.after.push(mine[j].id.clone()) }
+            for j in 0..i { k.after.push(mine[i - 1 - j].id.clone()) }
+            k.gone = id.clone()
+            t.asks.push(Sent { tag: "kw-delete", ask: .DeleteRule { id } })
+        }
+        .Text(text) => {
+            k.text = app.rulebook_parts.clip(text, MOST)
+            k.error = ""
+            k.note = ""
+        }
+        .Add => {
+            // Words this subject's rules already have are not added again; with none new, nothing is made.
+            let known: Vec<str> = []
+            for r in mine { for w in rules.shell_detect.pattern_words(r.pattern) { known.push(w.clone()) } }
+            let pattern = rules.shell_detect.keyword_pattern(k.text, known)
+            if pattern == "" {
+                // What was typed stays, to change or clear.
+                if rules.shell_detect.keyword_pattern(k.text, []) != "" { k.note = rules.shell_detect.known_text(k.text, mine) }
+                return t
+            }
+            k.error = ""
+            k.note = ""
+            k.adding = pattern.clone()
+            t.asks.push(Sent { tag: "kw-add", ask: .CreateRule { input: rules.RuleInput { kind: .Map, match_on: .Title, pattern, label: subject.name.clone(), subject_id: .Some(subject.id.clone()) } } })
+        }
+    }
+    t
+}
+
+/// What came of something asked here (`owns(tag)`).
+pub fn State.answer(mut k: State, tag: str, move a: app.Answer, at: ui.Id) -> Todo {
+    let t = Todo {}
+    if tag == "kw-rules" {
+        k.loading = false
+        if move a is .Good(got) {
+            if move got is .Rules(list) { k.rules = .Some(move list) }
+        }
+        // The keyboard goes to the rule beside a deleted one, once the list is without it.
+        if k.gone != "" {
+            let live: Set<str> = []
+            if k.rules is .Some(all) { for r in all { live.insert(r.id.clone()) } }
+            if !live.contains(k.gone) {
+                let to = add_field_at(at)
+                for id in k.after {
+                    if live.contains(id) {
+                        to = on_at(at, id)
+                        break
+                    }
+                }
+                t.focus = .Some(to)
+                k.gone = ""
+                k.after = []
+            }
+        }
+        return t
+    }
+    let bad: Option<str> = match move a { .Bad(why) => .Some(why), .Good(_) => .None }
+    if tag == "kw-edit" {
+        let .Some(id) = k.editing.clone() else { return t }
+        match bad {
+            .Some(why) => {
+                k.edit_error = why.clone()
+                k.edit_busy = false
+                t.focus = .Some(words_at(at, id))
+                return t
+            }
+            .None => {
+                k.done_editing()
+                t.focus = .Some(edit_at(at, id))
+            }
+        }
+    } else if tag == "kw-toggle" {
+        if bad is .Some(why) { k.error = why.clone() }
+    } else if tag == "kw-delete" {
+        match bad {
+            .Some(why) => {
+                k.error = why.clone()
+                k.gone = ""
+                k.after = []
+            }
+            .None => { k.said = DELETED }
+        }
+    } else if tag == "kw-add" {
+        let pattern = std.mem.take(mut k.adding)
+        match bad {
+            .Some(why) => { k.error = why.clone() }
+            .None => {
+                k.text = ""
+                k.said = "Added ${rules.shell_detect.keyword_text(pattern)}."
+            }
+        }
+    } else {
+        return t
+    }
+    k.reload(mut t)
+    t
+}
+
+/// Something happened of its own accord: the rules are read again when the garden was.
+pub fn State.news(mut k: State, n: app.News) -> Todo {
+    let t = Todo {}
+    if ((n is .Read) || (n is .Another)) && !k.loading { k.reload(mut t) }
+    t
+}
+
+priv fn edit_typed(move t: str) -> Msg { Msg.EditText(move t) }
+priv fn add_typed(move t: str) -> Msg { Msg.Text(move t) }
+
+priv fn edit_left(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Blur => .Send(Msg.EditLeft)
+        _ => .Pass
+    }
+}
+
+/// The part of the Subject card: its heading, the rules as rows of chips, and the field that adds one. `room` is how wide the card's words are.
+pub fn draw(mut v: ui.View<Msg>, k: State, subject: rules.Subject, room: f32) {
+    let mine = k.mine(subject.id)
+    v.col("kw", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed(18.0))
+        app.kit.rule(mut v, "rule")
+        v.spacer("air", .Fill, .Fixed(14.0))
+        app.kit.text(mut v, "heading", HEADING, app.theme.strong())
+        v.describe_heading()
+        v.spacer("under", .Fill, .Fixed(4.0))
+        app.rulebook_parts.note(mut v, "note", NOTE, app.theme.ink3())
+        v.spacer("note-gap", .Fill, .Fixed(8.0))
+        if subject.archived && mine.len() > 0 {
+            app.rulebook_parts.note(mut v, "resting", RESTING, app.theme.ink3())
+            v.spacer("resting-gap", .Fill, .Fixed(8.0))
+        }
+        let quiet = app.theme.button_quiet(app.theme.BTN_SMALL_H)
+        let edit_w = v.measure_text(EDIT, quiet.font) + 2.0 * (quiet.pad.left + quiet.border_w)
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.describe_label(HEADING)
+            for r in mine {
+                let id = r.id.clone()
+                let said = words_of(r)
+                let editing = match k.editing { .Some(e) => e == r.id, .None => false }
+                v.col(r.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    app.kit.rule(mut v, "top")
+                    v.spacer("over", .Fill, .Fixed(5.0))
+                    if editing {
+                        let st = v.style(ui.Style { border: .Some(if k.edit_error != "" { app.theme.warn() } else { app.theme.edge_line() }), ..app.theme.field() })
+                        v.stack("words", ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
+                            v.field("in", "", k.edit_text, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, edit_typed)
+                            v.describe_label(EDIT_LABEL)
+                            v.on_input(edit_left)
+                            v.on_key(.Enter, ui.Mods {}, Msg.EditSave)
+                            v.on_key(.Escape, ui.Mods {}, Msg.EditCancel)
+                        }
+                        if k.edit_error != "" {
+                            v.spacer("error-gap", .Fill, .Fixed(4.0))
+                            app.kit.problem(mut v, "error", k.edit_error)
+                        }
+                    } else {
+                        let app_rule = r.match_on == .App
+                        let tag_w = if app_rule { v.measure_text(rules.shell_detect.match_text(.App), app.theme.medium(app.theme.T_SMALL)) + 16.0 + 8.0 } else { 0.0 }
+                        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                            app.rulebook_parts.check(mut v, "on", "Use $said", r.enabled, Msg.Toggle(id.clone()))
+                            v.col("what", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.spacer("over", .Fill, .Fixed(2.0))
+                                app.rulebook_parts.chips(mut v, "chips", rules.shell_detect.pattern_words(r.pattern), room - app.rulebook_parts.CHECK - 8.0 - tag_w - 8.0 - edit_w - 8.0 - 28.0, !r.enabled)
+                                v.spacer("under", .Fill, .Fixed(2.0))
+                            }
+                            if app_rule { app.kit.tag(mut v, "tag", rules.shell_detect.match_text(.App)) }
+                            app.rulebook_parts.named_button(mut v, "edit", EDIT, "$EDIT $said", true, Msg.Edit(id.clone())) { mut v => let _ = v.vp() }
+                            app.rulebook_parts.small_icon(mut v, "del", "Delete $said", Msg.Delete(id.clone()))
+                        }
+                    }
+                    v.spacer("under", .Fill, .Fixed(5.0))
+                }
+            }
+        }
+        // What was last done is said from the gap over the field.
+        app.rulebook_parts.unseen(mut v, "done", k.said, 8.0)
+        let can = rules.shell_detect.keyword_pattern(k.text, []) != ""
+        v.row("add", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
+            app.kit.field_keys(mut v, "text", add_label(subject.name), k.text, ADD_HINT, .Fill, add_typed, .Some(Msg.Add), .None)
+            app.kit.button(mut v, "go", ADD, app.kit.Btn { small: true, disabled: !can }, Msg.Add)
+        }
+        if k.note != "" {
+            v.spacer("said-gap", .Fill, .Fixed(8.0))
+            app.rulebook_parts.said(mut v, "said", k.note, app.theme.ink3())
+        }
+        if k.error != "" {
+            v.spacer("error-gap", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "error", k.error)
+        }
+    }
+}

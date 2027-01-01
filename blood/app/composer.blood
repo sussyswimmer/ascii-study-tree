@@ -660,6 +660,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Fix => {
             if !(s.panel is .Rules) { cmds.send(.Open(.Rules)) }
+            // At the "Window titles" row, with the keyboard on its button.
+            cmds.send(.Rules(app.rulebook.Msg.ToTitles))
         }
         .HideCue => {
             s.composer.cue_hidden = true

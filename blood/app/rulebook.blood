@@ -1,53 +1,819 @@
-/// The Rules card: detection, what counts as study and what pulls away, and a title to try (spec 2.7).
+/// The Rules card: detection, a title to try, and what counts as study and what pulls away (spec 2.7, and 2.8 on window titles).
+/// This file holds what the card keeps and what it does; rulebook_draw.blood draws it.
 namespace app.rulebook
 
+pub const TITLE: str = "Rules"
+pub const DELETED_TAIL: str = "deleted. You can restore it from Settings."
+
+/// Which of a rule's controls: the keyboard stays on it when the rule moves.
+@derive(Copy, Eq, Show)
+pub enum Ctl { On, Edit, Del }
+
+/// A rule held by its grip.
+pub struct Drag {
+    pub id: str
+    /// Where the pointer went down, in the window.
+    pub y0: f32
+    /// It has moved 4 or more: before that a press is no drag.
+    pub active: bool = false
+    /// The place it would land at, among the others of its list.
+    pub index: u64 = 0
+    /// Where the other rules of its list were drawn when it was taken.
+    pub spans: Vec<rules.shell.RowSpan> = []
+    pub seen: bool = false
+}
+
+/// What one of the two lists keeps.
+@derive(std.Default)
+pub struct ListState {
+    /// The rule whose form is open in its place.
+    pub editing: Option<str> = .None
+    /// The form for a new rule is open under the list.
+    pub adding: bool = false
+    pub form: Option<app.rulebook_form.Form> = .None
+    pub error: str = ""
+    /// What was last done, for a screen reader.
+    pub said: str = ""
+    /// What is said once the store has done what was asked.
+    pub saying: str = ""
+    /// The rule that gets the keyboard once a delete is done; "" for the add button.
+    pub next: str = ""
+    pub drag: Option<Drag> = .None
+    /// The keyboard is on one of its form's controls, so Escape is the form's and not the card's.
+    pub keyed: bool = false
+}
+
+/// The rule's control that gets the keyboard once the rules have been read again.
+pub struct Want { kind: rules.RuleKind, id: str, ctl: Ctl }
+
+/// "Idle after": what is shown while a change is on its way, and what is being typed.
+pub struct Idle {
+    pub shown: i64 = 120
+    pub typed: Option<str> = .None
+    pub error: str = ""
+    pub pending: i64 = 0
+}
+
+/// "Try a title". What is typed here stays here.
+pub struct Try {
+    pub text: str = ""
+    pub as_app: bool = false
+    pub app_text: str = ""
+    pub app_picked: Option<rules.App> = .None
+    pub manual: bool = true
+    pub pick: app.rulebook_apps.Picker = app.rulebook_apps.Picker {}
+}
+
+/// Which closed list is open as a menu.
+@derive(Copy, Eq, Show)
+pub enum MenuFor { Nothing, TryAs, Match(rules.RuleKind) }
+
 pub struct State {
-    /// What went wrong last, in a plain sentence; "" when nothing did.
+    /// The rules as last read; none until they are.
+    pub rules: Option<Vec<rules.Rule>> = .None
+    /// Why they could not be read; "" when nothing went wrong.
     pub problem: str = ""
+    pub loading: bool = false
+    pub want: Option<Want> = .None
+    /// This computer's apps, while a field for them shows.
+    pub apps: Option<Vec<rules.App>> = .None
+    pub asking_apps: bool = false
+    pub holds_try: bool = false
+    pub holds_allow: bool = false
+    pub holds_block: bool = false
+    /// The keys of the apps that are browsers.
+    pub browsers: Vec<str> = []
+    /// What went wrong with a setting.
+    pub set_error: str = ""
+    pub idle: Idle = Idle {}
+    pub try_: Try = Try {}
+    pub allow: ListState = ListState {}
+    pub block: ListState = ListState {}
+    pub titles: app.rulebook_titles.State = app.rulebook_titles.State {}
+    pub menu: app.kit.MenuState = app.kit.MenuState {}
+    pub menu_for: MenuFor = .Nothing
+    pub menu_placed: bool = false
+    /// Something to bring into the card's sight at the next look.
+    pub reveal: ui.Id = ui.Id.none()
+    /// The stop after the one the keyboard is on, and the one before it, while that stop is out of the card's sight: Tab goes only to
+    /// what is drawn, so the card takes the keyboard there itself.
+    pub tab_next: ui.Id = ui.Id.none()
+    pub tab_prev: ui.Id = ui.Id.none()
+    /// The control that gets the keyboard once it is in sight, and whether it was at the last look.
+    pub keys_to: ui.Id = ui.Id.none()
+    pub keys_seen: bool = false
+    /// The garden is being read now and then until the tracker has a window.
+    pub polling: bool = false
 }
 
 pub fn State.new() -> State { State {} }
 
+/// What the user did in one of the two lists.
+@derive(Eq, Show)
+pub enum ListMsg {
+    Toggle(str)
+    /// Alt with Up or Down on one of a rule's controls.
+    Step(str, i64, Ctl)
+    Edit(str)
+    Delete(str)
+    Add
+    Form(app.rulebook_form.FormMsg)
+    /// The grip: taken at this height of the window, moved to it, let go, and given up.
+    Grab(str, f32)
+    Drag(f32)
+    Drop
+    Leave
+}
+
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    Track
+    Lockin
+    IdleStep(i64)
+    IdleTyped(str)
+    IdleEnter
+    IdleEscape
+    IdleBlur
+    Titles(app.rulebook_titles.Msg)
+    /// Bring the "Window titles" row into sight and put the keyboard on its button. The Blocklist's status asks for it, and so may the composer.
+    ToTitles
+    /// The row that was pointed at is given the keyboard, once it is in sight. The number counts the tries.
+    TitlesKeys(u8)
+    /// Tab, or with false Shift and Tab, to a stop that is out of the card's sight.
+    TabTo(bool)
+    /// That stop is given the keyboard, once it is in sight. The number counts the tries.
+    KeysTo(u8)
+    /// Time to read the garden again, while the tracker has no window yet.
+    Poll
+    TryText(str)
+    TryPick(app.rulebook_apps.PickMsg)
+    TryAsOpen
+    TryAs(rules.MatchOn)
+    TryManual
+    /// "Try the app Google Chrome", under a title that is an app's name.
+    TryAsApp
+    /// "Did you mean Google Chrome?"
+    TryMeant
+    List(rules.RuleKind, ListMsg)
+    Menu(app.kit.MenuMsg)
 }
 
-/// The card was just opened: asks for what it shows.
-pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = cmds.len()
-    s.rulebook.problem = ""
-}
+// ---- where things are drawn ----
 
-pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Rules", wide: true, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
+pub fn card() -> ui.Id { app.card_at("rules").child("card") }
+pub fn body() -> ui.Id { card().child("body") }
+pub fn inner() -> ui.Id { body().child("in") }
+pub fn over() -> ui.Id { app.over_at("rules-over") }
+
+pub fn list_key(kind: rules.RuleKind) -> str { if kind == .Block { "block" } else { "allow" } }
+pub fn list_at(kind: rules.RuleKind) -> ui.Id { inner().child(list_key(kind)).child("list") }
+pub fn row_at(kind: rules.RuleKind, id: str) -> ui.Id { list_at(kind).child("rows").child(id) }
+pub fn ctl_at(kind: rules.RuleKind, id: str, ctl: Ctl) -> ui.Id {
+    let line = row_at(kind, id).child("line").child("row")
+    match ctl {
+        .On => line.child("on").child("action")
+        .Edit => line.child("edit").child("action")
+        .Del => line.child("del").child("action")
+    }
+}
+pub fn add_at(kind: rules.RuleKind) -> ui.Id { list_at(kind).child("add").child("action") }
+/// The open form of a list: in the row of the rule it edits, or under the list.
+pub fn form_at(kind: rules.RuleKind, editing: Option<str>) -> ui.Id {
+    match editing {
+        .Some(id) => row_at(kind, id).child("form").child("in")
+        .None => list_at(kind).child("new").child("in")
+    }
+}
+pub fn try_field() -> ui.Id { inner().child("try").child("row").child("app").child("field") }
+pub fn try_as() -> ui.Id { inner().child("try").child("row").child("as").child("action") }
+pub fn titles_row() -> ui.Id { inner().child("detect").child("titles").child("row") }
+pub fn track_switch() -> ui.Id { inner().child("detect").child("track").child("ctl").child("switch").child("action") }
+
+// ---- what the card reads ----
+
+priv fn form_holds(l: ListState) -> bool {
+    match l.form {
+        .Some(f) => f.match_on == .App
+        .None => false
     }
 }
 
-/// What lies over everything while the card is open: its menus.
-pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.rulebook.problem
-    let _ = v.vp()
+/// The apps for "Try a title": there while its field is for apps or something is typed.
+pub fn State.try_apps(r: State) -> Option<Vec<rules.App>> { if r.holds_try { r.apps.clone() } else { .None } }
+
+/// The apps for a list's form: there while it is a rule on apps.
+pub fn State.form_apps(r: State, kind: rules.RuleKind) -> Option<Vec<rules.App>> {
+    let holds = if kind == .Block { form_holds(r.block) } else { form_holds(r.allow) }
+    if holds { r.apps.clone() } else { .None }
+}
+
+/// Whether the open form of a list is for a rule on apps.
+priv fn State.form_on_app(r: State, kind: rules.RuleKind) -> bool { if kind == .Block { form_holds(r.block) } else { form_holds(r.allow) } }
+
+/// The rule a list's open form edits; none for a new one, or with no form.
+priv fn State.editing(r: State, kind: rules.RuleKind) -> Option<str> { if kind == .Block { r.block.editing.clone() } else { r.allow.editing.clone() } }
+
+/// The rule with this id.
+pub fn State.rule(r: State, id: str) -> Option<rules.Rule> {
+    let .Some(all) = r.rules else { return .None }
+    for x in all { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// A list's rules, in their order.
+pub fn State.mine(r: State, kind: rules.RuleKind) -> Vec<rules.Rule> {
+    let out: Vec<rules.Rule> = []
+    let .Some(all) = r.rules else { return out }
+    for i in rules.shell_detect.rules_of(all, kind) { out.push(all[i].clone()) }
+    out
+}
+
+/// Whether this is a Mac, by the desktop's own word once it has been read.
+pub fn is_mac(s: app.State) -> bool {
+    match s.desktop.desktop {
+        .Some(d) => d.mac
+        .None => s.desktop.mac
+    }
+}
+
+pub fn titles_list(s: app.State) -> Option<rules.TitlesList> {
+    match s.desktop.desktop {
+        .Some(d) => d.titles_list
+        .None => .None
+    }
+}
+
+/// Whether the "Window titles" row is there: on a Mac, and anywhere titles cannot be read.
+pub fn titles_shown(s: app.State) -> bool {
+    let .Some(g) = s.read else { return false }
+    let mac: Option<bool> = match s.desktop.desktop { .Some(d) => .Some(d.mac), .None => .None }
+    rules.mac.titles_row_shown(mac, g.tracker.titles)
+}
+
+/// Whether blocking works as things stand, for the head of the Blocklist. None until the rules are read, and on a Mac until the desktop
+/// says whether single apps may have been picked, so that it never first promises too much.
+pub fn status(s: app.State) -> Option<rules.blocking.Blocking> {
+    let .Some(all) = s.rulebook.rules else { return .None }
+    let .Some(g) = s.read else { return .None }
+    let mac = is_mac(s)
+    if mac && s.desktop.desktop is .None && s.desktop.failed == "" { return .None }
+    let st = rules.blocking.blocking_of(g.tracker, g.settings)
+    .Some(rules.blocking.blocking_status(rules.blocking.BlockingInput {
+        tracking: st.tracking, available: st.available, lockin: st.lockin, titles: st.titles
+        picked: mac && rules.mac.apps_picked(titles_list(s))
+        rules: rules.blocking.block_rules(all)
+    }))
+}
+
+/// What the picker of "Try a title" shows.
+pub fn try_see(r: State) -> app.rulebook_apps.Seen {
+    let query = if r.try_.app_picked is .Some(_) { "" } else { r.try_.app_text.clone() }
+    r.try_.pick.see(r.try_apps(), query, "")
+}
+
+/// The verdict on what is typed as a title.
+pub fn tried_title(s: app.State) -> Option<rules.shell_detect.Tried> {
+    let .Some(g) = s.read else { return .None }
+    let none: Vec<rules.Rule> = []
+    rules.shell_detect.try_text(s.rulebook.try_.text, .Title, s.rulebook.rules ?? none, g.subjects, s.rulebook.try_.manual, .None)
+}
+
+/// The verdict on what is typed or picked as an app.
+pub fn tried_app(s: app.State) -> Option<rules.apps.TriedApp> {
+    let .Some(g) = s.read else { return .None }
+    let none: Vec<rules.Rule> = []
+    let no_apps: Vec<rules.App> = []
+    let t = s.rulebook.try_
+    rules.apps.try_app(t.app_text, t.app_picked.clone(), s.rulebook.try_apps() ?? no_apps, s.rulebook.browsers, s.rulebook.rules ?? none, g.subjects, t.manual, g.tracker.titles)
+}
+
+/// The app that a title may have been meant as: an app's name typed as a title matches no title.
+pub fn title_meant(s: app.State) -> Option<rules.App> {
+    if s.rulebook.try_.as_app { return .None }
+    let .Some(tried) = tried_title(s) else { return .None }
+    if tried.state != .Neutral { return .None }
+    let .Some(apps) = s.rulebook.try_apps() else { return .None }
+    rules.apps.app_meant(apps, s.rulebook.try_.text)
+}
+
+// ---- asking ----
+
+@derive(std.Json)
+struct Browsers { version: i64, about: str, keys: Vec<str> }
+
+priv fn browser_keys() -> Vec<str> {
+    let read = try std.json.decode<Browsers>(assets.BROWSERS)
+    match read.ok() {
+        .Some(b) => b.keys.clone()
+        .None => []
+    }
+}
+
+priv fn reload(mut s: app.State) {
+    s.rulebook.loading = true
+    s.ask(.Rules, "rules", .Rules)
+}
+
+priv fn waiting(s: app.State) -> bool {
+    match s.read {
+        .Some(g) => g.tracker.on && !g.tracker.available
+        .None => false
+    }
+}
+
+// The tracker may still be finding its first window, seconds after launch: the garden is read now and then until it has one.
+priv fn keep_polling(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.rulebook.polling || !(s.panel is .Rules) || !waiting(s) { return }
+    s.rulebook.polling = true
+    cmds.after(std.time.Duration { ns: 5000000000 }, app.Msg.Rules(Msg.Poll))
+}
+
+// The apps are read when a field for one shows, held only while one does, and read again for each field that comes.
+priv fn hold_apps(mut s: app.State) {
+    let t = s.rulebook.try_.as_app || rules.classify.trim(s.rulebook.try_.text) != ""
+    let a = form_holds(s.rulebook.allow)
+    let b = form_holds(s.rulebook.block)
+    let came = (t && !s.rulebook.holds_try) || (a && !s.rulebook.holds_allow) || (b && !s.rulebook.holds_block)
+    s.rulebook.holds_try = t
+    s.rulebook.holds_allow = a
+    s.rulebook.holds_block = b
+    if !t && !a && !b { s.rulebook.apps = .None }
+    if came && !s.rulebook.asking_apps {
+        s.rulebook.asking_apps = true
+        s.ask(.Rules, "apps", .Apps)
+    }
+}
+
+priv fn idle_now(s: app.State) -> i64 {
+    match s.read {
+        .Some(g) => rules.engine.idle_limit_from(g.settings)
+        .None => rules.engine.idle_limit_from(Map.new<str, str>())
+    }
+}
+
+/// The card was just opened: asks for what it shows. Nothing of the last time is kept but that System Settings was asked for.
+pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let asked = s.rulebook.titles.asked
+    s.rulebook = State { browsers: browser_keys(), titles: app.rulebook_titles.State { asked } }
+    s.rulebook.idle.shown = idle_now(s)
+    reload(mut s)
+    keep_polling(mut s, mut cmds)
+}
+
+priv fn set(mut s: app.State, key: str, value: str) {
+    s.rulebook.set_error = ""
+    s.ask(.Rules, "set", .Set { key: key.clone(), value: value.clone() })
+}
+
+priv fn save_idle(mut s: app.State, seconds: i64) {
+    s.rulebook.idle.error = ""
+    s.rulebook.idle.shown = seconds
+    s.rulebook.idle.pending += 1
+    s.rulebook.set_error = ""
+    s.ask(.Rules, "idle", .Set { key: rules.settings.IDLE_KEY, value: "$seconds" })
+}
+
+priv fn commit_idle(mut s: app.State) {
+    let .Some(typed) = s.rulebook.idle.typed.clone() else { return }
+    match rules.shell_detect.parse_idle(typed) {
+        .Err(why) => { s.rulebook.idle.error = why }
+        .Ok(seconds) => {
+            s.rulebook.idle.typed = .None
+            if seconds != s.rulebook.idle.shown { save_idle(mut s, seconds) }
+        }
+    }
+}
+
+/// Brings the "Window titles" row into sight, lit, with the keyboard on its button. Nothing where there is no such row.
+pub fn point(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !(s.panel is .Rules) || !titles_shown(s) { return }
+    let on = match s.read { .Some(g) => g.tracker.titles == .On, .None => true }
+    if on { return }
+    s.rulebook.titles.go = true
+    s.rulebook.titles.pointed = true
+    // A control out of the card's sight takes no keyboard, so the row comes into sight first (`look`), and the keyboard a moment after.
+    cmds.after(KEYS_AFTER, app.Msg.Rules(Msg.TitlesKeys(0)))
+}
+
+/// How long after the "Window titles" row was pointed at its button is given the keyboard, and how often that is tried.
+pub const KEYS_AFTER: std.time.Duration = std.time.Duration { ns: 40000000 }
+pub const KEYS_TRIES: u8 = 25
+
+priv fn titles_keys(mut s: app.State, tries: u8, mut cmds: ui.Cmds<app.Msg>) {
+    if !(s.panel is .Rules) || !titles_shown(s) { return }
+    let on = match s.read { .Some(g) => g.tracker.titles == .On, .None => true }
+    if on { return }
+    if s.rulebook.titles.sighted && !s.rulebook.titles.go {
+        cmds.focus(titles_row().child("ctl").child("ask").child("action"))
+    } else if tries < KEYS_TRIES {
+        cmds.after(KEYS_AFTER, app.Msg.Rules(Msg.TitlesKeys(tries + 1)))
+    }
+}
+
+priv fn open_menu(mut s: app.State, which: MenuFor) {
+    s.rulebook.menu = app.kit.MenuState.open_at(0.0, 0.0, menu_items(s.rulebook, which))
+    s.rulebook.menu_for = which
+    s.rulebook.menu_placed = false
+    if menu_value(s.rulebook, which) { s.rulebook.menu.at = 1 }
+}
+
+/// Whether the second of a closed list's two choices is the one chosen.
+priv fn menu_value(r: State, which: MenuFor) -> bool {
+    match which {
+        .Nothing => false
+        .TryAs => r.try_.as_app
+        .Match(kind) => r.form_on_app(kind)
+    }
+}
+
+/// The two choices of the closed list that is open.
+pub fn menu_items(r: State, which: MenuFor) -> Vec<app.kit.MenuItem> {
+    let second = menu_value(r, which)
+    let (a, b) = match which {
+        .Match(_) => (app.rulebook_form.MATCH_TITLE, app.rulebook_form.MATCH_APP)
+        _ => (rules.shell_detect.match_text(.Title), rules.shell_detect.match_text(.App))
+    }
+    [app.kit.MenuItem { label: a, checked: !second }, app.kit.MenuItem { label: b, checked: second }]
+}
+
+/// The button that opened the menu.
+pub fn menu_anchor(r: State) -> ui.Id {
+    match r.menu_for {
+        .Nothing => ui.Id.none()
+        .TryAs => try_as()
+        .Match(kind) => form_at(kind, r.editing(kind)).child("match").child("pick").child("action")
+    }
+}
+
+priv fn set_try_as(mut s: app.State, to: rules.MatchOn) {
+    let app_now = to == .App
+    if s.rulebook.try_.as_app == app_now { return }
+    s.rulebook.try_.as_app = app_now
+    s.rulebook.try_.pick = app.rulebook_apps.Picker {}
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.rulebook.problem
     match move m {
-        .Close => cmds.send(app.Msg.Close)
+        .Close => {
+            // Escape while a rule is held lets go of the rule, and the card stays.
+            if s.rulebook.allow.drag is .Some(_) || s.rulebook.block.drag is .Some(_) {
+                s.rulebook.allow.drag = .None
+                s.rulebook.block.drag = .None
+            } else {
+                cmds.send(app.Msg.Close)
+            }
+        }
+        .Track => {
+            let tracking = match s.read { .Some(g) => g.tracker.on, .None => true }
+            set(mut s, rules.settings.TRACKER_KEY, if tracking { "0" } else { "1" })
+        }
+        .Lockin => {
+            let lockin = match s.read { .Some(g) => rules.engine.switch_on(g.settings, rules.settings.LOCKIN_KEY), .None => true }
+            set(mut s, rules.settings.LOCKIN_KEY, if lockin { "0" } else { "1" })
+        }
+        .IdleStep(delta) => {
+            if rules.shell_detect.step_idle(s.rulebook.idle.shown, delta) is .Some(next) {
+                s.rulebook.idle.typed = .None
+                save_idle(mut s, next)
+            }
+        }
+        .IdleTyped(t) => {
+            s.rulebook.idle.typed = .Some(app.rulebook_parts.clip(t, 10))
+            s.rulebook.idle.error = ""
+        }
+        .IdleEnter => commit_idle(mut s)
+        .IdleBlur => commit_idle(mut s)
+        .IdleEscape => {
+            s.rulebook.idle.typed = .None
+            s.rulebook.idle.error = ""
+        }
+        .Titles(tm) => {
+            let tag = if tm == .Ask { "titles-ask" } else { "titles-restart" }
+            if s.rulebook.titles.on(tm) is .Some(ask) { s.ask(.Rules, tag, move ask) }
+        }
+        .ToTitles => point(mut s, mut cmds)
+        .TitlesKeys(tries) => titles_keys(mut s, tries, mut cmds)
+        .TabTo(forward) => tab_to(mut s, forward, mut cmds)
+        .KeysTo(tries) => keys_to(mut s, tries, mut cmds)
+        .Poll => {
+            s.rulebook.polling = false
+            if (s.panel is .Rules) && waiting(s) {
+                s.ask(.Rules, "read", .Read)
+                keep_polling(mut s, mut cmds)
+            }
+        }
+        .TryText(t) => {
+            s.rulebook.try_.text = app.rulebook_parts.clip(t, 300)
+            s.rulebook.reveal = inner().child("try").child("out")
+        }
+        .TryPick(pm) => {
+            let back = app.rulebook_apps.wants_focus(pm)
+            let see = try_see(s.rulebook)
+            match s.rulebook.try_.pick.on(move pm, see) {
+                .Typed(t) => {
+                    s.rulebook.try_.app_text = app.rulebook_parts.clip(t, 80)
+                    s.rulebook.try_.app_picked = .None
+                }
+                .Picked(a) => {
+                    s.rulebook.try_.app_text = a.name.clone()
+                    s.rulebook.try_.app_picked = .Some(a)
+                }
+                _ => {}
+            }
+            if back { cmds.focus(try_field().child("in")) }
+            if s.rulebook.try_.app_text != "" { s.rulebook.reveal = inner().child("try").child("out") }
+        }
+        .TryAsOpen => open_menu(mut s, .TryAs)
+        .TryAs(to) => set_try_as(mut s, to)
+        .TryManual => { s.rulebook.try_.manual = !s.rulebook.try_.manual }
+        .TryAsApp => {
+            if title_meant(s) is .Some(a) {
+                s.rulebook.try_.app_text = a.name.clone()
+                s.rulebook.try_.app_picked = .Some(a)
+                set_try_as(mut s, .App)
+                cmds.focus(try_field().child("in"))
+            }
+        }
+        .TryMeant => {
+            let meant: Option<rules.App> = .None
+            if tried_app(s) is .Some(t) { meant = t.meant.clone() }
+            if move meant is .Some(a) {
+                s.rulebook.try_.app_text = a.name.clone()
+                s.rulebook.try_.app_picked = .Some(a)
+                s.rulebook.try_.pick.open = false
+                cmds.focus(try_field().child("in"))
+            }
+        }
+        .List(kind, lm) => on_list(mut s, kind, move lm, mut cmds)
+        .Menu(mm) => {
+            let which = s.rulebook.menu_for
+            let anchor = menu_anchor(s.rulebook)
+            let items = menu_items(s.rulebook, which)
+            let picked = s.rulebook.menu.on(mm, items)
+            if picked is .Some(i) {
+                let to: rules.MatchOn = if i == 1 { .App } else { .Title }
+                match which {
+                    .TryAs => set_try_as(mut s, to)
+                    .Match(kind) => on_list(mut s, kind, ListMsg.Form(app.rulebook_form.FormMsg.SetMatch(to)), mut cmds)
+                    .Nothing => {}
+                }
+                cmds.focus(anchor)
+            } else if mm is .Close { refocus } {
+                if refocus { cmds.focus(anchor) }
+            }
+            if !s.rulebook.menu.open { s.rulebook.menu_for = .Nothing }
+        }
     }
+    hold_apps(mut s)
+}
+
+priv fn with_list(mut s: app.State, kind: rules.RuleKind, move l: ListState) { if kind == .Block { s.rulebook.block = move l } else { s.rulebook.allow = move l } }
+
+priv fn take_list(mut s: app.State, kind: rules.RuleKind) -> ListState {
+    if kind == .Block { std.mem.take(mut s.rulebook.block) } else { std.mem.take(mut s.rulebook.allow) }
+}
+
+priv fn index_of(mine: [rules.Rule], id: str) -> Option<u64> {
+    for i in 0..mine.len() { if mine[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn on_list(mut s: app.State, kind: rules.RuleKind, move m: ListMsg, mut cmds: ui.Cmds<app.Msg>) {
+    let key = list_key(kind)
+    let mine = s.rulebook.mine(kind)
+    let none: Vec<rules.Rule> = []
+    let all = s.rulebook.rules.clone() ?? none
+    let apps = s.rulebook.form_apps(kind)
+    let l = take_list(mut s, kind)
+    match move m {
+        .Toggle(id) => {
+            if s.rulebook.rule(id) is .Some(r) {
+                l.error = ""
+                s.ask(.Rules, "toggle:$key", .UpdateRule { id, patch: rules.RulePatch { enabled: .Some(!r.enabled) } })
+            }
+        }
+        .Step(id, delta, _) => {
+            if rules.shell_detect.step_rule(all, id, delta) is .Some(ids) {
+                if index_of(mine, id) is .Some(at) {
+                    l.error = ""
+                    l.saying = "${mine[at].label} moved to ${at.to_i64() + delta + 1} of ${mine.len()}."
+                    s.ask(.Rules, "move:$key", .ReorderRules { ids })
+                }
+            }
+        }
+        .Edit(id) => {
+            if s.rulebook.rule(id) is .Some(r) {
+                l.form = .Some(app.rulebook_form.Form.edit(r))
+                l.editing = .Some(id.clone())
+                l.adding = false
+                cmds.focus(form_at(kind, .Some(id)).child("name").child("field").child("in"))
+            }
+        }
+        .Add => {
+            l.form = .Some(app.rulebook_form.Form.add(kind))
+            l.editing = .None
+            l.adding = true
+            cmds.focus(form_at(kind, .None).child("name").child("field").child("in"))
+        }
+        .Delete(id) => {
+            if index_of(mine, id) is .Some(at) {
+                l.error = ""
+                l.saying = "${mine[at].label} $DELETED_TAIL"
+                // The keyboard goes to the next rule, or the one before, or the add button.
+                l.next = if at + 1 < mine.len() { mine[at + 1].id.clone() } else if at > 0 { mine[at - 1].id.clone() } else { "" }
+                s.ask(.Rules, "delete:$key", .DeleteRule { id })
+            }
+        }
+        .Form(fm) => {
+            let editing = l.editing.clone()
+            let here = form_at(kind, editing.clone())
+            let out: app.rulebook_form.Out = .Nothing
+            if l.form is .Some(f) {
+                let form = f.clone()
+                out = form.on(move fm, apps)
+                l.form = .Some(move form)
+            }
+            match move out {
+                .Nothing => {}
+                .Cancel => {
+                    l.form = .None
+                    l.adding = false
+                    l.editing = .None
+                    match editing {
+                        .Some(id) => cmds.focus(ctl_at(kind, id, .Edit))
+                        .None => cmds.focus(add_at(kind))
+                    }
+                }
+                .Save(ask) => s.ask(.Rules, "save:$key", move ask)
+                .Menu => {
+                    with_list(mut s, kind, move l)
+                    open_menu(mut s, .Match(kind))
+                    return
+                }
+                .ToWords => cmds.focus(here.child("words").child("pick").child("field").child("in"))
+            }
+            // What holds a save back is never left out of the card's sight.
+            let held = match l.form { .Some(f) => f.unknown.is_some(), .None => false }
+            if held { s.rulebook.reveal = here.child("unknown") }
+        }
+        .Grab(id, y) => {
+            l.drag = .Some(Drag { id: id.clone(), y0: y, index: index_of(mine, id) ?? 0 })
+        }
+        .Drag(y) => {
+            if l.drag is .Some(d) {
+                let now = Drag { id: d.id.clone(), y0: d.y0, active: d.active, index: d.index, spans: d.spans.clone(), seen: d.seen }
+                if now.active || (y - now.y0).abs() >= 4.0 {
+                    now.active = true
+                    now.index = rules.shell.drop_index(now.spans, y.to_f64())
+                }
+                l.drag = .Some(move now)
+            }
+        }
+        .Drop => {
+            if l.drag is .Some(d) {
+                if d.active {
+                    if rules.shell_detect.drop_rule(all, d.id, d.index.to_i64()) is .Some(ids) {
+                        l.error = ""
+                        l.saying = ""
+                        s.ask(.Rules, "move:$key", .ReorderRules { ids })
+                    }
+                }
+            }
+            l.drag = .None
+        }
+        .Leave => { l.drag = .None }
+    }
+    with_list(mut s, kind, move l)
+}
+
+priv fn tag_kind(tag: str, what: str) -> Option<rules.RuleKind> {
+    if tag == "$what:allow" { return .Some(.Allow) }
+    if tag == "$what:block" { return .Some(.Block) }
+    .None
 }
 
 /// What came of an Ask made with `s.ask(.Rules, tag, …)`.
 pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.rulebook.problem = why }
+    if tag == "rules" {
+        s.rulebook.loading = false
+        match move a {
+            .Good(got) => {
+                if move got is .Rules(list) {
+                    s.rulebook.rules = .Some(move list)
+                    s.rulebook.problem = ""
+                }
+            }
+            .Bad(why) => { s.rulebook.problem = why }
+        }
+        // The keyboard follows a rule that was made or edited, once it is drawn in its place.
+        if std.mem.take(mut s.rulebook.want) is .Some(w) {
+            if s.rulebook.rule(w.id) is .Some(_) { cmds.focus(ctl_at(w.kind, w.id, w.ctl)) }
+        }
+    } else if tag == "apps" {
+        s.rulebook.asking_apps = false
+        let holding = s.rulebook.holds_try || s.rulebook.holds_allow || s.rulebook.holds_block
+        match move a {
+            .Good(got) => { if move got is .Apps(list) { if holding { s.rulebook.apps = .Some(move list) } } }
+            // The last list stands, or none is known here.
+            .Bad(_) => { if holding && s.rulebook.apps is .None { s.rulebook.apps = .Some([]) } }
+        }
+        if s.rulebook.try_.as_app && s.rulebook.try_.app_text != "" { s.rulebook.reveal = inner().child("try").child("out") }
+    } else if tag == "set" {
+        if move a is .Bad(why) { s.rulebook.set_error = why }
+    } else if tag == "idle" {
+        s.rulebook.idle.pending -= 1
+        if move a is .Bad(why) { s.rulebook.set_error = why }
+        if s.rulebook.idle.pending <= 0 {
+            s.rulebook.idle.pending = 0
+            s.rulebook.idle.shown = idle_now(s)
+        }
+    } else if tag == "titles-ask" {
+        match move a {
+            .Good(_) => s.rulebook.titles.asked_done(.None)
+            .Bad(why) => s.rulebook.titles.asked_done(.Some(why))
+        }
+    } else if tag == "titles-restart" {
+        match move a {
+            .Good(_) => s.rulebook.titles.restart_done(.None)
+            .Bad(why) => s.rulebook.titles.restart_done(.Some(why))
+        }
+    } else if tag_kind(tag, "toggle") is .Some(kind) {
+        let l = take_list(mut s, kind)
+        match move a {
+            .Good(got) => { if move got is .Rule(r) { l.said = "${r.label} ${if r.enabled { "on" } else { "off" }}." } }
+            .Bad(why) => { l.error = why }
+        }
+        with_list(mut s, kind, move l)
+        reload(mut s)
+    } else if tag_kind(tag, "move") is .Some(kind) {
+        let l = take_list(mut s, kind)
+        match move a {
+            .Good(_) => { if l.saying != "" { l.said = std.mem.take(mut l.saying) } }
+            .Bad(why) => { l.error = why }
+        }
+        with_list(mut s, kind, move l)
+        reload(mut s)
+    } else if tag_kind(tag, "delete") is .Some(kind) {
+        let l = take_list(mut s, kind)
+        match move a {
+            .Good(_) => {
+                l.said = std.mem.take(mut l.saying)
+                let next = std.mem.take(mut l.next)
+                if next == "" { cmds.focus(add_at(kind)) } else { s.rulebook.want = .Some(Want { kind, id: next, ctl: .On }) }
+            }
+            .Bad(why) => { l.error = why }
+        }
+        with_list(mut s, kind, move l)
+        reload(mut s)
+    } else if tag_kind(tag, "save") is .Some(kind) {
+        let l = take_list(mut s, kind)
+        match move a {
+            .Good(got) => {
+                let editing = std.mem.take(mut l.editing)
+                match editing {
+                    .Some(id) => { s.rulebook.want = .Some(Want { kind, id, ctl: .Edit }) }
+                    .None => {
+                        if move got is .Rule(r) {
+                            l.said = "${r.label} added."
+                            s.rulebook.want = .Some(Want { kind, id: r.id.clone(), ctl: .On })
+                        } else {
+                            l.said = "Rule added."
+                        }
+                    }
+                }
+                l.form = .None
+                l.adding = false
+                with_list(mut s, kind, move l)
+                reload(mut s)
+            }
+            .Bad(why) => {
+                if l.form is .Some(f) {
+                    let form = f.clone()
+                    form.refused(why)
+                    l.form = .Some(move form)
+                }
+                with_list(mut s, kind, move l)
+            }
+        }
+    }
+    hold_apps(mut s)
 }
 
 /// Something happened of its own accord. Heard whether the card is open or not.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
-    let _ = cmds.len()
-    let _ = s.rulebook.problem
+    if !(s.panel is .Rules) { return }
+    if (n is .Read) || (n is .Another) {
+        if s.rulebook.idle.pending == 0 { s.rulebook.idle.shown = idle_now(s) }
+        if !s.rulebook.loading { reload(mut s) }
+        keep_polling(mut s, mut cmds)
+        // The buttons of the "Window titles" row go as the permission comes: the keyboard one of them had stays in the card.
+        let given = match s.read { .Some(g) => g.tracker.titles == .On, .None => false }
+        if given && s.rulebook.titles.within {
+            s.rulebook.titles.within = false
+            cmds.focus(track_switch())
+        }
+    }
 }
+
+fn State.form_apps_of(r: State, f: app.rulebook_form.Form) -> Option<Vec<rules.App>> { if f.match_on == .App { r.apps.clone() } else { .None } }

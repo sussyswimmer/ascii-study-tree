@@ -1,0 +1,553 @@
+namespace app.rulebook
+
+/// The app and a made-up garden behind it. Everything asked is answered in the turn it was asked in, so where the keyboard is sent can be seen.
+struct Rig {
+    s: app.State
+    world: app.sample.World
+    /// Whether macOS gives the window-titles permission when it is asked for.
+    grant: bool = false
+}
+
+fn Rig.settle(mut r: Rig, mut cmds: ui.Cmds<app.Msg>) {
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        for a in move r.s.take_asks() {
+            if r.grant && (a.ask is .AskTitles) { r.world.garden.tracker.titles = .On }
+            let answer = r.world.carry(mut r.s, a.ask, mut news)
+            if !(a.who is .Shell) { app.on(mut r.s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut r.s, .News(move n), mut cmds) }
+        if r.s.out.is_empty() { return }
+    }
+}
+
+/// Something happened of its own accord.
+fn Rig.tell(mut r: Rig, move n: app.News) {
+    r.world.show(mut r.s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .News(move n), mut cmds)
+    r.settle(mut cmds)
+}
+
+fn t_draw(r: Rig, mut v: ui.View<app.Msg>) { app.draw(.Garden, r.s, mut v) }
+
+fn t_drive(mut r: Rig, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut r.s, move m, mut cmds)
+    r.settle(mut cmds)
+    move cmds
+}
+
+/// A window with the Rules card open, used as a person would.
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn desk_sized(moment: str, w: f32, h: f32) -> (Rig, Desk) {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    s.room = app.Room { w, h }
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    world.at_moment(moment, mut s)
+    world.show(mut s)
+    let r = Rig { s: move s, world: move world }
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .News(.Read), mut cmds)
+    app.on(mut r.s, .News(.Desktop), mut cmds)
+    app.on(mut r.s, .Open(.Rules), mut cmds)
+    r.settle(mut cmds)
+    let scene = ui.Scene.open<app.Msg>(8192, w, h)
+    scene.prefer(.Instant)
+    let d = Desk { w: move scene, sh: ui.FakeShell {} }
+    d.turn(mut r)
+    (r, d)
+}
+
+fn desk(moment: str) -> (Rig, Desk) { desk_sized(moment, 1100.0, 720.0) }
+
+/// What the loop does after each thing: draws, and looks at what was drawn.
+fn Desk.frames(mut d: Desk, mut r: Rig) {
+    d.w.invalidate()
+    let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, t_draw)
+    for _ in 0..6 {
+        let a = r.s.follow_focus(mut d.w, 0)
+        let b = look(mut r.s, mut d.w, 0)
+        if !a && !b { break }
+        d.w.invalidate()
+        let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, t_draw)
+    }
+}
+
+/// The same, and then the timer that gives a control brought into sight the keyboard.
+fn Desk.turn(mut d: Desk, mut r: Rig) {
+    d.frames(mut r)
+    for _ in 0..3 {
+        if r.s.rulebook.keys_to.is_none() { break }
+        ui.dispatch_with(mut d.w, mut r, .Rules(.KeysTo(0)), t_draw, t_drive)
+        d.frames(mut r)
+    }
+}
+
+fn Desk.down(mut d: Desk, mut r: Rig, x: f32, y: f32) {
+    d.w.input_with(mut r, .Move { x, y }, t_draw, t_drive)
+    d.w.input_with(mut r, .Down { x, y }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.slide(mut d: Desk, mut r: Rig, x: f32, y: f32) {
+    d.w.input_with(mut r, .Move { x, y }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.up(mut d: Desk, mut r: Rig, x: f32, y: f32) {
+    d.w.input_with(mut r, .Up { x, y }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.click(mut d: Desk, mut r: Rig, x: f32, y: f32) {
+    d.down(mut r, x, y)
+    d.up(mut r, x, y)
+}
+
+fn Desk.has(d: Desk, id: ui.Id) -> bool { d.w.rect_of(id).is_some() }
+
+fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
+    let .Some(at) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut r, at.x + at.w / 2.0, at.y + at.h / 2.0)
+}
+
+/// Scrolls to a control of the card, then presses it.
+fn Desk.go(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.see(mut r, id)
+    d.press(mut r, id)
+}
+
+/// A message that a timer would bring.
+fn Desk.send(mut d: Desk, mut r: Rig, move m: app.Msg) {
+    ui.dispatch_with(mut d.w, mut r, move m, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
+    d.w.input_with(mut r, .Key { key, mods: ui.Mods {} }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.alt(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
+    d.w.input_with(mut r, .Key { key, mods: ui.Mods { opt: true } }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.shift_tab(mut d: Desk, mut r: Rig) {
+    d.w.input_with(mut r, .Key { key: .Tab, mods: ui.Mods { shift: true } }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.type(mut d: Desk, mut r: Rig, text: str) {
+    d.w.input_with(mut r, .Commit { text: text.clone() }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+/// Empties a field the keyboard is in.
+fn Desk.wipe(mut d: Desk, mut r: Rig, chars: u64) {
+    d.key(mut r, .End)
+    for _ in 0..chars { d.key(mut r, .Backspace) }
+}
+
+fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.w.input_with(mut r, .Focus { id }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+fn Desk.wheel(mut d: Desk, mut r: Rig, dy: f32) {
+    let .Some(b) = d.w.rect_of(body()) else { assert false; return }
+    d.w.input_with(mut r, .Wheel { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0, dy, dx: 0.0 }, t_draw, t_drive)
+    d.turn(mut r)
+}
+
+/// Whether something is whole within the card's body.
+fn Desk.sees(d: Desk, id: ui.Id) -> bool {
+    let .Some(b) = d.w.rect_of(body()) else { return false }
+    let .Some(at) = d.w.rect_of(id) else { return false }
+    at.y >= b.y - 0.5 && at.y + at.h <= b.y + b.h + 0.5
+}
+
+/// Brings a part of the card into sight, as the wheel would.
+fn Desk.see(mut d: Desk, mut r: Rig, id: ui.Id) {
+    for _ in 0..60 {
+        if d.sees(id) { return }
+        let .Some(b) = d.w.rect_of(body()) else { assert false; return }
+        let up = match d.w.rect_of(id) { .Some(at) => at.y < b.y, .None => false }
+        d.wheel(mut r, if up { -50.0 } else { 50.0 })
+    }
+    assert d.sees(id)
+}
+
+fn Desk.said(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+fn allow_ids(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in r.s.rulebook.mine(.Allow) { out.push(x.id.clone()) }
+    out
+}
+
+fn block_ids(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in r.s.rulebook.mine(.Block) { out.push(x.id.clone()) }
+    out
+}
+
+fn setting(r: Rig, key: str) -> str {
+    let .Some(g) = r.s.read else { return "?" }
+    g.settings.get(key) ?? ""
+}
+
+fn the_rule(r: Rig, id: str) -> rules.Rule {
+    match r.s.rulebook.rule(id) {
+        .Some(x) => x
+        .None => rules.Rule { id: "", kind: .Allow, match_on: .Title, pattern: "", label: "", subject_id: .None, enabled: false, flag: .None, sort: 0 }
+    }
+}
+
+/// The words of a problem that is shown.
+fn problem(at: ui.Id) -> ui.Id { at.child("body").child("words") }
+fn idle_col() -> ui.Id { inner().child("detect").child("idle").child("ctl").child("col") }
+fn idle_in() -> ui.Id { idle_col().child("step").child("in") }
+fn idle_less() -> ui.Id { idle_col().child("step").child("less").child("action") }
+fn idle_more() -> ui.Id { idle_col().child("step").child("more").child("action") }
+fn lockin_switch() -> ui.Id { inner().child("detect").child("lockin").child("ctl").child("switch").child("action") }
+fn track_note() -> ui.Id { inner().child("detect").child("track").child("text").child("note") }
+fn try_text() -> ui.Id { inner().child("try").child("row").child("text").child("in") }
+fn try_app() -> ui.Id { try_field().child("in") }
+fn try_out() -> ui.Id { inner().child("try").child("out") }
+fn try_says() -> ui.Id { try_out().child("in").child("says") }
+fn try_manual() -> ui.Id { inner().child("try").child("manual").child("action") }
+fn try_pop() -> ui.Id { over().child("try").child("pop") }
+fn said_of(kind: rules.RuleKind) -> ui.Id { list_at(kind).child("said").child("words") }
+fn form_name(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("name").child("field").child("in") }
+fn form_words(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("words").child("field").child("in") }
+fn form_app_words(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("words").child("pick").child("field").child("in") }
+fn form_match(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("match").child("pick").child("action") }
+fn form_save(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("acts").child("save").child("action") }
+fn form_cancel(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("acts").child("cancel").child("action") }
+fn status_says() -> ui.Id { inner().child("block").child("status").child("in").child("says") }
+fn status_fix() -> ui.Id { inner().child("block").child("status").child("in").child("fix").child("action") }
+fn titles_ask() -> ui.Id { titles_row().child("ctl").child("ask").child("action") }
+fn titles_restart() -> ui.Id { titles_row().child("ctl").child("restart").child("action") }
+
+test "rules card: opens with its parts, and Escape closes it" {
+    let (r, d) = desk("")
+    assert d.has(card())
+    assert d.said(track_switch()) == "Tracking, switch, checked"
+    assert d.said(lockin_switch()) == "Lock-in during sessions you start, switch, checked"
+    assert d.said(idle_in()) == "Idle after, text field, 2:00"
+    assert d.said(idle_less()) == "30 seconds less, button"
+    assert d.said(idle_more()) == "30 seconds more, button"
+    assert d.said(track_note()).contains(TRACKING_ON)
+    assert d.said(inner().child("detect").child("min").child("ctl").child("value")).contains(MINIMUM_VALUE)
+    // The Window titles row is a Mac's.
+    assert !d.has(titles_row())
+    assert allow_ids(r) == ["rule-1", "rule-2", "rule-3", "rule-4", "rule-5", "rule-6"]
+    assert block_ids(r).len() == 7
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+    assert !d.has(card())
+}
+
+test "rules card: the switches save, and say how things stand" {
+    let (r, d) = desk("")
+    d.press(mut r, track_switch())
+    assert setting(r, rules.settings.TRACKER_KEY) == "0"
+    assert d.said(track_switch()) == "Tracking, switch"
+    assert d.said(track_note()).contains(TRACKING_OFF)
+    d.press(mut r, track_switch())
+    assert setting(r, rules.settings.TRACKER_KEY) == "1"
+    // A tracker that reads nothing here says so.
+    r.world.garden.tracker.available = false
+    r.tell(.Read)
+    d.turn(mut r)
+    assert d.said(track_note()).contains(TRACKING_NONE)
+    // From the keyboard.
+    d.focus(mut r, lockin_switch())
+    d.key(mut r, .Enter)
+    assert setting(r, rules.settings.LOCKIN_KEY) == "0"
+    assert d.said(lockin_switch()) == "Lock-in during sessions you start, switch"
+    d.key(mut r, .Space)
+    assert setting(r, rules.settings.LOCKIN_KEY) == "1"
+    assert r.s.rulebook.set_error == ""
+}
+
+test "rules card: idle after steps by 30 seconds and takes m:ss" {
+    let (r, d) = desk("")
+    d.press(mut r, idle_more())
+    assert setting(r, rules.settings.IDLE_KEY) == "150"
+    assert d.said(idle_in()) == "Idle after, text field, 2:30"
+    d.press(mut r, idle_less())
+    d.press(mut r, idle_less())
+    assert setting(r, rules.settings.IDLE_KEY) == "90"
+    // Typed, and saved with Enter.
+    d.press(mut r, idle_in())
+    assert d.w.focused() == idle_in()
+    d.wipe(mut r, 4)
+    d.type(mut r, "5:00")
+    assert r.s.rulebook.idle.typed == .Some("5:00")
+    d.key(mut r, .Enter)
+    assert setting(r, rules.settings.IDLE_KEY) == "300"
+    assert r.s.rulebook.idle.typed is .None
+    assert d.said(idle_in()) == "Idle after, text field, 5:00"
+    // What cannot be read is said, and Escape puts the saved value back without closing the card.
+    d.wipe(mut r, 4)
+    d.type(mut r, "soon")
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.idle.error != ""
+    assert d.said(idle_col().child("error")).contains(r.s.rulebook.idle.error)
+    assert setting(r, rules.settings.IDLE_KEY) == "300"
+    d.key(mut r, .Escape)
+    assert r.s.panel is .Rules
+    assert r.s.rulebook.idle.error == ""
+    assert !d.has(idle_col().child("error"))
+    assert d.said(idle_in()) == "Idle after, text field, 5:00"
+    // Leaving the field saves what was typed.
+    d.wipe(mut r, 4)
+    d.type(mut r, "45s")
+    d.key(mut r, .Tab)
+    assert setting(r, rules.settings.IDLE_KEY) == "45"
+    assert d.w.focused() == idle_more()
+    // The steps stop at the ends.
+    d.press(mut r, idle_less())
+    assert setting(r, rules.settings.IDLE_KEY) == "30"
+    assert d.said(idle_less()) == "30 seconds less, button, dimmed"
+    d.press(mut r, idle_less())
+    assert setting(r, rules.settings.IDLE_KEY) == "30"
+    // With nothing typed, Escape in the field closes the card.
+    d.press(mut r, idle_in())
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+}
+
+test "rules card: a setting the store refuses is said" {
+    let (r, d) = desk("")
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .Rules(.IdleStep(1)), mut cmds)
+    let _ = r.s.take_asks()
+    app.on(mut r.s, .Answered { who: .Rules, tag: "idle", answer: .Bad("The disk is full.") }, mut cmds)
+    d.turn(mut r)
+    assert r.s.rulebook.set_error == "The disk is full."
+    assert d.said(problem(inner().child("detect").child("error"))).contains("The disk is full.")
+    // The field goes back to what is saved.
+    assert d.said(idle_in()) == "Idle after, text field, 2:00"
+    // The next change clears it.
+    d.press(mut r, lockin_switch())
+    assert r.s.rulebook.set_error == ""
+    assert !d.has(inner().child("detect").child("error"))
+}
+
+test "rules card: try a title says how it would count and why" {
+    let (r, d) = desk("")
+    assert d.said(try_says()).contains(TRY_TITLE_EMPTY)
+    assert d.said(try_text()) == "A window title to try, text field"
+    assert d.said(try_as()) == "Try it as, button, Title"
+    assert d.said(try_manual()) == "In a session you start, switch, checked"
+    d.press(mut r, try_text())
+    assert d.w.focused() == try_text()
+    d.type(mut r, "Essay plan - Google Docs")
+    assert d.said(try_says()).contains("Study. Counted by Google Docs.")
+    d.wipe(mut r, 24)
+    assert d.said(try_says()).contains(TRY_TITLE_EMPTY)
+    d.type(mut r, "lofi beats - YouTube")
+    assert d.said(try_says()).contains("Distracting. Blocked by YouTube.")
+    d.wipe(mut r, 20)
+    d.type(mut r, "macro notes - YouTube")
+    assert d.said(try_says()).contains("Study. Counted by the keywords for Economics. Sorted to Economics.")
+    d.wipe(mut r, 21)
+    d.type(mut r, "cats - Google Search")
+    assert d.said(try_says()).contains("Study. Counted by Google Search.")
+    // Outside a session you start, Google Search counts for nothing.
+    d.press(mut r, try_manual())
+    assert !r.s.rulebook.try_.manual
+    assert d.said(try_manual()) == "In a session you start, switch"
+    assert d.said(try_says()).contains("Neutral. No rule matches this title. It starts nothing on its own.")
+    d.key(mut r, .Space)
+    assert r.s.rulebook.try_.manual
+    // An app's name typed as a title offers the app.
+    d.press(mut r, try_text())
+    d.wipe(mut r, 20)
+    d.type(mut r, "Google Chrome")
+    assert d.said(try_says()).contains("Neutral.")
+    let meant = try_out().child("in").child("meant").child("action")
+    assert d.said(meant) == "Try the app Google Chrome, button"
+    assert d.sees(meant)
+    d.press(mut r, meant)
+    assert r.s.rulebook.try_.as_app
+    assert r.s.rulebook.try_.app_text == "Google Chrome"
+    assert d.w.focused() == try_app()
+    assert d.said(try_as()) == "Try it as, button, App"
+    assert d.said(try_says()).contains("Neutral. No rule names Google Chrome. In a session you start it counts as focused.")
+    assert d.said(try_app()) == "An app to try, text field, Google Chrome"
+    // A browser gets a line of its own: its sites are told apart by their titles.
+    assert d.said(try_out().child("in").child("more")).contains("Sites are told apart by their window titles.")
+}
+
+fn pop_row(i: u64) -> ui.Id { try_pop().child("frame").child("panel").child("list").child("in").index(i) }
+fn pop_note() -> ui.Id { try_pop().child("frame").child("panel").child("note").child("words") }
+
+/// Chooses App in "Try it as", from the keyboard.
+fn as_app(mut d: Desk, mut r: Rig) {
+    d.focus(mut r, try_as())
+    d.key(mut r, .Enter)
+    d.key(mut r, .Down)
+    d.key(mut r, .Enter)
+}
+
+test "rules card: try it as is a menu under its button" {
+    let (r, d) = desk("")
+    d.focus(mut r, try_as())
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.menu.open && r.s.rulebook.menu_placed
+    let .Some(at) = d.w.rect_of(try_as()) else { assert false; return }
+    assert r.s.rulebook.menu.x == at.x && r.s.rulebook.menu.y == at.y + at.h + 4.0
+    // Escape closes the menu alone, and the keyboard is back on the button.
+    d.key(mut r, .Escape)
+    assert !r.s.rulebook.menu.open
+    assert r.s.panel is .Rules
+    assert d.w.focused() == try_as()
+    assert !r.s.rulebook.try_.as_app
+    // Down and Enter pick App.
+    d.key(mut r, .Space)
+    d.key(mut r, .Down)
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.try_.as_app
+    assert !r.s.rulebook.menu.open
+    assert d.w.focused() == try_as()
+    assert d.said(try_as()) == "Try it as, button, App"
+    assert d.said(try_says()).contains(TRY_APP_EMPTY)
+    assert d.said(try_app()) == "An app to try, text field"
+    // The arrows on the closed choice change it without a menu.
+    d.key(mut r, .Up)
+    assert !r.s.rulebook.try_.as_app
+    d.key(mut r, .Down)
+    assert r.s.rulebook.try_.as_app
+    // With the pointer.
+    d.press(mut r, try_as())
+    assert r.s.rulebook.menu.open
+    d.key(mut r, .Up)
+    d.key(mut r, .Enter)
+    assert !r.s.rulebook.try_.as_app
+    assert d.has(try_text())
+}
+
+test "rules card: the app picker narrows as it is typed, forgives slips and is used from the keyboard" {
+    let (r, d) = desk("")
+    as_app(mut d, mut r)
+    d.shift_tab(mut r)
+    assert d.w.focused() == try_app()
+    // The keyboard coming in opens nothing.
+    assert !r.s.rulebook.try_.pick.open
+    assert !d.has(try_pop())
+    // Down opens the list of this computer's apps, under the field.
+    d.key(mut r, .Down)
+    assert r.s.rulebook.try_.pick.open && r.s.rulebook.try_.pick.placed
+    assert try_see(r.s.rulebook).found.len() == 10
+    let .Some(f) = d.w.rect_of(try_field()) else { assert false; return }
+    let .Some(first) = d.w.rect_of(pop_row(0)) else { assert false; return }
+    assert first.y >= f.y + f.h
+    assert first.x >= f.x && first.x + first.w <= f.x + f.w + 2.0
+    assert d.said(try_field().child("row").child("words")).contains("1 of 10")
+    // Up from the first goes round to the last, which the list brings into sight.
+    d.key(mut r, .Up)
+    assert try_see(r.s.rulebook).at == 9
+    assert d.said(try_field().child("row").child("words")).contains("Visual Studio Code, 10 of 10")
+    assert d.has(pop_row(9))
+    // Typing narrows, and small slips are forgiven.
+    d.type(mut r, "googl ehcorme")
+    assert try_see(r.s.rulebook).found.len() == 1
+    assert d.said(try_field().child("row").child("words")).contains("Google Chrome, 1 of 1")
+    assert d.w.focused() == try_app()
+    d.key(mut r, .Enter)
+    assert r.s.rulebook.try_.app_text == "Google Chrome"
+    assert r.s.rulebook.try_.app_picked is .Some(_)
+    assert !r.s.rulebook.try_.pick.open
+    assert !d.has(try_pop())
+    assert d.w.focused() == try_app()
+    assert d.said(try_says()).contains("No rule names Google Chrome.")
+    // Escape closes the list first, and the card only after.
+    d.key(mut r, .Down)
+    assert r.s.rulebook.try_.pick.open
+    // A picked app lists them all again.
+    assert try_see(r.s.rulebook).found.len() == 10
+    d.key(mut r, .Escape)
+    assert !r.s.rulebook.try_.pick.open
+    assert r.s.panel is .Rules
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+}
+
+test "rules card: the app picker with the pointer, an app that is not listed, and a blocked one" {
+    let (r, d) = desk("")
+    as_app(mut d, mut r)
+    // A press in the field opens the list.
+    d.press(mut r, try_app())
+    assert d.w.focused() == try_app()
+    assert r.s.rulebook.try_.pick.open
+    assert d.has(pop_row(2))
+    // A press on a row picks it, and the keyboard stays in the field.
+    d.press(mut r, pop_row(2))
+    assert r.s.rulebook.try_.app_text == "Discord"
+    assert !r.s.rulebook.try_.pick.open
+    assert d.w.focused() == try_app()
+    assert d.said(try_says()).contains("Distracting. Blocked by Discord.")
+    // The arrow opens and closes it.
+    let .Some(f) = d.w.rect_of(try_field()) else { assert false; return }
+    d.click(mut r, f.x + f.w - 17.0, f.y + f.h / 2.0)
+    assert r.s.rulebook.try_.pick.open
+    d.click(mut r, f.x + f.w - 17.0, f.y + f.h / 2.0)
+    assert !r.s.rulebook.try_.pick.open
+    assert d.w.focused() == try_app()
+    // An app that is not here can still be typed: the list says nothing, and the verdict says it is not found.
+    d.wipe(mut r, 7)
+    d.type(mut r, "Zotero")
+    assert try_see(r.s.rulebook).found.len() == 0
+    assert !d.has(pop_row(0))
+    assert d.said(try_says()).contains("Neutral. No app called \"Zotero\" was found here.")
+    // One typed nearly right offers the app that may have been meant.
+    d.wipe(mut r, 6)
+    d.type(mut r, "obsidan")
+    assert d.said(try_says()).contains("Neutral. No app called \"obsidan\" was found here.")
+    let meant = try_out().child("in").child("meant").child("action")
+    assert d.said(meant) == "Did you mean Obsidian?, button"
+    d.press(mut r, meant)
+    assert r.s.rulebook.try_.app_text == "Obsidian"
+    assert r.s.rulebook.try_.app_picked is .Some(_)
+    assert d.w.focused() == try_app()
+    assert !d.has(meant)
+    // A press outside closes the list.
+    d.wipe(mut r, 8)
+    d.key(mut r, .Down)
+    assert r.s.rulebook.try_.pick.open
+    let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+    d.click(mut r, c.x + 120.0, c.y + 24.0)
+    assert !r.s.rulebook.try_.pick.open
+    assert r.s.panel is .Rules
+}
+
+test "rules card: while the apps are read the picker says so, and says when there are none" {
+    let (r, d) = desk("")
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut r.s, .Rules(.TryAs(.App)), mut cmds)
+    // Not answered yet.
+    assert r.s.rulebook.asking_apps
+    assert r.s.rulebook.apps is .None
+    app.on(mut r.s, .Rules(.TryPick(.Move(1))), mut cmds)
+    assert try_see(r.s.rulebook).note == app.rulebook_apps.LOOKING
+    let asked = r.s.take_asks()
+    assert asked.len() == 1 && (asked[0].ask is .Apps)
+    d.turn(mut r)
+    assert d.said(pop_note()).contains(app.rulebook_apps.LOOKING)
+    // The system gave none.
+    app.on(mut r.s, .Answered { who: .Rules, tag: "apps", answer: .Bad("No list.") }, mut cmds)
+    d.turn(mut r)
+    assert try_see(r.s.rulebook).note == app.rulebook_apps.NONE_HERE
+    assert d.said(pop_note()).contains(app.rulebook_apps.NONE_HERE)
+    // Back on Title with nothing typed the list is let go, and asked for again at the next field.
+    app.on(mut r.s, .Rules(.TryAs(.Title)), mut cmds)
+    assert r.s.rulebook.apps is .None
+    app.on(mut r.s, .Rules(.TryAs(.App)), mut cmds)
+    assert r.s.take_asks().len() == 1
+}
