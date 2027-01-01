@@ -173,8 +173,6 @@ pub enum News {
     Opening
     /// The garden came into sight with news from while it was away.
     WhatsNew(rules.WhatsNew)
-    /// A subject's label or crown was clicked in the garden.
-    Pointed(str)
     /// The view came to rest somewhere new.
     View
 }

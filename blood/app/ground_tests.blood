@@ -138,6 +138,12 @@ test "a click on a subject's label is that subject's and not the ground's" {
         s.say(.Hand(.Press { x, y, at_ns: 1 }))
         s.say(.Hand(.Release { x, y, at_ns: 2 }))
         assert s.garden.heard() == was
+        // Its card opens, and a second press on the label leaves it open.
+        let .Some(key) = s.garden.label_at(x, y) else { assert false; return }
+        assert s.panel == Panel.Subject(key.clone())
+        s.say(.Hand(.Press { x, y, at_ns: 3 }))
+        s.say(.Hand(.Release { x, y, at_ns: 4 }))
+        assert s.panel == Panel.Subject(key)
         // A placeholder has no card: its hours stay in sight.
         let t = grown(["--still", "--points=600"])
         t.say(.News(.Read))

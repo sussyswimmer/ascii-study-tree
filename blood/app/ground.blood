@@ -1,6 +1,6 @@
 /// The ground everything stands on: the garden's picture in its window. What the app hears is told to the picture here (a garden read
 /// again, the clock, motion paused, the goal met, the window hidden), and what the picture has to say comes back from here: where its
-/// opening stands, that the view has come to rest, which subject's label was clicked. What lies right on the picture is drawn here too:
+/// opening stands and that the view has come to rest. What lies right on the picture is drawn here too:
 /// letters its own font lacks, the garden's name as it opens, and how far the shell has arrived.
 ///
 /// Each place that changes the picture ends with `settle_ground`, so the screens hear of it in the same turn.
@@ -79,7 +79,14 @@ priv fn press_label(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) -> boo
     if s.garden.placeholder() {
         s.garden.pin(key)
     } else {
-        heard(mut s, .Pointed(key), mut cmds)
+        let held = if s.read is .Some(g) { g.subjects.any(|x| x.id == key) } else { false }
+        if held {
+            // A card that shows this subject already stays as it is, with whatever is open in it.
+            if !(s.panel == Panel.Subject(key.clone())) {
+                s.panel = Panel.Subject(key)
+                opened(mut s, mut cmds)
+            }
+        } else { s.garden.pin(key) }
     }
     true
 }
