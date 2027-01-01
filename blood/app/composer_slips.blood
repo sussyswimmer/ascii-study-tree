@@ -1,0 +1,205 @@
+/// What stands over the composer's bar, each in its place: how to begin in a new garden, the one quiet line (the tracked session's, the
+/// link lock's, the blocking line or the lucky visitors'), a problem, what Stop came to, and the list of subjects or the link's slip.
+namespace app.composer_slips
+
+/// A quiet line keeps this much of the composer's width free at its right.
+pub const SLIP_FREE: f32 = 40.0
+/// A button in a quiet line.
+pub const SLIP_BTN_H: f32 = 24.0
+
+pub fn slip_font() -> ui.Font { ui.Font { line_height: 18.0, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) } }
+pub fn mark_font() -> ui.Font { app.theme.mono(9.0) }
+
+/// The shell's slip over the composer: one line on the ground, ruled round. It takes the pointer.
+pub fn frame(mut v: ui.View<app.composer.Msg>, key: str, pad: ui.Insets, least_h: f32, body: |mut ui.View<app.composer.Msg>| -> ()) {
+    let inside = ui.Insets { left: pad.left + 1.0, top: pad.top + 1.0, right: pad.right + 1.0, bottom: pad.bottom + 1.0 }
+    let st = v.style(ui.Style { pad: inside, radius: app.theme.R_CTL, ..app.theme.card() })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, min_h: least_h, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+    app.kit.solid(mut v)
+}
+
+pub fn slip_button_font() -> ui.Font { app.theme.centered(app.theme.medium(app.theme.T_SMALL)) }
+pub fn slip_button_w<Msg>(mut v: ui.View<Msg>, word: str) -> f32 { std.f32.ceil(v.measure_text(word, app.theme.medium(app.theme.T_SMALL))) + 20.0 }
+
+/// The one thing to do about a quiet line: a small ruled button. The press, the focus and the name are the child "action".
+pub fn slip_button(mut v: ui.View<app.composer.Msg>, key: str, word: str, dead: bool, move msg: app.composer.Msg) {
+    let w = slip_button_w(mut v, word)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(SLIP_BTN_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(word)
+        if dead { v.describe(ui.DISABLED, "") }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: .Some(app.theme.ink()), font: slip_button_font() })
+            v.text("word", word, t)
+        }
+    }
+}
+
+/// A session the tracker noticed: its subject and minutes, said quietly. Start still works and takes over.
+priv fn tracking(mut v: ui.View<app.composer.Msg>, line: str, room: f32) {
+    frame(mut v, "tracking", ui.Insets { left: 10.0, top: 3.0, right: 10.0, bottom: 3.0 }, 0.0) { mut v =>
+        v.row("in", ui.Box { w: .Hug, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "mark", "\u{25cf}", app.theme.text(mark_font(), app.theme.ink()))
+            v.decorative()
+            let words = app.composer_pick.fitted(mut v, line, slip_font(), room - 22.0 - 16.0)
+            app.kit.text(mut v, "words", words, app.theme.text(slip_font(), app.theme.ink2()))
+            v.describe_label(app.composer.tracking_said(line))
+            v.describe_live_polite()
+        }
+    }
+}
+
+/// Where no site can be blocked: one line that says so, with the way out and a way to put the line away.
+priv fn block_cue(mut v: ui.View<app.composer.Msg>, titles: rules.Titles, room: f32) {
+    frame(mut v, "block-cue", ui.Insets { left: 12.0, top: 2.0, right: 3.0, bottom: 2.0 }, 0.0) { mut v =>
+        // A hollow mark: something is not on. Warm, beside its words.
+        // The ring's ink is a little wider than its advance, so its box has a point to spare each side and gives it back to its neighbours.
+        let ring = v.style(app.theme.text(app.theme.centered(mark_font()), app.theme.warn()))
+        v.text_box("mark", "\u{25cb}", .Fixed(std.f32.ceil(v.measure_text("\u{25cb}", mark_font())) + 2.0), .Hug, ring)
+        v.decorative()
+        v.margin_x(-1.0, -1.0)
+        let fix_w = slip_button_w(mut v, rules.blocking.CUE_FIX)
+        let whole = rules.blocking.cue_text(titles)
+        let words = app.composer_pick.fitted(mut v, whole, slip_font(), room - 17.0 - 16.0 - 8.0 * 3.0 - 2.0 - fix_w - SLIP_BTN_H)
+        app.kit.text(mut v, "words", words, app.theme.text(slip_font(), app.theme.ink()))
+        v.describe_label(whole)
+        v.row("fix", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.spacer("gap", .Fixed(2.0), .Fixed(0.0))
+            slip_button(mut v, "do", rules.blocking.CUE_FIX, false, .Fix)
+        }
+        v.stack("hide", ui.Box { w: .Fixed(SLIP_BTN_H), h: .Fixed(SLIP_BTN_H) }) { mut v =>
+            let id = v.scope_id().child("action")
+            let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(false) })
+            v.button_box("action", "", .Fill, .Fill, st, .HideCue)
+            v.describe_label(rules.blocking.CUE_HIDE)
+            let lit = v.is_hovered(id)
+            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                app.composer_link.small_icon(mut v, "icon", .Close, 12.0, 1.1, if lit { app.theme.ink() } else { app.theme.ink3() })
+            }
+        }
+    }
+}
+
+/// The lucky visitors' line (spec 2.15): the one that is here, or how far the next is. One line however narrow the window: the next visitor
+/// is left out whole before anything is cut short. A press opens the Collection.
+priv fn lucky(mut v: ui.View<app.composer.Msg>, line: rules.lucky.LuckyLine, room: f32) {
+    let font = slip_font()
+    let cells = rules.lucky.LUCKY_CELLS.to_u64()
+    let meter_w = std.f32.ceil(v.measure_text("\u{2501}".repeat(cells), ui.Font { letter_spacing: -0.6, ..app.theme.mono(11.0) }))
+    let lead: f32 = if line.here { std.f32.ceil(v.measure_text("\u{25c6}", mark_font())) + 8.0 } else if line.on is .Some(_) { meter_w + 8.0 } else { 0.0 }
+    let text_w = std.f32.ceil(v.measure_text(line.text, font))
+    let more_meter: f32 = if line.here && line.on is .Some(_) { meter_w + 8.0 } else { 0.0 }
+    let more_w: f32 = if line.more != "" { 8.0 + 10.0 + more_meter + std.f32.ceil(v.measure_text(line.more, font)) } else { 0.0 }
+    let inside = room - 22.0
+    let with_more = line.more != "" && lead + text_w + more_w <= inside
+    let words = app.composer_pick.fitted(mut v, line.text, font, inside - lead)
+    let ink = if line.here { app.theme.ink() } else { app.theme.ink2() }
+    v.stack("lucky", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.rim()), bg: .Some(app.theme.ground()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, .Lucky)
+        v.describe_label(line.label)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 11.0, top: 4.0, right: 11.0, bottom: 4.0 } })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            if line.here {
+                app.kit.text(mut v, "mark", "\u{25c6}", app.theme.text(mark_font(), app.theme.ink()))
+            } else if line.on is .Some(on) {
+                app.kit.meter(mut v, "meter", on.to_f64(), cells)
+            }
+            app.kit.text(mut v, "words", words, app.theme.text(font, ink))
+            if with_more {
+                // Ruled off at its left, with 10 from the rule's outer side to its words.
+                v.row("more", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                    let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                    v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fixed(18.0) })
+                    v.spacer("lead", .Fixed(9.0), .Fixed(0.0))
+                    if line.here && line.on is .Some(on) {
+                        app.kit.meter(mut v, "meter", on.to_f64(), cells)
+                        v.spacer("gap", .Fixed(8.0), .Fixed(0.0))
+                    }
+                    app.kit.text(mut v, "words", line.more, app.theme.text(font, app.theme.ink2()))
+                }
+            }
+        }
+    }
+}
+
+/// A garden nobody has studied in yet: how to begin, written in the sky over the island on a plate of the garden's own black.
+priv fn hint(mut v: ui.View<app.composer.Msg>, live: bool) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 }, bg: .Some(app.theme.black()) })
+    v.col("hint", ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
+        app.kit.text(mut v, "head", app.composer.HINT_HEAD, app.theme.text(ui.Font { line_height: 24.0, trim_line_height: false, ..app.theme.mono(app.theme.T_TITLE) }, app.theme.ink()))
+        v.spacer("gap", .Fixed(0.0), .Fixed(2.0))
+        let line = app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.6, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, app.theme.ink2())
+        app.kit.text(mut v, "how", if live { app.composer.HINT_PICK } else { app.composer.HINT_ADD }, line)
+        app.kit.text(mut v, "grows", app.composer.HINT_GROWS, line)
+    }
+}
+
+/// A problem said over the bar: a warm ground with a warm line at its left, ruled round.
+priv fn problem(mut v: ui.View<app.composer.Msg>, words: str) {
+    let st = v.style(ui.Style { bg: .Some(app.theme.warn_ground()), border_w: 1.0, border: .Some(app.theme.rim()), pad: ui.Insets.all(1.0) })
+    v.row("problem", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+        v.decorative()
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0) })
+        v.col("body", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+            app.kit.text(mut v, "words", words, app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink()))
+            v.describe_live_polite()
+        }
+    }
+    app.kit.solid(mut v)
+}
+
+/// A layer over the bar: it fills the room above it and stands its one thing on its foot, `foot` above the bar.
+priv fn layer(mut v: ui.View<app.composer.Msg>, key: str, align: ui.Align, side: f32, foot: f32, body: |mut ui.View<app.composer.Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: side, top: 0.0, right: side, bottom: foot } })
+    v.col(key, ui.Box { style: st, w: .Fill, h: .Fill, align, justify: .End }) { mut v => body(mut v) }
+}
+
+/// Everything over the bar, in a room `w` wide that ends at the bar's top.
+pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: f32) {
+    let manual = app.composer.manual_session(g)
+    let resting = manual is .None
+    let listed = resting && app.composer.list_shown(s, g)
+    let slipped = resting && app.composer.slip_shown(s)
+    let room = w - SLIP_FREE
+    if resting && app.composer.fresh(s, g) {
+        layer(mut v, "begin", .Center, 0.0, std.f32.round(v.vp().h * 0.3)) { mut v => hint(mut v, app.composer.has_live(g)) }
+    }
+    match app.composer.slip(s, g) {
+        .None => {}
+        .Tracking => {
+            if app.composer.tracked_session(g) is .Some(o) {
+                let name: Option<str> = if app.composer.subject_at(g, o.subject_id) is .Some(i) { .Some(g.subjects[i].name.clone()) } else { .None }
+                let line = rules.shell_detect.tracking_text(name, o.focused_s)
+                layer(mut v, "quiet", .Start, 0.0, 6.0) { mut v => tracking(mut v, line, room) }
+            }
+        }
+        .Link => layer(mut v, "quiet", .Start, 0.0, 6.0) { mut v => app.composer_link.cue(s, mut v, room) }
+        .Block => layer(mut v, "quiet", .Start, 0.0, 6.0) { mut v => block_cue(mut v, g.tracker.titles, room) }
+        .Lucky => {
+            let secs: Option<i64> = if manual is .Some(o) { .Some(app.composer.live_secs(s, g, o)) } else { .None }
+            if app.composer.lucky(s, g, secs) is .Some(line) {
+                layer(mut v, "quiet", .Start, 0.0, 6.0) { mut v => lucky(mut v, line, room) }
+            }
+        }
+    }
+    // A problem has the list's place, and gives way to the list; in the link's slip it is said by the slip.
+    if s.composer.error != "" && !listed && !slipped {
+        layer(mut v, "wrong", .Start, 18.0, 8.0) { mut v => problem(mut v, s.composer.error) }
+    }
+    if s.composer.result != "" {
+        let font = app.theme.sans(app.theme.T_BODY)
+        let words = app.composer_pick.fitted(mut v, s.composer.result, font, w - 26.0 - 20.0)
+        layer(mut v, "came", .Center, 0.0, 14.0) { mut v => app.kit.note(mut v, "result", words) }
+    }
+    if listed { layer(mut v, "pick", .Start, 0.0, 8.0) { mut v => app.composer_pick.list(s, g, mut v, w) } }
+    if slipped { layer(mut v, "slip", .Start, 0.0, 8.0) { mut v => app.composer_link.slip(s, mut v) } }
+}

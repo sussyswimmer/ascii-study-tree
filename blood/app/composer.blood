@@ -1,18 +1,174 @@
-/// The composer at the foot of the window, and the timer bar it becomes (spec 2.11), with the link lock, the lucky line and the blocking cue over it.
+/// The composer at the foot of the window (spec 2.11). At rest it asks what is studied, finds a subject as it is typed and offers to add a new
+/// one; Start starts it, and a chip at its left names what Start will start. While a session the user started runs it is the timer bar.
+/// Over it, one at a time: the list of subjects, the link's slip (2.16), a problem, the tracked session's line, the link lock's line, the line
+/// where no site can be blocked (2.7), the lucky visitors' line (2.15), what Stop came to, and how to begin in a new garden.
+/// This file holds its state and what happens to it. The parts are drawn by app.composer_pick, app.composer_run, app.composer_link and
+/// app.composer_slips.
 namespace app.composer
 
+/// At most this many subjects are listed while typing.
+pub const SHOWN: u64 = 7
+/// How long what Stop came to stays, in ms.
+pub const RESULT_MS: i64 = 4500
+/// The longest text the question takes.
+pub const TEXT_MOST: u64 = 80
+/// How long after the question loses the keyboard its list goes, in ms. A press on a row of the list comes first.
+pub const LEAVE_MS: i64 = 150
+
+// ---- its words ----
+
+pub const FORM_LABEL: str = "Start a session"
+pub const QUESTION: str = "What are you studying?"
+pub const LIST_LABEL: str = "Subjects"
+pub const START: str = "Start"
+pub const STOP: str = "Stop"
+pub const RUN_LABEL: str = "Session running"
+pub const NO_NAME: str = "Your subject"
+pub const HINT_HEAD: str = "Nothing planted yet"
+pub const HINT_PICK: str = "Choose a subject, then press Start."
+pub const HINT_ADD: str = "Type a subject to add it, then press Start."
+pub const HINT_GROWS: str = "The tree grows while you study."
+pub const NO_SUBJECT: str = "Add a subject first: type its name."
+pub const TAKE_OVER: str = "Start a session to take over."
+pub const COUNTS_SAID: str = "This session counts from 10 minutes."
+pub const CLOSE: str = "Close"
+
+pub fn starts_text(name: str) -> str { "Start studies $name." }
+pub fn chosen_said(name: str) -> str { "$name chosen. Start studies it." }
+pub fn added_said(name: str) -> str { "$name added and chosen. Start studies it." }
+pub fn cleared_said(last: Option<str>) -> str { if last is .Some(name) { "Choice cleared. Start studies $name." } else { "Choice cleared." } }
+pub fn archived_text(name: str) -> str { "$name is archived. Unarchive it to study it." }
+pub fn add_text(name: str) -> str { "Add $name" }
+pub fn timer_label(mins: i64) -> str { "Time focused, $mins min" }
+pub fn tracking_said(line: str) -> str { "$line. $TAKE_OVER" }
+
+// ---- state ----
+
 pub struct State {
+    /// What is typed in the question.
+    pub text: str = ""
+    /// The subject picked from the list, by id.
+    pub picked: Option<str> = .None
+    pub list_open: bool = false
+    /// The row of the list the arrow keys are on.
+    pub active: u64 = 0
     /// What went wrong last, in a plain sentence; "" when nothing did.
-    pub problem: str = ""
+    pub error: str = ""
+    /// An answer is awaited: Start and Stop do nothing meanwhile.
+    pub busy: bool = false
+    pub link_open: bool = false
+    /// The card that was open when the link's slip opened. The slip lies over the cards, so it goes when another is turned to.
+    pub link_panel: app.Panel = .None
+    /// The link to lock the next session to, as typed, and whether any page of its site counts. Here until a Start here takes it, and
+    /// nowhere else.
+    pub address: str = ""
+    pub whole: bool = false
+    /// The link's set-up: whether the folder was shown, and what went wrong with it.
+    pub set_up_shown: bool = false
+    pub set_up_problem: str = ""
+    /// Whether the question has the keyboard.
+    pub field_focus: bool = false
+    /// Whether Start or Stop has the keyboard, which draws its ring.
+    pub block_focus: bool = false
+    /// The chip was pressed: the list stays open as the question takes the keyboard.
+    pub keep_list: bool = false
+    /// Counts the times the question lost the keyboard, so only the last one closes the list.
+    pub leaves: u64 = 0
+    /// Whether a session the user started was open when last looked.
+    pub manual: bool = false
+    /// The open manual session's id, its focused seconds as last seen, when they were seen to change, and when the clock's last tick came
+    /// as near as the session can tell. The timer runs on from there between ticks and samples.
+    pub seen_id: str = ""
+    pub seen_focused: i64 = 0
+    pub seen_at: i64 = 0
+    pub seen_tick: i64 = 0
+    /// Whether the clock drove the session when last looked, and not the tracker's samples.
+    pub clocked: bool = true
+    /// Whether the once-a-second beat that moves the timer is under way.
+    pub beat: bool = false
+    /// What Stop came to, while it shows, and which showing it is.
+    pub result: str = ""
+    pub result_n: u64 = 0
+    /// The blocklist's rules as the blocking line needs them; None until they are read.
+    pub block_rules: Option<Vec<rules.blocking.BlockRule>> = .None
+    /// The blocking line was put away until Tilth starts again, and whether it was read out this launch.
+    pub cue_hidden: bool = false
+    pub cue_told: bool = false
+    /// What went wrong with the link line's button, the phase it went wrong in, and what was last said of the lock.
+    pub link_error: str = ""
+    pub link_phase: rules.LinkPhase = .Off
+    pub link_told: str = ""
+    /// The lucky visitors' catalogue, read once.
+    pub visitors: rules.visitors.VisitorCatalog
 }
 
-pub fn State.new() -> State { State {} }
+pub fn State.new() -> State { State { visitors: rules.visitors.visitor_catalog() } }
 
 @derive(Eq, Show)
 pub enum Msg {
-    /// Puts the keyboard in the box.
-    Ready
+    /// The question's text changed.
+    Typed(str)
+    FieldIn
+    FieldOut
+    /// The bar of a running session was pressed, which does nothing.
+    Held
+    /// Start or Stop took the keyboard, or lost it.
+    BlockIn
+    BlockOut
+    /// A moment after the question lost the keyboard.
+    Left(u64)
+    /// An arrow key in the question: 1 down, -1 up.
+    Step(i64)
+    Enter
+    Escape
+    /// Backspace in the empty question.
+    Back
+    /// The pointer moved onto a row of the list.
+    Point(u64)
+    /// A row of the list was pressed.
+    Choose(u64)
+    /// The chip that names what Start starts was pressed.
+    Target
+    Submit
+    LinkToggle
+    LinkTyped(str)
+    LinkWhole
+    LinkClose
+    /// A card was turned to while the link's slip was open.
+    LinkGone
+    SetUp
+    LinkRemove
+    Stop
+    /// A second has passed in a session.
+    Second
+    ResultOver(u64)
+    /// The lucky visitors' line was pressed.
+    Lucky
+    /// The blocking line's way out, and putting the line away.
+    Fix
+    HideCue
+    /// The link line's button.
+    LinkDo(rules.LinkAction)
 }
+
+// ---- where its parts are ----
+
+/// The composer's own nodes in the garden's window.
+pub fn at() -> ui.Id { ui.key("root").child("foot").child("composer") }
+/// The bar: what takes the keyboard when a session starts or stops.
+pub fn bar_id() -> ui.Id { at().child("bar") }
+/// The question.
+pub fn field_id() -> ui.Id { bar_id().child("row").child("ask") }
+/// The link's button beside the question.
+pub fn link_button_id() -> ui.Id { bar_id().child("row").child("link").child("action") }
+pub fn start_id() -> ui.Id { bar_id().child("row").child("start").child("in").child("action") }
+pub fn stop_id() -> ui.Id { bar_id().child("row").child("stop").child("in").child("action") }
+/// What stands over the bar.
+pub fn above_id() -> ui.Id { at().child("over").child("above") }
+/// The link's slip, its field and its first button.
+pub fn slip_id() -> ui.Id { above_id().child("slip").child("card") }
+pub fn link_field_id() -> ui.Id { slip_id().child("row").child("link").child("in") }
+pub fn set_up_id() -> ui.Id { slip_id().child("do").child("show").child("action") }
 
 /// How wide the composer's bar is in a window this wide.
 pub fn composer_w(window_w: f32) -> f32 {
@@ -20,40 +176,602 @@ pub fn composer_w(window_w: f32) -> f32 {
     if room < app.theme.COMPOSER_W { room } else { app.theme.COMPOSER_W }
 }
 
-/// The composer's bar, floating at the foot of the window. Until its screen is written it is the bar alone, with its question.
+// ---- what follows from the state ----
+
+/// A row of the list: a subject, by its place among the garden's subjects, or the offer to add the name typed.
+@derive(Eq, Show)
+pub enum Pick {
+    Subject(u64)
+    Add(str)
+}
+
+/// The list as things stand: the subjects found, best first, and the name typed when it can be added.
+pub fn options(subjects: [rules.Subject], text: str) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    for i in rules.shell.find_subjects(subjects, text) {
+        if out.len() < SHOWN { out.push(.Subject(i)) }
+    }
+    if rules.shell.addable(subjects, text) is .Some(name) { out.push(.Add(name)) }
+    out
+}
+
+/// The session the user started, if one is open.
+pub fn manual_session(g: rules.Garden) -> Option<rules.Session> {
+    if g.open_session is .Some(o) && o.source is .Manual { return .Some(o.clone()) }
+    .None
+}
+
+/// The session the tracker noticed, if one is open.
+pub fn tracked_session(g: rules.Garden) -> Option<rules.Session> {
+    if g.open_session is .Some(o) && o.source is .Auto { return .Some(o.clone()) }
+    .None
+}
+
+pub fn subject_at(g: rules.Garden, id: Option<str>) -> Option<u64> {
+    let .Some(want) = id else { return .None }
+    for i in 0..g.subjects.len() {
+        if g.subjects[i].id == want { return .Some(i) }
+    }
+    .None
+}
+
+/// The subject picked from the list, while it can still be started.
+pub fn chosen(s: app.State, g: rules.Garden) -> Option<u64> {
+    let .Some(i) = subject_at(g, s.composer.picked) else { return .None }
+    if g.subjects[i].archived { .None } else { .Some(i) }
+}
+
+/// What Start starts as things stand: the subject picked, the one whose whole name is typed, or with nothing typed the one Start starts
+/// by itself.
+pub fn target(s: app.State, g: rules.Garden) -> Option<u64> {
+    if chosen(s, g) is .Some(i) { return .Some(i) }
+    if rules.shell.exact_subject(g.subjects, s.composer.text) is .Some(i) { return .Some(i) }
+    if s.composer.text.trim() == "" { return rules.shell.start_subject(g.subjects, g.start_subject_id) }
+    .None
+}
+
+pub fn has_live(g: rules.Garden) -> bool {
+    for sub in g.subjects {
+        if !sub.archived { return true }
+    }
+    false
+}
+
+/// Whether the list of subjects shows.
+pub fn list_shown(s: app.State, g: rules.Garden) -> bool { s.composer.list_open && options(g.subjects, s.composer.text).len() > 0 }
+
+/// The row the arrow keys are on, kept inside the list.
+pub fn active_at(active: u64, rows: u64) -> u64 { if rows == 0 { 0 } else if active >= rows { rows - 1 } else { active } }
+
+/// Whether the link's slip shows: it was opened, and no other card has been turned to since.
+pub fn slip_shown(s: app.State) -> bool { s.composer.link_open && s.panel == s.composer.link_panel }
+
+/// A garden nobody has studied in yet says how to begin, until something is typed or picked.
+pub fn fresh(s: app.State, g: rules.Garden) -> bool {
+    g.total_points <= 0 && target(s, g) is .None && s.composer.text == "" && !list_shown(s, g) && !slip_shown(s) && s.composer.error == ""
+        && tracked_session(g) is .None
+}
+
+/// The Start/Stop hotkey as the desktop has it now: "" while it is unset or does not work.
+pub fn hotkey(s: app.State) -> str {
+    if s.desktop.desktop is .Some(d) { rules.settings_ui.composer_hotkey(d.hotkeys) } else { "" }
+}
+
+/// The hotkey that lets go of a link.
+pub fn unlock_keys(s: app.State) -> str {
+    if s.desktop.desktop is .Some(d) {
+        for h in d.hotkeys {
+            if h.action is .Link { return h.keys.clone() }
+        }
+    }
+    ""
+}
+
+/// Whether the tracker's samples drive a session the user started.
+pub fn tracking(g: rules.Garden) -> bool { g.tracker.on && g.tracker.available }
+
+/// The tracker's word for the session's state, or none while the clock drives it.
+pub fn state_word(g: rules.Garden, o: rules.Session) -> Option<str> { if tracking(g) { rules.shell_detect.state_word(o.state) } else { .None } }
+
+/// The session's focused seconds at this moment: the timer runs on between the clock's ticks, and between samples only while focused.
+pub fn live_secs(s: app.State, g: rules.Garden, o: rules.Session) -> i64 {
+    if s.composer.seen_id != o.id || s.composer.seen_focused != o.focused_s { return o.focused_s }
+    match state_word(g, o) {
+        .None => rules.shell.live_seconds(o.focused_s, s.composer.seen_tick, s.wall_ms)
+        .Some(word) => rules.shell_detect.tracked_seconds(o.focused_s, s.composer.seen_at, s.wall_ms, word == "Focused")
+    }
+}
+
+/// What blocking can do as things stand, once the rules are read.
+pub fn blocking(s: app.State, g: rules.Garden) -> Option<rules.blocking.Blocking> {
+    let .Some(all) = s.composer.block_rules else { return .None }
+    let b = rules.blocking.blocking_of(g.tracker, g.settings)
+    if !rules.blocking.cue_may_apply(b) { return .None }
+    let list: Option<rules.TitlesList> = if s.desktop.desktop is .Some(d) { d.titles_list } else { Option.None }
+    .Some(rules.blocking.blocking_status(rules.blocking.BlockingInput {
+        tracking: b.tracking,
+        available: b.available,
+        lockin: b.lockin,
+        titles: b.titles,
+        picked: s.desktop.mac && rules.mac.apps_picked(list),
+        rules: all.clone(),
+    }))
+}
+
+/// What the link lock's line says for a screen reader: how the lock stands, or that a link waits at the composer unlocked.
+pub fn link_words(s: app.State) -> str {
+    if rules.link_ui.is_locked(.Some(s.link.clone())) { return rules.link_ui.link_said(s.link) }
+    if s.link.phase is .Off && rules.link.read_link(s.composer.address) is .Some(_) { return rules.link_ui.NOT_LOCKED }
+    ""
+}
+
+/// The one quiet line over the bar.
+@derive(Copy, Eq, Show)
+pub enum Slip { None, Tracking, Link, Block, Lucky }
+
+/// The lucky visitors' line as things stand, with a session's seconds when one the user started runs.
+pub fn lucky(s: app.State, g: rules.Garden, secs: Option<i64>) -> Option<rules.lucky.LuckyLine> {
+    let session: Option<rules.lucky.LuckySession> = if secs is .Some(n) && g.open_session is .Some(o) {
+        .Some(rules.lucky.LuckySession { focused_s: o.focused_s, secs: n })
+    } else { .None }
+    rules.lucky.lucky_line(rules.lucky.LuckyInput { visit: g.visit.clone(), stretch_s: g.stretch_s, session }, s.composer.visitors)
+}
+
+/// Which quiet line has the place over the bar. Each gives way as in the original: the tracked session's line first, then the link lock's,
+/// the blocking line, and the lucky visitors'. What Stop came to has the place while it shows.
+pub fn slip(s: app.State, g: rules.Garden) -> Slip {
+    let c = s.composer
+    if manual_session(g) is .Some(o) {
+        if c.error != "" { return .None }
+        let locked = rules.link_ui.is_locked(.Some(s.link.clone()))
+        if locked || link_words(s) != "" { return if c.result != "" { .None } else { .Link } }
+        if c.result != "" { return .None }
+        if rules.blocking.cue_shown(blocking(s, g), c.cue_hidden, false) { return .Block }
+        if lucky(s, g, .Some(live_secs(s, g, o))) is .Some(_) { return .Lucky }
+        return .None
+    }
+    let tracked = tracked_session(g) is .Some(_)
+    let listed = list_shown(s, g)
+    let slipped = slip_shown(s)
+    if tracked && !listed && !slipped { return .Tracking }
+    let busy = listed || slipped || fresh(s, g) || c.error != "" || tracked
+    if busy || c.result != "" { return .None }
+    if rules.blocking.cue_shown(blocking(s, g), c.cue_hidden, false) { return .Block }
+    if lucky(s, g, .None) is .Some(_) { return .Lucky }
+    .None
+}
+
+// ---- drawing ----
+
+/// The composer: what stands over its bar, then the bar, 16 from the window's foot.
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    app.kit.card(mut v, "bar", ui.Box { w: .Fixed(composer_w(v.vp().w)), h: .Fixed(app.theme.COMPOSER_H), justify: .Center }, ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }) { mut v =>
-        v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            app.kit.ring(mut v, "lead")
-            app.kit.text(mut v, "question", "What are you studying?", app.theme.text(app.theme.sans(15.0), app.theme.ink3()))
+    let vp = v.vp()
+    let w = composer_w(vp.w)
+    let .Some(g) = s.read else {
+        app.kit.card(mut v, "bar", ui.Box { w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H) }, ui.Insets.zero()) { mut v => let _ = v.vp() }
+        return
+    }
+    if manual_session(g) is .Some(o) { app.composer_run.draw(s, g, o, mut v, w) } else { app.composer_pick.draw(s, g, mut v, w) }
+    // What stands over the bar comes after it, so Tab reaches Start or Stop first. It takes no room of its own under the bar: it is
+    // stood on its foot there and reaches up over the bar, to 8 under the window's top.
+    let room = std.num.max<f32>(0.0, vp.h - app.theme.COMPOSER_PX - 8.0)
+    v.col("over", ui.Box { w: .Fixed(w), h: .Fixed(0.0), justify: .End }) { mut v =>
+        let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_H } })
+        v.stack("above", ui.Box { style: lift, w: .Fill, h: .Fixed(room + app.theme.COMPOSER_H) }) { mut v => app.composer_slips.draw(s, g, mut v, w) }
+    }
+}
+
+/// Nothing of the composer lies over everything: its list and its slips stand over the bar, in the bar's own layer.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    // A card was turned to while the link's slip was open. The slip is out of sight from that moment; the pointer's next move puts it away.
+    if s.composer.link_open && !slip_shown(s) {
+        let st = v.style(ui.Style { overlay: true })
+        v.rect("gone", ui.Box { style: st, w: .Fill, h: .Fill })
+        v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> =>
+            match e.kind {
+                .Move => .Send(Msg.LinkGone)
+                _ => .Pass
+            }
+        })
+    }
+}
+
+// ---- what happens ----
+
+priv fn close_slip(mut s: app.State) {
+    s.composer.link_open = false
+    s.composer.set_up_shown = false
+    s.composer.set_up_problem = ""
+}
+
+priv fn open_slip(mut s: app.State) {
+    s.composer.link_open = true
+    s.composer.link_panel = s.panel.clone()
+    s.composer.set_up_shown = false
+    s.composer.set_up_problem = ""
+}
+
+/// A pick: the chip shows it, and the question is free for the next search.
+priv fn take(mut s: app.State, id: str, said: str) {
+    s.composer.picked = .Some(id.clone())
+    s.composer.text = ""
+    s.composer.list_open = false
+    app.notes.say(mut s, said)
+}
+
+priv fn choose(mut s: app.State, g: rules.Garden, at: u64, mut cmds: ui.Cmds<app.Msg>) {
+    let rows = options(g.subjects, s.composer.text)
+    if at >= rows.len() { return }
+    s.composer.error = ""
+    match rows[at] {
+        .Subject(i) => {
+            take(mut s, g.subjects[i].id, chosen_said(g.subjects[i].name))
+            cmds.focus(field_id())
+        }
+        .Add(name) => {
+            if s.composer.busy { return }
+            s.composer.busy = true
+            s.ask(.Composer, "add", .CreateSubject { name: name.clone(), section_id: .None, color: .None })
         }
     }
 }
 
-/// What lies over everything: the list of subjects and the link's slip.
-pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.composer.problem
-    let _ = v.vp()
+priv fn submit(mut s: app.State, g: rules.Garden, mut cmds: ui.Cmds<app.Msg>) {
+    if s.composer.busy { return }
+    s.composer.error = ""
+    let to_lock = rules.link.read_link(s.composer.address)
+    // Never a session that only looks locked: what was typed as a link has to be one.
+    if s.composer.address.trim() != "" && to_lock is .None {
+        if !slip_shown(s) { open_slip(mut s) }
+        s.composer.list_open = false
+        s.composer.error = rules.link_ui.NOT_A_LINK
+        return
+    }
+    if target(s, g) is .Some(i) {
+        s.composer.busy = true
+        s.ask(.Composer, "start", .Start { subject_id: g.subjects[i].id.clone(), link: to_lock, whole: s.composer.whole })
+        return
+    }
+    // Nothing to start yet: the list to pick from, or to add the name typed.
+    close_slip(mut s)
+    s.composer.list_open = true
+    s.composer.active = 0
+    s.composer.keep_list = true
+    cmds.focus(field_id())
+    if rules.shell.archived_named(g.subjects, s.composer.text) is .Some(i) {
+        s.composer.error = archived_text(g.subjects[i].name)
+    } else if s.composer.text.trim() == "" && !has_live(g) {
+        s.composer.error = NO_SUBJECT
+    }
+}
+
+/// The first `most` characters of what was typed.
+pub fn clipped(text: str, most: u64) -> str {
+    let n: u64 = 0
+    let out: str = ""
+    for c in text.chars() {
+        if n >= most { break }
+        out.push_char(c)
+        n += 1
+    }
+    out
+}
+
+/// Looks at the garden again: the swap when a session the user started begins or ends, the moment its seconds were seen to change, the
+/// beat that moves the timer, and what a screen reader is told of the link lock and the blocking line.
+priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.composer.link_open && !slip_shown(s) { close_slip(mut s) }
+    let .Some(g) = s.read else { return }
+    let open = manual_session(g)
+    let manual = open is .Some(_)
+    if manual != s.composer.manual {
+        // Start and Stop swap everything in the composer. What was typed and picked goes with the bar that held it, and the keyboard
+        // stays on the composer when it was in the question.
+        s.composer.manual = manual
+        let had = s.composer.field_focus || s.composer.block_focus
+        s.composer.block_focus = false
+        s.composer.text = ""
+        s.composer.picked = .None
+        s.composer.list_open = false
+        s.composer.active = 0
+        s.composer.error = ""
+        s.composer.busy = false
+        s.composer.field_focus = false
+        close_slip(mut s)
+        if had { cmds.focus(bar_id()) }
+    }
+    if open is .Some(o) {
+        let now = s.wall_ms
+        let clocked = state_word(g, o) is .None
+        if s.composer.seen_id != o.id {
+            s.composer.seen_id = o.id.clone()
+            s.composer.seen_focused = o.focused_s
+            s.composer.seen_at = now
+            s.composer.seen_tick = rules.shell.last_tick_at(o.started_at, o.focused_s, o.idle_s, o.distracted_s, now)
+        } else if s.composer.seen_focused != o.focused_s {
+            s.composer.seen_focused = o.focused_s
+            s.composer.seen_at = now
+            s.composer.seen_tick = now
+        } else if clocked && !s.composer.clocked {
+            // Handed to the clock in the middle of a session: the timer runs on from here, not from a sample that may be long past.
+            s.composer.seen_tick = now
+        }
+        s.composer.clocked = clocked
+        if !s.composer.beat {
+            s.composer.beat = true
+            cmds.after(std.time.millis(1000), .Composer(.Second))
+        }
+    } else {
+        s.composer.seen_id = ""
+    }
+    if s.link.phase != s.composer.link_phase {
+        s.composer.link_phase = s.link.phase
+        s.composer.link_error = ""
+    }
+    let words = if manual { link_words(s) } else { "" }
+    if words != s.composer.link_told {
+        s.composer.link_told = words.clone()
+        if words != "" { app.notes.say(mut s, words) }
+    }
+    // The blocking line is read out once a launch, when it first shows and the opening is over.
+    if !s.composer.cue_told && s.opening is .Done && slip(s, g) is .Block {
+        s.composer.cue_told = true
+        let said = rules.blocking.cue_said(g.tracker.titles)
+        if said != "" { app.notes.say(mut s, said) }
+    }
+}
+
+/// Reads the blocklist's rules where the blocking line may have something to say: only where titles cannot be read and nobody switched
+/// blocking off.
+priv fn read_rules(mut s: app.State) {
+    let .Some(g) = s.read else { return }
+    if rules.blocking.cue_may_apply(rules.blocking.blocking_of(g.tracker, g.settings)) { s.ask(.Composer, "rules", .Rules) }
+}
+
+/// Puts the keyboard where the composer takes it: the question, or the bar while a session runs.
+priv fn focus_home(s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.composer.manual { cmds.focus(bar_id()) } else { cmds.focus(field_id()) }
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.composer.problem
+    let .Some(g) = s.read else { return }
     match move m {
-        .Ready => { let _ = cmds.len() }
+        .Typed(text) => {
+            s.composer.text = clipped(text, TEXT_MOST)
+            s.composer.picked = .None
+            close_slip(mut s)
+            s.composer.list_open = true
+            s.composer.active = 0
+            s.composer.error = ""
+            app.notes.say(mut s, "")
+        }
+        .FieldIn => {
+            s.composer.field_focus = true
+            if s.composer.keep_list {
+                s.composer.keep_list = false
+            } else if s.composer.text != "" && chosen(s, g) is .None && !slip_shown(s) {
+                s.composer.list_open = true
+            }
+        }
+        .FieldOut => {
+            s.composer.field_focus = false
+            s.composer.leaves += 1
+            cmds.after(std.time.millis(LEAVE_MS), .Composer(.Left(s.composer.leaves)))
+        }
+        .Held => {}
+        .BlockIn => { s.composer.block_focus = true }
+        .BlockOut => { s.composer.block_focus = false }
+        .Left(n) => {
+            if n == s.composer.leaves && !s.composer.field_focus { s.composer.list_open = false }
+        }
+        .Step(by) => {
+            let rows = options(g.subjects, s.composer.text).len()
+            if !list_shown(s, g) {
+                close_slip(mut s)
+                s.composer.list_open = true
+                s.composer.active = if by > 0 || rows == 0 { 0 } else { rows - 1 }
+            } else {
+                let at = active_at(s.composer.active, rows)
+                s.composer.active = if by > 0 { (at + 1) % rows } else { (at + rows - 1) % rows }
+            }
+        }
+        .Enter => {
+            if list_shown(s, g) {
+                let rows = options(g.subjects, s.composer.text).len()
+                choose(mut s, g, active_at(s.composer.active, rows), mut cmds)
+            } else {
+                submit(mut s, g, mut cmds)
+            }
+        }
+        .Escape => { s.composer.list_open = false }
+        .Back => {
+            if s.composer.text == "" && s.composer.picked is .Some(_) {
+                s.composer.picked = .None
+                let last: Option<str> = if rules.shell.start_subject(g.subjects, g.start_subject_id) is .Some(i) { .Some(g.subjects[i].name.clone()) } else { .None }
+                app.notes.say(mut s, cleared_said(last))
+            }
+        }
+        .Point(i) => { s.composer.active = i }
+        .Choose(i) => choose(mut s, g, i, mut cmds)
+        .Target => {
+            close_slip(mut s)
+            s.composer.list_open = true
+            s.composer.active = 0
+            s.composer.keep_list = !s.composer.field_focus
+            cmds.focus(field_id())
+        }
+        .Submit => submit(mut s, g, mut cmds)
+        .LinkToggle => {
+            s.composer.list_open = false
+            s.composer.error = ""
+            if slip_shown(s) {
+                close_slip(mut s)
+            } else {
+                open_slip(mut s)
+                cmds.focus(if s.link.browser is .Some(_) { link_field_id() } else { set_up_id() })
+            }
+        }
+        .LinkTyped(text) => {
+            s.composer.address = text
+            s.composer.error = ""
+        }
+        // A link to a front page stands for its whole site already: its box is ticked and cannot be changed.
+        .LinkWhole => { if !rules.link_ui.is_front(s.composer.address) { s.composer.whole = !s.composer.whole } }
+        .LinkClose => {
+            close_slip(mut s)
+            s.composer.error = ""
+            cmds.focus(link_button_id())
+        }
+        .LinkGone => {
+            close_slip(mut s)
+            s.composer.error = ""
+        }
+        .SetUp => {
+            if !s.composer.busy {
+                s.composer.busy = true
+                s.composer.set_up_problem = ""
+                s.ask(.Composer, "set-up", .SetUpLink)
+            }
+        }
+        .LinkRemove => {
+            s.composer.address = ""
+            s.composer.error = ""
+            cmds.focus(set_up_id())
+        }
+        .Stop => {
+            if !s.composer.busy {
+                s.composer.busy = true
+                s.ask(.Composer, "stop", .Stop)
+            }
+        }
+        .Second => {
+            // The window's clock has moved on; the bar is drawn again from it.
+            if manual_session(g) is .Some(_) {
+                cmds.after(std.time.millis(1000), .Composer(.Second))
+            } else {
+                s.composer.beat = false
+            }
+        }
+        .ResultOver(n) => {
+            if n == s.composer.result_n { s.composer.result = "" }
+        }
+        .Lucky => {
+            if !(s.panel is .Collection) { cmds.send(.Open(.Collection)) }
+        }
+        .Fix => {
+            if !(s.panel is .Rules) { cmds.send(.Open(.Rules)) }
+        }
+        .HideCue => {
+            s.composer.cue_hidden = true
+            focus_home(s, mut cmds)
+        }
+        .LinkDo(action) => {
+            if !s.composer.busy {
+                s.composer.busy = true
+                s.composer.link_error = ""
+                s.ask(.Composer, "link", .LinkDo { action })
+            }
+        }
     }
+    look(mut s, mut cmds)
+}
+
+/// What Stop came to: its line over the bar for a while, and the same for a screen reader.
+priv fn stopped(mut s: app.State, st: rules.Stopped, mut cmds: ui.Cmds<app.Msg>) {
+    let name: str = if s.read is .Some(g) && subject_at(g, st.session.subject_id) is .Some(i) { g.subjects[i].name.clone() } else { NO_NAME }
+    let text = rules.shell.stop_text(name, st.session.focused_s, st.counted)
+    s.composer.result = text.clone()
+    s.composer.result_n += 1
+    app.notes.say(mut s, text)
+    cmds.after(std.time.millis(RESULT_MS), .Composer(.ResultOver(s.composer.result_n)))
 }
 
 /// What came of an Ask made with `s.ask(.Composer, tag, …)`.
 pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.composer.problem = why }
+    match tag {
+        "rules" => {
+            if move a is .Good(.Rules(all)) { s.composer.block_rules = .Some(rules.blocking.block_rules(all)) }
+        }
+        "add" => {
+            s.composer.busy = false
+            match move a {
+                .Good(.Subject(made)) => take(mut s, made.id, added_said(made.name))
+                .Good(_) => {}
+                .Bad(why) => { s.composer.error = why }
+            }
+            cmds.focus(field_id())
+        }
+        "start" => {
+            s.composer.busy = false
+            match move a {
+                .Good(_) => {
+                    // The link has gone to the session: it is kept nowhere else.
+                    s.composer.address = ""
+                    s.composer.whole = false
+                    close_slip(mut s)
+                    s.composer.text = ""
+                    s.composer.picked = .None
+                    s.composer.list_open = false
+                    cmds.focus(bar_id())
+                }
+                .Bad(why) => { s.composer.error = why }
+            }
+        }
+        "stop" => {
+            s.composer.busy = false
+            match move a {
+                .Good(.Stopped(st)) => {
+                    stopped(mut s, st, mut cmds)
+                    cmds.focus(bar_id())
+                }
+                .Good(_) => {}
+                .Bad(why) => { s.composer.error = why }
+            }
+        }
+        "set-up" => {
+            s.composer.busy = false
+            match move a {
+                .Good(_) => { s.composer.set_up_shown = true }
+                .Bad(why) => { s.composer.set_up_problem = why }
+            }
+        }
+        "link" => {
+            s.composer.busy = false
+            match move a {
+                // The button goes with what it did: the keyboard stays at the composer.
+                .Good(_) => cmds.focus(bar_id())
+                .Bad(why) => { s.composer.link_error = why }
+            }
+        }
+        _ => {}
+    }
+    look(mut s, mut cmds)
 }
 
 /// Something happened of its own accord.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
-    let _ = cmds.len()
-    let _ = s.composer.problem
+    match n {
+        .Read => read_rules(mut s)
+        .Another => {
+            // Another garden has this one's place: nothing typed, picked or said of the old one stays.
+            s.composer.text = ""
+            s.composer.picked = .None
+            s.composer.list_open = false
+            s.composer.error = ""
+            s.composer.address = ""
+            s.composer.whole = false
+            s.composer.result = ""
+            s.composer.block_rules = .None
+            close_slip(mut s)
+            read_rules(mut s)
+        }
+        .Compose => {
+            // Asked for from outside: the question, or with a session running the bar itself, not Stop. The keys that asked may still be down.
+            if s.read is .Some(g) {
+                if manual_session(g) is .Some(_) { cmds.focus(bar_id()) } else { cmds.focus(field_id()) }
+            }
+        }
+        _ => {}
+    }
+    look(mut s, mut cmds)
 }

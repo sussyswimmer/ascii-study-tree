@@ -1,0 +1,290 @@
+/// The composer at rest: the chip that names what Start starts, the question with its list of subjects, the link's button, the hotkey
+/// and Start (spec 2.11).
+namespace app.composer_pick
+
+/// A row of the list.
+pub const OPT_H: f32 = 36.0
+/// The kit's arrow (`M9 6l6 6-6 6`) turned a quarter to the right.
+pub const CHEV_DOWN: str = "M6 9l6 6 6-6"
+/// The question keeps room for this many figures, and the chip is never narrower than this.
+pub const ASK_FIGURES: u64 = 22
+pub const CHIP_LEAST: f32 = 64.0
+/// The narrowest window the hotkey still shows in.
+pub const KEY_FROM_W: f32 = 700.0
+
+/// Words cut to the room they have, with an ellipsis where they were cut. Nothing is cut mid-letter.
+pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(words, font) <= room { return words.clone() }
+    let all: Vec<u32> = []
+    for c: u32 in words.chars() { all.push(c) }
+    let keep = all.len()
+    while keep > 0 {
+        keep -= 1
+        let out: str = ""
+        for i in 0..keep { out.push_scalar(all[i]) }
+        let cut = "$out\u{2026}"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    ""
+}
+
+/// The hotkey as it is written on keys. For the eye: Start and Stop say it to a screen reader.
+pub fn key_cap(mut v: ui.View<app.composer.Msg>, key: str, keys: str) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 5.0, right: 9.0, bottom: 4.0 }, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line2()) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.decorative()
+        app.kit.text(mut v, "keys", keys, app.theme.text(key_font(), app.theme.ink3()))
+    }
+}
+
+pub fn key_font() -> ui.Font { ui.Font { line_height: 15.4, trim_line_height: false, ..app.theme.mono(11.0) } }
+
+/// How wide the hotkey's cap is.
+pub fn key_cap_w<Msg>(mut v: ui.View<Msg>, keys: str) -> f32 { v.measure_text(keys, key_font()) + 18.0 }
+
+/// How a block at the bar's right end is drawn.
+pub struct Block {
+    pub word: str
+    /// What a screen reader is told of it, the hotkey included.
+    pub label: str
+    pub w: f32
+    pub fill: ui.Color
+    pub over: ui.Color
+    pub ink: ui.Color
+    /// A rule at its left, where it is not filled.
+    pub ruled: bool = false
+    pub dead: bool = false
+    /// It has the keyboard: a ring in its own ink, a little inside it.
+    pub ringed: bool = false
+}
+
+/// The ring of a block that has the keyboard: this far inside it, and this wide.
+pub const RING_IN: f32 = 4.0
+pub const RING_W: f32 = 2.0
+
+pub fn block_font() -> ui.Font { app.theme.centered(app.theme.semi(15.0)) }
+
+/// How wide a block with this word is: its word with 24 on each side, and never under 92.
+pub fn block_w<Msg>(mut v: ui.View<Msg>, word: str) -> f32 { std.num.max<f32>(92.0, std.f32.ceil(v.measure_text(word, app.theme.semi(15.0))) + 48.0) }
+
+/// Start or Stop: a block as tall as the bar at its right end. The press, the focus and the name are the child "action".
+pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app.composer.Msg) {
+    v.row(key, ui.Box { w: .Fixed(b.w + if b.ruled { 1.0 } else { 0.0 }), h: .Fill }) { mut v =>
+        if b.ruled {
+            let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+            v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fill })
+            v.decorative()
+        }
+        v.stack("in", ui.Box { w: .Fixed(b.w), h: .Fill }) { mut v =>
+            let id = v.scope_id().child("action")
+            // A block that has the keyboard shows it by its ring alone, so the fill that a press and the keyboard share stands still then.
+            let pressed = if b.ringed { b.fill } else { app.theme.over(b.over, app.theme.PRESS) }
+            let st = if b.dead {
+                v.style(ui.Style { bg: .Some(b.fill), hover_bg: .Some(b.fill), pressed_bg: .Some(b.fill), opacity: 0.5, pad: ui.Insets.zero() })
+            } else {
+                v.style(ui.Style { bg: .Some(b.fill), hover_bg: .Some(b.over), pressed_bg: .Some(pressed), pad: ui.Insets.zero() })
+            }
+            v.button_box("action", "", .Fill, .Fill, st, move msg)
+            v.describe_label(b.label)
+            if b.dead { v.describe(ui.DISABLED, "") }
+            v.on_input(block_hears)
+            if b.ringed && !b.dead {
+                let room = v.style(ui.Style { pad: ui.Insets.all(RING_IN) })
+                v.col("ring", ui.Box { style: room, w: .Fill, h: .Fill }) { mut v =>
+                    v.decorative()
+                    let line = v.style(ui.Style { border_w: RING_W, border: .Some(b.ink), radius: app.theme.R_CTL })
+                    v.rect("line", ui.Box { style: line, w: .Fill, h: .Fill })
+                }
+            }
+            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                let t = v.style(ui.Style { color: .Some(b.ink), font: block_font(), opacity: if b.dead { 0.5 } else { 1.0 } })
+                v.text("word", b.word, t)
+            }
+        }
+    }
+}
+
+/// What a button says of the hotkey that does the same: "Start, Ctrl+Alt+G".
+pub fn with_keys(word: str, keys: str) -> str { if keys == "" { word.clone() } else { "$word, $keys" } }
+
+priv fn typed(move t: str) -> app.composer.Msg { app.composer.Msg.Typed(move t) }
+
+priv fn field_hears(move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> {
+    match e.kind {
+        .Focus => .Send(app.composer.Msg.FieldIn)
+        .Blur => .Send(app.composer.Msg.FieldOut)
+        _ => .Pass
+    }
+}
+
+priv fn block_hears(move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> {
+    match e.kind {
+        .Focus => .Send(app.composer.Msg.BlockIn)
+        .Blur => .Send(app.composer.Msg.BlockOut)
+        _ => .Pass
+    }
+}
+
+priv fn chip_hears(move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> {
+    match e.kind {
+        .Down { button: _, clicks: _ } => .Send(app.composer.Msg.Target)
+        .Up { button: _ } => .Take
+        _ => .Pass
+    }
+}
+
+/// The chip at the bar's left: the subject Start will start, ruled off from the question. A press opens the list; the keyboard's way is the
+/// arrow keys in the question, so it is no stop of its own.
+priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
+    let font = app.theme.medium(app.theme.T_ROW)
+    // Dot, name and arrow with their gaps, inside 16 and 10, and the rule.
+    let fixed: f32 = 16.0 + 10.0 + 9.0 + 9.0 + 14.0 + 10.0 + 1.0
+    let room = std.num.max<f32>(0.0, most - fixed)
+    // A name that is cut keeps all the room it may have, so the chip ends where the question's room begins.
+    let cut = v.measure_text(sub.name, font) > room
+    let name = fitted(mut v, sub.name, font, room)
+    v.row("target", ui.Box { w: .Hug, h: .Fill, min_w: CHIP_LEAST }) { mut v =>
+        v.describe_label(app.composer.starts_text(sub.name))
+        let id = v.scope_id()
+        let hot = v.hover_within(id)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 }, bg: .Some(if hot { app.theme.hover() } else { ui.Color.clear() }) })
+        v.row("in", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 9.0, align: .Center }) { mut v =>
+            app.kit.dot(mut v, "dot", sub.color)
+            if cut {
+                let st = v.style(app.theme.text(font, app.theme.ink()))
+                v.text_box("name", name, .Fixed(room), .Hug, st)
+            } else {
+                app.kit.text(mut v, "name", name, app.theme.text(font, app.theme.ink()))
+            }
+            v.decorative()
+            // The kit's arrow, turned to point down at the list it opens.
+            let size = app.kit.Icon.Chev.size()
+            v.canvas_static("chev", ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, CHEV_DOWN, size / 24.0, app.kit.Icon.Chev.stroke() * size / 24.0, app.theme.ink3()) }
+            v.decorative()
+        }
+        let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+        v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fill })
+        v.decorative()
+    }
+    v.on_input(chip_hears)
+}
+
+/// The button that locks the session to a link: lit while its slip is open, filled once a link is typed that can be locked to.
+priv fn link_button(s: app.State, mut v: ui.View<app.composer.Msg>) {
+    let open = app.composer.slip_shown(s)
+    let set = rules.link.read_link(s.composer.address) is .Some(_)
+    v.stack("link", ui.Box { w: .Fixed(app.theme.ICON_BTN), h: .Fixed(app.theme.ICON_BTN) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let look = if set {
+            ui.Style { radius: app.theme.R_CTL, bg: .Some(app.theme.accent()), hover_bg: .Some(app.theme.accent_hover()), pressed_bg: .Some(app.theme.accent_hover()), pad: ui.Insets.zero() }
+        } else {
+            app.theme.icon_button(open)
+        }
+        let st = v.style(ui.Style { focus_for: id, ..look })
+        v.button_box("action", "", .Fill, .Fill, st, .LinkToggle)
+        v.describe_label(rules.link_ui.link_button(s.composer.address))
+        if open { v.describe(ui.EXPANDED, "") }
+        let lit = open || v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            app.kit.icon(mut v, "icon", .Link, if set { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink3() })
+        }
+    }
+}
+
+/// The bar at rest.
+pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: f32) {
+    let c = s.composer
+    let target = app.composer.target(s, g)
+    let listed = app.composer.list_shown(s, g)
+    let keys = app.composer.hotkey(s)
+    let tint: app.theme.Tint = if target is .Some(i) { app.theme.tint(g.subjects[i].color) } else { app.theme.bone() }
+    // Not beside a link: the hotkey starts without it. It gives way to what is typed, and to a narrow window.
+    let shows_key = keys != "" && c.address == "" && c.text == "" && v.vp().w > KEY_FROM_W
+    let cap: f32 = if shows_key { 12.0 + key_cap_w(mut v, keys) } else { 0.0 }
+    let start_w = block_w(mut v, app.composer.START)
+    let st = v.style(ui.Style { pad: ui.Insets.all(1.0), focus_for: app.composer.field_id(), ..app.theme.card() })
+    v.row("bar", ui.Box { style: st, w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H), align: .Center }) { mut v =>
+        v.describe_label(app.composer.FORM_LABEL)
+        if target is .Some(i) {
+            // Never over 46% of the bar, and a long name gives way to the question, which keeps room for its own words (22 figures wide).
+            let inner = w - 2.0
+            let ask = v.measure_text("0".repeat(ASK_FIGURES), app.theme.sans(15.0))
+            let rest = 12.0 + ask + 12.0 + app.theme.ICON_BTN + cap + 12.0 + start_w
+            chip(mut v, g.subjects[i], std.num.max<f32>(CHIP_LEAST, std.num.min<f32>(inner * 0.46, inner - rest)))
+        } else {
+            // Nothing to start yet: an empty ring where the subject's chip will be.
+            let lead = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+            v.row("lead", ui.Box { style: lead, w: .Hug, h: .Hug }) { mut v => app.kit.ring(mut v, "ring") }
+        }
+        v.row("row", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed(0.0), .Fixed(0.0))
+            // The question stands quieter than what is typed over it.
+            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if c.text == "" { app.theme.ink3() } else { app.theme.ink() }), caret_ink: .Some(app.theme.ink()), font: app.theme.sans(15.0), pad: ui.Insets.zero() })
+            v.field("ask", app.composer.QUESTION, c.text, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: look }, typed)
+            v.describe_label(app.composer.QUESTION)
+            v.describe(if listed { ui.EXPANDED } else { 0u8 }, c.text)
+            v.on_key(.Down, ui.Mods {}, .Step(1))
+            v.on_key(.Up, ui.Mods {}, .Step(-1))
+            v.on_key(.Enter, ui.Mods {}, .Enter)
+            if listed { v.on_key(.Escape, ui.Mods {}, .Escape) }
+            // Backspace in the empty question lets the pick go, as it would a word.
+            if c.text == "" && c.picked is .Some(_) { v.on_key(.Backspace, ui.Mods {}, .Back) }
+            v.on_input(field_hears)
+            link_button(s, mut v)
+            if shows_key { key_cap(mut v, "key", keys) }
+            let said = if c.address == "" { with_keys(app.composer.START, keys) } else { app.composer.START }
+            let fill = tint.fill()
+            block(mut v, "start", Block { word: app.composer.START, label: said, w: start_w, fill, over: app.theme.lit(fill), ink: tint.ink(), dead: c.busy, ringed: c.block_focus }, .Submit)
+        }
+    }
+    app.kit.solid(mut v)
+}
+
+priv fn row_hears(i: u64, active: u64, move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> {
+    match e.kind {
+        .Down { button: _, clicks: _ } => .Send(app.composer.Msg.Choose(i))
+        .Up { button: _ } => .Take
+        .Move => if i == active { .Pass } else { .Send(app.composer.Msg.Point(i)) }
+        _ => .Pass
+    }
+}
+
+/// The list of subjects over the bar: those found as the name is typed, and the offer to add it. The arrow keys in the question walk it,
+/// Enter takes the row they are on, and a press takes the row pressed.
+pub fn list(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: f32) {
+    let rows = app.composer.options(g.subjects, s.composer.text)
+    let active = app.composer.active_at(s.composer.active, rows.len())
+    let most = std.num.min<f32>(296.0, v.vp().h - 120.0)
+    let font = app.theme.sans(app.theme.T_ROW)
+    // A row's words have the list's width less its edge and room, the row's own room, and the mark with its gap.
+    let room = w - 10.0 - 24.0 - 20.0
+    app.kit.card(mut v, "list", ui.Box { w: .Fill, h: .Hug, max_h: most }, ui.Insets.all(4.0)) { mut v =>
+        v.describe_label(app.composer.LIST_LABEL)
+        for i in 0..rows.len() {
+            let on = i == active
+            let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), radius: app.theme.R_CTL, bg: .Some(if on { app.theme.press() } else { ui.Color.clear() }) })
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed(OPT_H), gap: 10.0, align: .Center }) { mut v =>
+                // The row says its own words and whether the arrow keys are on it; what is drawn in it is for the eye.
+                let words: str = match rows[i] {
+                    .Subject(at) => g.subjects[at].name.clone()
+                    .Add(name) => app.composer.add_text(name)
+                }
+                v.describe_label(words)
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+                match rows[i] {
+                    .Subject(at) => app.kit.dot(mut v, "dot", g.subjects[at].color)
+                    .Add(_) => {
+                        let plus = v.style(app.theme.text(app.theme.centered(app.theme.mono(14.0)), app.theme.ink()))
+                        v.text_box("plus", "+", .Fixed(10.0), .Hug, plus)
+                        v.decorative()
+                    }
+                }
+                app.kit.text(mut v, "name", fitted(mut v, words, font, room), app.theme.text(font, app.theme.ink()))
+                v.decorative()
+            }
+            v.on_input({ (move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> => row_hears(i, active, move e) })
+        }
+    }
+}

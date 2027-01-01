@@ -1,0 +1,573 @@
+namespace app.composer
+
+// The composer while a session runs, its quiet lines, and the window round it. The desk these tests sit at is in composer_tests.blood.
+
+// ---- a session ----
+
+test "composer in a session: the state, the subject, the bar with its minutes, the timer and Stop" {
+    let (s, d) = staged("session", 1100.0, 720.0)
+    assert s.composer.manual && d.says(bar_id()).starts_with(RUN_LABEL)
+    assert d.says(row_part("state").child("in").child("word")).starts_with("Focused")
+    assert d.says(row_part("what").child("name")).starts_with("Economics")
+    assert d.says(row_part("meter").child("bar")).starts_with(rules.shell_detect.bar_legend(42 * 60, 300, 120))
+    assert d.says(row_part("meter").child("aside")) == "" && d.has(row_part("meter").child("aside"))
+    assert d.says(row_part("time")).starts_with("Time focused, 42 min")
+    assert d.says(stop_id()) == "Stop, Ctrl+Alt+G, button" && d.has(row_part("key"))
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    let cells = rules.shell_detect.bar_cells(live_secs(s, g, o), o.idle_s, o.distracted_s, 20)
+    assert cells[0] + cells[1] + cells[2] == 20 && cells[1] >= 1 && cells[2] >= 1
+    assert d.has(row_part("meter").child("bar").child("focused")) && d.has(row_part("meter").child("bar").child("idle")) && d.has(row_part("meter").child("bar").child("distracted"))
+    // Stop is a block as tall as the bar at its right end, ruled off at its left.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(stop) = d.w.rect_of(stop_id()) else { assert false; return }
+    assert stop.w >= 92.0 && stop.w <= 100.0 && stop.h == 50.0 && stop.x + stop.w == bar.x + bar.w - 1.0
+    assert timer_said(42 * 60) == "Time focused, 42 min"
+}
+
+fn timer_said(secs: i64) -> str { app.composer_run.timer_said(secs) }
+
+test "composer the timer counts between ticks while focused and stands still when not" {
+    let (s, d) = staged("session", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    assert live_secs(s, g, o) == 42 * 60
+    // The first look starts the once-a-second beat, and each beat asks for the next while the session runs.
+    assert s.composer.beat
+    let beat = raw(mut s, .Second)
+    assert beat.later.len() == 1 && beat.later[0] == app.Msg.Composer(.Second)
+    s.wall_ms += 7 * 1000
+    assert live_secs(s, g, o) == 42 * 60 + 7
+    // Between samples it runs on by one sample's worth at most.
+    s.wall_ms += 30 * 1000
+    assert live_secs(s, g, o) == 42 * 60 + 10
+    d.show(mut s)
+    assert d.says(row_part("time")).starts_with("Time focused, 42 min")
+    // Idle or distracted, it stands still.
+    d.world.garden.open_session = .Some(rules.Session { state: .Some(.Idle), ..o.clone() })
+    d.world.show(mut s)
+    let _ = d.send(mut s, .Second)
+    let .Some(g2) = s.read else { assert false; return }
+    let .Some(o2) = manual_session(g2) else { assert false; return }
+    s.wall_ms += 50 * 1000
+    assert live_secs(s, g2, o2) == 42 * 60
+    assert d.says(row_part("state").child("in").child("word")).starts_with("Idle")
+    d.world.garden.open_session = .Some(rules.Session { state: .Some(.Distract), ..o.clone() })
+    d.news(mut s)
+    assert d.says(row_part("state").child("in").child("word")).starts_with("Distracted")
+    // A tick's new seconds are taken as they come.
+    d.world.garden.open_session = .Some(rules.Session { focused_s: 44 * 60, state: .Some(.Study), ..o.clone() })
+    d.world.show(mut s)
+    let _ = d.send(mut s, .Second)
+    let .Some(g3) = s.read else { assert false; return }
+    let .Some(o3) = manual_session(g3) else { assert false; return }
+    assert live_secs(s, g3, o3) == 44 * 60 && s.composer.seen_focused == 44 * 60
+}
+
+test "composer with the clock driving the session there is no state word, and the timer runs on" {
+    let (s, world) = app.sample.stage(.None)
+    world.garden.tracker.on = false
+    world.at_moment("session", mut s)
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    let (s2, d) = desk_of(move s, move world, 1100.0, 720.0)
+    assert !d.has(row_part("state")) && d.has(row_part("what"))
+    let .Some(g) = s2.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    assert state_word(g, o) is .None
+    let before = live_secs(s2, g, o)
+    s2.wall_ms += 20 * 1000
+    assert live_secs(s2, g, o) == before + 20
+    // The clock's timer runs on up to a minute past its last tick, so the minute turns on the bar before the tick comes.
+    s2.wall_ms += 300 * 1000
+    assert live_secs(s2, g, o) == before + 60
+    d.show(mut s2)
+    assert d.says(row_part("time")).starts_with("Time focused, 43 min")
+}
+
+test "composer a session's first ten minutes say when it starts to count" {
+    let (s, d) = at_rest()
+    d.press(mut s, start_id())
+    assert s.composer.manual
+    assert d.says(row_part("meter").child("aside")) == "" && d.has(row_part("meter").child("aside"))
+    assert d.says(row_part("time")).starts_with("Time focused, 0 min. This session counts from 10 minutes.")
+    assert app.composer_run.timer_said(599) == "Time focused, 9 min. This session counts from 10 minutes."
+    assert app.composer_run.timer_said(600) == "Time focused, 10 min"
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    let p = plan_at(s, 1100.0, 720.0)
+    assert p.aside == rules.widget.EARLY_TEXT && o.focused_s == 0
+}
+
+fn plan_draw(s: app.State, mut v: ui.View<app.Msg>) {
+    v.scope("c", { (move m: Msg) -> app.Msg => app.Msg.Composer(move m) }, { mut c =>
+        if s.read is .Some(g) && manual_session(g) is .Some(o) {
+            let p = app.composer_run.plan(s, g, o, mut c, composer_w(c.vp().w))
+            c.text("cells", "${p.fit.cells} ${p.fit.aside} ${p.fit.key} ${p.aside}|${p.name}", c.style(app.theme.small()))
+        }
+    })
+}
+
+/// How the timer bar's parts fit a window of this size.
+fn plan_at(s: app.State, width: f32, height: f32) -> app.composer_run.Plan {
+    let w = ui.Scene.open<app.Msg>(256, width, height)
+    let sh = ui.FakeShell {}
+    let out: Option<app.composer_run.Plan> = .None
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, { (s: app.State, mut v: ui.View<app.Msg>) -> () =>
+        v.scope("c", { (move m: Msg) -> app.Msg => app.Msg.Composer(move m) }, { mut c =>
+            if s.read is .Some(g) && manual_session(g) is .Some(o) { out = .Some(app.composer_run.plan(s, g, o, mut c, composer_w(c.vp().w))) }
+        })
+    })
+    out ?? app.composer_run.Plan { word: .None, name: "", secs: 0, clock: "", legend: "", aside: "", keys: "", fit: app.composer_run.Fit { cells: 0, aside: false, key: false }, state_w: 0.0, stop_w: 0.0 }
+}
+
+test "composer the bar's fit: the hotkey only where it costs the bar nothing, the figures only whole" {
+    // The room, a cell, the figures, the hotkey with its gap: as check-shell holds the original's.
+    let f = app.composer_run.fit(240.0, 6.7, 100.0, 88.0)
+    assert f == app.composer_run.Fit { cells: 20, aside: true, key: true }
+    assert app.composer_run.fit(222.0, 6.7, 100.0, 88.0).key && !app.composer_run.fit(221.0, 6.7, 100.0, 88.0).key
+    assert !app.composer_run.fit(240.0, 6.7, 160.0, 88.0).key && app.composer_run.fit(240.0, 6.7, 160.0, 88.0).aside
+    assert !app.composer_run.fit(0.0, 6.7, 100.0, 88.0).key && !app.composer_run.fit(240.0, 6.7, 100.0, 0.0).key
+    // Without the hotkey the bar has the whole room: as many cells as it holds, 8 to 20, and the figures when they fit whole.
+    assert app.composer_run.fit(96.0, 6.6, 100.0, 88.0) == app.composer_run.Fit { cells: 14, aside: false, key: false }
+    assert app.composer_run.fit(54.0, 6.6, 54.0, 0.0) == app.composer_run.Fit { cells: 8, aside: true, key: false }
+    assert app.composer_run.fit(30.0, 6.6, 31.0, 0.0) == app.composer_run.Fit { cells: 8, aside: false, key: false }
+    // Whenever the hotkey shows, the bar has every cell and its figures whole.
+    for open in 0u64..400u64 {
+        let g = app.composer_run.fit(open.to_f64(), 6.7, 110.0, 88.0)
+        if g.key { assert g.cells == 20 && g.aside }
+        assert g.cells >= 8 && g.cells <= 20
+    }
+}
+
+test "composer the timer bar fits every width from 760 up: nothing is cut off and nothing overlaps" {
+    let width: f32 = 760.0
+    while width <= 1500.0 {
+        let (s, d) = staged("session", width, 520.0)
+        let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+        assert bar.w == composer_w(width) && bar.w <= app.theme.COMPOSER_W
+        let names = ["state", "what", "meter", "time", "stop"]
+        let right: f32 = bar.x
+        for n in names {
+            let .Some(r) = d.w.rect_of(row_part(n)) else { assert false; return }
+            assert inside(r, bar) && r.x >= right - 0.5
+            right = r.x + r.w
+        }
+        // The cells drawn are the cells that fit, and they lie inside the bar's own room.
+        let .Some(meter) = d.w.rect_of(row_part("meter")) else { assert false; return }
+        let .Some(cells) = d.w.rect_of(row_part("meter").child("bar")) else { assert false; return }
+        assert inside(cells, meter) && meter.w >= app.composer_run.BAR_ROOM_LEAST - 0.5
+        if d.w.rect_of(row_part("meter").child("aside")) is .Some(a) { assert inside(a, meter) }
+        if d.w.rect_of(row_part("key")) is .Some(k) { assert inside(k, bar) && k.x >= meter.x + meter.w - 0.5 }
+        let p = plan_at(s, width, 520.0)
+        assert p.fit.cells >= app.composer_run.BAR_LEAST && p.fit.cells <= app.composer_run.BAR_MOST
+        assert d.has(row_part("meter").child("aside")) == p.fit.aside && d.has(row_part("key")) == p.fit.key
+        width += 20.0
+    }
+    // The widest bar has every cell, its figures and the hotkey; the narrowest has given the hotkey up first.
+    let (wide, _) = staged("session", 1100.0, 720.0)
+    let (narrow, _) = staged("session", 760.0, 520.0)
+    let a = plan_at(wide, 1100.0, 720.0)
+    let b = plan_at(narrow, 760.0, 520.0)
+    assert a.fit == app.composer_run.Fit { cells: 20, aside: true, key: true } && a.name == "Economics"
+    assert b.fit.cells <= a.fit.cells && b.name == "Economics"
+}
+
+test "composer a long name gives way to the bar, and never mid-letter" {
+    let (s, world) = app.sample.stage(.None)
+    world.garden.subjects[0].name = "Lịch sử Việt Nam thời kỳ cận đại và hiện đại"
+    world.at_moment("session", mut s)
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    let (s2, d) = desk_of(move s, move world, 760.0, 520.0)
+    let p = plan_at(s2, 760.0, 520.0)
+    assert p.name.ends_with("\u{2026}") && p.name.starts_with("Lịch sử") && p.fit.cells >= 8
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(what) = d.w.rect_of(row_part("what")) else { assert false; return }
+    let .Some(stop) = d.w.rect_of(row_part("stop")) else { assert false; return }
+    assert inside(what, bar) && what.w <= app.composer_run.NAME_MOST + 0.5 && inside(stop, bar)
+    // A screen reader still gets nothing cut: the chip at rest says the whole name.
+    let _ = d.send(mut s2, .Stop)
+    assert d.says(chip_id()).starts_with("Start studies Lịch sử Việt Nam thời kỳ cận đại và hiện đại.")
+    let .Some(chip) = d.w.rect_of(chip_id()) else { assert false; return }
+    let .Some(field) = d.w.rect_of(field_id()) else { assert false; return }
+    assert chip.w <= (bar.w - 2.0) * 0.46 + 1.0 && field.w >= 150.0
+    // The chip ends where the question's room begins: the question keeps room for 22 figures, and the chip has all the rest.
+    let .Some(start) = d.w.rect_of(row_part("start")) else { assert false; return }
+    let .Some(link) = d.w.rect_of(row_part("link")) else { assert false; return }
+    assert field.x == chip.x + chip.w + 12.0 && link.x == field.x + field.w + 12.0 && start.x + start.w == bar.x + bar.w - 1.0
+    assert chip.w >= app.composer_pick.CHIP_LEAST
+}
+
+test "composer Start and Stop show the keyboard by a ring of their own, and the running bar can hold it" {
+    let (s, d) = at_rest()
+    let ring = row_part("start").child("in").child("ring")
+    assert !d.has(ring) && !s.composer.block_focus
+    d.focus(mut s, field_id())
+    d.key(mut s, .Tab)
+    d.key(mut s, .Tab)
+    assert d.w.focused() == start_id() && s.composer.block_focus && d.has(ring)
+    // Four in from the block's edge, all round.
+    let .Some(block) = d.w.rect_of(row_part("start").child("in")) else { assert false; return }
+    let .Some(line) = d.w.rect_of(ring.child("line")) else { assert false; return }
+    assert line.x == block.x + app.composer_pick.RING_IN && line.y == block.y + app.composer_pick.RING_IN
+    assert line.w == block.w - 2.0 * app.composer_pick.RING_IN && line.h == block.h - 2.0 * app.composer_pick.RING_IN
+    d.key(mut s, .Tab)
+    assert d.w.focused() != start_id() && !s.composer.block_focus
+    d.show(mut s)
+    assert !d.has(ring)
+    // Enter on Start starts, and the ring does not pass to Stop: the keyboard waits on the bar, which a press does nothing to.
+    d.focus(mut s, start_id())
+    d.key(mut s, .Enter)
+    assert s.composer.manual && !s.composer.block_focus
+    assert !d.has(row_part("stop").child("in").child("ring"))
+    d.focus(mut s, bar_id())
+    assert d.w.focused() == bar_id()
+    d.key(mut s, .Enter)
+    assert s.composer.manual && s.out.len() == 0 && s.composer.error == ""
+    d.key(mut s, .Tab)
+    assert d.w.focused() == stop_id() && s.composer.block_focus
+    d.show(mut s)
+    assert d.has(row_part("stop").child("in").child("ring"))
+}
+
+test "composer Stop: what it came to shows for a while, is said, and the keyboard stays on the bar" {
+    let (s, d) = staged("session", 1100.0, 720.0)
+    d.focus(mut s, stop_id())
+    let go = raw(mut s, .Stop)
+    assert s.composer.busy && s.out.len() == 1 && s.out[0].ask == app.Ask.Stop && go.focus is .None
+    let _ = raw(mut s, .Stop)
+    assert s.out.len() == 1
+    d.show(mut s)
+    assert !s.composer.manual && !s.composer.busy
+    assert s.composer.result == "Economics: 42 min. Counted." && s.notes.said == "Economics: 42 min. Counted."
+    assert d.says(result_id()).starts_with("Economics: 42 min. Counted.")
+    // Centred over the bar, 14 above it.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(above("came").child("result")) else { assert false; return }
+    assert std.f32.abs(r.x + r.w / 2.0 - (bar.x + bar.w / 2.0)) <= 0.5 && r.y + r.h == bar.y - 14.0
+    assert d.says(bar_id()) == "Start a session, group" && d.has(field_id())
+    // The quiet lines wait while it shows.
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .None
+    // An older showing's end does not take this one away; its own does.
+    let _ = d.send(mut s, .ResultOver(s.composer.result_n - 1))
+    assert s.composer.result != ""
+    let _ = d.send(mut s, .ResultOver(s.composer.result_n))
+    assert s.composer.result == "" && !d.has(result_id())
+}
+
+test "composer Stop's answer: the line's life is 4.5 s, and a refusal says why" {
+    let (s, d) = staged("session", 1100.0, 720.0)
+    let _ = raw(mut s, .Stop)
+    let _ = s.take_asks()
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    let short = rules.Stopped { session: rules.Session { focused_s: 180, ..o.clone() }, counted: false, planted: .None }
+    let ok = answered(mut s, "stop", .Good(.Stopped(short)))
+    assert ok.focus == .Some(bar_id()) && ok.later.len() == 1 && ok.later[0] == app.Msg.Composer(.ResultOver(s.composer.result_n))
+    assert s.composer.result == "Under 10 minutes, so this one does not count." && RESULT_MS == 4500
+    let _ = raw(mut s, .Stop)
+    let _ = s.take_asks()
+    let bad = answered(mut s, "stop", .Bad("No session is open."))
+    assert bad.focus is .None && s.composer.error == "No session is open." && !s.composer.busy
+    d.show(mut s)
+    assert d.says(wrong_id()).starts_with("No session is open.")
+}
+
+// ---- the quiet lines ----
+
+test "composer a tracked session: the picker stays, with a quiet line, and Start takes over" {
+    let (s, d) = staged("tracked", 1100.0, 720.0)
+    assert !s.composer.manual && d.has(field_id())
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .Tracking
+    let words = quiet("tracking").child("in").child("words")
+    assert d.says(words).starts_with("Tracking Economics  42 min. Start a session to take over.")
+    // At the composer's left end, 6 above the bar.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(t) = d.w.rect_of(quiet("tracking")) else { assert false; return }
+    assert t.x == bar.x && t.y + t.h == bar.y - 6.0 && t.w <= bar.w - 40.0
+    // The list has its place while it shows.
+    d.press(mut s, field_id())
+    d.key(mut s, .Down)
+    assert !d.has(quiet("tracking")) && d.has(list_id())
+    d.key(mut s, .Escape)
+    assert d.has(quiet("tracking"))
+    d.press(mut s, start_id())
+    assert s.composer.manual && !d.has(quiet("tracking"))
+    assert rules.shell_detect.tracking_text(.None, 59) == "Tracking Unsorted  0 min"
+}
+
+test "composer the lucky visitors' line is a quiet button that opens the Collection" {
+    let (s, d) = staged("visitor", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .Lucky
+    let .Some(line) = lucky(s, g, .None) else { assert false; return }
+    let button = quiet("lucky").child("action")
+    assert line.here && d.says(button) == "${line.label}, button"
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(quiet("lucky")) else { assert false; return }
+    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.w <= bar.w - 40.0
+    // After the bar in the tab order, so Tab reaches Start first.
+    d.focus(mut s, start_id())
+    d.key(mut s, .Tab)
+    assert d.w.focused() == button
+    d.key(mut s, .Enter)
+    assert s.panel is .Collection
+    // Pressed again with the Collection open it leaves it open.
+    let again = raw(mut s, .Lucky)
+    assert again.sent.is_empty()
+    // It keeps quiet while anything else speaks there.
+    d.press(mut s, field_id())
+    d.key(mut s, .Down)
+    assert !d.has(quiet("lucky"))
+    d.key(mut s, .Escape)
+    assert d.has(quiet("lucky"))
+    let _ = d.send(mut s, .LinkToggle)
+    assert !d.has(quiet("lucky"))
+}
+
+test "composer in a session the lucky line says how far the next visitor is, and gives way to an error" {
+    let (s, d) = staged("session", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(o) = manual_session(g) else { assert false; return }
+    let .Some(line) = lucky(s, g, .Some(live_secs(s, g, o))) else { assert false; return }
+    assert slip(s, g) is .Lucky && !line.here && line.on is .Some(_)
+    assert d.says(quiet("lucky").child("action")) == "${line.label}, button"
+    assert d.has(quiet("lucky").child("face").child("meter"))
+    let _ = answered(mut s, "stop", .Bad("No session is open."))
+    d.show(mut s)
+    let .Some(g2) = s.read else { assert false; return }
+    assert slip(s, g2) is .None && !d.has(quiet("lucky")) && d.has(wrong_id())
+}
+
+test "composer where no site can be blocked a line says so, with the way to Rules and a way to put it away" {
+    let (s, d) = staged("mac", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    assert s.composer.block_rules is .Some(_) && slip(s, g) is .Block
+    let cue = quiet("block-cue")
+    assert d.says(cue.child("words")).starts_with("Sites cannot be blocked yet.")
+    let fix = cue.child("fix").child("do").child("action")
+    let hide = cue.child("hide").child("action")
+    assert d.says(fix) == "Fix in Rules, button" && d.says(hide) == "Hide until Tilth starts again, button"
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(cue) else { assert false; return }
+    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.w <= bar.w - 40.0
+    // It has the place before the lucky visitors' line.
+    d.world.at_moment("visitor", mut s)
+    d.news(mut s)
+    let .Some(g2) = s.read else { assert false; return }
+    assert slip(s, g2) is .Block && lucky(s, g2, .None) is .Some(_)
+    d.press(mut s, fix)
+    assert s.panel is .Rules
+    let again = raw(mut s, .Fix)
+    assert again.sent.is_empty()
+    let away = raw(mut s, .HideCue)
+    assert away.focus == .Some(field_id()) && s.composer.cue_hidden
+    d.show(mut s)
+    let .Some(g3) = s.read else { assert false; return }
+    assert !d.has(cue) && slip(s, g3) is .Lucky
+}
+
+test "composer the blocking line is read out once a launch, after the opening, and never where titles can be read" {
+    let (s, d) = staged("mac", 1100.0, 720.0)
+    assert !s.composer.cue_told || s.opening is .Done
+    s.opening = .Done
+    s.notes.said = ""
+    s.composer.cue_told = false
+    let _ = d.send(mut s, .Second)
+    assert s.composer.cue_told && s.notes.said == rules.blocking.cue_said(.Off) && s.notes.said != ""
+    s.notes.said = ""
+    let _ = d.send(mut s, .Second)
+    assert s.notes.said == ""
+    // Lost, not never given: it says so.
+    d.world.garden.tracker.titles = .Lost
+    d.news(mut s)
+    assert d.says(quiet("block-cue").child("words")).starts_with("Sites are no longer blocked.")
+    // Where titles can be read the rules are not even asked for.
+    let (t, e) = at_rest()
+    let .Some(g) = t.read else { assert false; return }
+    assert t.composer.block_rules is .None && blocking(t, g) is .None && !e.has(quiet("block-cue"))
+}
+
+test "composer a session locked to a link: its line has the place, and says how the lock stands" {
+    let (s, d) = staged("link", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .Link && lucky(s, g, .Some(42 * 60)) is .Some(_)
+    let cue = quiet("link-cue")
+    assert d.says(cue.child("words")).starts_with("Locked to your link. Ctrl+Alt+Shift+U unlocks. Brought back 3 times.")
+    assert !d.has(cue.child("do"))
+    assert s.notes.said == "Locked to your link. Ctrl+Alt+Shift+U unlocks."
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(cue) else { assert false; return }
+    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.h == 28.0 && r.w <= bar.w - 40.0
+    // Unlocked: the line offers to lock again, and the change is said.
+    d.world.link.phase = .Unlocked
+    d.news(mut s)
+    let again = cue.child("do").child("action")
+    assert d.says(cue.child("words")).starts_with("Unlocked. Ctrl+Alt+Shift+U locks again.") && d.says(again) == "Lock again, button"
+    assert s.notes.said == "Unlocked. Ctrl+Alt+Shift+U locks again."
+    let go = raw(mut s, .LinkDo(.Relock))
+    assert s.composer.busy && s.out.len() == 1 && s.out[0].ask == app.Ask.LinkDo { action: .Relock } && go.focus is .None
+    d.show(mut s)
+    assert !s.composer.busy && s.link.phase is .On && !d.has(cue.child("do"))
+    // Waiting for the link: the page in front can be the link instead.
+    d.world.link.phase = .Waiting
+    d.news(mut s)
+    assert d.says(cue.child("words")).starts_with("Waiting for the link.") && d.says(again) == "Lock this page, button"
+    d.press(mut s, again)
+    assert !s.composer.busy
+    // What went wrong with the button is said in the line's place until the lock changes.
+    let _ = raw(mut s, .LinkDo(.Here))
+    let _ = s.take_asks()
+    let bad = answered(mut s, "link", .Bad("The browser did not answer."))
+    assert bad.focus is .None && s.composer.link_error == "The browser did not answer." && !s.composer.busy
+    d.show(mut s)
+    assert d.says(cue.child("words")).starts_with("The browser did not answer.")
+    d.world.link.phase = .On
+    d.news(mut s)
+    assert s.composer.link_error == "" && d.says(cue.child("words")).starts_with("Locked to your link.")
+    // What Stop came to has the floor over it.
+    d.press(mut s, stop_id())
+    assert s.composer.result != "" && !d.has(cue)
+}
+
+test "composer a link that waited while a session was started elsewhere says it is not locked" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "example.com/page")
+    // The tray, the widget or the hotkey starts a session: it never locks.
+    d.world.at_moment("session", mut s)
+    d.news(mut s)
+    let .Some(g) = s.read else { assert false; return }
+    assert s.composer.manual && s.composer.address == "example.com/page" && slip(s, g) is .Link
+    assert d.says(quiet("link-cue").child("words")).starts_with("Not locked. Stop, then press Start here to lock it.")
+    assert s.notes.said == rules.link_ui.NOT_LOCKED
+}
+
+test "composer which quiet line has the place" {
+    let (s, _) = staged("visitor", 1100.0, 720.0)
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .Lucky
+    s.composer.result = "Economics: 12 min. Counted."
+    assert slip(s, g) is .None
+    s.composer.result = ""
+    s.composer.error = "No."
+    assert slip(s, g) is .None
+    s.composer.error = ""
+    s.composer.list_open = true
+    assert slip(s, g) is .None
+    s.composer.list_open = false
+    s.composer.link_open = true
+    assert slip(s, g) is .None
+    s.composer.link_open = false
+    // A tracked session's line comes before every other.
+    let (t, _) = staged("tracked", 1100.0, 720.0)
+    let .Some(tg) = t.read else { assert false; return }
+    t.composer.result = "Economics: 12 min. Counted."
+    assert slip(t, tg) is .Tracking
+    t.composer.list_open = true
+    assert slip(t, tg) is .None
+    // With no visitor and nothing else to say there is no line.
+    let (u, e) = at_rest()
+    let .Some(ug) = u.read else { assert false; return }
+    assert slip(u, ug) is .None && !e.has(above("quiet"))
+}
+
+// ---- the window ----
+
+test "composer the keyboard comes to the composer when it is asked for: the question, or the bar in a session" {
+    let (s, d) = at_rest()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Compose), mut cmds)
+    assert asked(move cmds).focus == .Some(field_id())
+    d.press(mut s, start_id())
+    let cmds2 = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Compose), mut cmds2)
+    assert asked(move cmds2).focus == .Some(bar_id())
+}
+
+test "composer another garden in this one's place: nothing typed, picked or said of the old one stays" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "bio")
+    d.key(mut s, .Enter)
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "example.com/page")
+    s.composer.result = "Economics: 12 min. Counted."
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Another), mut cmds)
+    d.show(mut s)
+    assert s.composer.text == "" && s.composer.picked is .None && s.composer.address == "" && s.composer.result == "" && !s.composer.link_open
+    assert d.says(chip_id()).starts_with("Start studies Economics.")
+}
+
+test "composer before the garden is read there is only the bar's place, and nothing happens" {
+    let s = app.State.new()
+    let (s2, d) = desk_of(move s, app.sample.World.new(app.sample.NOON, app.State.new().zone), 1100.0, 720.0)
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    assert bar.w == 680.0 && bar.h == 52.0 && !d.has(field_id())
+    let none = raw(mut s2, .Submit)
+    assert s2.out.is_empty() && none.focus is .None
+}
+
+test "composer in windows of any size: every state draws, and the bar is never wider than its room" {
+    let moments = ["", "session", "tracked", "visitor", "link", "mac"]
+    let sizes: [(f32, f32)] = [(760.0, 520.0), (1600.0, 1000.0), (620.0, 400.0), (420.0, 300.0), (240.0, 160.0), (120.0, 90.0), (40.0, 30.0), (1.0, 1.0)]
+    for m in moments {
+        for size in sizes {
+            let (s, d) = staged(m, size.0, size.1)
+            if m == "" {
+                // With the list and the link's slip up as well.
+                let _ = d.send(mut s, .Step(1))
+                let _ = d.send(mut s, .LinkToggle)
+                let _ = d.send(mut s, .LinkTyped("not a link"))
+                let _ = d.send(mut s, .Submit)
+            }
+            d.w.input_with(mut s, .Resize { width: size.0 + 3.0, height: size.1 + 2.0 }, t_draw, t_drive)
+            d.show(mut s)
+            if size.0 >= 760.0 {
+                let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+                assert bar.w == composer_w(size.0 + 3.0) && bar.x >= app.theme.RAIL
+            }
+        }
+    }
+    assert composer_w(1100.0) == 680.0 && composer_w(760.0) == 624.0 && composer_w(4000.0) == 680.0
+}
+
+test "composer in a narrow window the hotkey gives way and the link's switch goes under its field" {
+    let (s, d) = staged("", 700.0, 500.0)
+    assert !d.has(row_part("key")) && d.says(start_id()) == "Start, Ctrl+Alt+G, button"
+    let (t, e) = staged("", 600.0, 500.0)
+    e.press(mut t, link_button_id())
+    let .Some(f) = e.w.rect_of(link_field_id()) else { assert false; return }
+    let .Some(w) = e.w.rect_of(whole_id()) else { assert false; return }
+    assert w.y >= f.y + f.h && slip_shown(t)
+    let _ = s.composer.text
+}
+
+test "composer words are cut whole letters at a time, with an ellipsis, only when they do not fit" {
+    let w = ui.Scene.open<app.Msg>(64, 400.0, 200.0)
+    let sh = ui.FakeShell {}
+    let out: Vec<str> = []
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, { (s: u8, mut v: ui.View<app.Msg>) -> () =>
+        let _ = s
+        let font = app.theme.medium(app.theme.T_ROW)
+        let name = "Français avancé et littérature"
+        let whole = v.measure_text(name, font)
+        out.push(app.composer_pick.fitted(mut v, name, font, whole + 1.0))
+        out.push(app.composer_pick.fitted(mut v, name, font, whole * 0.6))
+        out.push(app.composer_pick.fitted(mut v, name, font, 1.0))
+        out.push(app.composer_pick.fitted(mut v, "", font, 10.0))
+        let cut = app.composer_pick.fitted(mut v, name, font, whole * 0.6)
+        out.push(if v.measure_text(cut, font) <= whole * 0.6 { "fits" } else { "wide" })
+    })
+    assert out[0] == "Français avancé et littérature"
+    assert out[1].ends_with("\u{2026}") && out[1].starts_with("Français") && !out[1].contains(" \u{2026}")
+    assert out[2] == "" || out[2] == "\u{2026}"
+    assert out[3] == "" && out[4] == "fits"
+    assert app.composer_pick.with_keys("Start", "") == "Start" && app.composer_pick.with_keys("Stop", "Cmd+Opt+G") == "Stop, Cmd+Opt+G"
+}

@@ -1,0 +1,151 @@
+/// Locking a session to a link, at the composer (spec 2.16; its words are rules.link_ui). Before Start: the slip over the bar with the link's
+/// field, or how to add the browser's extension when no browser answers. While a locked session runs: one line over the timer bar.
+/// The link lives in the composer's state until its Start and is kept nowhere else.
+namespace app.composer_link
+
+priv fn typed(move t: str) -> app.composer.Msg { app.composer.Msg.LinkTyped(move t) }
+
+/// A small icon in an ink, for a slip's one line.
+pub fn small_icon(mut v: ui.View<app.composer.Msg>, key: str, which: app.kit.Icon, size: f32, stroke: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, which.path(), size / 24.0, stroke, ink) }
+    v.decorative()
+}
+
+/// The box that is ticked for "Whole site". Its press, its focus and its name are the child "action".
+priv fn check(mut v: ui.View<app.composer.Msg>, key: str, label: str, on: bool, dead: bool) {
+    let words = app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink())
+    let w = 18.0 + 8.0 + std.f32.ceil(v.measure_text(label, words.font))
+    let fade = v.style(ui.Style { opacity: if dead { 0.55 } else { 1.0 } })
+    v.stack(key, ui.Box { style: fade, w: .Fixed(w), h: .Fixed(32.0) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, .LinkWhole)
+        v.describe_switch(on)
+        v.describe_label(label)
+        if dead { v.describe(ui.DISABLED, "") }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            let box = v.style(ui.Style { radius: app.theme.R_CTL, border_w: 1.0, border: .Some(if on { app.theme.ink() } else { app.theme.edge_line() }), bg: .Some(if on { app.theme.ink() } else { app.theme.press() }) })
+            v.col("box", ui.Box { style: box, w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+                if on { v.canvas_static("tick", ui.Size { w: 12.0, h: 12.0 }) { mut c => app.kit.paint_path(mut c, "M5 12.5l4.5 4.5L19 7.5", 0.5, 1.8, app.theme.ground()) } }
+            }
+            v.text("words", label, v.style(words))
+        }
+    }
+}
+
+/// A note in the slip: quiet words, or a problem said in place when `bad`.
+priv fn note(mut v: ui.View<app.composer.Msg>, key: str, words: str, bad: bool, line: f32) {
+    if bad {
+        app.kit.problem(mut v, key, words)
+        return
+    }
+    let st = v.style(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink2()))
+    v.text_box(key, words, .Fill, .Hug, st)
+    v.describe_live_polite()
+}
+
+/// The slip before Start, in the place of the list of subjects. `error` is the composer's own, shown here while the slip covers its place.
+pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
+    let text = s.composer.address
+    let error = s.composer.error
+    let most = std.num.max<f32>(120.0, v.vp().h - 120.0)
+    let narrow = v.vp().w <= 620.0
+    app.kit.card(mut v, "card", ui.Box { w: .Fill, h: .Hug, max_h: most }, ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 14.0 }) { mut v =>
+        v.describe_label(rules.link_ui.LINK_LABEL)
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 9.0, align: .Center }) { mut v =>
+            app.kit.icon(mut v, "icon", .Link, app.theme.ink())
+            app.kit.text(mut v, "title", rules.link_ui.LINK_LABEL, app.theme.text(app.theme.mono(15.0), app.theme.ink()))
+            v.describe_heading()
+            let ready: str = if s.link.browser is .Some(name) { rules.link_ui.ready_said(name) } else { "" }
+            let st = v.style(app.theme.small())
+            v.text_box("ready", ready, .Fill, .Hug, st)
+            v.describe_live_polite()
+            // The button reaches 6 past the slip's room at the right, as the original's does.
+            app.kit.icon_button(mut v, "close", app.composer.CLOSE, .Close, false, .LinkClose)
+            v.margin_x(0.0, -6.0)
+        }
+        v.spacer("gap", .Fixed(0.0), .Fixed(6.0))
+        if s.link.browser is .Some(_) {
+            let front = rules.link_ui.is_front(text)
+            let bad = error != "" || (text.trim() != "" && rules.link.read_link(text) is .None)
+            if narrow {
+                // A narrow window: the switch goes under the field.
+                v.col("row", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
+                    check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
+                }
+            } else {
+                v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                    app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
+                    check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
+                }
+            }
+            v.spacer("gap2", .Fixed(0.0), .Fixed(8.0))
+            // The slip stands on its foot, so a note that grew would push the field up as it is typed in: it keeps room for two lines.
+            let words: str = if error != "" { error.clone() } else { rules.link_ui.link_note(text, s.composer.whole, app.composer.unlock_keys(s)) }
+            v.col("note", ui.Box { w: .Fill, h: .Hug, min_h: if bad { 0.0 } else { 38.0 } }) { mut v => note(mut v, "words", words, bad, if bad { 18.0 } else { 19.0 }) }
+            if bad { v.spacer("gap3", .Fixed(0.0), .Fixed(8.0)) }
+        } else {
+            note(mut v, "why", rules.link_ui.SET_UP_WHY, false, app.theme.T_SMALL * 1.5)
+            v.spacer("gap2", .Fixed(0.0), .Fixed(8.0))
+            v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for i in 0u64..rules.link_ui.SET_UP_STEPS.len() {
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        let mark = v.style(app.theme.text(ui.Font { line_height: 21.0, trim_line_height: false, ..app.theme.mono(app.theme.T_BODY) }, app.theme.ink3()))
+                        v.text_box("n", "${i + 1}.", .Fixed(22.0), .Hug, mark)
+                        let step = v.style(app.theme.text(ui.Font { line_height: 21.0, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, app.theme.ink()))
+                        v.text_box("step", rules.link_ui.SET_UP_STEPS[i], .Fill, .Hug, step)
+                    }
+                }
+            }
+            v.spacer("gap3", .Fixed(0.0), .Fixed(12.0))
+            v.row("do", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+                app.kit.button(mut v, "show", rules.link_ui.SET_UP_BUTTON, app.kit.Btn { small: true, disabled: s.composer.busy }, .SetUp)
+                if text != "" { app.kit.button(mut v, "remove", rules.link_ui.REMOVE_LINK, app.kit.Btn { small: true }, .LinkRemove) }
+                let problem = s.composer.set_up_problem
+                let words: str = if problem != "" { problem.clone() } else if error != "" { error.clone() } else if s.composer.set_up_shown { rules.link_ui.SET_UP_WAITS } else { "" }
+                v.col("note", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    if words != "" { note(mut v, "words", words, problem != "" || error != "", app.theme.T_SMALL * 1.5) }
+                }
+            }
+        }
+    }
+    // Escape closes the slip wherever in it the keyboard is.
+    v.key(.Escape, ui.Mods {}, .LinkClose)
+}
+
+/// The line over the timer bar while a locked session runs: how the lock stands, the keys that unlock it, and the one thing to do about it,
+/// if any. With no lock, that a link still waits at the composer: the session was started from elsewhere, without it.
+pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
+    let font = app.composer_slips.slip_font()
+    if !rules.link_ui.is_locked(.Some(s.link.clone())) {
+        app.composer_slips.frame(mut v, "link-cue", ui.Insets { left: 12.0, top: 2.0, right: 12.0, bottom: 2.0 }, 28.0) { mut v =>
+            small_icon(mut v, "icon", .Link, 14.0, 1.0, app.theme.warn())
+            let words = app.composer_pick.fitted(mut v, rules.link_ui.NOT_LOCKED, font, room - 24.0 - 22.0)
+            app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+            v.describe_label(rules.link_ui.NOT_LOCKED)
+        }
+        return
+    }
+    let line = rules.link_ui.link_line(s.link)
+    let ink = match line.tone {
+        .Held => app.theme.ink()
+        .Open => app.theme.ink3()
+        .Wait => app.theme.warn()
+    }
+    let right: f32 = if line.button is .Some(_) { 3.0 } else { 12.0 }
+    app.composer_slips.frame(mut v, "link-cue", ui.Insets { left: 12.0, top: 2.0, right, bottom: 2.0 }, 28.0) { mut v =>
+        small_icon(mut v, "icon", .Link, 14.0, 1.0, ink)
+        let whole: str = if s.composer.link_error != "" { s.composer.link_error.clone() } else { line.text.clone() }
+        let button_w: f32 = if line.button is .Some(b) { app.composer_slips.slip_button_w(mut v, b.text) + 10.0 } else { 0.0 }
+        let words = app.composer_pick.fitted(mut v, whole, font, room - 12.0 - right - 22.0 - button_w)
+        app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+        v.describe_label(whole)
+        if s.composer.link_error != "" { v.describe_live_polite() }
+        if line.button is .Some(b) {
+            v.spacer("gap", .Fixed(2.0), .Fixed(0.0))
+            app.composer_slips.slip_button(mut v, "do", b.text, s.composer.busy, .LinkDo(b.action))
+        }
+    }
+}

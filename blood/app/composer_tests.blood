@@ -1,0 +1,590 @@
+namespace app.composer
+
+fn t_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Garden, s, mut v) }
+
+fn t_drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+/// The garden's window with the sample in it, as a test sees and uses it.
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell, world: app.sample.World, width: f32, height: f32 }
+
+fn desk_of(move s: app.State, move world: app.sample.World, width: f32, height: f32) -> (app.State, Desk) {
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    let w = ui.Scene.open<app.Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, t_draw)
+    (move s, Desk { w, sh, world: move world, width, height })
+}
+
+/// The sample at a moment (`app.sample.World.at_moment`), in a window of a size.
+fn staged(moment: str, width: f32, height: f32) -> (app.State, Desk) {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment(moment, mut s)
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    world.settle(mut s)
+    desk_of(move s, move world, width, height)
+}
+
+fn at_rest() -> (app.State, Desk) { staged("", 1100.0, 720.0) }
+
+fn Desk.show(mut d: Desk, mut s: app.State) {
+    d.world.settle(mut s)
+    // The state may have changed outside the window's own messages: a frame is drawn only when one is asked for.
+    d.w.invalidate()
+    let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, t_draw)
+}
+
+fn Desk.click(mut d: Desk, mut s: app.State, x: f32, y: f32) {
+    d.w.input_with(mut s, .Down { x, y }, t_draw, t_drive)
+    d.w.input_with(mut s, .Up { x, y }, t_draw, t_drive)
+    d.show(mut s)
+}
+
+fn Desk.press(mut d: Desk, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.click(mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+fn Desk.key(mut d: Desk, mut s: app.State, key: ui.KeyIn) {
+    d.w.input_with(mut s, .Key { key }, t_draw, t_drive)
+    d.show(mut s)
+}
+
+fn Desk.typed(mut d: Desk, mut s: app.State, text: str) {
+    d.w.input_with(mut s, .Commit { text: text.clone() }, t_draw, t_drive)
+    d.show(mut s)
+}
+
+fn Desk.focus(mut d: Desk, mut s: app.State, id: ui.Id) {
+    d.w.input_with(mut s, .Focus { id }, t_draw, t_drive)
+    d.show(mut s)
+}
+
+fn Desk.send(mut d: Desk, mut s: app.State, move m: Msg) -> ui.Cmds<app.Msg> {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Composer(move m), mut cmds)
+    d.show(mut s)
+    move cmds
+}
+
+/// The store says the garden has changed, as it does when a session starts or stops anywhere.
+fn Desk.news(mut d: Desk, mut s: app.State) {
+    d.world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    d.show(mut s)
+}
+
+fn Desk.has(d: Desk, id: ui.Id) -> bool { d.w.rect_of(id) is .Some(_) }
+fn Desk.says(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
+/// Whether a screen reader is told the arrow keys are on this row.
+fn Desk.on_row(d: Desk, id: ui.Id) -> bool { if d.w.a11y.node(id) is .Some(n) { (n.flags & ui.SELECTED) != 0u8 } else { false } }
+
+fn above(name: str) -> ui.Id { above_id().child(name) }
+fn list_id() -> ui.Id { above("pick").child("list") }
+fn opt_id(i: u64) -> ui.Id { list_id().index(i) }
+fn row_part(name: str) -> ui.Id { bar_id().child("row").child(name) }
+fn chip_id() -> ui.Id { bar_id().child("target") }
+fn quiet(name: str) -> ui.Id { above("quiet").child(name) }
+fn wrong_id() -> ui.Id { above("wrong").child("problem").child("body").child("words") }
+fn result_id() -> ui.Id { above("came").child("result").child("words") }
+fn slip_part(name: str) -> ui.Id { slip_id().child(name) }
+fn whole_id() -> ui.Id { slip_id().child("row").child("whole").child("action") }
+fn slip_note() -> ui.Id { slip_id().child("note").child("words") }
+
+/// What a message asked of the window: where the keyboard goes last, and what is to come later.
+struct Asked { focus: Option<ui.Id>, later: Vec<app.Msg>, sent: Vec<app.Msg> }
+
+fn asked(move cmds: ui.Cmds<app.Msg>) -> Asked {
+    let out = Asked { focus: .None, later: [], sent: [] }
+    let all: Vec<ui.Effect<app.Msg>> = []
+    while cmds.pop() is .Some(e) { all.push(move e) }
+    all.reverse()
+    for e in move all {
+        match move e {
+            .Focus { key } => { out.focus = .Some(key) }
+            .After { delay_ns: _, msg } => out.later.push(move msg)
+            .Send { msg } => out.sent.push(move msg)
+            _ => {}
+        }
+    }
+    move out
+}
+
+/// A message to the composer, with what it asked of the window; nothing is answered yet.
+fn raw(mut s: app.State, move m: Msg) -> Asked {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Composer(move m), mut cmds)
+    asked(move cmds)
+}
+
+/// An answer given to the composer by hand, as the store would.
+fn answered(mut s: app.State, tag: str, move a: app.Answer) -> Asked {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Answered { who: .Composer, tag: tag.clone(), answer: move a }, mut cmds)
+    asked(move cmds)
+}
+
+fn inside(a: ui.Rect, b: ui.Rect) -> bool { a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5 }
+
+// ---- at rest ----
+
+test "composer at rest: the chip names what Start starts, and every part says what it is" {
+    let (s, d) = at_rest()
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    assert bar.w == 680.0 && bar.h == app.theme.COMPOSER_H && bar.x == (1100.0 - 680.0) / 2.0 && bar.y + bar.h == 720.0 - app.theme.COMPOSER_GAP
+    assert d.says(bar_id()) == "Start a session, group"
+    assert d.says(chip_id()).starts_with("Start studies Economics.")
+    assert d.says(field_id()) == "What are you studying?, text field"
+    assert d.says(link_button_id()) == "Lock to a link, button"
+    assert d.says(start_id()) == "Start, Ctrl+Alt+G, button"
+    assert d.has(row_part("key")) && !d.has(bar_id().child("lead")) && !d.has(list_id())
+    // Start is a block as tall as the bar at its right end, and the question has the room between.
+    let .Some(start) = d.w.rect_of(start_id()) else { assert false; return }
+    let .Some(field) = d.w.rect_of(field_id()) else { assert false; return }
+    let .Some(chip) = d.w.rect_of(chip_id()) else { assert false; return }
+    assert start.w >= 92.0 && start.w <= 100.0 && start.h == 50.0 && start.x + start.w == bar.x + bar.w - 1.0
+    assert chip.x == bar.x + 1.0 && chip.h == 50.0 && chip.w <= 678.0 * 0.46 + 1.0
+    assert field.x == chip.x + chip.w + 12.0 && field.h == 40.0
+    assert s.composer.text == "" && s.composer.picked is .None
+}
+
+test "composer tab order: the question, the link, Start" {
+    let (s, d) = at_rest()
+    d.focus(mut s, field_id())
+    assert d.w.focused() == field_id() && !s.composer.list_open
+    d.key(mut s, .Tab)
+    assert d.w.focused() == link_button_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == start_id()
+}
+
+test "composer typing finds subjects and offers to add the name" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "ma")
+    assert s.composer.text == "ma" && s.composer.list_open && d.has(list_id())
+    assert d.says(list_id()).starts_with("Subjects")
+    assert d.says(opt_id(0)).starts_with("Mathematics") && d.on_row(opt_id(0))
+    assert d.says(opt_id(1)).starts_with("Add ma") && !d.on_row(opt_id(1))
+    assert !d.has(opt_id(2))
+    assert d.says(field_id()).contains("expanded")
+    // Nothing names what Start would start while a name is half typed: the empty ring, no hotkey.
+    assert d.has(bar_id().child("lead")) && !d.has(chip_id()) && !d.has(row_part("key"))
+    // The list stands on the bar, 8 above it, as wide as the bar, with rows 36 tall.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(list) = d.w.rect_of(list_id()) else { assert false; return }
+    let .Some(row) = d.w.rect_of(opt_id(0)) else { assert false; return }
+    assert list.x == bar.x && list.w == bar.w && list.y + list.h == bar.y - 8.0 && row.h == 36.0 && list.h == 2.0 * 36.0 + 10.0
+}
+
+test "composer arrows walk the list round, Enter takes the row, and the keyboard stays in the question" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "ma")
+    d.key(mut s, .Down)
+    assert s.composer.active == 1 && d.on_row(opt_id(1)) && !d.on_row(opt_id(0))
+    d.key(mut s, .Down)
+    assert s.composer.active == 0
+    d.key(mut s, .Up)
+    assert s.composer.active == 1
+    d.key(mut s, .Up)
+    d.key(mut s, .Enter)
+    assert s.composer.picked == .Some("sub-2") && s.composer.text == "" && !s.composer.list_open && !d.has(list_id())
+    assert s.notes.said == "Mathematics chosen. Start studies it."
+    assert d.says(chip_id()).starts_with("Start studies Mathematics.")
+    assert d.w.focused() == field_id()
+}
+
+test "composer arrows open the list when it is shut: Down at its first row, Up at its last" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.key(mut s, .Down)
+    assert s.composer.list_open && s.composer.active == 0 && d.has(opt_id(6)) && !d.has(opt_id(7))
+    d.key(mut s, .Escape)
+    assert !s.composer.list_open && !d.has(list_id())
+    d.key(mut s, .Up)
+    assert s.composer.list_open && s.composer.active == 6
+    // The archived subject is never offered.
+    for i in 0u64..7u64 { assert !d.says(opt_id(i)).starts_with("An old subject") }
+}
+
+test "composer Escape shuts the list and keeps what was typed" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "bio")
+    assert d.has(list_id())
+    d.key(mut s, .Escape)
+    assert !d.has(list_id()) && s.composer.text == "bio" && d.w.focused() == field_id()
+    assert !d.says(field_id()).contains("expanded")
+}
+
+test "composer Backspace in the empty question lets the pick go" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "bio")
+    d.key(mut s, .Enter)
+    assert s.composer.picked == .Some("sub-3")
+    d.key(mut s, .Backspace)
+    assert s.composer.picked is .None && s.notes.said == "Choice cleared. Start studies Economics."
+    assert d.says(chip_id()).starts_with("Start studies Economics.")
+    // With text in the question Backspace is the question's own.
+    d.typed(mut s, "bi")
+    d.key(mut s, .Backspace)
+    assert s.composer.text == "b"
+    assert cleared_said(.None) == "Choice cleared."
+}
+
+test "composer a name typed in full is what Start starts, in any case" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "biology")
+    assert d.says(chip_id()).starts_with("Start studies Biology.")
+    let .Some(g) = s.read else { assert false; return }
+    assert target(s, g) == .Some(2)
+}
+
+test "composer a press on a row takes it, and the pointer marks the row it is on" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.key(mut s, .Down)
+    let .Some(r) = d.w.rect_of(opt_id(2)) else { assert false; return }
+    d.w.input_with(mut s, .Move { x: r.x + 40.0, y: r.y + 10.0 }, t_draw, t_drive)
+    d.show(mut s)
+    assert s.composer.active == 2
+    let name = d.says(opt_id(2))
+    d.click(mut s, r.x + 40.0, r.y + 10.0)
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(i) = chosen(s, g) else { assert false; return }
+    assert name.starts_with(g.subjects[i].name) && !s.composer.list_open && s.composer.text == ""
+    assert d.w.focused() == field_id()
+}
+
+test "composer the chip opens the whole list and gives the question the keyboard" {
+    let (s, d) = at_rest()
+    let .Some(r) = d.w.rect_of(chip_id()) else { assert false; return }
+    d.click(mut s, r.x + 20.0, r.y + 20.0)
+    assert s.composer.list_open && d.has(list_id()) && d.has(opt_id(6))
+    assert d.w.focused() == field_id()
+    // The keyboard coming to the question for the chip's sake does not shut the list the chip opened.
+    assert !s.composer.keep_list
+}
+
+test "composer the list goes a moment after the question loses the keyboard, and only for the last leaving" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "ma")
+    let left = raw(mut s, .FieldOut)
+    assert left.later.len() == 1 && left.later[0] == app.Msg.Composer(.Left(s.composer.leaves))
+    assert s.composer.list_open
+    let _ = raw(mut s, .FieldIn)
+    let _ = raw(mut s, .Left(s.composer.leaves))
+    assert s.composer.list_open
+    let _ = raw(mut s, .FieldOut)
+    let _ = raw(mut s, .Left(s.composer.leaves - 1))
+    assert s.composer.list_open
+    let _ = raw(mut s, .Left(s.composer.leaves))
+    assert !s.composer.list_open && s.composer.text == "ma"
+    // Coming back with a name half typed opens it again.
+    let _ = raw(mut s, .FieldIn)
+    assert s.composer.list_open
+}
+
+test "composer adding a subject: the good answer picks it, the bad one says why" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "  Chemistry ")
+    assert d.says(opt_id(0)).starts_with("Add Chemistry")
+    let add = raw(mut s, .Enter)
+    assert s.composer.busy && s.out.len() == 1 && add.focus is .None
+    assert s.out[0].ask == app.Ask.CreateSubject { name: "Chemistry", section_id: .None, color: .None }
+    // A second Enter while the first is on its way asks nothing more.
+    let _ = raw(mut s, .Enter)
+    assert s.out.len() == 1
+    d.show(mut s)
+    let .Some(g) = s.read else { assert false; return }
+    let .Some(i) = chosen(s, g) else { assert false; return }
+    assert g.subjects[i].name == "Chemistry" && !s.composer.busy && s.composer.text == ""
+    assert s.notes.said == "Chemistry added and chosen. Start studies it."
+    assert d.says(chip_id()).starts_with("Start studies Chemistry.")
+
+    d.typed(mut s, "Physics")
+    let _ = raw(mut s, .Enter)
+    let _ = s.take_asks()
+    let back = answered(mut s, "add", .Bad("Names hold 1 to 40 characters."))
+    assert back.focus == .Some(field_id()) && !s.composer.busy && s.composer.error == "Names hold 1 to 40 characters."
+    // The list has the place while it shows; the problem shows once the list is shut.
+    d.show(mut s)
+    assert d.has(list_id()) && !d.has(wrong_id())
+    d.key(mut s, .Escape)
+    assert d.says(wrong_id()).starts_with("Names hold 1 to 40 characters.")
+    // Typing again takes the problem away.
+    d.typed(mut s, "s")
+    assert s.composer.error == "" && !d.has(wrong_id())
+}
+
+test "composer the question takes 80 characters" {
+    let (s, d) = at_rest()
+    let long = "ab".repeat(60)
+    let _ = d.send(mut s, .Typed(long))
+    assert s.composer.text == "ab".repeat(40)
+    assert clipped("Tiếng Việt", 5) == "Tiếng" && clipped("", 80) == ""
+}
+
+// ---- Start ----
+
+test "composer Start starts the subject on the chip and the bar becomes the timer, with the keyboard kept" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    let go = raw(mut s, .Submit)
+    assert s.composer.busy && s.out.len() == 1
+    assert s.out[0].ask == app.Ask.Start { subject_id: "sub-1", link: .None, whole: false }
+    // Nothing more is asked while the answer is on its way.
+    let _ = raw(mut s, .Submit)
+    assert s.out.len() == 1 && go.focus is .None
+    d.show(mut s)
+    assert s.composer.manual && !s.composer.busy && s.composer.text == ""
+    assert d.says(bar_id()).starts_with(RUN_LABEL) && d.has(stop_id()) && !d.has(field_id())
+}
+
+test "composer Enter in the question starts what the chip names, and the answer puts the keyboard on the bar" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "bio")
+    d.key(mut s, .Enter)
+    let _ = raw(mut s, .Enter)
+    assert s.out.len() == 1 && s.out[0].ask == app.Ask.Start { subject_id: "sub-3", link: .None, whole: false }
+    let _ = s.take_asks()
+    let ok = answered(mut s, "start", .Good(.Done))
+    assert ok.focus == .Some(bar_id()) && !s.composer.busy && s.composer.picked is .None
+}
+
+test "composer Start refused: the reason shows over the bar and Start works again" {
+    let (s, d) = at_rest()
+    let _ = raw(mut s, .Submit)
+    let _ = s.take_asks()
+    let bad = answered(mut s, "start", .Bad("A session is already open."))
+    assert bad.focus is .None && !s.composer.busy && s.composer.error == "A session is already open."
+    d.show(mut s)
+    assert d.says(wrong_id()).starts_with("A session is already open.")
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(p) = d.w.rect_of(above("wrong").child("problem")) else { assert false; return }
+    assert p.x == bar.x + 18.0 && p.w == bar.w - 36.0 && p.y + p.h == bar.y - 8.0
+    // The lucky line and its like keep quiet while a problem is said.
+    let .Some(g) = s.read else { assert false; return }
+    assert slip(s, g) is .None
+    d.press(mut s, start_id())
+    assert s.composer.manual && s.composer.error == ""
+}
+
+test "composer Start with nothing to start: the list opens, and an archived name says why" {
+    let (s, d) = at_rest()
+    d.press(mut s, field_id())
+    d.typed(mut s, "zzz")
+    let go = raw(mut s, .Submit)
+    assert s.out.is_empty() && s.composer.list_open && go.focus == .Some(field_id()) && s.composer.error == ""
+    let _ = d.send(mut s, .Typed(" an OLD subject"))
+    let _ = raw(mut s, .Submit)
+    assert s.out.is_empty() && s.composer.error == "An old subject is archived. Unarchive it to study it."
+    d.show(mut s)
+    // Nothing can be added under an archived name, so the list is empty and the reason shows.
+    assert !d.has(list_id()) && d.says(wrong_id()).starts_with("An old subject is archived.")
+}
+
+// ---- a new garden ----
+
+fn bare() -> (app.State, Desk) {
+    let (s, world) = app.sample.stage(.None)
+    world.garden.subjects.clear()
+    world.garden.sections.clear()
+    world.garden.total_points = 0
+    world.garden.start_subject_id = .None
+    world.garden.inbox_count = 0
+    world.show(mut s)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(.Read), mut cmds)
+    world.settle(mut s)
+    desk_of(move s, move world, 1100.0, 720.0)
+}
+
+test "composer a garden nobody has studied in says how to begin, until something is typed" {
+    let (s, d) = bare()
+    let hint = above("begin").child("hint")
+    assert d.says(hint.child("head")).starts_with("Nothing planted yet")
+    assert d.says(hint.child("how")).starts_with("Type a subject to add it, then press Start.")
+    assert d.says(hint.child("grows")).starts_with("The tree grows while you study.")
+    // In the sky over the island: centred on the composer, its foot 30% of the window's height above the bar.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(h) = d.w.rect_of(hint) else { assert false; return }
+    assert std.f32.abs(h.x + h.w / 2.0 - (bar.x + bar.w / 2.0)) <= 0.5 && h.y + h.h == bar.y - 216.0
+    assert d.has(bar_id().child("lead")) && d.says(start_id()) == "Start, Ctrl+Alt+G, button"
+    // Start with nothing typed and nothing to pick says what to do.
+    let _ = d.send(mut s, .Submit)
+    assert s.composer.error == "Add a subject first: type its name." && !d.has(hint) && d.has(wrong_id())
+    d.press(mut s, field_id())
+    d.typed(mut s, "Latin")
+    assert !d.has(hint) && d.says(opt_id(0)).starts_with("Add Latin")
+    d.key(mut s, .Enter)
+    assert d.says(chip_id()).starts_with("Start studies Latin.") && !d.has(hint)
+}
+
+test "composer a garden with subjects and no study yet says to choose one" {
+    let (s, world) = app.sample.stage(.None)
+    world.garden.total_points = 0
+    world.garden.start_subject_id = .None
+    world.show(mut s)
+    let (s2, d) = desk_of(move s, move world, 1100.0, 720.0)
+    assert d.says(above("begin").child("hint").child("how")).starts_with("Choose a subject, then press Start.")
+    let .Some(g) = s2.read else { assert false; return }
+    assert fresh(s2, g) && has_live(g) && slip(s2, g) is .None
+}
+
+// ---- the link's slip ----
+
+test "composer the link's slip: a link, Whole site, and Start locks the session to it" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    assert slip_shown(s) && d.has(slip_id()) && d.says(link_button_id()).contains("expanded")
+    assert d.w.focused() == link_field_id()
+    assert d.says(slip_id()).starts_with("Lock to a link")
+    assert d.says(slip_part("head").child("title")).starts_with("Lock to a link")
+    assert d.says(slip_part("head").child("ready")).starts_with("Chrome is ready.")
+    assert d.says(link_field_id()) == "Paste a link, text field"
+    assert d.says(whole_id()).starts_with("Whole site, switch") && !d.says(whole_id()).contains("checked")
+    assert d.says(slip_part("head").child("close").child("action")) == "Close, button"
+    // The slip has the list's place: on the bar, 8 above it, as wide.
+    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(card) = d.w.rect_of(slip_id()) else { assert false; return }
+    assert card.x == bar.x && card.w == bar.w && card.y + card.h == bar.y - 8.0
+
+    d.typed(mut s, "docs.example.com/essay/draft")
+    assert s.composer.address == "docs.example.com/essay/draft"
+    assert d.says(slip_note()).starts_with(rules.link_ui.link_note(s.composer.address, false, "Ctrl+Alt+Shift+U"))
+    // With a link waiting the button says so, and the hotkey, which starts without the link, is not shown beside it.
+    assert d.says(link_button_id()).starts_with(rules.link_ui.link_button(s.composer.address)) && !d.has(row_part("key"))
+    assert d.says(start_id()) == "Start, button"
+    d.press(mut s, whole_id())
+    assert s.composer.whole && d.says(whole_id()).contains("checked")
+    let _ = raw(mut s, .Submit)
+    assert s.out.len() == 1
+    assert s.out[0].ask == app.Ask.Start { subject_id: "sub-1", link: rules.link.read_link("docs.example.com/essay/draft"), whole: true }
+    d.show(mut s)
+    // The link went with the session and is kept nowhere.
+    assert s.composer.manual && s.composer.address == "" && !s.composer.whole && !s.composer.link_open
+    assert d.world.link.phase is .On
+}
+
+test "composer a link to a front page stands for its whole site" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "example.com")
+    assert d.says(whole_id()).contains("checked") && d.says(whole_id()).contains("dimmed") && !s.composer.whole
+    d.press(mut s, whole_id())
+    assert !s.composer.whole
+}
+
+test "composer what is not a link starts nothing and says so in the slip" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "not a link")
+    // The note turns to a problem as soon as what is typed cannot be a link.
+    assert d.has(slip_id().child("note").child("words").child("body"))
+    d.key(mut s, .Escape)
+    assert !slip_shown(s) && s.composer.address == "not a link" && d.w.focused() == link_button_id()
+    let _ = raw(mut s, .Submit)
+    assert s.out.is_empty() && s.composer.error == "That is not a link." && slip_shown(s) && !s.composer.busy
+    d.show(mut s)
+    assert d.says(slip_id().child("note").child("words").child("body").child("words")).starts_with("That is not a link.")
+    // Said by the slip, not twice.
+    assert !d.has(wrong_id())
+    // Typing in the link takes the problem away.
+    d.press(mut s, link_field_id())
+    d.typed(mut s, "x")
+    assert s.composer.error == ""
+}
+
+test "composer the link's slip closes on Escape, its button and the link button, and the keyboard goes back to the button" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.key(mut s, .Escape)
+    assert !slip_shown(s) && !d.has(slip_id()) && d.w.focused() == link_button_id()
+    d.key(mut s, .Enter)
+    assert slip_shown(s) && d.w.focused() == link_field_id()
+    d.press(mut s, slip_part("head").child("close").child("action"))
+    assert !slip_shown(s) && d.w.focused() == link_button_id()
+    d.press(mut s, link_button_id())
+    d.press(mut s, link_button_id())
+    assert !slip_shown(s)
+    // Typing in the question, the arrow keys and the chip each put the slip away for the list.
+    d.press(mut s, link_button_id())
+    let _ = d.send(mut s, .Typed("ma"))
+    assert !slip_shown(s) && s.composer.list_open
+    d.press(mut s, link_button_id())
+    assert slip_shown(s) && !s.composer.list_open && !d.has(list_id())
+    let _ = d.send(mut s, .Step(1))
+    assert !slip_shown(s) && d.has(list_id())
+}
+
+test "composer the link's slip goes when another card is turned to" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Collection), mut cmds)
+    d.show(mut s)
+    assert !slip_shown(s) && !d.has(slip_id())
+    let _ = d.send(mut s, .LinkGone)
+    assert !s.composer.link_open
+}
+
+fn no_browser() -> (app.State, Desk) {
+    let (s, world) = app.sample.stage(.None)
+    world.link.browser = .None
+    world.show(mut s)
+    desk_of(move s, move world, 1100.0, 720.0)
+}
+
+test "composer with no browser answering the slip says how to add the extension" {
+    let (s, d) = no_browser()
+    d.press(mut s, link_button_id())
+    assert d.w.focused() == set_up_id() && !d.has(link_field_id())
+    assert d.says(slip_part("why")).starts_with(rules.link_ui.SET_UP_WHY)
+    for i in 0u64..3u64 {
+        assert d.says(slip_part("steps").index(i).child("n")).starts_with("${i + 1}.")
+        assert d.says(slip_part("steps").index(i).child("step")).starts_with(rules.link_ui.SET_UP_STEPS[i])
+    }
+    assert d.says(set_up_id()) == "Show the folder, button"
+    assert !d.has(slip_part("do").child("remove")) && !d.has(slip_part("do").child("note").child("words"))
+    let go = raw(mut s, .SetUp)
+    assert s.composer.busy && s.out.len() == 1 && s.out[0].ask == app.Ask.SetUpLink && go.focus is .None
+    d.show(mut s)
+    assert s.composer.set_up_shown && !s.composer.busy
+    assert d.says(slip_part("do").child("note").child("words")).starts_with(rules.link_ui.SET_UP_WAITS)
+    // The folder could not be written: the reason is said in place.
+    let _ = raw(mut s, .SetUp)
+    let _ = s.take_asks()
+    let _ = answered(mut s, "set-up", .Bad("Tilth may not write there."))
+    d.show(mut s)
+    assert s.composer.set_up_problem == "Tilth may not write there." && !s.composer.busy
+    assert d.says(slip_part("do").child("note").child("words").child("body").child("words")).starts_with("Tilth may not write there.")
+}
+
+test "composer a link that waits when the browser goes can be removed" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "example.com/page")
+    d.world.link.browser = .None
+    d.news(mut s)
+    let remove = slip_part("do").child("remove").child("action")
+    assert d.says(remove) == "Remove the link, button"
+    d.press(mut s, remove)
+    assert s.composer.address == "" && !d.has(slip_part("do").child("remove")) && d.w.focused() == set_up_id()
+    // The browser answers again: the slip changes by itself.
+    d.world.link.browser = .Some("Brave")
+    d.news(mut s)
+    assert d.has(link_field_id()) && d.says(slip_part("head").child("ready")).starts_with("Brave is ready.")
+}
