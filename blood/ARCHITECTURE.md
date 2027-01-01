@@ -15,6 +15,7 @@ untouched and stays the reference. `../CLAUDE.md` is the product spec; this file
 | `pkg/desk` | what Blood's window package does not do: app in front, idle time, X11 hotkeys, tray, launch at login, notifications, list of apps | `tracker.rs`, `mac.rs`, `hotkeys.rs`, `tray.rs`, `notify.rs`, `apps.rs`, `desktop.rs` |
 | `app` | the windows, the shell, the panels and the frame loop | `main.ts`, `src/ui`, `widget.tsx`, `overlay.ts`, `commands.rs` |
 | `tools/vectors` | Node scripts that run the TypeScript modules and write golden vectors | |
+| `packaging` | what makes the Windows installer, the Mac disk image and the Linux archive, and what tries them on GitHub | |
 
 There is one process, so each rule that had a TypeScript and a Rust twin exists once here, and the dev store is gone. Where the twins differ, Rust decides for the
 store and TypeScript for what is on screen.
