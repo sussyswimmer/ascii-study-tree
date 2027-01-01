@@ -1,5 +1,5 @@
 // What Tilth asks of the computer that Blood's window package does not do. One interface, one
-// file per system: desk_linux.c (with bus_linux.c and tray_linux.c), desk_win.c and desk_mac.m.
+// file per system: desk_linux.c (with bus_linux.c, tray_linux.c and motion_linux.c), desk_win.c and desk_mac.m.
 //
 // Rules for every function:
 // - All of them are called from one thread, the app's main thread, except
@@ -270,6 +270,11 @@ size_t tilth_desk_folder(int32_t which, uint8_t *out, size_t room);
 size_t tilth_desk_exe(uint8_t *out, size_t room);
 // This process's id.
 int64_t tilth_desk_pid(void);
+
+// 1 when the user's system asks programs to move as little as they can, 0 when it does not or does not say. Cheap enough for
+// every turn of the loop. Windows: "Animation effects" in Settings. Mac: "Reduce motion". Linux: the desktop portal's
+// "Enable animations", else the X settings manager's. The first call may wait for the portal.
+int32_t tilth_desk_reduced_motion(void);
 
 // ---- the file dialog ----
 

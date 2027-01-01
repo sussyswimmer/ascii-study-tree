@@ -120,6 +120,9 @@ pub shareable extern service Sys {
 
     @target(os = "macos", os = "linux", os = "windows")
     fn raw_dock(shown: i32) = "tilth_desk_dock"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_reduced_motion() -> i32 = "tilth_desk_reduced_motion"
 }
 
 @repr(C)
@@ -510,6 +513,9 @@ pub fn titles_list() -> Option<rules.TitlesList> needs { Sys } {
     let v = Sys.raw_os_version()
     .Some(desk.mac.list_of(v / 1000, v % 1000))
 }
+
+/// Whether the user's system asks programs to move as little as they can. Cheap enough to ask every turn, so a change is followed while Tilth runs.
+pub fn reduced_motion() -> bool needs { Sys } { Sys.raw_reduced_motion() == 1 }
 
 /// Asks the system not to slow Tilth down while nothing of it can be seen.
 pub fn stay_awake(on: bool) needs { Sys } { Sys.raw_stay_awake(if on { 1 } else { 0 }) }

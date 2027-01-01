@@ -456,6 +456,7 @@ static void hear_answer(const BusMsg *m) {
 }
 
 static void hear(const BusMsg *m) {
+    if (motion_hear(m)) return;
     if (m->type == BUS_CALL) hear_call(m);
     else if (m->type == BUS_SIGNAL) hear_signal(m);
     else if (m->reply_to) hear_answer(m);
@@ -464,7 +465,7 @@ static void hear(const BusMsg *m) {
 static void listen_for(const char *rule) { (void)ask_bus("AddMatch", rule); }
 
 // Connects, and asks for the signals that matter on a new connection.
-static bool connected(void) {
+bool desk_bus(void) {
     if (bus_is_up()) return true;
     tray.named = false;
     tray.owner_serial = tray.host_serial = 0u;
@@ -474,6 +475,7 @@ static bool connected(void) {
     listen_for("type='signal',sender='" BUS "',interface='" BUS "',member='NameOwnerChanged',arg0='" WATCHER "'");
     listen_for("type='signal',interface='" WATCHER "'");
     listen_for("type='signal',interface='" NOTES "'");
+    motion_meet();
     return bus_is_up();
 }
 
@@ -505,7 +507,7 @@ int32_t tilth_desk_tray_show(const uint8_t *rgba, size_t len, uint32_t w, uint32
     tray.h = h;
     bool again = tray.wanted;
     tray.wanted = true;
-    if (!connected()) return 0;
+    if (!desk_bus()) return 0;
     if (again && tray.named) {
         item_signal("NewIcon");
         return tray.there ? 1 : 0;
@@ -599,7 +601,7 @@ static bool note_answered(void) { return notes.sent == 0u; }
 static bool note_known(void) { return notes.asked == 0u; }
 
 int32_t tilth_desk_notify(const uint8_t *title, size_t title_len, const uint8_t *body, size_t body_len) {
-    if (!connected()) return 0;
+    if (!desk_bus()) return 0;
     if (!notes.known) {
         notes.asked = bus_call(NOTES, NOTES_PATH, NOTES, "GetCapabilities", NULL, NULL);
         bus_wait(note_known, ANSWER_MS);

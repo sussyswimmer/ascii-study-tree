@@ -138,7 +138,19 @@ static void the_file_dialog_waits_alone(void) {
     (void)DestroyWindow(garden);
 }
 
+// "Animation effects" in Settings, off and on again. It is left as it was.
+static void motion_follows_the_system(void) {
+    BOOL before = TRUE;
+    CHECK(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &before, 0u));
+    for (intptr_t moves = 0; moves < 2; moves++) {
+        CHECK(SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0u, (void *)moves, 0u));
+        CHECK(tilth_desk_reduced_motion() == (moves ? 0 : 1));
+    }
+    (void)SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0u, (void *)(intptr_t)before, 0u);
+}
+
 int main(void) {
+    motion_follows_the_system();
     panels_take_the_keyboard();
     the_file_dialog_waits_alone();
     the_session_ends();

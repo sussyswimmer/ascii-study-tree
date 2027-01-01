@@ -130,6 +130,15 @@ static bool x_up(void) {
     return true;
 }
 
+xcb_connection_t *desk_x(void) { return x_up() ? x.c : NULL; }
+
+xcb_atom_t desk_atom(const char *name) {
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(x.c, xcb_intern_atom(x.c, 0, (uint16_t)strlen(name), name), NULL);
+    xcb_atom_t atom = r ? r->atom : XCB_ATOM_NONE;
+    free(r);
+    return atom;
+}
+
 // A window's property, up to 4096 bytes and more when `longs` says so. Free it after use.
 static xcb_get_property_reply_t *property(xcb_window_t w, xcb_atom_t name, xcb_atom_t type, uint32_t longs) {
     if (name == XCB_ATOM_NONE) return NULL;

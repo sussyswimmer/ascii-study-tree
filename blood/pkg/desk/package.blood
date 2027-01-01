@@ -9,7 +9,7 @@ Package {
         symbols: ["tilth_desk_*"]
         common: Link { include_dirs: ["c"] }
         linux: Link {
-            c_sources: ["c/desk_linux.c", "c/bus_linux.c", "c/tray_linux.c"]
+            c_sources: ["c/desk_linux.c", "c/bus_linux.c", "c/tray_linux.c", "c/motion_linux.c"]
             c_flags: ["-std=c11", "-Wall", "-Wextra"]
             libs: ["xcb", "xcb-screensaver", "xcb-randr"]
         }

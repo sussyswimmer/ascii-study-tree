@@ -1389,6 +1389,13 @@ void tilth_desk_dialog_drop(void) {
     }
 }
 
+// ---- less motion ----
+
+int32_t tilth_desk_reduced_motion(void) {
+    BOOL moves = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &moves, 0u) && !moves ? 1 : 0;
+}
+
 // ---- what only a Mac asks for ----
 
 int32_t tilth_desk_titles(void) { return TILTH_TITLES_ALWAYS; }

@@ -223,6 +223,12 @@ int32_t tilth_desk_os_version(void) {
     }
 }
 
+int32_t tilth_desk_reduced_motion(void) {
+    @autoreleasepool {
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+    }
+}
+
 // The windows on screen, front to back, without the desktop's own.
 static NSArray *window_list(void) {
     CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
