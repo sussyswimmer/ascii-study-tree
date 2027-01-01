@@ -1,0 +1,979 @@
+/// The animals of a garden, held to where the garden has them over many minutes (tools/vectors/herd.ts), and to the rules of the ground.
+namespace scene.herd
+
+@derive(std.Json)
+priv struct Visit { step: u64, id: str, arrive: bool }
+@derive(std.Json)
+priv struct WantFrame { step: u64, who: Vec<u64>, rows: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct Run {
+    name: str, seed: u32, ids: Vec<str>, cap: i64, dt: f64, steps: u64, night: i64, screen: str, depths: i64,
+    avoid: Vec<Vec<f64>>, celebrate: Vec<u64>, pauses: Vec<Vec<u64>>, visitors: Vec<Visit>, decor: u32, every: u64, parts: Vec<u64>,
+    sum: f64, at: Vec<Vec<f64>>, frames: Vec<WantFrame>,
+}
+@derive(std.Json)
+priv struct Decor { seed: u32, circles: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct Want { cam: Vec<f64>, spots: Vec<Vec<f64>>, perches: Vec<Vec<f64>>, decor: Vec<Decor>, runs: Vec<Run> }
+
+const IDS: [str; 7] = ["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"]
+const GUESTS: [str; 3] = ["gold-hare", "silver-fox", "white-stag"]
+const ROAM: f64 = 4.8
+const ROW_PX: f64 = 10.0
+
+// ---- screens to be drawn on ----
+
+/// A plain view down at the island: x across, z up the screen, and a depth. `front` is the depth drawn in every cell, none when nothing can tell.
+@derive(Copy)
+priv struct Plain { front: Option<f64> = .None }
+impl scene.herd.Screen for Plain {
+    fn place(_s: Self, _by: Option<scene.herd.Sight>, x: f64, y: f64, z: f64) -> Option<scene.herd.Seen> {
+        .Some(.{ col: 40.0 + x * 8.0, row: 24.0 - z * 4.0 - y * 4.0, depth: 30.0 - z })
+    }
+    fn depths(s: Self) -> bool { s.front is .Some(_) }
+    fn depth(s: Self, _col: i32, _row: i32) -> f64 { s.front ?? 0.0 }
+}
+
+/// What a frame drew on a made-up screen.
+@derive(Copy, Eq)
+priv enum Frame { Unknown, Nothing, Patch }
+
+/// The window of a real camera, a device pixel to a CSS pixel, its target in the middle, or the plain view when there is no camera.
+@derive(Copy)
+priv struct Window { cam: Option<scene.Camera>, view: scene.View, frame: Frame = .Unknown }
+impl scene.herd.Screen for Window {
+    fn place(s: Self, _by: Option<scene.herd.Sight>, x: f64, y: f64, z: f64) -> Option<scene.herd.Seen> {
+        let .Some(cam) = s.cam else { return Plain {}.place(.None, x, y, z) }
+        let v = s.view
+        let (dx, dy, dz) = (x - cam.target.x, y - cam.target.y, z - cam.target.z)
+        let depth = cam.dist - (dx * v.bx + dy * v.by + dz * v.bz)
+        if depth <= 0.05 { return .None }
+        let k = cam.focal / depth
+        .Some(.{ col: (cam.half_w + (dx * v.rx + dz * v.rz) * k) / 7.0, row: (cam.half_h - (dx * v.ux + dy * v.uy + dz * v.uz) * k) / 10.0, depth })
+    }
+    fn depths(s: Self) -> bool { s.frame != .Unknown }
+    fn depth(s: Self, col: i32, row: i32) -> f64 {
+        if s.frame != .Patch { return 0.0 }
+        if ((col * 7 + row * 13) % 5 + 5) % 5 < 2 { 1.0 } else { 1000.0 }
+    }
+}
+
+// ---- the garden of the simulations: a grown tree of four subjects and 60 plants, 48 of them on the island ----
+
+priv struct World { zoo: scene.animals.Zoo, shape: scene.tree.TreeShape, plants: Vec<scene.herd.Spot> }
+
+priv fn world() -> World {
+    let pal = scene.mesh.palette()
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for i in 0u64..4 { subjects.push(.{ key: "s${i}", points: 700.0, leaf: 1.0 }) }
+    let plants: Vec<scene.herd.Spot> = []
+    for slot: i64 in 0..60 {
+        let at = scene.plants.place_for(slot)
+        plants.push(.{ x: at.x, z: at.z })
+    }
+    .{ zoo: scene.animals.Zoo.new(mut pal), shape: scene.tree.tree_shape(.{ seed: 7, subjects }), plants }
+}
+
+priv fn World.land(w: World, extra: [scene.herd.Spot] = [], obstacles: [scene.herd.Obstacle] = []) -> scene.herd.Land {
+    let plants = w.plants.clone()
+    for p in extra { plants.push(p) }
+    let circles: Vec<scene.herd.Obstacle> = []
+    for o in obstacles { circles.push(o) }
+    .{ radius: ROAM, trunk: 1.6 * w.shape.girth, trunk_top: w.shape.height, plants, obstacles: circles, perches: scene.herd.perches_of(w.shape) }
+}
+
+/// A garden's herd with every animal unlocked and five out.
+priv fn World.herd(w: World, seed: u32) -> scene.herd.Herd { w.few(seed, IDS, 5) }
+priv fn World.few(w: World, seed: u32, ids: [str], cap: i64) -> scene.herd.Herd {
+    let h = scene.herd.Herd.new(seed)
+    h.set_land(w.land())
+    h.set_animals(ids, cap)
+    h
+}
+
+priv fn obstacles_of(want: Want, seed: u32) -> Vec<scene.herd.Obstacle> {
+    let out: Vec<scene.herd.Obstacle> = []
+    for d in want.decor { if d.seed == seed { for c in d.circles { out.push(.{ x: c[0], z: c[1], r: c[2], tall: c[3] }) } } }
+    out
+}
+
+priv fn camera(yaw: f64, pitch: f64, dist: f64, target: base.V3, focal: f64, half_w: f64, half_h: f64) -> scene.Camera {
+    .{ yaw, pitch, dist, target, focal, half_w, half_h, home: dist, haze_from: 0.0, haze_depth: 10.0, far_from: 999.0, far_depth: 10.0, near: 0.05 }
+}
+
+priv fn box_of(b: [f64]) -> scene.herd.Box { .{ c0: b[0], r0: b[1], c1: b[2], r1: b[3] } }
+
+/// A number in a list of lists, near what was wanted to one part in ten million.
+priv fn close(a: f64, b: f64, by: f64 = 1e-7) -> bool { (a - b).abs() <= by * b.abs().max(1.0) }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Plays a garden's minutes through and holds them to the file's.
+priv fn play(w: World, want: Want, run: Run) needs { std.test.Asserts } {
+    let c = want.cam
+    let cam = camera(c[0], c[1], c[2], base.v3(c[3], c[4], c[5]), c[6], c[7], c[8])
+    let view = scene.camera.view_of(cam)
+    let pin = run.screen == "pin"
+    let h = scene.herd.Herd.new(run.seed)
+    h.set_land(w.land([], obstacles_of(want, run.decor)[..]))
+    h.set_animals(run.ids, run.cap)
+    let sum: f64 = 0.0
+    let n: u64 = 0
+    let row_at: u64 = 0
+    let frame_at: u64 = 0
+    for i in 0..run.steps {
+        let t = i.to_f64() * run.dt
+        for v in run.visitors { if v.step == i { h.set_visitor(w.zoo, if v.id == "" { .None } else { .Some(v.id.clone()) }, v.arrive) } }
+        let night = run.night < 0 || (run.night > 0 && (i.to_i64() / run.night) % 2 == 1)
+        let paused = false
+        for p in run.pauses {
+            if i >= p[0] && i <= p[1] { paused = true }
+            if p[0] == i && i > 0 { h.settle() }
+        }
+        let frame: Frame = if run.depths < 0 { .Unknown } else if i.to_i64() < run.depths { .Nothing } else { .Patch }
+        let screen = Window { cam: if pin { .Some(cam) } else { .None }, view, frame }
+        let now = scene.herd.Now { night, paused, avoid: run.avoid.map { b => box_of(b) }, sight: if pin { .Some(.{ cam, view, row_px: ROW_PX }) } else { .None } }
+        if run.screen == "none" { h.update(w.zoo, t, move now, scene.herd.Unseen {}) } else { h.update(w.zoo, t, move now, screen) }
+        if run.celebrate.contains(i) { if run.screen == "none" { h.celebrate(t, scene.herd.Unseen {}) } else { h.celebrate(t, screen) } }
+        for p in h.poses {
+            let limb: f64 = if p.perch is .Some(l) { (l % 9973).to_f64() } else { -1.0 }
+            let row: [f64; 9] = [p.creature.to_f64(), p.x, p.y, p.z, p.heading, if p.resting { 1.0 } else { 0.0 }, limb, p.tall, p.size]
+            for k in 0u64..9 {
+                // An animal that runs straight back turns half a circle, to a side the last bit of a sine decides, so the sum leaves that turn out.
+                let x = if k != 4 { row[k] } else if p.resting { row[k].sin() + 2.0 * row[k].cos() } else { 0.0 }
+                sum += x * (n % 89 + 1).to_f64() * 1e-3
+                n += 1
+            }
+            if i % run.every == 0 {
+                let wanted = run.at[row_at]
+                row_at += 1
+                assert wanted[0] == i.to_f64()
+                for k in 0u64..9 { if !close(row[k], wanted[k + 1]) { std.test.fail_msg("${run.name} step ${i}, creature ${p.creature}, number ${k}: ${row[k]}, not ${wanted[k + 1]}") } }
+            }
+        }
+        if run.parts.contains(i) {
+            let f = run.frames[frame_at]
+            frame_at += 1
+            std.test.assert_eq("${run.name} step ${i}: who is out", h.poses.map { p => p.creature }, f.who)
+            let drawn = h.drawn(w.zoo, cam, view, ROW_PX)
+            std.test.assert_eq("${run.name} step ${i}: parts", drawn.len(), f.rows.len())
+            for j in 0..drawn.len() {
+                let how = drawn[j].how
+                let got: Vec<f64> = []
+                if how.pose is .Some(m) { for x in m.m { got.push(x.to_f64()) } }
+                if how.ball is .Some(b) { for x in [b.x, b.y, b.z, b.r] { got.push(x) } }
+                got.push(how.glint)
+                got.push(how.grow ?? -1.0)
+                got.push(how.halo.to_f64())
+                assert got.len() == 19
+                for k in 0u64..19 { if !close(got[k], f.rows[j][k], 1e-5) { std.test.fail_msg("${run.name} step ${i}, part ${j}, number ${k}: ${got[k]}, not ${f.rows[j][k]}") } }
+            }
+        } else if run.visitors.len() > 0 { let _ = h.drawn(w.zoo, cam, view, ROW_PX) }
+    }
+    assert row_at == run.at.len() && frame_at == run.frames.len()
+    if !close(sum, run.sum, 1e-8) { std.test.fail_msg("${run.name}: every step together ${sum}, not ${run.sum}") }
+}
+
+test "where the animals are and how they are posed, in ten gardens over many minutes" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/scene/vectors/herd.json")? }
+    let want = std.json.decode<Want>(text)?
+    let w = world()
+    for run in want.runs { play(w, want, run) }
+}
+
+test "a tree's perches, and sizes on screen, as the garden has them" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/scene/vectors/herd.json")? }
+    let want = std.json.decode<Want>(text)?
+    let w = world()
+    let got = scene.herd.perches_of(w.shape)
+    assert got.len() == want.perches.len() && got.len() > 10
+    for i in 0..got.len() {
+        let p = want.perches[i]
+        assert got[i].limb.to_f64() == p[0]
+        assert close(got[i].x, p[1]) && close(got[i].y, p[2]) && close(got[i].z, p[3])
+    }
+    let c = want.cam
+    let cam = camera(c[0], c[1], c[2], base.v3(c[3], c[4], c[5]), c[6], c[7], c[8])
+    let view = scene.camera.view_of(cam)
+    for s in want.spots {
+        let at = base.v3(s[0], s[1], s[2])
+        assert close(scene.herd.rows_across(cam, view, at, 0.8, ROW_PX), s[3])
+        assert close(scene.herd.boost_for(cam, view, at, 0.3, ROW_PX), s[4])
+        assert close(scene.herd.boost_for(cam, view, at, 0.5, ROW_PX, 17.0), s[5])
+        let f = scene.herd.footprint_of(Window { cam: .Some(cam), view }, .None, at, 0.5, 0.8) ?? .{ c0: 0.0, r0: 0.0, c1: 0.0, r1: 0.0 }
+        assert close(f.c0, s[6]) && close(f.r0, s[7]) && close(f.c1, s[8]) && close(f.r1, s[9])
+    }
+}
+
+// ---- the rules ----
+
+priv fn name_of(creature: u64) -> str { if creature < 7 { IDS[creature] } else { GUESTS[creature - 7] } }
+priv fn is_guest(creature: u64) -> bool { creature >= 7 }
+
+priv fn live(night: bool = false) -> scene.herd.Now { .{ night, paused: false } }
+priv fn held(night: bool = false) -> scene.herd.Now { .{ night, paused: true } }
+
+/// Whether two herds are in the same places.
+priv fn same(a: [scene.herd.Pose], b: [scene.herd.Pose]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let (p, q) = (a[i], b[i])
+        if p.creature != q.creature || p.resting != q.resting || p.perch != q.perch { return false }
+        for d in [p.x - q.x, p.y - q.y, p.z - q.z, p.heading - q.heading] { if d.abs() > 1e-9 { return false } }
+    }
+    true
+}
+
+/// A camera that sees everything.
+priv fn wide() -> scene.Camera { camera(0.0, 0.5, 30.0, base.v3(0.0, 0.0, 0.0), 1000.0, 2000.0, 2000.0) }
+priv fn World.drawn(w: World, mut h: scene.herd.Herd) -> Vec<scene.herd.Drawn> { h.drawn(w.zoo, wide(), scene.camera.view_of(wide())) }
+
+/// The poses of every part, laid end to end.
+priv fn posed(drawn: [scene.herd.Drawn]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for d in drawn { if d.how.pose is .Some(m) { for x in m.m { out.push(x) } } }
+    out
+}
+
+/// Whether a pose is inside one of the decorations, or just over it.
+priv fn inside(p: scene.herd.Pose, list: [scene.herd.Obstacle]) -> bool {
+    for o in list { if p.alt < o.tall + 0.3 && (o.x - p.x).hypot(o.z - p.z) < o.r + p.foot * 0.5 { return true } }
+    false
+}
+
+/// How far a perched animal is from its limb's line, and how far along the limb that is.
+priv fn along_limb(limb: scene.tree.Limb, p: scene.herd.Pose) -> (f64, f64) {
+    let best = std.f64.INFINITY
+    let at: f64 = 0.0
+    for k in 1..limb.nodes.len() {
+        let a = limb.nodes[k - 1]
+        let b = limb.nodes[k]
+        let (dx, dy, dz) = (b.p.x - a.p.x, b.p.y - a.p.y, b.p.z - a.p.z)
+        let long = dx * dx + dy * dy + dz * dz
+        let u = base.clamp01(((p.x - a.p.x) * dx + (p.y - a.r - a.p.y) * dy + (p.z - a.p.z) * dz) / (if long > 0.0 { long } else { 1.0 }))
+        let off = (p.x - a.p.x - dx * u).hypot(p.y - a.p.y - dy * u).hypot(p.z - a.p.z - dz * u)
+        if off < best {
+            best = off
+            at = a.s + (b.s - a.s) * u
+        }
+    }
+    (best, at)
+}
+
+/// The rule a pose breaks, or nothing.
+priv fn broken(w: World, l: scene.herd.Land, p: scene.herd.Pose, boxes: [scene.herd.Box]) -> str {
+    let r = p.x.hypot(p.z)
+    if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() { return "is somewhere" }
+    if (p.y - (scene.mesh.ground_at(r) + p.alt)).abs() >= 1e-9 { return "stands at its height over the ground" }
+    if p.alt < scene.herd.AIR {
+        if r > l.radius { return "stays on the island" }
+        if r < l.trunk + p.foot { return "keeps off the trunk's foot" }
+        for q in l.plants { if (q.x - p.x).hypot(q.z - p.z) < scene.plants.PLANT_REACH + p.foot * 0.5 { return "keeps off the plants" } }
+        for o in l.obstacles { if (o.x - p.x).hypot(o.z - p.z) < o.r + p.foot * 0.5 { return "keeps off the decorations" } }
+    } else {
+        if r > l.radius + 1.2 { return "does not fly out over the void" }
+        if p.y < l.trunk_top + 0.3 && r < l.trunk + p.foot { return "does not fly into the trunk" }
+        // In a hop or in flight, below a decoration's top it keeps as clear of it as on the ground.
+        if inside(p, l.obstacles) { return "does not hop or fly into a decoration" }
+    }
+    if p.resting && boxes.len() > 0 {
+        if scene.herd.footprint_of(Plain {}, .None, base.v3(p.x, p.y, p.z), p.tall, p.size) is .Some(f) { for b in boxes { if f.meets(b) { return "does not rest over an avoided box" } } }
+    }
+    if p.perch is .Some(id) {
+        if name_of(p.creature) != "bird" && name_of(p.creature) != "owl" { return "only the bird and the owl perch" }
+        for limb in w.shape.limbs {
+            if limb.id != id { continue }
+            let (off, at) = along_limb(limb, p)
+            if off >= 0.1 + limb.nodes[0].r { return "sits on its limb" }
+            if at < limb.len - (scene.herd.PERCH_BACK * limb.len).max(scene.herd.PERCH_IN * limb.pad.r) - 1e-6 { return "sits on the limb's outer end" }
+            return ""
+        }
+        return "perches on a limb of the tree"
+    }
+    ""
+}
+
+/// Every animal keeps the rules.
+priv fn keeps(w: World, l: scene.herd.Land, h: scene.herd.Herd, t: f64, boxes: [scene.herd.Box] = []) needs { std.test.Asserts } {
+    for p in h.poses {
+        let rule = broken(w, l, p, boxes)
+        if rule != "" { std.test.fail_msg("at ${t} s the ${name_of(p.creature)} at ${p.x} ${p.y} ${p.z}: ${rule}") }
+    }
+}
+
+const BOXES: [scene.herd.Box; 2] = [scene.herd.Box { c0: 36.0, r0: 16.0, c1: 48.0, r1: 18.0 }, scene.herd.Box { c0: 20.0, r0: 26.0, c1: 30.0, r1: 34.0 }]
+
+priv fn snapshots(w: World) -> Vec<Vec<scene.herd.Pose>> {
+    let h = w.herd(4242)
+    let out: Vec<Vec<scene.herd.Pose>> = []
+    let t: f64 = 0.0
+    while t < 2000.0 {
+        h.update(w.zoo, t, .{ night: (t / 300.0).floor() % 2.0 == 1.0, paused: false, avoid: [.{ c0: 30.0, r0: 10.0, c1: 50.0, r1: 14.0 }] }, Plain {})
+        if (t % 250.0 - 100.0).abs() < 0.01 { h.celebrate(t, Plain {}) }
+        if (t % 10.0).abs() < 0.01 { out.push(h.poses.clone()) }
+        t += 0.25
+    }
+    out
+}
+
+test "the same seed and times give the same places, whatever frames are drawn on the way" {
+    let w = world()
+    let (one, two) = (snapshots(w), snapshots(w))
+    assert one.len() == 200 && one == two
+    let a = w.herd(99)
+    let b = w.herd(99)
+    let t: f64 = 0.0
+    while t <= 700.0 {
+        a.update(w.zoo, t, live(), scene.herd.Unseen {})
+        t += 0.1
+    }
+    t = 0.0
+    while t <= 700.0 {
+        b.update(w.zoo, t, live(), scene.herd.Unseen {})
+        t += 0.7
+    }
+    a.update(w.zoo, 700.0, live(), scene.herd.Unseen {})
+    b.update(w.zoo, 700.0, live(), scene.herd.Unseen {})
+    assert same(a.poses, b.poses)
+    let other = w.herd(4243)
+    other.update(w.zoo, 500.0, live(), scene.herd.Unseen {})
+    a.update(w.zoo, 500.0, live(), scene.herd.Unseen {})
+    assert !same(other.poses, a.poses)
+}
+
+test "never more out than the cap, and the owl only at night" {
+    let w = world()
+    let h = w.few(7, IDS, 3)
+    let t: f64 = 0.0
+    while t < 600.0 {
+        let cap = (t / 100.0).floor().to_u64() % 6
+        h.set_animals(IDS, cap.to_i64())
+        let night = (t / 50.0).floor() % 2.0 == 1.0
+        h.update(w.zoo, t, live(night), scene.herd.Unseen {})
+        assert h.count() <= cap && h.poses.len() <= cap
+        if !night { for p in h.poses { assert name_of(p.creature) != "owl" } }
+        t += 0.5
+    }
+    let owl = w.few(7, ["owl"], 3)
+    owl.update(w.zoo, 0.0, live(), scene.herd.Unseen {})
+    assert owl.count() == 0
+    owl.update(w.zoo, 1.0, live(true), scene.herd.Unseen {})
+    assert owl.count() == 1 && name_of(owl.poses[0].creature) == "owl"
+    owl.update(w.zoo, 2.0, live(), scene.herd.Unseen {})
+    assert owl.count() == 0
+}
+
+test "paused, nothing moves, however long" {
+    let w = world()
+    let h = w.herd(31)
+    let t: f64 = 0.0
+    while t < 120.0 {
+        h.update(w.zoo, t, live(true), scene.herd.Unseen {})
+        t += 0.1
+    }
+    let still = h.poses.clone()
+    let parts = posed(w.drawn(mut h))
+    assert parts.len() > 0
+    t = 120.0
+    while t < 5000.0 {
+        h.update(w.zoo, t, .{ night: true, paused: true, avoid: [.{ c0: -999.0, r0: -999.0, c1: 999.0, r1: 999.0 }] }, Plain {})
+        // Where they are, not how large they are drawn: that goes by the camera, which the run up to here did not have.
+        assert same(h.poses, still)
+        t += 7.3
+    }
+    assert posed(w.drawn(mut h)) == parts
+    h.update(w.zoo, 120.5, live(true), scene.herd.Unseen {})
+    assert h.poses.len() > 0
+}
+
+test "10,000 seconds of roaming keep every rule" {
+    let w = world()
+    let l = w.land()
+    let (perched, sat, flew, grounded) = (0u64, 0u64, 0u64, 0u64)
+    for (night, seed) in [(true, 1u32), (false, 2u32), (true, 3u32)] {
+        let h = w.herd(seed)
+        let t: f64 = 0.0
+        while t < 10_000.0 / 3.0 {
+            h.update(w.zoo, t, .{ night, paused: false, avoid: [BOXES[0], BOXES[1]] }, Plain {})
+            if (t % 400.0 - 200.0).abs() < 0.05 { h.celebrate(t, Plain {}) }
+            keeps(w, l, h, t, BOXES)
+            for p in h.poses {
+                if p.perch is .Some(_) { perched += 1 }
+                if p.alt >= scene.herd.AIR && p.perch is .None { flew += 1 } else { grounded += 1 }
+                if p.resting && p.x.hypot(p.z) < l.trunk + p.foot + 0.45 { sat += 1 }
+            }
+            t += 0.1
+        }
+    }
+    assert perched > 0 && flew > 0 && grounded > 0 && sat > 0
+}
+
+test "a perch hidden behind leaves is left at once, and not chosen while it is hidden" {
+    let w = world()
+    let h = w.few(5, ["bird", "owl"], 5)
+    let open: u64 = 0
+    let t: f64 = 0.0
+    while t < 600.0 {
+        h.update(w.zoo, t, live(true), Plain {})
+        for p in h.poses { if p.perch is .Some(_) { open += 1 } }
+        t += 0.25
+    }
+    assert open > 0
+    t = 600.0
+    while t < 1800.0 {
+        h.update(w.zoo, t, live(true), Plain { front: .Some(1.0) })
+        if t > 600.5 { for p in h.poses { assert p.perch is .None } }
+        t += 0.25
+    }
+}
+
+/// Runs a garden whose ground has just changed: whether every animal was clear within 30 s, and then 600 s by the rules.
+priv fn moves_off(w: World, mut h: scene.herd.Herd, l: scene.herd.Land, from: f64) -> bool needs { std.test.Asserts } {
+    let t = from
+    let off = false
+    while t < from + 30.0 && !off {
+        h.update(w.zoo, t, live(), scene.herd.Unseen {})
+        off = true
+        for p in h.poses {
+            if inside(p, l.obstacles) { off = false }
+            if p.alt < scene.herd.AIR { for q in l.plants { if (q.x - p.x).hypot(q.z - p.z) < scene.plants.PLANT_REACH + p.foot * 0.5 { off = false } } }
+        }
+        if !off { t += 0.1 }
+    }
+    let end = t + 600.0
+    while off && t < end {
+        h.update(w.zoo, t, live(), scene.herd.Unseen {})
+        keeps(w, l, h, t)
+        t += 0.1
+    }
+    off
+}
+
+/// Three animals after a minute, and those of them on the ground.
+priv fn minute_old(w: World) -> (scene.herd.Herd, Vec<scene.herd.Pose>, f64) {
+    let h = w.few(5, ["rabbit", "cat", "snail"], 3)
+    let t: f64 = 0.0
+    while t < 60.0 {
+        h.update(w.zoo, t, live(), scene.herd.Unseen {})
+        t += 0.1
+    }
+    let under: Vec<scene.herd.Pose> = []
+    for p in h.poses { if p.alt < scene.herd.AIR { under.push(p) } }
+    (h, under, t)
+}
+
+test "an animal moves off a plant or a decoration that comes up under it" {
+    let w = world()
+    let (h, under, t) = minute_old(w)
+    assert under.len() > 0
+    let extra = under.map { p => scene.herd.Spot { x: p.x, z: p.z } }
+    h.set_land(w.land(extra))
+    assert moves_off(w, mut h, w.land(extra), t)
+    let (g, below, s) = minute_old(w)
+    let circles = below.map { p => scene.herd.Obstacle { x: p.x, z: p.z, r: 0.5, tall: 0.9 } }
+    g.set_land(w.land([], circles))
+    assert moves_off(w, mut g, w.land([], circles), s)
+}
+
+test "animals go round the decorations of two gardens and never rest on one" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/scene/vectors/herd.json")? }
+    let want = std.json.decode<Want>(text)?
+    let w = world()
+    let (trespass, rested) = (0u64, 0u64)
+    for seed in [5u32, 2026] {
+        let circles = obstacles_of(want, seed)
+        let (pond, near) = (false, false)
+        for o in circles {
+            let far = o.x.hypot(o.z)
+            if far < ROAM { pond = true }
+            if far - o.r > ROAM && far - o.r < ROAM + 1.2 { near = true }
+        }
+        assert pond && near
+        let l = w.land([], circles)
+        let h = w.herd(seed)
+        h.set_land(w.land([], circles))
+        // The same animals in a garden with no decorations do cross that ground, so keeping off it is the circles' doing.
+        let free = w.herd(seed)
+        let t: f64 = 0.0
+        while t < 1600.0 {
+            let night = (t / 400.0).floor() % 2.0 == 1.0
+            h.update(w.zoo, t, live(night), scene.herd.Unseen {})
+            free.update(w.zoo, t, live(night), scene.herd.Unseen {})
+            if (t % 400.0 - 200.0).abs() < 0.05 { h.celebrate(t, scene.herd.Unseen {}) }
+            keeps(w, l, h, t)
+            for p in h.poses { if p.resting { rested += 1 } }
+            for p in free.poses { if inside(p, circles) { trespass += 1 } }
+            t += 0.1
+        }
+    }
+    assert trespass > 100
+    assert rested > 1000
+}
+
+// ---- through a real camera ----
+
+/// The opening camera's like, `dist` from the trunk.
+priv fn from_afar(dist: f64) -> scene.Camera { camera(0.0, 0.35, dist, base.v3(0.0, 0.0, 0.0), 1500.0, 1280.0, 800.0) }
+
+/// An animal seen from a place is drawn up to `least` rows across, at most MAX_BOOST times its size, and one that big already is its own size.
+priv fn boosted_well(own: f64, b: f64, least: f64) -> bool {
+    if b < 1.0 || b > scene.herd.MAX_BOOST { return false }
+    if b != scene.herd.MAX_BOOST && own * b < least - 1e-9 { return false }
+    if b > 1.0 && own * b > least + 1e-9 { return false }
+    own < least || b == 1.0
+}
+
+test "seen from afar an animal is drawn larger, up to its rows, and close up its own size" {
+    let w = world()
+    let origin = base.v3(0.0, 0.0, 0.0)
+    for c in w.zoo.all { if !c.visitor { assert c.size >= c.tall - 1e-9 && c.size < 2.0 } }
+    assert w.zoo.all[1].size > 3.0 * w.zoo.all[1].tall
+    let last: f64 = 0.0
+    for dist in [1.0f64, 2.0, 4.0, 8.0, 16.0, 26.0, 40.0, 80.0, 400.0] {
+        let cam = from_afar(dist)
+        let view = scene.camera.view_of(cam)
+        for c in w.zoo.all {
+            let least = if c.visitor { c.look.rows } else { scene.animals.MIN_ROWS }
+            let own = c.size * cam.focal / cam.dist / ROW_PX
+            let b = scene.herd.boost_for(cam, view, origin, c.size, ROW_PX, least)
+            assert boosted_well(own, b, least)
+            // A visitor is never drawn smaller for being one.
+            assert b >= scene.herd.boost_for(cam, view, origin, c.size, ROW_PX)
+            if c.id == "rabbit" {
+                assert b >= last
+                last = b
+            }
+        }
+    }
+    assert scene.herd.boost_for(from_afar(4.0), scene.camera.view_of(from_afar(4.0)), origin, w.zoo.all[4].size, ROW_PX) == 1.0
+}
+
+test "an animal near the eye is not magnified, though the camera looks far past it" {
+    let w = world()
+    let cam = scene.Camera { yaw: 0.4, pitch: 0.5, ..from_afar(15.0) }
+    let view = scene.camera.view_of(cam)
+    for d in [1.5f64, 2.5, 4.0] {
+        let at = base.v3(view.bx * (cam.dist - d), view.by * (cam.dist - d), view.bz * (cam.dist - d))
+        for i in 0u64..7 {
+            let c = w.zoo.all[i]
+            let own = scene.herd.rows_across(cam, view, at, c.size, ROW_PX)
+            assert near(own, c.size * cam.focal / d / ROW_PX, 1e-6)
+            let b = scene.herd.boost_for(cam, view, at, c.size, ROW_PX)
+            assert own * b <= own.max(scene.animals.MIN_ROWS) + 1e-9
+            if own >= scene.animals.MIN_ROWS { assert b == 1.0 }
+        }
+    }
+    // The frame agrees: a butterfly 2 units in front of the eye is posed at its own scale.
+    let h = w.few(3, ["butterfly"], 1)
+    h.update(w.zoo, 0.0, live(), scene.herd.Unseen {})
+    let p = h.poses[0]
+    let close_by = scene.Camera { target: base.v3(p.x - view.bx * 13.0, p.y - view.by * 13.0, p.z - view.bz * 13.0), ..cam }
+    let drawn = h.drawn(w.zoo, close_by, view, ROW_PX)
+    assert drawn.len() > 0
+    for d in drawn {
+        let c = w.zoo.all[d.creature]
+        let .Some(ball) = d.how.ball else {
+            std.test.fail_msg("a posed part has a ball")
+            return
+        }
+        assert ball.r <= c.parts[d.part].mesh.ball.r * c.look.scale + 0.02 + 1e-6
+    }
+}
+
+test "drawing at a boost never moves the animals, and each is cut out by a number" {
+    let w = world()
+    let a = w.herd(11)
+    let b = w.herd(11)
+    let drawn: Vec<scene.herd.Drawn> = []
+    for i in 0u64..300 {
+        a.update(w.zoo, i.to_f64() / 10.0, live(true), scene.herd.Unseen {})
+        b.update(w.zoo, i.to_f64() / 10.0, live(true), scene.herd.Unseen {})
+        let cam = from_afar(4.0 + (i % 50).to_f64())
+        drawn = a.drawn(w.zoo, cam, scene.camera.view_of(cam), ROW_PX)
+    }
+    assert a.poses == b.poses
+    assert drawn.len() > 0
+    for d in drawn { assert d.how.halo >= 1 && d.how.halo < 255 }
+}
+
+/// A camera near the island with the composer across its foot: 640 px wide in the middle, the lowest 90 px.
+priv fn composer() -> (scene.Camera, scene.herd.Box) {
+    let cam = scene.Camera { home: 13.0, ..camera(0.3, 0.45, 9.0, base.v3(0.0, 0.3, 0.0), 1100.0, 640.0, 400.0) }
+    let rows = 2.0 * cam.half_h / ROW_PX
+    (cam, .{ c0: ((cam.half_w - 320.0) / 7.0).floor(), r0: (rows - 90.0 / ROW_PX).floor(), c1: ((cam.half_w + 320.0) / 7.0).ceil(), r1: rows.ceil() })
+}
+
+test "no animal rests under the composer, seen through a real camera" {
+    let w = world()
+    let (cam, band) = composer()
+    let view = scene.camera.view_of(cam)
+    let screen = Window { cam: .Some(cam), view }
+    let .Some(edge) = screen.place(.None, view.bx * ROAM * 0.9, 0.0, view.bz * ROAM * 0.9) else {
+        std.test.fail_msg("the near edge is in sight")
+        return
+    }
+    assert edge.row >= band.r0 && edge.row <= band.r1 && edge.col >= band.c0 && edge.col <= band.c1
+    let (rested, in_band, above) = (0u64, 0u64, 0u64)
+    for seed in [1u32, 2, 3, 4] {
+        let h = w.herd(seed)
+        let t: f64 = 0.0
+        while t < 1500.0 {
+            h.update(w.zoo, t, .{ night: seed % 2 == 0, paused: false, avoid: [band], sight: .Some(.{ cam, view, row_px: ROW_PX }) }, screen)
+            for p in h.poses {
+                if !p.resting { continue }
+                rested += 1
+                let at = base.v3(p.x, p.y, p.z)
+                let size = w.zoo.all[p.creature].size
+                assert near(p.size, size * scene.herd.boost_for(cam, view, at, size, ROW_PX), 1e-9)
+                let .Some(f) = scene.herd.footprint_of(screen, .None, at, p.tall, p.size) else { continue }
+                if f.meets(band) { in_band += 1 } else if f.r1 >= band.r0 - 6.0 && f.c0 <= band.c1 && band.c0 <= f.c1 { above += 1 }
+            }
+            t += 0.1
+        }
+    }
+    assert in_band == 0
+    assert rested > 0 && above > 0
+}
+
+/// Whether the visitor rests behind the trunk, and whether it is further off than it.
+priv fn hidden(w: World, h: scene.herd.Herd, guest: u64, screen: Window) -> (bool, bool) {
+    let .Some(cam) = screen.cam else { return (false, false) }
+    let girth = 1.6 * w.shape.girth
+    let g = scene.mesh.ground_at(0.0)
+    for p in h.poses {
+        if p.creature != guest { continue }
+        let .Some(at) = screen.place(.None, p.x, p.y, p.z) else { return (true, true) }
+        let .Some(trunk) = screen.place(.None, 0.0, g, 0.0) else { return (true, true) }
+        let .Some(edge) = screen.place(.None, screen.view.rx * girth, g, screen.view.rz * girth) else { return (true, true) }
+        let behind = at.depth > trunk.depth
+        return (p.resting && behind && (at.col - trunk.col).abs() < (edge.col - trunk.col).abs() + p.size * cam.focal / at.depth / 7.0 * 0.4, behind)
+    }
+    (true, true)
+}
+
+test "a lucky visitor is never at rest behind the trunk, neither roaming nor with motion paused" {
+    let w = world()
+    let (cam, band) = composer()
+    let view = scene.camera.view_of(cam)
+    let screen = Window { cam: .Some(cam), view }
+    let far: u64 = 0
+    for seed in 1u32..61 {
+        for i in 0u64..3 {
+            let h = w.few(seed, IDS, 3)
+            h.set_visitor(w.zoo, .Some(GUESTS[i]))
+            let sight = scene.herd.Sight { cam, view, row_px: ROW_PX }
+            h.update(w.zoo, 0.0, .{ night: false, paused: true, avoid: [band], sight: .Some(sight) }, screen)
+            let (lost, behind) = hidden(w, h, 7 + i, screen)
+            assert !lost
+            if behind { far += 1 }
+            let t: f64 = 0.0
+            while seed <= 6 && t < 200.0 {
+                h.update(w.zoo, t, .{ night: false, paused: false, avoid: [band], sight: .Some(sight) }, screen)
+                let (gone, back) = hidden(w, h, 7 + i, screen)
+                assert !gone
+                if back { far += 1 }
+                t += 0.25
+            }
+        }
+    }
+    assert far > 0
+}
+
+// ---- lucky visitors ----
+
+test "one visitor at a time, first within the cap, in place of a weaker one, and gone at once" {
+    let w = world()
+    for seed in 0u32..40 {
+        for cap in 0i64..6 {
+            for night in [false, true] {
+                let h = w.few(seed, IDS, cap)
+                let i = ((seed.to_i64() + cap) % 3).to_u64()
+                h.set_visitor(w.zoo, .Some(GUESTS[i]))
+                h.update(w.zoo, 0.0, live(night), scene.herd.Unseen {})
+                assert h.count().to_i64() <= cap
+                if cap == 0 {
+                    assert h.count() == 0 && h.guest() is .None
+                    continue
+                }
+                assert h.poses[0].creature == 7 + i && h.guest() == .Some(7 + i)
+                let others: Vec<u64> = []
+                for k in 1..h.poses.len() { others.push(h.poses[k].creature) }
+                assert others == w.zoo.choose(IDS, cap - 1, night, seed)
+                for c in others { assert !is_guest(c) }
+                // Every part is cut out by its animal's own number, under a legendary plant's 20: the animals' are 1 to 7, the visitors' 8, 9 and 10.
+                for d in w.drawn(mut h) { assert d.how.halo.to_u64() == d.creature + 1 }
+            }
+        }
+    }
+    let h = w.few(3, IDS, 3)
+    h.update(w.zoo, 0.0, live(), scene.herd.Unseen {})
+    let before = h.poses.map { p => p.creature }
+    assert before.len() == 3
+    h.set_visitor(w.zoo, .Some("gold-hare"))
+    h.update(w.zoo, 1.0, live(), scene.herd.Unseen {})
+    let now: Vec<u64> = [7]
+    for c in w.zoo.choose(IDS, 2, false, 3) { now.push(c) }
+    assert h.poses.map { p => p.creature } == now
+    h.set_visitor(w.zoo, .Some("silver-fox"))
+    h.update(w.zoo, 2.0, live(), scene.herd.Unseen {})
+    assert h.poses.filter { p => is_guest(p.creature) }.map { p => p.creature } == [8u64]
+    h.set_visitor(w.zoo, .Some("dragon"))
+    h.update(w.zoo, 3.0, live(), scene.herd.Unseen {})
+    assert h.guest() is .None
+    h.set_visitor(w.zoo, .Some("white-stag"))
+    h.update(w.zoo, 4.0, live(), scene.herd.Unseen {})
+    assert h.guest() == .Some(9)
+    h.set_visitor(w.zoo, .None)
+    h.update(w.zoo, 5.0, live(), scene.herd.Unseen {})
+    assert h.guest() is .None
+    assert h.poses.map { p => p.creature } == before
+}
+
+priv fn turn_between(a: f64, b: f64) -> f64 { (a - b).sin().atan2((a - b).cos()).abs() }
+
+/// A garden 40 s old with four animals out, and a visitor about to come.
+priv fn ready(w: World, seed: u32, guest: str, arrive: bool) -> scene.herd.Herd {
+    let h = w.few(seed, ["snail", "rabbit", "cat", "fox"], 5)
+    let t: f64 = 0.0
+    while t < 40.0 {
+        h.update(w.zoo, t, live(), Plain {})
+        t += 0.1
+    }
+    h.set_visitor(w.zoo, .Some(guest.clone()), arrive)
+    h
+}
+
+/// Whether the visitor, drawn first, is whole and in its ordinary light.
+priv fn ordinary(w: World, mut h: scene.herd.Herd) -> bool {
+    for d in w.drawn(mut h) { if is_guest(d.creature) && (d.how.grow is .Some(_) || d.how.glint >= 0.45) { return false } }
+    true
+}
+
+test "a visitor comes in from the island's edge with a glint that fades, and the animals at rest turn to it" {
+    let w = world()
+    let l = w.land()
+    let (came, greeted) = (0u64, 0u64)
+    for seed in 1u32..31 {
+        let guest = GUESTS[(seed % 3).to_u64()]
+        let h = ready(w, seed, guest, true)
+        // The animals at rest on the ground as it comes are the ones that can turn to it.
+        let resting = h.poses.filter { p => p.resting && p.alt < scene.herd.AIR && p.perch is .None }
+        assert h.arrival_showing()
+        h.update(w.zoo, 40.0, live(), Plain {})
+        let at = h.poses[0]
+        assert name_of(at.creature) == guest
+        let edge = at.x.hypot(at.z)
+        let from_edge = edge > l.radius - 0.05
+        assert edge <= l.radius
+        if from_edge {
+            came += 1
+            assert turn_between(at.heading, (-at.x).atan2(-at.z)) < 1e-6
+        }
+        for d in w.drawn(mut h) { if is_guest(d.creature) { assert d.how.glint >= scene.herd.ARRIVE_LIGHT && d.how.grow is .Some(g) && g < 1.0 } }
+        assert h.arrival_showing()
+        let last = std.f64.INFINITY
+        let turned = false
+        let t: f64 = 40.1
+        while t < 40.0 + scene.herd.ARRIVE_GLINT_S + 3.0 {
+            h.update(w.zoo, t, live(), Plain {})
+            keeps(w, l, h, t)
+            let g = w.drawn(mut h)[0].how.glint
+            if t < 40.0 + scene.herd.ARRIVE_GLINT_S { assert g < last + 0.08 }
+            last = g
+            // Two seconds in, those that were at rest and have not gone their own way face along the line to its place.
+            if !turned && t >= 42.0 {
+                turned = true
+                let to = h.poses[0]
+                for was in resting {
+                    let out = false
+                    for p in h.poses {
+                        if p.creature != was.creature { continue }
+                        out = true
+                        if (p.x - was.x).hypot(p.z - was.z) <= 1e-6 && turn_between(p.heading, (to.x - p.x).atan2(to.z - p.z)) < 0.5 { greeted += 1 }
+                    }
+                    assert out
+                }
+            }
+            t += 0.1
+        }
+        assert !h.arrival_showing()
+        let rest = h.poses[0]
+        if from_edge { assert rest.x.hypot(rest.z) < l.radius - 0.8 }
+        for d in w.drawn(mut h) {
+            // A steady light of its own, well under the glint of its coming. The animals that live here give none.
+            if is_guest(d.creature) { assert d.how.glint > 0.0 && d.how.glint < 0.45 && d.how.grow is .None } else { assert d.how.glint == 0.0 }
+        }
+        // The composer's box over the whole near half: the way in may be from there.
+        let front = ready(w, seed, guest, true)
+        front.update(w.zoo, 40.0, .{ night: false, paused: false, avoid: [.{ c0: 0.0, r0: 24.0, c1: 80.0, r1: 48.0 }] }, Plain {})
+        if from_edge { assert front.poses[0].x.hypot(front.poses[0].z) > l.radius - 0.05 }
+    }
+    assert came >= 27
+    assert greeted >= 15
+}
+
+test "no animal jerks as a visitor comes" {
+    let w = world()
+    let held_to: u64 = 0
+    for seed in 1u32..31 {
+        let guest = GUESTS[(seed % 3).to_u64()]
+        let h = ready(w, seed, guest, true)
+        h.set_visitor(w.zoo, .None)
+        h.update(w.zoo, 40.0 - 1.0 / 30.0, live(), Plain {})
+        h.set_visitor(w.zoo, .Some(guest), true)
+        let first = h.poses.clone()
+        let before = w.drawn(mut h)
+        let t: f64 = 40.0
+        while t < 40.1 {
+            h.update(w.zoo, t, live(), Plain {})
+            let now = w.drawn(mut h)
+            for was in first {
+                if !was.resting { continue }
+                // One that was about to walk off anyway walks.
+                let stays = false
+                for p in h.poses { if p.creature == was.creature && (p.x - was.x).hypot(p.z - was.z) <= 1e-6 { stays = true } }
+                if !stays { continue }
+                held_to += 1
+                let a = posed(before.filter { d => d.creature == was.creature })
+                let b = posed(now.filter { d => d.creature == was.creature })
+                assert a.len() == b.len() && a.len() > 0
+                for k in 0..a.len() { assert (a[k] - b[k]).abs() < 0.15 }
+            }
+            before = now
+            t += 1.0 / 30.0
+        }
+    }
+    assert held_to > 100
+}
+
+test "the same seed sees the same coming, and paused a visitor is simply there" {
+    let w = world()
+    for seed in 1u32..31 {
+        let guest = GUESTS[(seed % 3).to_u64()]
+        let a = ready(w, seed, guest, true)
+        let b = ready(w, seed, guest, true)
+        let t: f64 = 40.0
+        while t < 60.0 {
+            a.update(w.zoo, t, live(), Plain {})
+            b.update(w.zoo, t, live(), Plain {})
+            t += 0.1
+        }
+        assert a.poses == b.poses
+        // Motion paused just after it came: it is whole and in its ordinary light, at once and for as long as the pause lasts.
+        for after in [0.0f64, 0.2, 0.6] {
+            let q = ready(w, seed, guest, true)
+            t = 40.0
+            while t <= 40.0 + after + 1e-9 {
+                q.update(w.zoo, t, live(), Plain {})
+                t += 0.1
+            }
+            q.settle()
+            for later in [0.0f64, 30.0] {
+                q.update(w.zoo, 40.0 + after + later, held(), Plain {})
+                assert ordinary(w, mut q)
+            }
+        }
+        // Paused as it comes: nothing is made of it. It is where an animal that was simply there would be, and stays.
+        let p = ready(w, seed, guest, true)
+        p.update(w.zoo, 40.0, held(), Plain {})
+        assert !p.arrival_showing()
+        assert ordinary(w, mut p)
+        let still = p.poses.clone()
+        let parts = posed(w.drawn(mut p))
+        t = 41.0
+        while t < 400.0 {
+            p.update(w.zoo, t, held(), Plain {})
+            assert p.poses == still
+            t += 9.7
+        }
+        assert posed(w.drawn(mut p)) == parts
+        let q = ready(w, seed, guest, false)
+        q.update(w.zoo, 40.0, held(), Plain {})
+        assert q.poses == still
+    }
+}
+
+test "a visitor that comes again while it is here glints where it stands" {
+    let w = world()
+    let h = w.few(5, IDS, 4)
+    h.set_visitor(w.zoo, .Some("gold-hare"))
+    let t: f64 = 0.0
+    while t < 30.0 {
+        h.update(w.zoo, t, live(), Plain {})
+        t += 0.1
+    }
+    let was = h.poses[0]
+    h.set_visitor(w.zoo, .Some("gold-hare"), true)
+    h.update(w.zoo, 30.0, live(), Plain {})
+    assert (h.poses[0].x - was.x).hypot(h.poses[0].z - was.z) < 0.2
+    let first = w.drawn(mut h)[0].how
+    assert first.glint >= scene.herd.ARRIVE_LIGHT && first.grow is .None
+}
+
+test "10,000 seconds with visitors coming and going keep every rule" {
+    let w = world()
+    let l = w.land()
+    let (walked, rested) = (0u64, 0u64)
+    let nearest: [f64; 3] = [99.0; 3]
+    for (night, seed) in [(true, 11u32), (false, 12u32), (true, 13u32)] {
+        let h = w.herd(seed)
+        for i in 0u64..33_334 {
+            let t = i.to_f64() / 10.0
+            // Every 400 s another visitor comes, or the same again, or one while it is here. Now and then there is none for a while.
+            let turn = i / 4000
+            if i % 4000 == 0 { h.set_visitor(w.zoo, if turn % 4 == 3 { .None } else { .Some(GUESTS[(turn + seed.to_u64()) % 3]) }, turn % 2 == 0) }
+            if i % 4000 == 1300 { h.set_visitor(w.zoo, if h.guest() is .Some(g) { .Some(name_of(g)) } else { .None }, true) }
+            h.update(w.zoo, t, .{ night, paused: false, avoid: [BOXES[0], BOXES[1]] }, Plain {})
+            if i % 4000 == 2000 { h.celebrate(t, Plain {}) }
+            assert h.count() <= 5
+            keeps(w, l, h, t, BOXES)
+            for p in h.poses {
+                if !is_guest(p.creature) { continue }
+                // A hop at most: it never flies or perches.
+                assert p.alt < 0.3 && p.perch is .None
+                if p.resting { rested += 1 } else { walked += 1 }
+                nearest[p.creature - 7] = nearest[p.creature - 7].min(p.x.hypot(p.z))
+            }
+        }
+    }
+    assert walked > 0 && rested > 0
+    for n in nearest { assert n < l.radius - 1.5 }
+}
+
+test "from the first camera a visitor is the largest animal on screen" {
+    let w = world()
+    let cam = from_afar(26.0)
+    let view = scene.camera.view_of(cam)
+    let h = w.herd(21)
+    h.set_visitor(w.zoo, .Some("gold-hare"))
+    h.update(w.zoo, 0.0, .{ night: false, paused: false, sight: .Some(.{ cam, view, row_px: ROW_PX }) }, scene.herd.Unseen {})
+    let guest = h.poses[0]
+    let hare = w.zoo.all[7]
+    assert near(guest.size, hare.size * scene.herd.boost_for(cam, view, base.v3(guest.x, guest.y, guest.z), hare.size, ROW_PX, hare.look.rows), 1e-9)
+    for k in 1..h.poses.len() { assert guest.size > 1.2 * h.poses[k].size }
+}
+
+/// The middle of some frames' times in ms: an update, the poses and the posed parts of five animals, with a visitor among them or not.
+priv fn frame_ms(w: World, visitor: bool) -> f64 {
+    let cam = scene.Camera { home: 26.0, ..camera(0.0, 0.3, 26.0, base.v3(0.0, 0.0, 0.0), 1500.0, 1280.0, 800.0) }
+    let view = scene.camera.view_of(cam)
+    let h = w.herd(11)
+    if visitor { h.set_visitor(w.zoo, .Some("white-stag")) }
+    let times: Vec<u64> = []
+    for i in 0u64..3000 {
+        let begin = std.perf.now_ns()
+        if visitor && i == 1500 { h.set_visitor(w.zoo, .Some("silver-fox"), true) }
+        h.update(w.zoo, i.to_f64() / 30.0, .{ night: true, paused: false, avoid: [.{ c0: 0.0, r0: 0.0, c1: 10.0, r1: 2.0 }] }, Plain {})
+        let drawn = if visitor { w.drawn(mut h) } else { h.drawn(w.zoo, cam, view) }
+        assert drawn.len() > 0
+        times.push(std.perf.now_ns() - begin)
+    }
+    times.sort()
+    times[1500].to_f64() / 1000000.0
+}
+
+test "a frame's five animals cost under half a millisecond, with a visitor or without" {
+    let w = world()
+    assert frame_ms(w, false) < 0.5
+    assert frame_ms(w, true) < 0.5
+}

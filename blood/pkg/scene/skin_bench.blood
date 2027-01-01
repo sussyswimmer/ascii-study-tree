@@ -1,0 +1,47 @@
+/// What the study tree costs: the placeholder tree of 4 subjects, an old garden's of 24 subjects at 100 hours each, and one more minute of study in each.
+/// Run it with `blood bench pkg/scene -k skin`.
+namespace scene.skin
+
+const BENCH_COLOURS: [str; 4] = ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510"]
+
+/// A garden of `count` subjects of `each` points, with `more` in the third.
+priv fn garden(count: u32, each: f64, more: f64) -> scene.tree.TreeShape {
+    let subjects: Vec<scene.tree.SubjectIn> = []
+    for i in 0..count { subjects.push(.{ key: "s${i}", points: each + if i == 2 { more } else { 0.0 }, leaf: 1.0 }) }
+    scene.tree.tree_shape(.{ seed: 3, subjects: move subjects })
+}
+
+pub fn bench_whole_young(mut b: std.perf.Bencher) -> u64 {
+    let pal = scene.mesh.palette()
+    let shape = garden(4, 575.0, 0.0)
+    let n: u64 = 0
+    while b.step() { n += build_tree(mut pal, shape, BENCH_COLOURS, 3, Set.new()).verts.to_u64() }
+    n
+}
+
+pub fn bench_whole_old(mut b: std.perf.Bencher) -> u64 {
+    let pal = scene.mesh.palette()
+    let shape = garden(24, 6000.0, 0.0)
+    let n: u64 = 0
+    while b.step() { n += build_tree(mut pal, shape, BENCH_COLOURS, 3, Set.new()).verts.to_u64() }
+    n
+}
+
+/// Each step is a minute's study: the shape is worked out again, and the parts of the mesh it changed are rebuilt.
+priv fn ticks(mut b: std.perf.Bencher, count: u32, each: f64) -> u64 {
+    let pal = scene.mesh.palette()
+    let t = TreeMeshes.new()
+    t.build(mut pal, garden(count, each, 0.0), BENCH_COLOURS, 3, Set.new())
+    let n: u64 = 0
+    let more: f64 = 0.0
+    while b.step() {
+        more = if more > 30.0 { 0.0 } else { more + 1.0 }
+        t.build(mut pal, garden(count, each, more), BENCH_COLOURS, 3, Set.new())
+        n += t.rebuilt.to_u64()
+    }
+    n
+}
+
+pub fn bench_tick_young(mut b: std.perf.Bencher) -> u64 { ticks(mut b, 4, 575.0) }
+
+pub fn bench_tick_old(mut b: std.perf.Bencher) -> u64 { ticks(mut b, 24, 6000.0) }

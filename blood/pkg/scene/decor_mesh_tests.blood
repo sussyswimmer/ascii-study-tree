@@ -1,0 +1,295 @@
+/// What every decoration's mesh keeps to: its size, its ground, its feet, the light of the hour, and how quiet it is beside the plants a person earned.
+namespace scene.decor
+
+const MESH_SEEDS: [u32; 12] = [1, 2, 3, 7, 11, 12345, 2026, 99, 31337, 4000000000, 55, 808]
+
+/// Whether two meshes of one palette are the same mesh.
+priv fn twins(a: scene.Mesh, b: scene.Mesh) -> bool {
+    a.verts == b.verts && a.pos == b.pos && a.nrm == b.nrm && a.index == b.index && a.ramp == b.ramp && a.ao == b.ao && a.tone == b.tone && a.birth == b.birth && a.sway == b.sway && a.kind == b.kind && a.dots == b.dots && a.dot_ramp == b.dot_ramp
+}
+
+/// Whether a mesh has a triangle in a ramp that ends in the last of these colours.
+priv fn wears(pal: scene.Palette, m: scene.Mesh, stops: [str]) -> bool {
+    let want = base.hex(stops[stops.len() - 1])
+    let n = scene.TONES.to_u64()
+    for r in m.ramp {
+        let at = (r.to_u64() * n + n - 1) * 3
+        if (want.x - pal.rgb[at]).abs() < 1e-6 && (want.y - pal.rgb[at + 1]).abs() < 1e-6 && (want.z - pal.rgb[at + 2]).abs() < 1e-6 { return true }
+    }
+    false
+}
+
+priv fn peak(m: scene.Mesh) -> f64 {
+    let most: f64 = 0.0
+    for a in m.ao { most = most.max(a.to_f64()) }
+    most
+}
+
+priv fn point(m: scene.Mesh, v: u64) -> base.V3 { base.v3(m.pos[v * 3].to_f64(), m.pos[v * 3 + 1].to_f64(), m.pos[v * 3 + 2].to_f64()) }
+
+priv fn finite(list: [f32]) -> bool {
+    for x in list { if !(x.to_f64().abs() < std.f64.INFINITY) { return false } }
+    true
+}
+
+/// Notes each way one mesh breaks what every mesh keeps to. The most vertices one may have, whole and plain, are 420 and 100; the fence is one mesh of up to 20 panels, and has 3200 and 700.
+priv fn rules_of(mut wrong: Vec<str>, who: str, pal: scene.Palette, g: Scenery, p: Place, look: Look, m: scene.Mesh, far: bool) {
+    let fence = look.form == .Fence
+    let cap: u32 = if fence { if far { 700 } else { 3200 } } else if far { 100 } else { 420 }
+    if m.verts == 0 || m.tris == 0 || m.verts > cap { wrong.push("${who} has ${m.verts} vertices, ${cap} at most") }
+    if !(finite(m.pos) && finite(m.nrm) && finite(m.ao) && finite(m.tone) && finite(m.birth)) { wrong.push("${who} is not finite") }
+    for r in m.ramp { if (r.to_u64() + 1) * scene.TONES.to_u64() * 3 > pal.rgb.len() { wrong.push("${who} asks for a ramp the palette does not hold") } }
+    for r in m.dot_ramp { if (r.to_u64() + 1) * scene.TONES.to_u64() * 3 > pal.rgb.len() { wrong.push("${who} asks for a ramp the palette does not hold") } }
+    for b in m.birth { if b.to_f64() < DECOR_START - 1e-6 || b > 1.0 { wrong.push("${who} grows in at ${b}") } }
+    let (top, low) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
+    for v in 0..m.verts.to_u64() {
+        let at = point(m, v)
+        // Inside its feet: the ground it keeps is the ground it takes. Bees drift a little, and are not wood.
+        if m.kind[v] != scene.SPECK {
+            let inside = false
+            for f in p.feet { if (f.x - at.x).hypot(f.z - at.z) <= f.r + 1e-4 { inside = true } }
+            if !inside { wrong.push("${who} leaves its feet at ${at.x}, ${at.z}") }
+        }
+        let .Some(ground) = ground_top(g.land, g.plots, at.x, at.z) else {
+            wrong.push("${who} has no ground at ${at.x}, ${at.z}")
+            continue
+        }
+        top = top.max(at.y - ground)
+        low = low.min(at.y - ground)
+    }
+    let most = if look.form == .Lantern { LANTERN_TALLEST } else { TALLEST }
+    if top > most.min(look.tall * 1.06 + 0.02) { wrong.push("${who} stands ${top} over its ground") }
+    // Nothing floats: it goes into the ground, and not deep.
+    if !(low <= 0.001 && low > -0.3) { wrong.push("${who} has its foot ${low} from the turf") }
+    if !far && top < look.tall * 0.8 { wrong.push("${who} is only ${top} tall") }
+    // The lane before the trunk, where the first camera looks for a young tree: whatever comes into it lies flat.
+    let in_lane = false
+    for f in p.feet { if f.x.abs() < scene.plants.LANE + f.r && f.z + f.r > 0.0 && f.z - f.r < scene.plants.LANE_DEPTH { in_lane = true } }
+    if in_lane != (look.form == .Pond) { wrong.push("${who} is on the wrong side of the lane's edge") }
+    if in_lane && top > FLAT { wrong.push("${who} stands up in the lane") }
+}
+
+/// The widest line of air up the middle of a mesh, between what crosses it.
+priv fn air_in(m: scene.Mesh, p: Place) -> f64 {
+    let spans: Vec<(f64, f64)> = []
+    for t in 0..m.tris.to_u64() {
+        let (left, right, low, high) = (std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.INFINITY, std.f64.NEG_INFINITY)
+        for k in 0..3 {
+            let at = point(m, m.index[t * 3 + k].to_u64())
+            let across = (at.x - p.x) * p.yaw.cos() - (at.z - p.z) * p.yaw.sin()
+            left = left.min(across)
+            right = right.max(across)
+            low = low.min(at.y)
+            high = high.max(at.y)
+        }
+        if left < 0.0 && right > 0.0 { spans.push((low, high)) }
+    }
+    spans.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let (up_to, air) = (spans[0].1, 0.0f64)
+    for (from, to) in spans {
+        air = air.max(from - up_to)
+        up_to = up_to.max(to)
+    }
+    air
+}
+
+priv fn mesh_of(mut wrong: Vec<str>, mut pal: scene.Palette, l: Layout, id: str, detail: Detail, night: bool) -> scene.Mesh {
+    if build_decor(mut pal, l, id, detail, night) is .Some(m) { return m.clone() }
+    wrong.push("${id} builds nothing")
+    scene.Mesh { pos: [], from: [], via: [], nrm: [], birth: [], span: [], ao: [], sway: [], gust: [], tone: [], kind: [], index: [], ramp: [], dots: [], dot_ramp: [], ball: .{ x: 0.0, y: 0.0, z: 0.0, r: 0.0 }, fresh: [] }
+}
+
+/// Day and night. A lantern's lamp is lit at night and unlit paper by day; nothing else knows the hour.
+priv fn by_hour(mut wrong: Vec<str>, who: str, pal: scene.Palette, look: Look, day: scene.Mesh, night: scene.Mesh, lit_far: scene.Mesh) {
+    if look.form != .Lantern {
+        if !twins(night, day) { wrong.push("${who} is another mesh at night") }
+        if peak(day) > 1.05 * 1.25 { wrong.push("${who} is built far over full light") }
+        return
+    }
+    if twins(night, day) { wrong.push("${who} is the same at night") }
+    if !wears(pal, night, look.glow) || wears(pal, day, look.glow) || !wears(pal, lit_far, look.glow) { wrong.push("${who} wears its glow at the wrong hour") }
+    if !wears(pal, day, look.dark) || wears(pal, night, look.dark) { wrong.push("${who} wears unlit panes at the wrong hour") }
+    if peak(night) < 1.5 * peak(day) { wrong.push("${who} is lit ${peak(night)} against ${peak(day)} by day") }
+    if peak(day) > 1.05 * 1.12 { wrong.push("${who} is loud by day") }
+}
+
+test "decor mesh: in 12 gardens each is whole, on its ground, inside its feet, in sight and lit by the hour" {
+    let pal = scene.mesh.palette()
+    let (isle, _) = scene.land.build_island(mut pal)
+    let cams = sights(isle)
+    let wrong: Vec<str> = []
+    for seed in MESH_SEEDS {
+        let l = Layout.of(seed)
+        let g = scenery_of(seed, 100000.0)
+        for i in 0..l.entries.len() {
+            let (id, look, p) = (l.entries[i].id.clone(), l.entries[i].look.clone(), l.places[i].clone())
+            let who = "garden ${seed}: ${id}"
+            let whole = mesh_of(mut wrong, mut pal, l, id, .Whole, false)
+            let far = mesh_of(mut wrong, mut pal, l, id, .Far, false)
+            let night = mesh_of(mut wrong, mut pal, l, id, .Whole, true)
+            let lit_far = mesh_of(mut wrong, mut pal, l, id, .Far, true)
+            rules_of(mut wrong, who, pal, g, p, look, whole, false)
+            rules_of(mut wrong, who, pal, g, p, look, far, true)
+            if look.form == .Lantern {
+                rules_of(mut wrong, who, pal, g, p, look, night, false)
+                rules_of(mut wrong, who, pal, g, p, look, lit_far, true)
+            }
+            // The bench's line of air, between its seat and its back.
+            if look.form == .Bench && air_in(whole, p) < look.tall / 4.0 { wrong.push("${who} shows no air under its back") }
+            if far.verts * 2 > whole.verts { wrong.push("${who} has a plain shape of ${far.verts} vertices of ${whole.verts}") }
+            by_hour(mut wrong, who, pal, look, whole, night, lit_far)
+            // Vertex by vertex through the opening cameras, the pond in the lane as the lanterns round the back. Bees are specks in the air and are not the thing.
+            for s in cams {
+                let under = std.f64.NEG_INFINITY
+                for v in 0..whole.verts.to_u64() { if whole.kind[v] != scene.SPECK { under = under.max(hidden(s, point(whole, v))) } }
+                if under >= 0.0 { wrong.push("${who} is ${under} px out of sight at ${s.w} x ${s.h} under a tree of ${s.top}, turned ${s.yaw}") }
+            }
+        }
+        if wrong.len() > 12 { break }
+    }
+    std.test.assert_eq("meshes built wrong", "${wrong}", "[]")
+}
+
+test "decor mesh: the same in any order and from a fresh start, and each garden's own" {
+    let pal = scene.mesh.palette()
+    let wrong: Vec<str> = []
+    for seed in MESH_SEEDS {
+        let l = Layout.of(seed)
+        let forward: Vec<scene.Mesh> = []
+        for d in l.entries {
+            forward.push(mesh_of(mut wrong, mut pal, l, d.id, .Whole, false))
+            forward.push(mesh_of(mut wrong, mut pal, l, d.id, .Far, false))
+        }
+        for k in 0..forward.len() {
+            let i = forward.len() - 1 - k
+            let again = mesh_of(mut wrong, mut pal, l, l.entries[i / 2].id, if i % 2 == 0 { .Whole } else { .Far }, false)
+            if !twins(again, forward[i]) { wrong.push("garden ${seed}: ${l.entries[i / 2].id} is another mesh the second time") }
+        }
+    }
+    let (l, other) = (Layout.of(2026), Layout.of(2026))
+    let clean = scene.mesh.palette()
+    for id in ["lantern-7", "bench", "fence", "pond", "birdbath", "beehive"] {
+        let (a, b) = (mesh_of(mut wrong, mut pal, l, id, .Whole, true), mesh_of(mut wrong, mut clean, other, id, .Whole, true))
+        // A new palette numbers its ramps anew; the colours are the same.
+        if a.pos != b.pos || a.index != b.index || a.ao != b.ao || a.tone != b.tone || colours(pal, a.ramp) != colours(clean, b.ramp) { wrong.push("${id} is another mesh from a fresh start") }
+    }
+    assert !twins(mesh_of(mut wrong, mut pal, Layout.of(7), "lantern", .Whole, false), mesh_of(mut wrong, mut pal, Layout.of(8), "lantern", .Whole, false))
+    std.test.assert_eq("meshes that differ", "${wrong}", "[]")
+    assert build_decor(mut pal, Layout.of(7), "gazebo", .Whole, false) is .None
+}
+
+test "decor mesh: the bench, the birdbath and the beehive are cut out, and nothing else" {
+    for d in catalog() { assert cut_out(d.look.form) == (d.id == "bench" || d.id == "birdbath" || d.id == "beehive") }
+}
+
+// ---- quiet, in lit colour ----
+
+/// A mesh's lit surface in square units, the part of it brighter than BRIGHT, and its luma (0 to 255) by area: the median, and the mean of the brightest tenth.
+@derive(Copy, Show)
+priv struct Lit { area: f64, bright: f64, median: f64, top: f64 }
+
+/// A lit face this bright stands out of the garden: the turf is under 60, a rare plant's petals are around 180.
+const BRIGHT: f64 = 150.0
+
+/// What the raster makes of each face in full light: baked light times 1.1 for a solid face square to the lamp, capped at 1.25; over 1 it washes toward white.
+priv fn lit_of(pal: scene.Palette, m: scene.Mesh) -> Lit {
+    let faces: Vec<(f64, f64)> = []
+    for t in 0..m.tris.to_u64() {
+        let (a, b, c) = (m.index[t * 3].to_u64(), m.index[t * 3 + 1].to_u64(), m.index[t * 3 + 2].to_u64())
+        if m.kind[a] == scene.SPECK { continue }
+        let (pa, pb, pc) = (point(m, a), point(m, b), point(m, c))
+        let (ux, uy, uz) = (pb.x - pa.x, pb.y - pa.y, pb.z - pa.z)
+        let (vx, vy, vz) = (pc.x - pa.x, pc.y - pa.y, pc.z - pa.z)
+        let area = 0.5 * (uy * vz - uz * vy).hypot(uz * vx - ux * vz).hypot(ux * vy - uy * vx)
+        let n = scene.TONES.to_u64()
+        let step = ((m.tone[a].to_f64() + m.tone[b].to_f64() + m.tone[c].to_f64()) / 3.0 + 0.5).floor().to_u64()
+        let tone = if step > n - 1 { n - 1 } else { step }
+        let l = ((m.ao[a].to_f64() + m.ao[b].to_f64() + m.ao[c].to_f64()) / 3.0 * (if m.kind[a] == scene.SOLID { 1.1 } else { 1.0 })).min(1.25)
+        let white = (l - 1.0).max(0.0) * 1.6
+        let keep = 0.22 + 0.78 * l.min(1.0)
+        let at = (m.ramp[t].to_u64() * n + tone) * 3
+        let luma: f64 = 0.0
+        for (k, w) in [(0u64, 0.299f64), (1, 0.587), (2, 0.114)] { luma += w * (pal.rgb[at + k] * keep * (1.0 - white) + white).min(1.0) * 255.0 }
+        faces.push((luma, area))
+    }
+    faces.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let area: f64 = 0.0
+    for f in faces { area += f.1 }
+    let (run, median, top_sum, top_area, bright) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for (luma, a) in faces {
+        if run < area / 2.0 && run + a >= area / 2.0 { median = luma }
+        run += a
+        if run > area * 0.9 {
+            top_sum += luma * a
+            top_area += a
+        }
+        if luma > BRIGHT { bright += a }
+    }
+    .{ area, bright, median, top: if top_area > 0.0 { top_sum / top_area } else { 0.0 } }
+}
+
+/// The rule, by form. Every decoration is duller by area than the plants; the fence, the longest thing in the garden, far duller and with nothing bright in it; a lantern by day a dark post;
+/// and by night lit in its lamp alone, a patch smaller than half a rare plant's bright petals. Gives what is wrong, or nothing.
+priv fn loud(form: Form, l: Lit, night: bool, plant_median: f64, plant_bright: f64) -> Option<str> {
+    if l.median >= 0.9 * plant_median { return .Some("its median luma is ${l.median}") }
+    if form == .Fence {
+        if l.median >= 0.55 * plant_median { return .Some("its median luma is ${l.median}") }
+        if l.top >= 0.75 * plant_median { return .Some("its brightest tenth is ${l.top}") }
+        if l.bright > 0.01 * l.area { return .Some("${l.bright} of ${l.area} is bright") }
+    }
+    if form == .Lantern {
+        if l.median >= 0.4 * plant_median { return .Some("its post has a median luma of ${l.median}") }
+        if !night && l.top >= 0.5 * plant_median { return .Some("by day its brightest tenth is ${l.top}") }
+        if night && l.bright > 0.5 * plant_bright { return .Some("its lit lamp is ${l.bright}") }
+        if night && l.bright > 0.35 * l.area { return .Some("more than its lamp is lit") }
+    }
+    .None
+}
+
+priv fn middle(move list: Vec<f64>) -> f64 {
+    list.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    list[list.len() / 2]
+}
+
+test "decor mesh: every decoration is quieter than the rare plants, and a white one, a pale fence and a glowing post are not" {
+    let pal = scene.mesh.palette()
+    let (medians, brights): (Vec<f64>, Vec<f64>) = ([], [])
+    let list = scene.plants.catalog()
+    let land = scene.world.Land.of(7)
+    for sp in list {
+        if sp.rarity == .Common || sp.rarity == .Uncommon { continue }
+        let l = lit_of(pal, scene.plants.build_plant(mut pal, list, land, .{ id: "quiet-${sp.id}", species: sp.id.clone(), slot: 5 }, .Whole))
+        medians.push(l.median)
+        brights.push(l.bright)
+    }
+    assert medians.len() >= 12
+    let (plant_median, plant_bright) = (middle(move medians), middle(move brights))
+    std.test.assert_eq("the plants' median luma", plant_median.round(), 182.0)
+    let white: Vec<str> = ["#ffffff", "#ffffff", "#ffffff", "#ffffff"]
+    let wrong: Vec<str> = []
+    let report = ""
+    for seed in MESH_SEEDS[0..4] {
+        let l = Layout.of(seed)
+        for i in 0..l.entries.len() {
+            let (id, look) = (l.entries[i].id.clone(), l.entries[i].look.clone())
+            if id.contains("-") && seed != 1 { continue }
+            for night in [false, true] {
+                if night && look.form != .Lantern { continue }
+                let m = lit_of(pal, build_look(mut pal, l, i, look, .Whole, night))
+                if loud(look.form, m, night, plant_median, plant_bright) is .Some(why) { wrong.push("garden ${seed}: ${id}: ${why}") }
+                if seed == 7 { report.push("${id} ${m.median.round().to_u64()}/${m.top.round().to_u64()} ") }
+                // The same rule, the same mesh, painted white.
+                let blank = Look { body: white.clone(), trim: white.clone(), accent: white.clone(), detail: white.clone(), dark: white.clone(), glow: white.clone(), ..look.clone() }
+                if loud(look.form, lit_of(pal, build_look(mut pal, l, i, blank, .Whole, night)), night, plant_median, plant_bright) is .None { wrong.push("garden ${seed}: a white ${id} passes") }
+            }
+        }
+        // A fence in pale wood outshines the plants, and so does a post that glows.
+        let pale = Look { body: ["#6a5c4c", "#b8a88c", "#e4dac0", "#f6f1e2"], trim: ["#5a4c3c", "#a08e72", "#c8b896", "#e0d4b8"], ..l.entries[2].look.clone() }
+        if loud(.Fence, lit_of(pal, build_look(mut pal, l, 2, pale, .Whole, false)), false, plant_median, plant_bright) is .None { wrong.push("garden ${seed}: a pale fence passes") }
+        let lamp = l.entries[1].look.clone()
+        let glowing = Look { body: lamp.glow.clone(), trim: lamp.glow.clone(), ..lamp.clone() }
+        if loud(.Lantern, lit_of(pal, build_look(mut pal, l, 1, glowing, .Whole, false)), true, plant_median, plant_bright) is .None { wrong.push("garden ${seed}: a glowing post passes") }
+    }
+    std.test.assert_eq("loud, or not caught", "${wrong}", "[]")
+    std.test.assert_eq("median and brightest tenth", report, "bench 117/164 lantern 48/66 lantern 48/232 fence 79/99 pond 119/179 birdbath 152/178 beehive 102/184 ")
+}

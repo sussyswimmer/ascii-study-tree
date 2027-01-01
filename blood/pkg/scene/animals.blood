@@ -1,0 +1,895 @@
+/// The animals that roam the garden and the lucky visitors that come to it: the catalogue's looks, each creature's meshes in rigid parts, how big each
+/// is, and how its parts stand for a moment of motion. Where they go is scene.herd's.
+///
+/// A creature is built once as a few parts (body, head, ears, wings, legs, tail) and posed every frame, so nothing is rebuilt as it moves.
+/// Its own frame: +z is forward, +y up, and the ground under it at y = 0.
+namespace scene.animals
+
+// ---- the catalogue ----
+
+/// How an animal gets about: a snail crawls, a butterfly flutters, a rabbit hops, a bird flies to perches, a cat or fox walks, an owl keeps to perches.
+@derive(Copy, Eq, Show)
+pub enum Gait { Crawl, Flutter, Hop, Fly, Walk, Perch }
+
+/// How an animal is drawn and moves, from the catalogue.
+pub struct Look {
+    gait: scene.animals.Gait
+    /// How much larger it is drawn than its parts are built. Its foot, height and ball scale with it. The parts and the rig stay in their built
+    /// units, so a look can be resized without touching either.
+    scale: f64
+    /// World units a second.
+    speed: f64
+    /// The radius it keeps clear on the ground.
+    foot: f64
+    /// Its colour ramps by name, each dark to light.
+    colors: Map<str, Vec<str>>
+    /// The rows it spans at least when seen from afar: a lucky visitor is drawn larger than the animals that live here.
+    rows: f64
+    /// Its baked light against the other animals'.
+    bright: f64
+    /// Its own light (a lucky visitor's): this much on all of it whichever way the lamp stands, its shaded side falling off slowly instead of going dark.
+    glow: f64
+    /// The share of its rests on the ground at which it turns side-on or three-quarters to the first camera, so its outline shows. None when it never does.
+    side: Option<f64>
+}
+
+/// One animal or visitor as the herd knows it.
+pub struct Creature {
+    id: str
+    name: str
+    kind: scene.animals.Kind
+    /// Total hours at which it comes to the garden. 0 for a visitor, which comes by other rules.
+    hours: f64
+    perches: bool
+    /// It is out only at night.
+    night: bool
+    visitor: bool
+    look: scene.animals.Look
+    parts: Vec<scene.animals.Part>
+    /// Height standing, ground to its highest point, as drawn.
+    tall: f64
+    /// The longest of its extents across, up from the ground and along, as drawn. A butterfly is its wingspan and a fox its length with the tail: what its
+    /// boost and its box on screen go by.
+    size: f64
+    /// The number it is cut out of the grass by (Showing.halo), one each: the seven animals 1 to 7, the visitors 8 to 10.
+    halo: u8
+}
+
+/// One rigid part of a creature. `pivot` is the point it turns about.
+pub struct Part {
+    member: scene.animals.Member
+    pivot: base.V3
+    mesh: scene.Mesh
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Snail, Butterfly, Rabbit, Bird, Cat, Fox, Owl, GoldHare, SilverFox, WhiteStag }
+
+@derive(Copy, Eq, Show)
+pub enum Member { Body, Head, Tail, Stalks, WingR, WingL, LegFR, LegFL, LegBR, LegBL, Pool, Motes }
+
+/// Not of its body but round it (a lucky visitor's): light pooled on the ground under it, or motes in the air scene.animals.about it. It follows where the animal stands
+/// and how it is turned, never its hops, its sitting or its measured size.
+pub fn Member.aura(m: scene.animals.Member) -> bool { m == .Pool || m == .Motes }
+
+/// Every creature the garden can show, in the catalogue's order, the visitors after the animals.
+pub struct Zoo {
+    all: Vec<scene.animals.Creature>
+    /// The most animals on screen unless the user sets it, and the most the user can set.
+    max_default: i64
+    max_limit: i64
+}
+
+/// The readable size on screen, in rows: an animal seen small is drawn larger up to this many rows across, never past it.
+pub const MIN_ROWS: f64 = 7.0
+
+@derive(std.Json)
+priv struct LookFile {
+    gait: str
+    scale: f64 = 1.0
+    speed: f64
+    foot: f64
+    colors: Map<str, Vec<str>>
+    rows: f64 = 0.0
+    bright: f64 = 1.0
+    glow: f64 = 0.0
+    side: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct Entry {
+    id: str
+    name: str
+    hours: f64
+    perches: bool = false
+    night: bool = false
+    look: LookFile
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct AnimalFile { max_default: i64, max_limit: i64, animals: Vec<Entry> }
+
+@derive(std.Json)
+priv struct VisitorFile { visitors: Vec<Entry> }
+
+priv fn gait_of(name: str) -> scene.animals.Gait {
+    match name {
+        "crawl" => .Crawl,
+        "flutter" => .Flutter,
+        "hop" => .Hop,
+        "fly" => .Fly,
+        "perch" => .Perch,
+        _ => .Walk,
+    }
+}
+
+/// The creature an id names, or none for an id the garden does not know.
+pub fn kind_of(id: str) -> Option<scene.animals.Kind> {
+    match id {
+        "snail" => .Some(.Snail),
+        "butterfly" => .Some(.Butterfly),
+        "rabbit" => .Some(.Rabbit),
+        "bird" => .Some(.Bird),
+        "cat" => .Some(.Cat),
+        "fox" => .Some(.Fox),
+        "owl" => .Some(.Owl),
+        "gold-hare" => .Some(.GoldHare),
+        "silver-fox" => .Some(.SilverFox),
+        "white-stag" => .Some(.WhiteStag),
+        _ => .None,
+    }
+}
+
+/// Reads both catalogues and builds every creature's parts. Build it once and keep it: the same catalogue always gives the same meshes.
+pub fn Zoo.new(mut pal: scene.Palette) -> scene.animals.Zoo {
+    let file = try { std.json.decode<AnimalFile>(assets.ANIMALS)? } catch {
+        std.json.Bad { .. } => { assert false; AnimalFile { max_default: 0, max_limit: 0, animals: [] } }
+    }
+    let more = try { std.json.decode<VisitorFile>(assets.VISITORS)? } catch { std.json.Bad { .. } => { assert false; VisitorFile { visitors: [] } } }
+    let zoo = scene.animals.Zoo { all: [], max_default: file.max_default, max_limit: file.max_limit }
+    for e in file.animals { zoo.add(e, false, mut pal) }
+    for e in more.visitors { zoo.add(e, true, mut pal) }
+    zoo
+}
+
+priv fn Zoo.add(mut zoo: scene.animals.Zoo, e: Entry, visitor: bool, mut pal: scene.Palette) {
+    let .Some(kind) = scene.animals.kind_of(e.id) else { return }
+    let f = e.look
+    let parts = parts_of(kind, e.id, f, mut pal)
+    let (tall, size) = extent_of(parts)
+    zoo.all.push(.{
+        id: e.id.clone(),
+        name: e.name.clone(),
+        kind,
+        hours: if visitor { 0.0 } else { e.hours },
+        perches: e.perches,
+        night: e.night,
+        visitor,
+        look: .{
+            gait: gait_of(f.gait),
+            scale: f.scale,
+            speed: f.speed,
+            foot: f.foot,
+            colors: f.colors.clone(),
+            rows: f.rows.max(scene.animals.MIN_ROWS),
+            bright: f.bright,
+            glow: f.glow,
+            side: f.side,
+        },
+        parts,
+        tall: tall * f.scale,
+        size: size * f.scale,
+        halo: zoo.all.len().to_u8() + 1,
+    })
+}
+
+/// Where the creature with this id stands in the zoo, or none for an id it does not know.
+pub fn Zoo.find(zoo: scene.animals.Zoo, id: str) -> Option<u64> {
+    for i in 0..zoo.all.len() { if zoo.all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Which animals are out, as places in the zoo: of the unlocked ones (unknown ids ignored, the owl only at night), at most `cap`, chosen by a hash of the
+/// garden's seed and the animal's id, so the same garden always shows the same ones. In the catalogue's order.
+pub fn Zoo.choose(zoo: scene.animals.Zoo, unlocked: [str], cap: i64, night: bool, seed: u32) -> Vec<u64> {
+    let n = std.num.max(std.num.min(cap, zoo.max_limit), 0)
+    let open: Vec<(u32, u64)> = []
+    for i in 0..zoo.all.len() {
+        let c = zoo.all[i]
+        if c.visitor || (c.night && !night) { continue }
+        let wanted = false
+        for id in unlocked { if id == c.id { wanted = true } }
+        if wanted { open.push((base.hash32(seed, base.key_of(c.id)), i)) }
+    }
+    let out: Vec<u64> = []
+    for a in open {
+        // Its place in the order of the hashes: how many go before it.
+        let before: i64 = 0
+        for b in open { if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) { before += 1 } }
+        if before < n { out.push(a.1) }
+    }
+    out
+}
+
+// ---- small affine maps ----
+
+/// A turn (3 by 3, in rows) and a move after it, 12 numbers as the rasteriser reads them.
+@derive(Copy)
+pub struct Mat { m: [f64; 12] }
+
+/// The map that changes nothing.
+pub const IDENT: scene.animals.Mat = scene.animals.Mat { m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }
+
+pub fn rot_x(a: f64) -> scene.animals.Mat { .{ m: [1.0, 0.0, 0.0, 0.0, a.cos(), -a.sin(), 0.0, a.sin(), a.cos(), 0.0, 0.0, 0.0] } }
+pub fn rot_y(a: f64) -> scene.animals.Mat { .{ m: [a.cos(), 0.0, a.sin(), 0.0, 1.0, 0.0, -a.sin(), 0.0, a.cos(), 0.0, 0.0, 0.0] } }
+pub fn rot_z(a: f64) -> scene.animals.Mat { .{ m: [a.cos(), -a.sin(), 0.0, a.sin(), a.cos(), 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] } }
+pub fn move_by(p: base.V3) -> scene.animals.Mat { .{ m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, p.x, p.y, p.z] } }
+pub fn scale_by(s: f64) -> scene.animals.Mat { .{ m: [s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0] } }
+
+/// `a` after `b`: `b` is applied first.
+pub fn Mat.mul(a: scene.animals.Mat, b: scene.animals.Mat) -> scene.animals.Mat {
+    let o: [f64; 12] = [0.0; 12]
+    for r in 0..3 {
+        for c in 0..3 { o[r * 3 + c] = a.m[r * 3] * b.m[c] + a.m[r * 3 + 1] * b.m[3 + c] + a.m[r * 3 + 2] * b.m[6 + c] }
+        o[9 + r] = a.m[r * 3] * b.m[9] + a.m[r * 3 + 1] * b.m[10] + a.m[r * 3 + 2] * b.m[11] + a.m[9 + r]
+    }
+    .{ m: o }
+}
+
+/// Maps one after another, the last applied first.
+pub fn chain(all: [scene.animals.Mat]) -> scene.animals.Mat {
+    let out = scene.animals.IDENT
+    for m in all { out = out.mul(m) }
+    out
+}
+
+/// A turn scene.animals.about a pivot.
+pub fn about(p: base.V3, turn: scene.animals.Mat) -> scene.animals.Mat {
+    scene.animals.chain([scene.animals.move_by(p), turn, scene.animals.move_by(v3(-p.x, -p.y, -p.z))])
+}
+
+/// Where the map takes a place.
+pub fn Mat.apply(a: scene.animals.Mat, v: base.V3) -> base.V3 {
+    let m = a.m
+    v3(
+        m[0] * v.x + m[1] * v.y + m[2] * v.z + m[9],
+        m[3] * v.x + m[4] * v.y + m[5] * v.z + m[10],
+        m[6] * v.x + m[7] * v.y + m[8] * v.z + m[11],
+    )
+}
+
+priv fn v3(x: f64, y: f64, z: f64) -> base.V3 { .{ x, y, z } }
+
+// ---- the creatures, in parts ----
+
+const PI: f64 = std.f64.PI
+const TAU: f64 = std.f64.TAU
+
+/// Parts grow in with the garden's opening, late, once the ground is there.
+const BIRTH: f64 = 0.8
+const SPAN: f64 = 0.14
+/// Baked light on animals: a little over the garden's, so a small creature's top shades lift toward white and it stands out from the grass.
+const LIFT: f64 = 1.2
+/// How far the normals of an animal that gives its own light lean to the sky, where the lamp always is: no side of it then falls into shade.
+const GLOW_LEAN: f64 = 0.3
+
+/// What builds one part: the kit with its seeded stream, and the animal's colour ramps by name.
+priv struct Paint {
+    b: scene.mesh.Builder
+    colors: Map<str, Vec<str>>
+}
+
+priv fn Paint.ramp(mut p: Paint, name: str) -> u16 {
+    if p.colors.get_view(name) is .Some(stops) { return p.b.ramp(stops[..]) }
+    p.b.ramp(["#202020", "#808080", "#e0e0e0"])
+}
+
+/// What builds a creature: its parts so far, and what each needs.
+priv struct Kit {
+    parts: Vec<scene.animals.Part>
+    pal: scene.Palette
+    key: u32
+    bright: f64
+    glow: bool
+    colors: Map<str, Vec<str>>
+}
+
+/// Builds the next part. Each part has a stream of its own, by its place among the creature's.
+priv fn Kit.part(mut k: Kit, member: scene.animals.Member, pivot: base.V3, build: (mut Paint) -> ()) {
+    let b = scene.mesh.Builder.new(mut k.pal, base.hash32(k.key, k.parts.len().to_u32()), 1.0, LIFT * k.bright)
+    let p = Paint { b, colors: k.colors.clone() }
+    build(mut p)
+    let mesh = (move p.b).finish(mut k.pal)
+    if k.glow { self_lit(mut mesh) }
+    k.parts.push(.{ member, pivot, mesh })
+}
+
+priv fn parts_of(kind: scene.animals.Kind, id: str, look: LookFile, mut pal: scene.Palette) -> Vec<scene.animals.Part> {
+    let k = Kit {
+        parts: [],
+        pal: std.mem.replace(mut pal, scene.mesh.palette()),
+        key: base.key_of(id),
+        bright: look.bright,
+        glow: look.glow > 0.0,
+        colors: look.colors.clone(),
+    }
+    match kind {
+        .Snail => snail(mut k),
+        .Butterfly => butterfly(mut k),
+        .Rabbit => rabbit(mut k),
+        .Bird => bird(mut k),
+        .Cat => cat(mut k),
+        .Fox => fox(mut k),
+        .Owl => owl(mut k),
+        .GoldHare => gold_hare(mut k),
+        .SilverFox => silver_fox(mut k),
+        .WhiteStag => white_stag(mut k),
+    }
+    pal = move k.pal
+    move k.parts
+}
+
+/// Makes a mesh's solid parts take light as one soft mass, as a leaf clump does, with its normals leaning to the sky.
+priv fn self_lit(mut mesh: scene.Mesh) {
+    for i in 0..mesh.kind.len() {
+        if mesh.kind[i] != scene.SOLID { continue }
+        mesh.kind[i] = scene.BUSH
+        let keep = 1.0 - GLOW_LEAN
+        let n = v3(mesh.nrm[i * 3].to_f64() * keep, mesh.nrm[i * 3 + 1].to_f64() * keep + GLOW_LEAN, mesh.nrm[i * 3 + 2].to_f64() * keep).norm()
+        mesh.nrm[i * 3] = n.x.to_f32()
+        mesh.nrm[i * 3 + 1] = n.y.to_f32()
+        mesh.nrm[i * 3 + 2] = n.z.to_f32()
+    }
+}
+
+/// How tall a body stands and how big it is, as built. The light and motes round a visitor are left out.
+priv fn extent_of(parts: [scene.animals.Part]) -> (f64, f64) {
+    let tall = 0.0f64
+    let lo = v3(std.f64.INFINITY, 0.0, std.f64.INFINITY)
+    let hi = v3(std.f64.NEG_INFINITY, 0.0, std.f64.NEG_INFINITY)
+    for p in parts {
+        if p.member.aura() { continue }
+        tall = tall.max(p.mesh.top)
+        for i in 0..p.mesh.kind.len() {
+            let x = p.mesh.pos[i * 3].to_f64()
+            let z = p.mesh.pos[i * 3 + 2].to_f64()
+            lo = v3(lo.x.min(x), 0.0, lo.z.min(z))
+            hi = v3(hi.x.max(x), hi.y.max(p.mesh.pos[i * 3 + 1].to_f64()), hi.z.max(z))
+        }
+    }
+    (tall, (hi.x - lo.x).max(hi.y).max(hi.z - lo.z))
+}
+
+/// An ellipsoid with radii `r`, turned by `turn`, lit from above: its tone rises toward the top.
+priv fn blob(mut p: Paint, c: base.V3, r: base.V3, ramp: str, turn: scene.animals.Mat = scene.animals.IDENT, nu: u32 = 5, nv: u32 = 10) {
+    lit_blob(mut p, c, r, ramp, turn, nu, nv) { _, y, _ => .{ tone: 0.3 + 0.55 * (0.5 + 0.5 * y), ao: 0.75 + 0.3 * (0.5 + 0.5 * y) } }
+}
+
+/// An ellipsoid whose tone and light are `look`'s, from the place on a ball of radius 1.
+priv fn lit_blob(mut p: Paint, c: base.V3, r: base.V3, ramp: str, turn: scene.animals.Mat, nu: u32 = 5, nv: u32 = 10, look: (f64, f64, f64) -> scene.mesh.Tone) {
+    let ex = turn.apply(v3(1.0, 0.0, 0.0))
+    let ey = turn.apply(v3(0.0, 1.0, 0.0))
+    let ez = turn.apply(v3(0.0, 0.0, 1.0))
+    let paint = p.ramp(ramp)
+    p.b.sheet({ u, v =>
+        let q = on_ball(u, v)
+        c.add_by(ex, r.x * q.x).add_by(ey, r.y * q.y).add_by(ez, r.z * q.z)
+    }, nu, nv, paint, .{ origin: c, birth: BIRTH, span: SPAN, sway: 0.0, kind: scene.SOLID, closed: true }) { u, v, _ =>
+        let q = on_ball(u, v)
+        look(q.x, q.y, q.z)
+    }
+}
+
+priv fn on_ball(u: f64, v: f64) -> base.V3 {
+    let th = u * PI
+    let ph = v * PI
+    v3(th.sin() * ph.sin(), th.cos(), th.sin() * ph.cos())
+}
+
+/// A cone from its tip down its axis to a round base: an ear, a beak, a snout. `axis` points from the base to the tip.
+priv fn cone(mut p: Paint, tip: base.V3, axis: base.V3, h: f64, r: f64, ramp: str) {
+    // Side, axis and their cross make a right-handed frame, so the faces look outward.
+    let side = v3(1.0, 0.0, 0.0)
+    let ez = side.cross(axis)
+    let paint = p.ramp(ramp)
+    p.b.sheet({ u, v =>
+        let ph = v * PI
+        tip.add_by(axis, -h * u).add_by(side, r * u * ph.sin()).add_by(ez, r * u * ph.cos())
+    }, 3, 8, paint, .{ origin: tip, birth: BIRTH, span: SPAN, sway: 0.0, kind: scene.SOLID, closed: true }) { u, _, _ => .{ tone: 0.75 - 0.4 * u, ao: 1.0 - 0.15 * u } }
+}
+
+/// A tube along points: a leg, a tail, a stalk.
+priv fn limb(mut p: Paint, pts: [base.V3], r0: f64, r1: f64, ramp: str) {
+    let last = pts.len() - 1
+    let nodes: Vec<scene.mesh.Node> = []
+    for i in 0..pts.len() {
+        let d = pts[if i < last { i + 1 } else { last }].sub(pts[if i > 0 { i - 1 } else { 0 }])
+        nodes.push(.{ p: pts[i], t: d.norm(), r: r0 + (r1 - r0) * i.to_f64() / last.to_f64(), birth: BIRTH, sway: 0.0 })
+    }
+    let paint = p.ramp(ramp)
+    p.b.tube(nodes, paint, .{ span: SPAN, sides: 5, origin: .Some(pts[0]) })
+}
+
+/// A flat wing from its root: `along` runs to its tip, `across` its breadth, the outline rounded. Lit on both faces. `root_wide` is the share of its
+/// breadth it keeps where it meets the body (a bird's wing comes to a point there; a butterfly's does not, or it would hang loose of its body).
+priv fn wing(mut p: Paint, root: base.V3, along: base.V3, across: base.V3, len: f64, wide: f64, ramp: str, look: fn(f64, f64) -> scene.mesh.Tone, round: f64, root_wide: f64 = 0.0) {
+    let paint = p.ramp(ramp)
+    p.b.sheet({ u, v =>
+        let w = len * wide * (root_wide * (1.0 - u)).max((PI * u.min(1.0).pow(round)).sin().pow(0.8))
+        root.add_by(along, len * u).add_by(across, w * v)
+    }, 4, 4, paint, .{ origin: root, birth: BIRTH, span: SPAN, sway: 0.0, kind: scene.SHEET }) { u, v, _ => look(u, v) }
+}
+
+/// An eye or a nose: a small bead.
+priv fn bead(mut p: Paint, c: base.V3, r: f64, ramp: str) {
+    let paint = p.ramp(ramp)
+    p.b.bead(c, r, paint, c, BIRTH + 0.05, 0.0)
+}
+
+// An animal is small on screen: close up a rabbit is scene.animals.about ten glyphs long, and from the first camera half that. So each is built like a toy, not a
+// study: a big head, a round body wide enough to show from the front and the back, thick legs, and the two or three marks that name it (a rabbit's
+// ears and scut, a fox's brush and white bib, a robin's breast, an owl's face) made large and in a colour of their own.
+
+priv fn snail(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        // A long low foot, rising at the front into the head.
+        blob(mut p, v3(0.0, 0.03, -0.005), v3(0.046, 0.03, 0.13), "body")
+        blob(mut p, v3(0.0, 0.068, 0.1), v3(0.036, 0.046, 0.042), "body", scene.animals.rot_x(0.5))
+        // The shell: a ball on its side, wider than the foot, with a spiral band wound into its tones.
+        lit_blob(mut p, v3(0.0, 0.122, -0.035), v3(0.068, 0.098, 0.1), "shell", scene.animals.IDENT, 6, 12) { _, y, z =>
+            let a = y.atan2(z) / (PI * 2.0)
+            let band = ((a + 2.3 * y.hypot(z)) % 1.0 + 1.0) % 1.0
+            // The band is a hard stripe, dark on gold, so the coil shows from the far view.
+            .{ tone: if band < 0.38 { 0.08 } else { 0.55 + 0.4 * band }, ao: 0.8 + 0.35 * (0.5 + 0.5 * y) }
+        }
+    }
+    k.part(.Stalks, v3(0.0, 0.09, 0.11)) { p =>
+        for s in [1.0f64, -1.0] {
+            limb(mut p, [v3(0.014 * s, 0.09, 0.11), v3(0.03 * s, 0.17, 0.145)], 0.012, 0.01, "body")
+            bead(mut p, v3(0.03 * s, 0.176, 0.147), 0.017, "eye")
+        }
+    }
+}
+
+// Butterfly wing tones: a bright field, a pale spot near the tip, and a thin dark edge.
+priv fn butterfly_look(u: f64, v: f64) -> scene.mesh.Tone {
+    let edge = u > 0.88 || v.abs() > 0.9
+    let spot = u > 0.5 && u < 0.74 && v.abs() < 0.45
+    .{ tone: if edge { 0.05 } else if spot { 1.0 } else { 0.4 + 0.45 * u }, ao: if edge { 0.75 } else { 1.3 } }
+}
+
+const BUTTERFLY_Y: f64 = 0.05
+
+// A long fore wing swept forward and a round hind wing swept back, with a notch between them: the bow a butterfly makes, not a block. Both are
+// broad where they meet the body, so with the wings held up it is one creature from the front, not two loose tips.
+priv fn butterfly_wing(mut p: Paint, s: f64) {
+    let y = BUTTERFLY_Y
+    wing(mut p, v3(0.008 * s, y, 0.02), flat(s, 1.0, 0.8), flat(s, -0.8, 1.0), 0.15, 0.46, "wing", butterfly_look, 0.55, 0.45)
+    wing(mut p, v3(0.008 * s, y, -0.016), flat(s, 1.0, -1.0), flat(s, 1.0, 1.0), 0.105, 0.56, "wing", butterfly_look, 0.8, 0.5)
+}
+
+// A level direction of length 1, mirrored by `s`.
+priv fn flat(s: f64, x: f64, z: f64) -> base.V3 { v3(x / x.hypot(z) * s, 0.0, z / x.hypot(z)) }
+
+priv fn butterfly(mut k: Kit) {
+    let mid = v3(0.0, BUTTERFLY_Y, 0.0)
+    k.part(.Body, mid) { p => lit_blob(mut p, mid, v3(0.021, 0.021, 0.078), "body", scene.animals.IDENT, 4, 6) { _, y, _ => .{ tone: 0.6 + 0.4 * y, ao: 1.2 } } }
+    k.part(.WingR, mid) { p => butterfly_wing(mut p, 1.0) }
+    k.part(.WingL, mid) { p => butterfly_wing(mut p, -1.0) }
+}
+
+priv fn rabbit(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        // A round haunch behind and a smaller chest in front: the loaf a rabbit sits in.
+        blob(mut p, v3(0.0, 0.105, -0.055), v3(0.092, 0.095, 0.1), "fur")
+        blob(mut p, v3(0.0, 0.115, 0.03), v3(0.078, 0.082, 0.085), "fur", scene.animals.rot_x(-0.3))
+        blob(mut p, v3(0.0, 0.085, 0.075), v3(0.056, 0.06, 0.045), "belly")
+        // Long hind feet, small front paws, and a white scut big enough to show from behind.
+        for s in [1.0f64, -1.0] {
+            blob(mut p, v3(0.062 * s, 0.022, -0.03), v3(0.028, 0.022, 0.075), "fur", scene.animals.IDENT, 4, 6)
+            blob(mut p, v3(0.036 * s, 0.03, 0.1), v3(0.02, 0.035, 0.024), "belly", scene.animals.IDENT, 4, 6)
+        }
+        lit_blob(mut p, v3(0.0, 0.12, -0.16), v3(0.05, 0.05, 0.04), "belly", scene.animals.IDENT, 4, 6) { _, y, _ => .{ tone: 0.75 + 0.25 * y, ao: 1.15 } }
+    }
+    k.part(.Head, v3(0.0, 0.17, 0.08)) { p =>
+        blob(mut p, v3(0.0, 0.21, 0.12), v3(0.066, 0.064, 0.074), "fur", scene.animals.rot_x(0.25))
+        blob(mut p, v3(0.0, 0.19, 0.17), v3(0.04, 0.032, 0.03), "belly", scene.animals.IDENT, 4, 6)
+        for s in [1.0f64, -1.0] {
+            // Tall ears, set apart and turned a little outward, pink inside.
+            let turn = scene.animals.chain([scene.animals.rot_z(-0.24 * s), scene.animals.rot_x(-0.2)])
+            blob(mut p, v3(0.036 * s, 0.315, 0.09), v3(0.026, 0.09, 0.034), "fur", turn, 5, 8)
+            blob(mut p, v3(0.037 * s, 0.315, 0.108), v3(0.016, 0.07, 0.018), "ear", turn, 4, 6)
+            bead(mut p, v3(0.054 * s, 0.228, 0.155), 0.014, "eye")
+        }
+        bead(mut p, v3(0.0, 0.2, 0.2), 0.012, "ear")
+    }
+}
+
+// Bird and owl wings: barred feathers, darker at the tips.
+priv fn feather_look(u: f64, v: f64) -> scene.mesh.Tone {
+    .{ tone: 0.15 + 0.6 * (1.0 - u) + (if (u * 9.0).sin().abs() > 0.8 { 0.15 } else { 0.0 }) + 0.05 * v, ao: 0.8 + 0.25 * (1.0 - u) }
+}
+
+// A pair of wings that fold at their roots, `root` the right one's.
+priv fn Kit.wings(mut k: Kit, root: base.V3, len: f64, ramp: str) {
+    for s in [1.0f64, -1.0] {
+        let at = v3(root.x * s, root.y, root.z)
+        k.part(if s > 0.0 { .WingR } else { .WingL }, at) { p => wing(mut p, at, v3(s, 0.0, 0.0), v3(0.0, 0.0, 1.0), len, 0.38, ramp, feather_look, 0.5) }
+    }
+}
+
+priv fn bird(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        // A round red bird: a dark red back, and a breast that takes the whole front, bright above and pale under the tail.
+        blob(mut p, v3(0.0, 0.075, -0.005), v3(0.054, 0.052, 0.072), "back", scene.animals.rot_x(-0.3))
+        lit_blob(mut p, v3(0.0, 0.066, 0.028), v3(0.05, 0.05, 0.046), "breast", scene.animals.IDENT) { _, y, z => .{ tone: 0.35 + 0.45 * (0.5 + 0.5 * y) + 0.2 * z, ao: 0.9 + 0.25 * (0.5 + 0.5 * y) } }
+        blob(mut p, v3(0.0, 0.045, -0.03), v3(0.036, 0.03, 0.04), "vent", scene.animals.IDENT, 4, 6)
+        // A long tail, cocked up behind.
+        wing(mut p, v3(0.0, 0.08, -0.055), v3(0.0, 0.42, -0.91), v3(1.0, 0.0, 0.0), 0.1, 0.3, "back", feather_look, 0.9)
+        // Little legs.
+        for s in [1.0f64, -1.0] { limb(mut p, [v3(0.018 * s, 0.035, 0.0), v3(0.018 * s, 0.0, 0.01)], 0.007, 0.006, "beak") }
+    }
+    k.part(.Head, v3(0.0, 0.105, 0.035)) { p =>
+        blob(mut p, v3(0.0, 0.128, 0.05), v3(0.042, 0.04, 0.042), "back")
+        // A pointed crest swept back, and a black mask round the beak: red all over, it is named by those two.
+        cone(mut p, v3(0.0, 0.15, 0.03), v3(0.0, 0.78, -0.62), 0.085, 0.03, "breast")
+        blob(mut p, v3(0.0, 0.118, 0.074), v3(0.034, 0.024, 0.024), "mask")
+        cone(mut p, v3(0.0, 0.122, 0.128), v3(0.0, 0.0, 1.0), 0.042, 0.015, "beak")
+        for s in [1.0f64, -1.0] { bead(mut p, v3(0.032 * s, 0.138, 0.07), 0.01, "eye") }
+    }
+    k.wings(v3(0.042, 0.09, 0.02), 0.12, "back")
+}
+
+// A four-footed walker's legs, each a part that swings from its top: the leg in one ramp, the shin in another (a sock) and the foot in a third.
+priv fn Kit.legs(mut k: Kit, hip: f64, x: f64, front: f64, back: f64, r: f64, name: str, sock: str, hoof: str) {
+    for i in 0u32..4 {
+        let lx = if i % 2 == 0 { x } else { -x }
+        let lz = if i < 2 { front } else { back }
+        let which: scene.animals.Member = if i == 0 { .LegFR } else if i == 1 { .LegFL } else if i == 2 { .LegBR } else { .LegBL }
+        k.part(which, v3(lx, hip, lz)) { p =>
+            limb(mut p, [v3(lx, hip, lz), v3(lx, hip * 0.5, lz + 0.005)], r * 1.15, r, name)
+            limb(mut p, [v3(lx, hip * 0.5, lz + 0.005), v3(lx, 0.012, lz + 0.01)], r, r * 0.9, sock)
+            blob(mut p, v3(lx, 0.014, lz + 0.022), v3(r * 1.15, r * 0.7, r * 1.6), hoof, scene.animals.IDENT, 3, 6)
+        }
+    }
+}
+
+priv fn cat(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        // Tabby stripes run round the body.
+        lit_blob(mut p, v3(0.0, 0.19, 0.0), v3(0.086, 0.08, 0.165), "fur", scene.animals.IDENT, 6, 12) { _, y, z =>
+            let stripe = if (z * 12.0).sin() > 0.5 { -0.3 } else { 0.0 }
+            .{ tone: 0.35 + 0.45 * (0.5 + 0.5 * y) + stripe, ao: 0.8 + 0.3 * (0.5 + 0.5 * y) }
+        }
+        // A white bib down the chest.
+        lit_blob(mut p, v3(0.0, 0.17, 0.11), v3(0.066, 0.07, 0.055), "belly", scene.animals.IDENT) { _, y, _ => .{ tone: 0.6 + 0.4 * (0.5 + 0.5 * y), ao: 1.1 } }
+    }
+    k.part(.Head, v3(0.0, 0.25, 0.14)) { p =>
+        // A wide round head, white round the muzzle, with large pointed ears set well apart.
+        blob(mut p, v3(0.0, 0.295, 0.2), v3(0.082, 0.068, 0.066), "fur")
+        lit_blob(mut p, v3(0.0, 0.272, 0.25), v3(0.044, 0.03, 0.024), "belly", scene.animals.IDENT) { _, y, _ => .{ tone: 0.7 + 0.3 * y, ao: 1.15 } }
+        bead(mut p, v3(0.0, 0.283, 0.274), 0.009, "ear")
+        for s in [1.0f64, -1.0] {
+            cone(mut p, v3(0.066 * s, 0.415, 0.19), v3(0.32 * s, 0.947, 0.0), 0.095, 0.04, "fur")
+            cone(mut p, v3(0.064 * s, 0.4, 0.2), v3(0.32 * s, 0.947, 0.0), 0.06, 0.022, "ear")
+            bead(mut p, v3(0.036 * s, 0.306, 0.256), 0.015, "eye")
+        }
+    }
+    // Held straight up with a hook at its tip, as a cat walking toward you carries it.
+    k.part(.Tail, v3(0.0, 0.21, -0.155)) { p => limb(mut p, [v3(0.0, 0.21, -0.155), v3(0.0, 0.26, -0.235), v3(0.0, 0.35, -0.27), v3(0.0, 0.43, -0.265), v3(0.015, 0.47, -0.235)], 0.026, 0.02, "fur") }
+    k.legs(0.17, 0.048, 0.11, -0.11, 0.024, "fur", "belly", "belly")
+}
+
+priv fn fox(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        blob(mut p, v3(0.0, 0.235, 0.0), v3(0.09, 0.085, 0.195), "fur", scene.animals.IDENT, 6, 12)
+        // The white runs from the throat down the chest and under the belly.
+        lit_blob(mut p, v3(0.0, 0.2, 0.13), v3(0.072, 0.078, 0.075), "belly", scene.animals.IDENT) { _, y, _ => .{ tone: 0.6 + 0.4 * (0.5 + 0.5 * y), ao: 1.1 } }
+        blob(mut p, v3(0.0, 0.175, 0.0), v3(0.06, 0.04, 0.15), "belly", scene.animals.IDENT, 4, 8)
+    }
+    k.part(.Head, v3(0.0, 0.3, 0.17)) { p =>
+        // A wide wedge of a head: white cheeks, a long snout with a black nose, and tall ears tipped black.
+        blob(mut p, v3(0.0, 0.34, 0.235), v3(0.082, 0.066, 0.07), "fur")
+        lit_blob(mut p, v3(0.0, 0.312, 0.262), v3(0.075, 0.038, 0.05), "belly", scene.animals.IDENT) { _, y, _ => .{ tone: 0.65 + 0.35 * y, ao: 1.1 } }
+        cone(mut p, v3(0.0, 0.31, 0.39), v3(0.0, -0.1, 0.995), 0.12, 0.04, "fur")
+        cone(mut p, v3(0.0, 0.298, 0.385), v3(0.0, -0.1, 0.995), 0.11, 0.03, "belly")
+        bead(mut p, v3(0.0, 0.314, 0.394), 0.016, "sock")
+        for s in [1.0f64, -1.0] {
+            cone(mut p, v3(0.066 * s, 0.5, 0.215), v3(0.28 * s, 0.96, 0.0), 0.115, 0.044, "fur")
+            cone(mut p, v3(0.066 * s, 0.5, 0.217), v3(0.28 * s, 0.96, 0.0), 0.045, 0.019, "sock")
+            bead(mut p, v3(0.04 * s, 0.356, 0.293), 0.013, "eye")
+        }
+    }
+    k.part(.Tail, v3(0.0, 0.24, -0.185)) { p =>
+        // The brush: as thick as the body, with a white tip a third of its length.
+        // Carried up behind, not trailing: the fox is shorter for it, so from afar it is drawn larger, and the white tip stands clear of the grass.
+        blob(mut p, v3(0.0, 0.3, -0.33), v3(0.078, 0.075, 0.16), "fur", scene.animals.rot_x(0.55), 5, 10)
+        lit_blob(mut p, v3(0.0, 0.385, -0.455), v3(0.066, 0.064, 0.08), "belly", scene.animals.rot_x(0.55), 4, 8) { _, y, _ => .{ tone: 0.7 + 0.3 * y, ao: 1.2 } }
+    }
+    k.legs(0.2, 0.052, 0.13, -0.13, 0.024, "fur", "sock", "sock")
+}
+
+priv fn owl(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        blob(mut p, v3(0.0, 0.13, 0.0), v3(0.1, 0.125, 0.09), "plumage")
+        // A pale breast, barred.
+        lit_blob(mut p, v3(0.0, 0.115, 0.03), v3(0.078, 0.095, 0.07), "face", scene.animals.IDENT, 6, 10) { _, y, _ =>
+            let bar = if (y * 16.0).sin() > 0.3 { -0.22 } else { 0.0 }
+            .{ tone: 0.35 + 0.4 * (0.5 + 0.5 * y) + bar, ao: 0.9 }
+        }
+        for s in [1.0f64, -1.0] { cone(mut p, v3(0.03 * s, 0.0, 0.06), v3(0.0, -1.0, 0.3), 0.022, 0.018, "beak") }
+    }
+    k.part(.Head, v3(0.0, 0.22, 0.0)) { p =>
+        // A head as wide as the body, a pale face disc across the whole front of it, two great eyes and ear tufts.
+        blob(mut p, v3(0.0, 0.28, 0.0), v3(0.098, 0.08, 0.08), "plumage")
+        lit_blob(mut p, v3(0.0, 0.275, 0.05), v3(0.086, 0.066, 0.034), "face", scene.animals.IDENT) { _, y, _ => .{ tone: 0.6 + 0.4 * (0.5 + 0.5 * y), ao: 1.1 } }
+        for s in [1.0f64, -1.0] {
+            bead(mut p, v3(0.038 * s, 0.288, 0.078), 0.027, "eye")
+            bead(mut p, v3(0.038 * s, 0.288, 0.1), 0.011, "pupil")
+            cone(mut p, v3(0.075 * s, 0.4, 0.0), v3(0.4 * s, 0.917, 0.0), 0.075, 0.03, "plumage")
+        }
+        cone(mut p, v3(0.0, 0.248, 0.105), v3(0.0, -0.5, 0.87), 0.034, 0.014, "beak")
+    }
+    k.wings(v3(0.085, 0.2, -0.005), 0.21, "plumage")
+}
+
+// ---- lucky visitors ----
+//
+// Each has to be known at a glance from the first camera, told from the rabbit and the fox that live here, and seen to be no ordinary animal. So each
+// is larger, in one colour nothing else in the garden wears (gold, ice silver, white under gold antlers), with its mark made larger still (the hare's
+// ears, as long as the rest of it; the fox's brush, held high; the stag's crown), and each brings its own light: a pool of it on the turf under its
+// feet and a few motes that drift round it.
+
+// Light pooled on the turf under a visitor: a low disc, bright in the middle and dim at its rim. Lit from both sides, so it never falls dark.
+priv fn Kit.pool(mut k: Kit, wide: f64) {
+    k.part(.Pool, v3(0.0, 0.0, 0.0)) { p =>
+        let glow = p.ramp("glow")
+        p.b.sheet({ u, v => v3(wide * u * (v * PI).sin(), 0.012 + 0.03 * (1.0 - u * u), wide * u * (v * PI).cos()) }, 2, 10, glow,
+        .{ origin: v3(0.0, 0.012, 0.0), birth: BIRTH, span: SPAN, sway: 0.0, kind: scene.SHEET, closed: true }) { u, _, _ => .{ tone: 0.8 - 0.55 * u, ao: 0.7 - 0.38 * u } }
+    }
+}
+
+// Motes that drift round a visitor: `n` of them in a ring `r` wide scene.animals.about its middle, from its knees to over its head (`top`).
+priv fn Kit.motes(mut k: Kit, n: u32, r: f64, top: f64) {
+    k.part(.Motes, v3(0.0, 0.0, 0.0)) { p =>
+        let tones = p.ramp("mote")
+        for i: u32 in 0..n {
+            // Evenly round, so from any side some stand clear of the body, at heights and distances of their own.
+            let a = (i.to_f64() + 0.6 * p.b.rand()) / n.to_f64() * TAU
+            let d = r * (0.75 + 0.45 * p.b.rand())
+            let at = v3(a.sin() * d, top * (0.2 + 0.95 * p.b.rand()), a.cos() * d)
+            let birth = BIRTH + 0.02 + 0.08 * p.b.rand()
+            let sway = 0.05 + 0.04 * p.b.rand()
+            let ao = 0.9 + 0.4 * p.b.rand()
+            p.b.speck(at, tones, birth, sway, ao)
+        }
+    }
+}
+
+// A hare's ear from its root: a long blade, with a pale tip a quarter of its length (a dark one is lost against the garden) and a warm inside.
+priv fn hare_ear(mut p: Paint, root: base.V3, turn: Mat, len: f64) {
+    let up = turn.apply(v3(0.0, 1.0, 0.0))
+    let fore = turn.apply(v3(0.0, 0.0, 1.0))
+    let mid = root.add_by(up, len / 2.0)
+    // A blade broad from the front and slim from the side, so side-on the two ears stand clear of the round of the head.
+    blob(mut p, mid, v3(0.04, len / 2.0, 0.027), "fur", turn, 5, 8)
+    blob(mut p, mid.add_by(fore, 0.018), v3(0.021, len * 0.36, 0.016), "ear", turn, 4, 6)
+    blob(mut p, root.add_by(up, len * 0.87), v3(0.034, len * 0.16, 0.024), "tip", turn, 4, 6)
+}
+
+// Sitting up tall, as a hare watches: a great round haunch with a white scut, an upright chest on long forelegs, a round head on a narrow neck, and
+// long ears laid back together. The rabbit is a cream loaf with short pink ears; this is gold and stands.
+priv fn gold_hare(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        // The haunch: one great round, behind the chest and lower than it, with a thigh standing out to each side.
+        blob(mut p, v3(0.0, 0.14, -0.1), v3(0.115, 0.14, 0.155), "fur", scene.animals.IDENT, 6, 10)
+        // The chest stands up before it, narrower, and a neck narrower still carries the head.
+        blob(mut p, v3(0.0, 0.24, 0.05), v3(0.072, 0.125, 0.074), "fur", scene.animals.rot_x(0.25))
+        lit_blob(mut p, v3(0.0, 0.205, 0.105), v3(0.046, 0.09, 0.034), "belly", scene.animals.rot_x(0.25)) { _, y, _ => .{ tone: 0.6 + 0.4 * (0.5 + 0.5 * y), ao: 1.1 } }
+        limb(mut p, [v3(0.0, 0.32, 0.062), v3(0.0, 0.4, 0.085)], 0.05, 0.044, "fur")
+        for s in [1.0f64, -1.0] {
+            blob(mut p, v3(0.086 * s, 0.115, -0.08), v3(0.05, 0.1, 0.105), "fur", scene.animals.IDENT, 4, 8)
+            // A long hind foot, and the forelegs straight down under the chest.
+            blob(mut p, v3(0.076 * s, 0.024, -0.005), v3(0.03, 0.024, 0.115), "fur", scene.animals.IDENT, 4, 6)
+            limb(mut p, [v3(0.04 * s, 0.2, 0.092), v3(0.042 * s, 0.09, 0.115), v3(0.042 * s, 0.014, 0.12)], 0.026, 0.019, "fur")
+            blob(mut p, v3(0.042 * s, 0.014, 0.135), v3(0.022, 0.014, 0.03), "belly", scene.animals.IDENT, 3, 6)
+        }
+        // The scut: a white tuft high on the back of the haunch.
+        lit_blob(mut p, v3(0.0, 0.13, -0.265), v3(0.06, 0.06, 0.052), "scut", scene.animals.IDENT, 4, 6) { _, y, _ => .{ tone: 0.75 + 0.25 * y, ao: 1.2 } }
+    }
+    k.part(.Head, v3(0.0, 0.37, 0.075)) { p =>
+        // A round head, clearly wider than the neck under it.
+        blob(mut p, v3(0.0, 0.46, 0.11), v3(0.094, 0.092, 0.115), "fur", scene.animals.rot_x(0.15))
+        for s in [1.0f64, -1.0] { blob(mut p, v3(0.054 * s, 0.435, 0.15), v3(0.044, 0.04, 0.044), "belly", scene.animals.IDENT, 4, 6) }
+        blob(mut p, v3(0.0, 0.435, 0.21), v3(0.044, 0.036, 0.038), "belly", scene.animals.IDENT, 4, 6)
+        bead(mut p, v3(0.0, 0.445, 0.246), 0.012, "eye")
+        for s in [1.0f64, -1.0] { bead(mut p, v3(0.07 * s, 0.482, 0.15), 0.018, "eye") }
+        // The ears together, rising from the back of the head and leaning back, one a little further than the other.
+        hare_ear(mut p, v3(0.032, 0.525, 0.04), scene.animals.chain([scene.animals.rot_z(-0.08), scene.animals.rot_x(-0.3)]), 0.28)
+        hare_ear(mut p, v3(-0.032, 0.525, 0.04), scene.animals.chain([scene.animals.rot_z(0.08), scene.animals.rot_x(-0.52)]), 0.28)
+    }
+    k.pool(0.27)
+    k.motes(7, 0.3, 0.7)
+}
+
+// A fox on long black legs, the colour of ice, with a brush as big as its body carried high and tipped white. The fox that lives here is orange, low,
+// and half its size.
+priv fn silver_fox(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        blob(mut p, v3(0.0, 0.31, 0.0), v3(0.1, 0.096, 0.225), "fur", scene.animals.IDENT, 6, 12)
+        // A deep white chest, and a pale saddle of frost along the back.
+        lit_blob(mut p, v3(0.0, 0.27, 0.15), v3(0.082, 0.092, 0.088), "belly", scene.animals.IDENT) { _, y, _ => .{ tone: 0.6 + 0.4 * (0.5 + 0.5 * y), ao: 1.1 } }
+        lit_blob(mut p, v3(0.0, 0.365, -0.02), v3(0.07, 0.05, 0.17), "belly", scene.animals.IDENT, 4, 8) { _, y, _ => .{ tone: 0.45 + 0.5 * (0.5 + 0.5 * y), ao: 1.05 } }
+    }
+    k.part(.Head, v3(0.0, 0.39, 0.2)) { p =>
+        blob(mut p, v3(0.0, 0.45, 0.275), v3(0.105, 0.084, 0.09), "fur")
+        // White cheeks that flare to each side, the mark of a fox's face from the front.
+        for s in [1.0f64, -1.0] { lit_blob(mut p, v3(0.07 * s, 0.42, 0.3), v3(0.06, 0.04, 0.05), "belly", scene.animals.rot_z(-0.3 * s), 4, 6) { _, y, _ => .{ tone: 0.65 + 0.35 * y, ao: 1.1 } } }
+        cone(mut p, v3(0.0, 0.4, 0.475), v3(0.0, -0.1, 0.995), 0.15, 0.05, "fur")
+        cone(mut p, v3(0.0, 0.386, 0.47), v3(0.0, -0.1, 0.995), 0.14, 0.037, "belly")
+        bead(mut p, v3(0.0, 0.404, 0.478), 0.02, "sock")
+        for s in [1.0f64, -1.0] {
+            // Great pointed ears, dark at the tips.
+            cone(mut p, v3(0.1 * s, 0.73, 0.25), v3(0.3 * s, 0.954, 0.0), 0.23, 0.07, "fur")
+            cone(mut p, v3(0.1 * s, 0.732, 0.25), v3(0.3 * s, 0.954, 0.0), 0.075, 0.026, "sock")
+            bead(mut p, v3(0.052 * s, 0.475, 0.345), 0.017, "eye")
+        }
+    }
+    k.part(.Tail, v3(0.0, 0.32, -0.2)) { p =>
+        // The brush rises behind it in a curve, thicker than its body, the last third white.
+        blob(mut p, v3(0.0, 0.37, -0.36), v3(0.085, 0.082, 0.18), "fur", scene.animals.rot_x(0.35), 5, 10)
+        blob(mut p, v3(0.0, 0.48, -0.56), v3(0.105, 0.1, 0.17), "fur", scene.animals.rot_x(0.7), 5, 10)
+        lit_blob(mut p, v3(0.0, 0.61, -0.68), v3(0.086, 0.082, 0.12), "belly", scene.animals.rot_x(0.95), 4, 8) { _, y, _ => .{ tone: 0.7 + 0.3 * y, ao: 1.2 } }
+    }
+    k.legs(0.28, 0.06, 0.15, -0.15, 0.028, "sock", "sock", "sock")
+    k.pool(0.36)
+    k.motes(8, 0.42, 0.78)
+}
+
+// One antler: a beam that sweeps up, out and back, then forward at its top, with three tines standing from it. Thick enough to hold a cell from afar.
+priv fn antler(mut p: Paint, s: f64) {
+    limb(mut p, [v3(0.03 * s, 0.93, 0.3), v3(0.1 * s, 1.03, 0.25), v3(0.19 * s, 1.15, 0.22), v3(0.25 * s, 1.27, 0.25), v3(0.26 * s, 1.36, 0.32)], 0.024, 0.014, "antler")
+    limb(mut p, [v3(0.05 * s, 0.96, 0.29), v3(0.085 * s, 1.01, 0.38), v3(0.1 * s, 1.09, 0.43)], 0.019, 0.011, "antler")
+    limb(mut p, [v3(0.19 * s, 1.15, 0.22), v3(0.28 * s, 1.21, 0.15), v3(0.34 * s, 1.31, 0.12)], 0.018, 0.01, "antler")
+    limb(mut p, [v3(0.25 * s, 1.27, 0.25), v3(0.2 * s, 1.35, 0.19), v3(0.16 * s, 1.43, 0.17)], 0.017, 0.01, "antler")
+}
+
+// A white stag, head high on a long neck: tall legs, a deep chest, and a crown of gold antlers as wide as it is long. Nothing else in the garden is
+// white, or stands a third as tall.
+priv fn white_stag(mut k: Kit) {
+    k.part(.Body, v3(0.0, 0.0, 0.0)) { p =>
+        blob(mut p, v3(0.0, 0.51, 0.0), v3(0.1, 0.105, 0.24), "fur", scene.animals.IDENT, 6, 12)
+        blob(mut p, v3(0.0, 0.5, 0.15), v3(0.096, 0.125, 0.1), "fur")
+        blob(mut p, v3(0.0, 0.53, -0.16), v3(0.1, 0.105, 0.1), "fur")
+        blob(mut p, v3(0.0, 0.56, -0.265), v3(0.032, 0.05, 0.03), "antler", scene.animals.IDENT, 3, 6)
+    }
+    k.part(.Head, v3(0.0, 0.56, 0.19)) { p =>
+        limb(mut p, [v3(0.0, 0.54, 0.18), v3(0.0, 0.69, 0.255), v3(0.0, 0.84, 0.3)], 0.078, 0.05, "fur")
+        // A ruff down the front of the neck.
+        lit_blob(mut p, v3(0.0, 0.62, 0.25), v3(0.066, 0.11, 0.05), "fur", scene.animals.rot_x(0.4), 4, 8) { _, y, _ => .{ tone: 0.7 + 0.3 * y, ao: 1.15 } }
+        blob(mut p, v3(0.0, 0.88, 0.335), v3(0.054, 0.054, 0.086), "fur", scene.animals.rot_x(0.3))
+        cone(mut p, v3(0.0, 0.83, 0.475), v3(0.0, -0.3, 0.954), 0.11, 0.038, "fur")
+        bead(mut p, v3(0.0, 0.832, 0.476), 0.016, "hoof")
+        for s in [1.0f64, -1.0] {
+            blob(mut p, v3(0.09 * s, 0.905, 0.295), v3(0.05, 0.02, 0.024), "fur", scene.animals.rot_z(0.45 * s), 3, 6)
+            bead(mut p, v3(0.047 * s, 0.9, 0.375), 0.013, "hoof")
+            antler(mut p, s)
+        }
+    }
+    k.legs(0.42, 0.056, 0.17, -0.17, 0.025, "fur", "fur", "hoof")
+    k.pool(0.34)
+    k.motes(9, 0.4, 1.3)
+}
+
+// ---- the rig: each part's pose for a moment of motion ----
+
+@derive(Copy)
+pub struct Motion {
+    /// Seconds of motion.
+    t: f64
+    /// How much it is walking or flying now, 0 to 1.
+    going: f64
+    /// Strides, hops or wingbeats so far on this leg.
+    phase: f64
+    /// How far into a sit (or a perch, or a landing with wings closed), 0 to 1.
+    sit: f64
+    /// In flight, 0 to 1.
+    fly: f64
+    /// Head turn and nod, radians.
+    look: f64
+    nod: f64
+}
+
+/// How a walker is made: how far its tail sways, how far it curls round when it sits, and how much taller than a cat it stands, for how far it sinks and
+/// where it folds when it sits.
+@derive(Copy)
+priv struct Walker { sway: f64, curl: f64, size: f64 }
+
+const CAT: Walker = Walker { sway: 0.45, curl: 1.1, size: 1.0 }
+const FOX: Walker = Walker { sway: 0.3, curl: 1.3, size: 1.0 }
+const SILVER_FOX: Walker = Walker { sway: 0.35, curl: 1.0, size: 1.4 }
+
+/// Sitting, the front rises scene.animals.about the hips, the hind legs fold forward and the front legs stay upright.
+priv fn Walker.body(w: Walker, m: scene.animals.Motion) -> scene.animals.Mat {
+    scene.animals.move_by(v3(0.0, -0.04 * w.size * m.sit, 0.0)).mul(scene.animals.about(v3(0.0, 0.14 * w.size, -0.12 * w.size), scene.animals.rot_x(-0.5 * m.sit)))
+}
+
+priv fn Walker.part(w: Walker, m: scene.animals.Motion, member: scene.animals.Member) -> scene.animals.Mat {
+    let swing = 0.55 * (TAU * m.phase).sin() * m.going
+    match member {
+        .Head => turned(m.look, m.nod + 0.4 * m.sit),
+        .Tail => turned(w.sway * (1.1 * m.t).sin() + w.curl * m.sit, 0.15 * (0.7 * m.t).sin()),
+        .LegFR => scene.animals.rot_x(swing + 0.5 * m.sit),
+        .LegBL => scene.animals.rot_x(swing - 1.1 * m.sit),
+        .LegFL => scene.animals.rot_x(-swing + 0.5 * m.sit),
+        .LegBR => scene.animals.rot_x(-swing - 1.1 * m.sit),
+        _ => scene.animals.IDENT,
+    }
+}
+
+/// A turn to the side after a nod.
+priv fn turned(side: f64, nod: f64) -> scene.animals.Mat { scene.animals.rot_y(side).mul(scene.animals.rot_x(nod)) }
+
+/// A bird's parts: `fold` is how far its wings lie back when it stands, `hz` how often they beat.
+priv fn bird_part(m: scene.animals.Motion, member: scene.animals.Member, fold: f64, hz: f64) -> scene.animals.Mat {
+    let shut = 1.0 - m.fly
+    let flap = m.fly * 0.95 * (TAU * hz * m.t).sin()
+    match member {
+        .Head => turned(m.look, m.nod),
+        .WingR => scene.animals.rot_y(fold * shut).mul(scene.animals.rot_z(flap - 0.2 * shut)),
+        .WingL => scene.animals.rot_y(-fold * shut).mul(scene.animals.rot_z(-(flap - 0.2 * shut))),
+        _ => scene.animals.IDENT,
+    }
+}
+
+/// How the whole body stands for a moment of motion.
+pub fn rig_body(kind: scene.animals.Kind, m: scene.animals.Motion) -> scene.animals.Mat {
+    match kind {
+        .Snail | .WhiteStag => scene.animals.IDENT,
+        .Butterfly => scene.animals.rot_x(-0.2 * m.fly),
+        // Each hop pitches the body nose down on the way up and back on landing. Sitting up, it rises a little on its haunches.
+        .Rabbit => scene.animals.about(v3(0.0, 0.0, -0.08), scene.animals.rot_x(0.35 * (TAU * (m.phase % 1.0)).sin() * m.going - 0.22 * m.sit)),
+        // The hare bounds as the rabbit hops. At rest it is already sitting up, so a sit only lifts it a little further to look round.
+        .GoldHare => scene.animals.about(v3(0.0, 0.0, -0.1), scene.animals.rot_x(0.32 * (TAU * (m.phase % 1.0)).sin() * m.going - 0.12 * m.sit)),
+        .Bird | .Owl => scene.animals.rot_x(-0.25 * m.fly),
+        .Cat => CAT.body(m),
+        .Fox => FOX.body(m),
+        .SilverFox => SILVER_FOX.body(m),
+    }
+}
+
+/// How one part is turned scene.animals.about its pivot for a moment of motion. The body itself keeps still here: `rig_body` moves it.
+pub fn rig_part(kind: scene.animals.Kind, m: scene.animals.Motion, member: scene.animals.Member) -> scene.animals.Mat {
+    match kind {
+        // Eye stalks wave, and fold back while it rests withdrawn.
+        .Snail => turned(0.3 * (0.7 * m.t).sin(), -0.9 * m.sit + 0.15 * (1.3 * m.t).sin()),
+        .Butterfly => {
+            // In flight the wings beat. Landed they stand in a V over the back, so their colour shows from every side, now and then opening wider.
+            let beat = 0.55 + 0.75 * (0.5 + 0.5 * (TAU * 2.4 * m.t).sin())
+            let rest = 1.15 - 0.35 * (TAU * 0.25 * m.t).sin().max(0.0).pow(4.0)
+            let a = m.fly * beat + (1.0 - m.fly) * rest
+            if member == .WingR { scene.animals.rot_z(a) } else if member == .WingL { scene.animals.rot_z(-a) } else { scene.animals.IDENT }
+        }
+        .Rabbit => if member == .Head { turned(m.look, m.nod) } else { scene.animals.IDENT },
+        .Bird => bird_part(m, member, 1.45, 3.2),
+        .Cat => CAT.part(m, member),
+        .Fox => FOX.part(m, member),
+        .Owl => if member == .Head { scene.animals.rot_y(2.2 * m.look) } else { bird_part(m, member, 1.5, 2.2) },
+        .GoldHare => {
+            if member == .Head { turned(1.2 * m.look, m.nod - 0.1 * m.sit) } else if member == .Motes { scene.animals.rot_y(0.35 * m.t) } else { scene.animals.IDENT }
+        }
+        .SilverFox => if member == .Motes { scene.animals.rot_y(0.3 * m.t) } else { SILVER_FOX.part(m, member) },
+        .WhiteStag => {
+            let swing = 0.42 * (TAU * m.phase).sin() * m.going
+            match member {
+                // The stag never sits: where another would, it lowers its head to the grass.
+                .Head => turned(0.8 * m.look * (1.0 - m.sit), 1.15 * m.sit + 0.05 * (0.6 * m.t).sin()),
+                .LegFR | .LegBL => scene.animals.rot_x(swing),
+                .LegFL | .LegBR => scene.animals.rot_x(-swing),
+                .Motes => scene.animals.rot_y(0.25 * m.t),
+                _ => scene.animals.IDENT,
+            }
+        }
+    }
+}

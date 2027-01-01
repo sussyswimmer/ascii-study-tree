@@ -1,0 +1,470 @@
+/// The decorations' meshes.
+///
+/// A decoration is small: from the first camera a bench is seven glyphs long and three high, a lantern one wide and four high. So each is a few plain masses with an outline nothing else in the
+/// garden has: a pale seat under a back board between dark legs, a thin post under a small lamp, a low dark run of pickets, a dome of fat coils on a stump. They are built in the dull colours of
+/// what they are made of (oiled wood, iron, weathered boards, stone, straw), well under the light of the plants a session earns, so the tree and the garden's flowers stay the first things seen by
+/// day and by night. Only a lantern's lamp is bright, at night, and it is no bigger than a flower's head.
+namespace scene.decor_forms
+
+const PI: f64 = std.f64.PI
+const TAU: f64 = std.f64.TAU
+const UP: base.V3 = base.UP
+
+/// Where a decoration stands and what it is built with.
+@derive(Copy)
+pub struct Ctx {
+    tall: f64
+    /// Its middle on the ground.
+    foot: base.V3
+    /// To its right, and the way it faces: with UP, its own axes.
+    right: base.V3
+    face: base.V3
+    /// Grow value at which it starts to rise.
+    start: f64
+    /// The number its own draws come from.
+    own: u32
+    night: bool
+    /// The plain shape for the distance.
+    far: bool
+}
+
+/// How much later than its foot a decoration's top starts to rise: it comes up from the ground.
+const RISE: f64 = 0.3
+const SPAN: f64 = 0.1
+/// How far below the turf legs, posts and feet go, so nothing floats where the ground dips.
+const SINK: f64 = 0.12
+/// The baked light of a plain part. Wrapped light is a little flat, so the parts are built a little over full light, and a look's `bright` brings them back under the plants.
+const LIT: f64 = 1.12
+/// The baked light of a lantern's iron and its unlit glass, before the look's `bright`.
+const IRON_LIGHT: f64 = 0.9
+/// A lit lamp's baked light at its middle, before the look's `bright`: over full light, so it glows whatever the lamp in the sky does, but not so far over that its amber washes out to white.
+const LAMP_LIGHT: f64 = 1.65
+/// How a bench is cut, as shares of its height: where its seat is, and where its back board starts. The air between them is the bench's own mark, a dark line right across it, so it is made deep
+/// enough to take a whole row of glyphs from close by (a row is up to a fifth of a unit when the tree is tall and the view is zoomed in twice): a seat and a back that all but touch draw as one
+/// tan block.
+pub const BENCH_SEAT: f64 = 0.4
+pub const BENCH_BACK: f64 = 0.72
+
+/// Draw n of a decoration, from 0 to under 1.
+priv fn Ctx.pick(c: Ctx, n: u32) -> f64 { base.unit32(base.hash32(c.own, n)) }
+
+/// A place in a decoration's own axes: to its right, up from the ground at its middle, and the way it faces.
+priv fn Ctx.at(c: Ctx, a: f64, y: f64, d: f64) -> base.V3 {
+    base.v3(c.foot.x + c.right.x * a + c.face.x * d, c.foot.y + y, c.foot.z + c.right.z * a + c.face.z * d)
+}
+
+/// When a part at a height starts to rise.
+priv fn Ctx.rise_at(c: Ctx, y: f64) -> f64 { c.start + RISE * base.clamp01(y / c.tall.max(0.2)) }
+
+/// A box's faces, as bits to leave out.
+const XP: u8 = 1
+const XN: u8 = 2
+const YP: u8 = 4
+const YN: u8 = 8
+const ZP: u8 = 16
+const ZN: u8 = 32
+const ENDS: u8 = 3
+
+/// How a part is built. Wood, stone and straw take the light wrapped, as a leaf clump does, so the side turned from the lamp is dimmer but never black: at a few glyphs across, a face in full
+/// shade would be a hole in the thing, not a side of it.
+@derive(Copy)
+priv struct Part {
+    birth: f64
+    origin: base.V3
+    /// Baked light.
+    ao: f64 = LIT
+    kind: u8 = scene.BUSH
+    /// Faces left out.
+    skip: u8 = 0
+}
+
+/// A part that rises from the decoration's foot when a height's turn comes.
+priv fn Ctx.part(c: Ctx, y: f64, skip: u8 = 0) -> Part { .{ birth: c.rise_at(y), origin: c.foot, skip } }
+
+/// The same of iron, which is built under full light by day and by night: a lantern's post is a dark stroke, and at night its lamp alone is lit.
+priv fn Ctx.iron(c: Ctx, y: f64, skip: u8 = 0) -> Part { .{ birth: c.rise_at(y), origin: c.foot, ao: IRON_LIGHT, skip } }
+
+priv fn sheet_of(o: Part, closed: bool) -> scene.mesh.SheetOpt { .{ origin: o.origin, birth: o.birth, span: SPAN, sway: 0.0, kind: o.kind, closed } }
+
+/// A box about c with half-sizes hx, hy and hz, which must turn the right-handed way (hx x hy points along hz). Each face is flat and lit on its own; the top is a tone lighter and the underside
+/// darker, and every face a little off the others, like sawn wood or cut stone.
+priv fn block(mut b: scene.mesh.Builder, c: base.V3, hx: base.V3, hy: base.V3, hz: base.V3, ramp: u16, tone: f64, o: Part) {
+    let faces: [(base.V3, base.V3, base.V3, f64); 6] = [
+        (hx, hy, hz, 0.0), (hx.mul(-1.0), hz, hy, 0.0), (hy, hz, hx, 0.16), (hy.mul(-1.0), hx, hz, -0.2), (hz, hx, hy, 0.04), (hz.mul(-1.0), hy, hx, -0.04),
+    ]
+    let bits: [u8; 6] = [XP, XN, YP, YN, ZP, ZN]
+    for i in 0..6 {
+        if o.skip & bits[i] != 0 { continue }
+        let (n, t1, t2, lift) = faces[i]
+        let mid = c.add(n)
+        let shade = tone + lift + 0.08 * (b.rand() - 0.5)
+        b.sheet({ u, v => mid.add_by(t1, 2.0 * u - 1.0).add_by(t2, v) }, 1, 1, ramp, sheet_of(o, false)) { _, _, _ => .{ tone: shade, ao: o.ao } }
+    }
+}
+
+/// A surface turned about the axis h through c, from its top (u 0) down to its foot (u 1), so it is lit on its outside. `rho` is where it starts round (a four-sided one has its corners there),
+/// and `prof` gives the radius and the distance along h.
+priv fn lathe(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, rho: base.V3, prof: (f64) -> (f64, f64), nu: u32, nv: u32, ramp: u16, o: Part, look: (f64, f64, mut base.Rng) -> scene.mesh.Tone) {
+    let tau = h.cross(rho)
+    b.sheet({ u, v =>
+        let a = v * PI
+        let (r, z) = prof(base.clamp01(u))
+        c.add_by(h, z).add_by(rho, r * a.cos()).add_by(tau, r * a.sin())
+    }, nu, nv, ramp, sheet_of(o, true), look)
+}
+
+/// A profile through points, top to foot: radius and height. With as many rows as points less one, each ring lies on a point.
+priv fn through(pts: [(f64, f64)], u: f64) -> (f64, f64) {
+    let last = pts.len() - 1
+    let x = base.clamp01(u) * last.to_f64()
+    let low = x.floor().to_u64()
+    let i = if low < last { low } else { last - 1 }
+    let t = x - i.to_f64()
+    let (r0, y0) = pts[i]
+    let (r1, y1) = pts[i + 1]
+    (r0 + (r1 - r0) * t, y0 + (y1 - y0) * t)
+}
+
+/// A ball, flattened or stretched along h. Its tone runs from `hi` on top to `lo` underneath.
+priv fn ball(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, rho: base.V3, r: f64, long: f64, ramp: u16, lo: f64, hi: f64, o: Part, nu: u32, nv: u32) {
+    lathe(mut b, c, h, rho, { u => (r * (u * PI).sin(), long * r * (u * PI).cos()) }, nu, nv, ramp, o) { u, _, _ => .{ tone: hi + (lo - hi) * u, ao: o.ao } }
+}
+
+/// The ramp of the first of these lists that names a colour.
+priv fn ramp_of(mut b: scene.mesh.Builder, first: [str], second: [str], third: [str] = []) -> u16 {
+    if !first.is_empty() { return b.ramp(first) }
+    if !second.is_empty() { return b.ramp(second) }
+    b.ramp(third)
+}
+
+/// Builds one decoration's form at its place.
+pub fn build(mut b: scene.mesh.Builder, l: scene.decor.Layout, p: scene.decor.Place, look: scene.decor.Look, c: scene.decor_forms.Ctx) {
+    match look.form {
+        .Bench => bench(mut b, look, c)
+        .Lantern => lantern(mut b, look, c)
+        .Fence => fence(mut b, l, p, look, c)
+        .Pond => pond(mut b, l, look, c)
+        .Birdbath => birdbath(mut b, look, c)
+        .Beehive => beehive(mut b, look, c)
+    }
+}
+
+/// A park bench: a seat and a back board with open air between them, held by two dark end frames of a front leg, a leaning back post and an arm. From close by it is legs, a pale seat, a line of
+/// air and the back; from the first camera a pale seat under a back, between two dark legs.
+priv fn bench(mut b: scene.mesh.Builder, look: scene.decor.Look, c: Ctx) {
+    let tall = look.tall
+    let wood = b.ramp(look.body)
+    let frame = ramp_of(mut b, look.trim, look.body)
+    let right = c.right
+    let face = c.face
+    let w = look.wide / 2.0
+    let seat = BENCH_SEAT * tall
+    // The back board, from its foot to its head.
+    let low = BENCH_BACK * tall
+    let high = tall - 0.02
+    // The seat's front and back edges, the way it faces.
+    let front = 0.17
+    let back = -0.17
+    if c.far {
+        // The boards' ends are a glyph's sliver from afar, and are left out.
+        block(mut b, c.at(0.0, seat, 0.0), right.mul(w), UP.mul(0.025), face.mul(front), wood, 0.8, c.part(seat, ENDS))
+        block(mut b, c.at(0.0, (low + high) / 2.0, back - 0.04), right.mul(w), UP.mul((high - low) / 2.0), face.mul(0.02), wood, 0.6, c.part(tall, ENDS | YN))
+        for s in [-1.0f64, 1.0] {
+            block(mut b, c.at(s * (w - 0.09), (seat - SINK) / 2.0, 0.0), right.mul(0.045), UP.mul((seat + SINK) / 2.0), face.mul(front), frame, 0.55, c.part(0.0, YN))
+        }
+        return
+    }
+    // The back leans: its posts and its board follow this line up through the back edge of the seat.
+    let lean = 0.12
+    let up = UP.add_by(face, -lean).norm()
+    let out = right.cross(up)
+    let arm = seat + 0.2 * tall
+    for s in [-1.0f64, 1.0] {
+        let a = s * (w - 0.09)
+        // The front leg, up to the arm; the back post, from the ground to the top of the back; and the arm between them.
+        block(mut b, c.at(a, (arm - SINK) / 2.0, front - 0.05), right.mul(0.055), UP.mul((arm + SINK) / 2.0), face.mul(0.05), frame, 0.6, c.part(0.0, YN))
+        let foot = c.at(a, -SINK, back - lean * (-SINK - seat))
+        let head = c.at(a, high, back - lean * (high - seat))
+        block(mut b, foot.add(head).mul(0.5), right.mul(0.045), head.sub(foot).mul(0.5), out.mul(0.045), frame, 0.55, c.part(0.0, YN))
+        block(mut b, c.at(a, arm + 0.025, -0.02), right.mul(0.055), UP.mul(0.025), face.mul(front + 0.02), frame, 0.8, c.part(arm))
+    }
+    // The seat: one pale board, the bench's brightest part, since the lamp in the sky is over it.
+    block(mut b, c.at(0.0, seat, 0.0), right.mul(w - 0.02), UP.mul(0.025), face.mul(front), wood, 0.86, c.part(seat, ENDS))
+    // The back: one board between the posts' heads, a tone under the seat, with the air under it open from end frame to end frame.
+    let half = (low + high) / 2.0
+    let mid = c.at(0.0, half, back - lean * (half - seat))
+    block(mut b, mid.add_by(out, 0.035), right.mul(w - 0.02), up.mul((high - low) / 2.0), out.mul(0.012), wood, 0.66, c.part(low, ENDS))
+}
+
+/// A lantern's lamp, between two heights. At night its light comes from inside, so every side is as bright as the next, whichever way it turns from the lamp in the sky.
+priv fn lamp(mut b: scene.mesh.Builder, look: scene.decor.Look, c: Ctx, y1: f64, y2: f64, rows: u32, round: u32) {
+    let h = look.wide / 2.0
+    let mid = c.at(0.0, (y1 + y2) / 2.0, 0.0)
+    if c.night {
+        let glow = ramp_of(mut b, look.glow, look.body)
+        lathe(mut b, mid, UP, c.right, { u => (0.72 * h * (PI * u).sin(), (y2 - y1) / 2.0 * (PI * u).cos()) }, rows, round, glow, c.iron(y1)) { u, _, _ =>
+            .{ tone: 0.45 + 0.5 * (PI * u).sin(), ao: LAMP_LIGHT * (0.7 + 0.3 * (PI * u).sin()) }
+        }
+    } else {
+        let glass = ramp_of(mut b, look.dark, look.trim, look.body)
+        block(mut b, mid, c.right.mul(0.45 * h), UP.mul((y2 - y1) / 2.0), c.face.mul(0.45 * h), glass, 0.6, c.iron(y1, YP | YN))
+    }
+}
+
+/// The little roof over a lantern's lamp.
+priv fn roof(mut b: scene.mesh.Builder, c: Ctx, h: f64, y2: f64, y3: f64, cap: u16, rows: u32) {
+    lathe(mut b, c.at(0.0, y2, 0.0), UP, c.right, { u => (h * u.pow(0.8), (y3 - y2) * (1.0 - u.pow(1.5))) }, rows, 5, cap, c.part(y2)) { u, _, rng =>
+        .{ tone: 0.8 - 0.4 * u + 0.08 * (rng.next() - 0.5), ao: 0.8 * (1.0 - 0.15 * u) }
+    }
+}
+
+/// A garden lamp: a thin iron post on a small foot, with a lamp at its head under a little roof. By day it is a dark stroke that all but melts into the garden, its glass unlit. At night nothing of
+/// it is lit but the lamp itself, a warm ball the size of a flower's head, so sixteen of them are a string of lights round the back of the garden and never a row of posts.
+priv fn lantern(mut b: scene.mesh.Builder, look: scene.decor.Look, c: Ctx) {
+    let tall = look.tall * (0.96 + 0.06 * c.pick(5))
+    let iron = b.ramp(look.body)
+    let cap = ramp_of(mut b, look.trim, look.body)
+    let right = c.right
+    let face = c.face
+    let h = look.wide / 2.0
+    // The post's top, the lamp's top under the eave, and the roof's peak.
+    let y1 = 0.67 * tall
+    let y2 = 0.88 * tall
+    let y3 = 0.96 * tall
+    if c.far {
+        block(mut b, c.at(0.0, (y1 - SINK) / 2.0, 0.0), right.mul(0.032), UP.mul((y1 + SINK) / 2.0), face.mul(0.032), iron, 0.6, c.iron(0.0, YP | YN))
+        lamp(mut b, look, c, y1, y2, 2, 5)
+        roof(mut b, c, h, y2, y3, cap, 1)
+        return
+    }
+    let sole = 0.05 * tall
+    block(mut b, c.at(0.0, (sole - SINK) / 2.0, 0.0), right.mul(0.4 * h), UP.mul((sole + SINK) / 2.0), face.mul(0.4 * h), iron, 0.5, c.iron(0.0, YN))
+    block(mut b, c.at(0.0, (sole + y1) / 2.0, 0.0), right.mul(0.028), UP.mul((y1 - sole) / 2.0), face.mul(0.028), iron, 0.62, c.iron(sole, YP | YN))
+    // The lamp's seat: a small collar on the post.
+    block(mut b, c.at(0.0, y1 - 0.012, 0.0), right.mul(0.5 * h), UP.mul(0.012), face.mul(0.5 * h), iron, 0.7, c.iron(y1, 0))
+    lamp(mut b, look, c, y1, y2, 3, 6)
+    roof(mut b, c, h, y2, y3, cap, 2)
+    ball(mut b, c.at(0.0, y3 + 0.015 * tall, 0.0), UP, right, 0.022 * tall, 1.0, cap, 0.5, 0.85, c.iron(y3, 0), 2, 4)
+}
+
+/// One panel of the fence on its ground: its ends' places and heights, and the way across it.
+@derive(Copy)
+priv struct Run { p: scene.decor.Panel, y0: f64, y1: f64, across: base.V3 }
+
+/// A place along a panel (0 to 1), up from the ground there and off to its side.
+priv fn Run.at(r: Run, t: f64, y: f64, off: f64 = 0.0) -> base.V3 {
+    base.v3(r.p.x0 + (r.p.x1 - r.p.x0) * t + r.across.x * off, r.y0 + (r.y1 - r.y0) * t + y, r.p.z0 + (r.p.z1 - r.p.z0) * t + r.across.z * off)
+}
+
+priv fn Run.part(r: Run, birth: f64, t: f64, skip: u8) -> Part { .{ birth: birth + 0.04 * t, origin: r.at(t, 0.0), skip } }
+
+/// A low post-and-rail fence of weathered wood: stout posts a panel apart, two rails between them and one stake in the middle, with air between the rails and under them, so from close by it is a
+/// fence and not a wall. It follows the ground from post to post. Old dark wood, so it is a quiet line behind the garden and never a pale band across it. From afar a panel is a post and one dim
+/// rail.
+priv fn fence(mut b: scene.mesh.Builder, l: scene.decor.Layout, place: scene.decor.Place, look: scene.decor.Look, c: Ctx) {
+    let tall = look.tall
+    let boards = b.ramp(look.body)
+    let dull = ramp_of(mut b, look.trim, look.body)
+    // Posts standing, to a thousandth of a unit: two panels share the one between them.
+    let posts: Vec<(i64, i64)> = []
+    for i in 0..place.panels.len() {
+        let p = place.panels[i]
+        let y0 = l.top(p.x0, p.z0)
+        let y1 = l.top(p.x1, p.z1)
+        let len = (p.x1 - p.x0).hypot(p.z1 - p.z0)
+        let along = base.v3((p.x1 - p.x0) / len, 0.0, (p.z1 - p.z0) / len)
+        let across = along.cross(UP)
+        let r = Run { p, y0, y1, across }
+        // The garden's side of the panel: the side the trunk is on.
+        let inward = if across.x * p.x0 + across.z * p.z0 < 0.0 { 1.0 } else { -1.0 }
+        // The run comes up from one end to the other.
+        let birth = c.start + RISE * i.to_f64() / place.panels.len().to_f64()
+        for t in [0.0f64, 1.0] {
+            let at = r.at(t, 0.0)
+            let key = (base.round_up(at.x * 1000.0).to_i64(), base.round_up(at.z * 1000.0).to_i64())
+            if posts.contains(key) { continue }
+            posts.push(key)
+            block(mut b, r.at(t, (tall - SINK) / 2.0), along.mul(0.045), UP.mul((tall + SINK) / 2.0), across.mul(0.045), dull, 0.7, r.part(birth, t, YN))
+        }
+        let slope = base.v3((p.x1 - p.x0) / 2.0, (y1 - y0) / 2.0, (p.z1 - p.z0) / 2.0)
+        if c.far {
+            let mid = r.at(0.5, 0.5 * tall)
+            b.sheet({ u, v => mid.add_by(slope, 2.0 * u - 1.0).add_by(UP, 0.2 * tall * v) }, 1, 1, boards, .{ origin: r.at(0.5, 0.0), birth, span: SPAN, sway: 0.0, kind: scene.SHEET }) { _, _, _ => .{ tone: 0.6, ao: 1.0 } }
+            continue
+        }
+        // No two rails quite the same grey: each board weathered on its own.
+        for y in [0.34f64, 0.76] {
+            let tone = 0.62 + 0.3 * (b.rand() - 0.5)
+            block(mut b, r.at(0.5, y * tall, 0.02 * inward), slope, UP.mul(0.042), across.mul(0.016), boards, tone, r.part(birth, 0.5, ENDS))
+        }
+        let stake = tall * (0.8 + 0.08 * b.rand())
+        block(mut b, r.at(0.5, (stake - SINK) / 2.0), along.mul(0.026), UP.mul((stake + SINK) / 2.0), across.mul(0.026), dull, 0.55, r.part(birth, 0.5, YN))
+    }
+}
+
+/// A pond's shore and its stones, its own in every garden.
+@derive(Copy)
+priv struct Shore { c: Ctx, half_wide: f64, half_deep: f64, p1: f64, p2: f64, q1: f64, q2: f64 }
+
+/// How far the shore lies from the pond's middle toward an angle: an oval that wanders a little.
+priv fn Shore.edge(s: Shore, a: f64) -> f64 {
+    1.0 / (a.sin() / s.half_wide).hypot(a.cos() / s.half_deep) * (1.0 + scene.decor.POND_WANDER * (0.6 * (2.0 * a + s.p1).sin() + 0.4 * (3.0 * a + s.p2).sin()))
+}
+
+/// How far from the first camera a stretch of shore is: 0 on the shore nearest it, 1 on the far one.
+priv fn away(a: f64) -> f64 { (1.0 - a.cos()) / 2.0 }
+
+/// How far the stones reach in from the shore: least on the shore nearest the first camera.
+priv fn Shore.rim(_: Shore, a: f64) -> f64 { 0.012 + 0.11 * away(a) }
+
+/// How high the stones stand.
+priv fn Shore.stone(s: Shore, a: f64) -> f64 { (0.045 + 0.03 * (7.0 * a + s.q1).sin() + 0.02 * (11.0 * a + s.q2).sin()) * away(a).pow(0.7) }
+
+/// A place on the ground round the pond's middle.
+priv fn Shore.on(s: Shore, l: scene.decor.Layout, a: f64, r: f64, lift: f64) -> base.V3 {
+    let x = s.c.foot.x + r * a.sin()
+    let z = s.c.foot.z + r * a.cos()
+    base.v3(x, l.top(x, z) + lift, z)
+}
+
+/// A pond in the lane before the trunk: still water lying on the turf's slope inside a rim of low stones, with three lily pads and one bloom. All of it lies flat, so a young tree shows over it
+/// from the first camera. That camera sees it at a low angle, a row of glyphs deep, so the stones stand on its far shore, behind the water, and thin out to none on the shore nearest it: what it
+/// sees is water.
+priv fn pond(mut b: scene.mesh.Builder, l: scene.decor.Layout, look: scene.decor.Look, c: Ctx) {
+    let water = b.ramp(look.body)
+    let rock = ramp_of(mut b, look.trim, look.body)
+    let s = Shore {
+        c,
+        half_wide: look.wide / 2.0,
+        half_deep: (look.long ?? look.wide) / 2.0,
+        p1: c.pick(5) * TAU,
+        p2: c.pick(6) * TAU,
+        q1: c.pick(7) * TAU,
+        q2: c.pick(8) * TAU,
+    }
+    let around: u32 = if c.far { 8 } else { 18 }
+    let flat = scene.mesh.SheetOpt { origin: c.foot, birth: c.start, span: SPAN, sway: 0.0, kind: scene.SOLID, closed: true }
+    // Water: deep in the middle and paler at the shore, with a few bright streaks where it takes the sky.
+    b.sheet({ u, v => s.on(l, v * PI, (s.edge(v * PI) - s.rim(v * PI) * 0.5) * u, 0.035) }, if c.far { 1 } else { 3 }, around, water, flat) { u, _, rng =>
+        .{ tone: 0.2 + 0.45 * u * u + (if rng.next() < 0.16 { 0.35 } else { 0.0 }), ao: 0.82 + 0.18 * u }
+    }
+    // The rim: stones of uneven height, from the water up over their tops and down to the turf.
+    b.sheet({ u, v =>
+        let a = v * PI
+        // On the near shore the ring closes to nothing at the water's edge, so the nearest thing the first camera sees there is water.
+        let lift = if u == 0.0 { 0.03 } else if u == 1.0 { 0.03 - 0.05 * (away(a) * 5.0).min(1.0) } else { 0.03 + 0.7 * s.stone(a) }
+        s.on(l, a, s.edge(a) - s.rim(a) * (1.0 - u), lift)
+    }, 2, around, rock, .{ birth: c.start + 0.08, ..flat }) { u, _, rng =>
+        .{ tone: 0.3 + (if u == 0.5 { 0.3 } else { 0.0 }) + 0.3 * rng.next(), ao: if u == 0.5 { 1.0 } else { 0.8 } }
+    }
+    if c.far { return }
+    let pads = ramp_of(mut b, look.accent, look.body)
+    for j: u32 in 0..3 {
+        let a = c.pick(10 + j) * TAU + j.to_f64() * 2.1
+        let out = (0.2 + 0.36 * c.pick(13 + j)) * (s.edge(a) - s.rim(a))
+        let size = 0.1 + 0.04 * c.pick(16 + j)
+        let at = s.on(l, a, out, 0.05)
+        // A pad is a disc with a notch, lying on the water.
+        b.sheet({ u, v => at.add(base.v3(size * u * (v * 2.7).sin(), 0.0, size * u * (v * 2.7).cos())) }, 1, 6, pads, .{ origin: at, birth: c.start + 0.16 + 0.03 * j.to_f64(), span: SPAN, sway: 0.0, kind: scene.SOLID }) { u, _, rng =>
+            .{ tone: 0.45 + 0.35 * u + 0.15 * rng.next(), ao: 1.0 }
+        }
+        if j > 0 { continue }
+        // The bloom: a low cup of pale petals on the first pad.
+        let bloom = ramp_of(mut b, look.detail, look.accent, look.body)
+        lathe(mut b, at.add_by(UP, 0.012), UP, base.v3(1.0, 0.0, 0.0), { u => (0.075 * (1.0 - u).pow(0.6), 0.05 * (1.0 - u) * (1.0 - u)) }, 2, 6, bloom, .{ birth: c.start + 0.24, origin: at, kind: scene.SHEET }) { u, _, _ =>
+            .{ tone: 0.95 - 0.6 * u, ao: 1.0 }
+        }
+    }
+}
+
+/// A turned piece of stone or wood: a tone and the light falling off toward its foot, with a grain drawn for each vertex.
+@derive(Copy)
+priv struct Grain { tone: f64, fall: f64, rough: f64, shade: f64 }
+
+const STONE: Grain = Grain { tone: 0.8, fall: 0.3, rough: 0.12, shade: 0.25 }
+
+priv fn Grain.at(g: Grain, u: f64, mut rng: base.Rng) -> scene.mesh.Tone { .{ tone: g.tone - g.fall * u + g.rough * (rng.next() - 0.5), ao: LIT * (1.0 - g.shade * u) } }
+
+/// A stone birdbath: a foot, a turned stem, a wide shallow bowl of water, and a small blue bird on its rim.
+priv fn birdbath(mut b: scene.mesh.Builder, look: scene.decor.Look, c: Ctx) {
+    let tall = look.tall
+    let stone = b.ramp(look.body)
+    let water = ramp_of(mut b, look.trim, look.body)
+    let wide = look.wide / 2.0
+    let lip = 0.8 * tall
+    let neck = 0.6 * tall
+    let right = c.right
+    if c.far {
+        let foot: [(f64, f64); 2] = [(0.2 * wide, neck), (0.5 * wide, -SINK)]
+        lathe(mut b, c.foot, UP, right, { u => through(foot, u) }, 1, 5, stone, c.part(0.0)) { u, _, rng => STONE.at(u, mut rng) }
+        let bowl: [(f64, f64); 3] = [(0.0, lip), (wide, lip), (0.2 * wide, neck)]
+        lathe(mut b, c.foot, UP, right, { u => through(bowl, u) }, 2, 6, stone, c.part(neck)) { u, _, _ => .{ tone: 0.85 - 0.3 * u, ao: LIT } }
+        return
+    }
+    let foot: [(f64, f64); 4] = [(0.0, 0.1 * tall), (0.5 * wide, 0.1 * tall), (0.58 * wide, 0.02 * tall), (0.58 * wide, -SINK)]
+    lathe(mut b, c.foot, UP, right, { u => through(foot, u) }, 3, 8, stone, c.part(0.0)) { u, _, rng => STONE.at(u, mut rng) }
+    // The stem swells in the middle, like turned stone.
+    lathe(mut b, c.foot, UP, right, { u => ((0.17 + 0.1 * (PI * u).sin() * (PI * u).sin() + 0.05 * u) * wide, neck - (neck - 0.1 * tall) * u) }, 4, 7, stone, c.part(0.1 * tall)) { u, _, rng => STONE.at(u, mut rng) }
+    // The bowl from underneath, its rim, and the water in it.
+    lathe(mut b, c.foot, UP, right, { u => (wide * (0.2 + 0.8 * (1.0 - u).pow(0.55)), neck + (lip - neck) * (1.0 - u).pow(1.6)) }, 3, 10, stone, c.part(neck)) { u, _, rng =>
+        .{ tone: 0.85 - 0.4 * u + 0.1 * (rng.next() - 0.5), ao: LIT * (1.0 - 0.3 * u) }
+    }
+    let rim: [(f64, f64); 3] = [(0.86 * wide, lip - 0.012), (0.93 * wide, lip + 0.012), (wide, lip)]
+    lathe(mut b, c.foot, UP, right, { u => through(rim, u) }, 2, 10, stone, c.part(lip)) { _, _, rng => .{ tone: 0.88 + 0.1 * rng.next(), ao: LIT } }
+    let pool: [(f64, f64); 2] = [(0.0, lip - 0.02), (0.88 * wide, lip - 0.012)]
+    lathe(mut b, c.foot, UP, right, { u => through(pool, u) }, 1, 10, water, c.part(lip)) { u, _, rng => .{ tone: 0.4 + 0.5 * u + (if rng.next() < 0.2 { 0.2 } else { 0.0 }), ao: LIT } }
+    // The bird: a round body, a head, a tail cocked up and a beak, facing along the rim.
+    let feathers = ramp_of(mut b, look.accent, look.body)
+    let beak = ramp_of(mut b, look.detail, look.accent, look.body)
+    let way = c.face
+    let sit = c.at(0.86 * wide, lip + 0.012, 0.0).add_by(UP, 0.045)
+    let bird = Part { birth: c.rise_at(tall), origin: sit }
+    ball(mut b, sit, way.add_by(UP, 0.35).norm(), right, 0.05, 1.5, feathers, 0.35, 0.8, bird, 3, 6)
+    let head = sit.add_by(way, 0.06).add_by(UP, 0.062)
+    ball(mut b, head, UP, right, 0.036, 1.0, feathers, 0.5, 0.95, bird, 2, 6)
+    lathe(mut b, head.add_by(way, 0.03), way, UP, { u => (0.016 * u, 0.04 * (1.0 - u)) }, 1, 4, beak, bird) { _, _, _ => .{ tone: 0.8, ao: 1.0 } }
+    let tail = sit.add_by(way, -0.06).add_by(UP, 0.02)
+    b.sheet({ u, v => tail.add_by(way, -0.09 * u).add_by(UP, 0.06 * u).add_by(right, 0.02 * v * (0.5 + u)) }, 1, 2, feathers, .{ origin: sit, birth: bird.birth, span: SPAN, sway: 0.0, kind: scene.SHEET }) { u, _, _ =>
+        .{ tone: 0.3 + 0.3 * u, ao: 1.0 }
+    }
+}
+
+/// A straw skep on a tree stump: a dome of three fat coils, each a pale swell over a dark groove, so it reads as a beehive at a glance; a knob on top, a dark door at its foot, a round board under
+/// it, and three bees about it.
+priv fn beehive(mut b: scene.mesh.Builder, look: scene.decor.Look, c: Ctx) {
+    let tall = look.tall
+    let straw = b.ramp(look.body)
+    let wood = ramp_of(mut b, look.trim, look.body)
+    let right = c.right
+    let wide = look.wide / 2.0 - 0.03
+    let table = 0.24 * tall
+    let crown = 0.95 * tall
+    // The dome: straight in the sides and round in the shoulder, pinched deep between its coils. With four rows a coil, a pale band lies on each swell and a dark line in each groove, and the
+    // outline steps in at every one.
+    let coils: u32 = if c.far { 2 } else { 3 }
+    let turns = PI * coils.to_f64()
+    let around: u32 = if c.far { 6 } else { 9 }
+    lathe(mut b, c.foot, UP, right, { u =>
+        let swell = (turns * u).sin().abs()
+        (wide * (1.0 - (1.0 - u).pow(2.2)).sqrt() * (0.76 + 0.24 * swell.pow(0.7)), table + (crown - table) * (1.0 - u.pow(1.15)))
+    }, coils * (if c.far { 2 } else { 4 }), around, straw, c.part(table)) { u, _, rng =>
+        let swell = (turns * u).sin().abs()
+        .{ tone: 0.08 + 0.85 * swell.pow(1.5) + 0.06 * (rng.next() - 0.5), ao: LIT * (0.5 + 0.5 * swell) }
+    }
+    // The board it stands on, and the stump under that.
+    let board: [(f64, f64); 4] = [(0.0, table), (wide + 0.03, table), (wide + 0.03, table - 0.04), (0.5 * wide, table - 0.04)]
+    lathe(mut b, c.foot, UP, right, { u => through(board, u) }, 3, around, wood, c.part(table - 0.04)) { u, _, _ => .{ tone: 0.7 - 0.3 * u, ao: LIT } }
+    let stump: [(f64, f64); 2] = [(0.5 * wide, table - 0.04), (0.62 * wide, -SINK)]
+    lathe(mut b, c.foot, UP, right, { u => through(stump, u) }, 1, if c.far { 5 } else { 7 }, wood, c.part(0.0)) { u, _, rng => .{ tone: 0.5 - 0.15 * u + 0.1 * (rng.next() - 0.5), ao: LIT * (1.0 - 0.2 * u) } }
+    if c.far { return }
+    ball(mut b, c.at(0.0, crown + 0.012, 0.0), UP, right, 0.045 * tall, 0.9, straw, 0.5, 0.8, c.part(crown), 2, 5)
+    // The door: a dark arch low on the side it faces.
+    let door = ramp_of(mut b, look.accent, look.trim, look.body)
+    ball(mut b, c.at(0.0, table + 0.09, wide * 0.9), c.face, right, 0.085, 0.35, door, 0.2, 0.5, c.part(table), 2, 6)
+    let bees = ramp_of(mut b, look.detail, look.body)
+    for j: u32 in 0..3 {
+        let a = c.pick(20 + j) * TAU
+        let out = wide * (0.7 + 0.4 * c.pick(23 + j))
+        b.speck(c.at(out * a.sin(), table + (0.3 + 0.55 * c.pick(26 + j)) * (crown - table), (out * a.cos()).abs() * 0.9 + 0.04), bees, c.start + RISE + 0.05, 0.05, 0.9)
+    }
+}

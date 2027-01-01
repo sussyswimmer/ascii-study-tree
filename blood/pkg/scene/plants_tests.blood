@@ -1,0 +1,424 @@
+/// The base plants' contract (scripts/check-plants.ts), and every plant held to what the garden builds (tools/vectors/plants.ts).
+namespace scene.plants
+
+const SLOTS: u64 = 1000
+/// The island's rim dips to this share of its radius. A plant and all it reaches stay inside it.
+const RIM: f64 = 0.935
+/// The nearest two plants of different beds may stand: two plants' reach and at least as much open turf again.
+const BED_GAP: f64 = 1.6
+
+priv fn places() -> Vec<scene.plants.Place> {
+    let out: Vec<scene.plants.Place> = []
+    for i in 0..SLOTS { out.push(place_for(i.to_i64())) }
+    out
+}
+
+test "plants: the seats are the lattice's 19 points in two rings, each going round" {
+    let last = (0i64, -1.0f64)
+    let seen: Vec<(i64, i64)> = []
+    for i in 0..BED_SEATS {
+        let (q, r) = (SEATS[i].0.to_i64(), SEATS[i].1.to_i64())
+        let ring = (q.abs() + r.abs() + (q + r).abs()) / 2
+        assert ring <= 2
+        assert !seen.contains((q, r))
+        seen.push((q, r))
+        let (x, z) = seat_at(i)
+        let a = x.atan2(z)
+        let round = if a < 0.0 { a + std.f64.TAU } else { a }
+        assert ring > last.0 || ring == last.0 && round > last.1
+        last = (ring, round)
+    }
+}
+
+test "plants: the island's places are the spiral's points inside its edge and outside the lane" {
+    let found: Vec<u8> = []
+    let k: u32 = 0
+    while true {
+        let (x, z) = spiral(k)
+        if (TRUNK_CLEAR * TRUNK_CLEAR + k.to_f64() * AREA / std.f64.PI).sqrt() > ISLAND_EDGE { break }
+        if !(z > 0.0 && z < LANE_DEPTH && x.abs() < LANE) { found.push(k.to_u8()) }
+        k += 1
+    }
+    assert found.len() == ISLAND_CAPACITY
+    for i in 0..found.len() { assert found[i] == ISLAND_POINTS[i] }
+}
+
+test "plants: a slot stands in the same place whatever was asked before, and the first 600 are pinned" {
+    let all = places()
+    let i = SLOTS
+    while i > 0 {
+        i -= 1
+        assert place_for(i.to_i64()) == all[i]
+    }
+    let text = "["
+    for i in 0u64..600 {
+        if i > 0 { text = "${text}," }
+        text = "${text}[${base.round_up(all[i].x * 1e6).to_i64()},${base.round_up(all[i].z * 1e6).to_i64()}]"
+    }
+    let hash = std.enc.hex_str(std.crypto.sha256("${text}]"))
+    std.test.assert_eq("pin", hash[0..16], "f2cede6ff9e5ae31")
+}
+
+test "plants: they keep their spacing, off the trunk and out of the lane, and fill the island before the land" {
+    let all = places()
+    let (nearest, between, trunk) = (std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    for i in 0..SLOTS {
+        for j in 0..i {
+            let d = (all[i].x - all[j].x).hypot(all[i].z - all[j].z)
+            nearest = nearest.min(d)
+            if j >= ISLAND_CAPACITY && (i - ISLAND_CAPACITY) / BED_SEATS != (j - ISLAND_CAPACITY) / BED_SEATS { between = between.min(d) }
+        }
+        let p = all[i]
+        let r = p.x.hypot(p.z)
+        trunk = trunk.min(r)
+        assert !(p.z > 0.0 && p.z < LANE_DEPTH && p.x.abs() < LANE - PLANT_REACH)
+        if i < ISLAND_CAPACITY { assert p.island && r + PLANT_REACH < scene.ISLAND * RIM } else { assert !p.island && r > scene.ISLAND }
+    }
+    assert nearest >= PLANT_SPACING
+    assert PLANT_SPACING >= 2.0 * PLANT_REACH
+    assert trunk >= TRUNK_CLEAR
+    assert ISLAND_CAPACITY >= 40
+    assert ISLAND_EDGE + PLANT_REACH < scene.ISLAND * RIM
+    assert between >= BED_GAP
+}
+
+test "plants: a slot that cannot be placed is held to the range" {
+    assert place_for(-1) == place_for(0)
+    assert place_for(MAX_SLOT + 1) == place_for(MAX_SLOT)
+    assert place_for(1000000000000) == place_for(MAX_SLOT)
+    assert !good_slot(-1) && !good_slot(MAX_SLOT + 1) && good_slot(0) && good_slot(MAX_SLOT)
+}
+
+// ---- the species' meshes ----
+
+const IDS: [str; 24] = [
+    "daisy", "clover", "tulip", "grass-tuft", "mushroom", "buttercup", "bluebell", "lavender", "fern", "sunflower", "poppy", "foxglove",
+    "moonflower", "fire-lily", "crystal-fern", "glow-cap", "frost-iris", "starbloom", "aurora-orchid", "ember-rose", "tide-lotus",
+    "phoenix-lily", "glasswing-sapling", "comet-vine",
+]
+/// A blade or a petal may stand this far past a plant's reach.
+const REACH_SLACK: f64 = 0.015
+
+@derive(std.Json)
+priv struct WantMesh { name: str, verts: u32, tris: u32, dots: u64, halo: u8, counts: Vec<f64>, colours: Vec<f64>, sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct WantPlant { id: str, species: str, slot: i64, seed: u32, start: f64, foot: Vec<f64>, whole: WantMesh, far: WantMesh }
+@derive(std.Json)
+priv struct WantGarden { world: u32, plants: Vec<WantPlant> }
+@derive(std.Json)
+priv struct Want { species: Vec<Vec<str>>, gardens: Vec<WantGarden>, unknown: WantMesh }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum8(list: [u8]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u32(list: [u32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// The first and last colour of each ramp, since a ramp's number depends on what was built before.
+priv fn colours(pal: scene.Palette, ramps: [u16]) -> f64 {
+    let n = scene.TONES.to_u64()
+    let out: Vec<f64> = []
+    for r in ramps {
+        let at = r.to_u64() * n
+        for k in 0..3 { out.push(pal.rgb[(at + n - 1) * 3 + k] + 7.0 * pal.rgb[at * 3 + k]) }
+    }
+    sum(out)
+}
+
+/// Everything about a mesh in a few numbers, colours included.
+priv fn sums_of(pal: scene.Palette, m: scene.Mesh) -> Vec<f64> {
+    [sum32(m.pos), sum32(m.from), sum32(m.via), sum32(m.nrm), sum32(m.birth), sum32(m.span), sum32(m.ao), sum32(m.sway), sum32(m.tone), sum_u32(m.index), sum_u32(m.dots), sum8(m.gust), sum8(m.kind), colours(pal, m.ramp), colours(pal, m.dot_ramp)]
+}
+
+/// Notes each way a mesh is not the one wanted.
+priv fn same(mut wrong: Vec<str>, pal: scene.Palette, m: scene.Mesh, w: WantMesh) {
+    if m.verts != w.verts || m.tris != w.tris || m.dots.len() != w.dots {
+        wrong.push("${w.name}: ${m.verts} vertices, ${m.tris} triangles, ${m.dots.len()} dots")
+        return
+    }
+    let got = sums_of(pal, m)
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    for i in 0..9 { if !near(got[i], w.sums[i], slack) { wrong.push("${w.name} list ${i}: ${got[i]} is not ${w.sums[i]}") } }
+    for i in 0..4 { if got[9 + i] != w.counts[i] { wrong.push("${w.name} count ${i}") } }
+    for i in 0..2 { if !near(got[13 + i], w.colours[i], 1e-9 * (1.0 + w.colours[i].abs())) { wrong.push("${w.name} colours ${i}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !near(bounds[i], w.bounds[i], 1e-9) { wrong.push("${w.name} bound ${i}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        for i in 0..3 {
+            if !near(m.pos[v * 3 + i].to_f64(), row[1 + i], 1e-5) { wrong.push("${w.name} pos ${v}") }
+            if !near(m.from[v * 3 + i].to_f64(), row[4 + i], 1e-5) { wrong.push("${w.name} from ${v}") }
+            if !near(m.via[v * 3 + i].to_f64(), row[7 + i], 1e-5) { wrong.push("${w.name} via ${v}") }
+            if !near(m.nrm[v * 3 + i].to_f64(), row[10 + i], 1e-5) { wrong.push("${w.name} nrm ${v}") }
+        }
+        let rest = [m.birth[v].to_f64(), m.span[v].to_f64(), m.ao[v].to_f64(), m.sway[v].to_f64(), m.tone[v].to_f64()]
+        for i in 0..5 { if !near(rest[i], row[13 + i], 1e-5) { wrong.push("${w.name} vertex ${v} value ${i}") } }
+    }
+}
+
+test "plants: the catalogue is its 24 species in their order, each with a look" {
+    let list = catalog()
+    assert list.len() == 24
+    for i in 0..24 {
+        assert list[i].id == IDS[i]
+        assert list[i].name.len() > 0
+        assert list[i].look.tall > 0.0 && list[i].look.size > 0.0 && list[i].look.petals.len() > 1
+        assert species_at(list, IDS[i]) == i
+    }
+    assert species_at(list, "not-yet-known") == 0
+}
+
+test "plants: every species, whole and far, is the garden's" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/scene/vectors/plants.json")?)?
+        let list = catalog()
+        assert want.species.len() == list.len()
+        for i in 0..list.len() {
+            assert list[i].id == want.species[i][0] && list[i].name == want.species[i][1] && list[i].look.form == want.species[i][3]
+            assert "${list[i].rarity}".lower() == "rarity.${want.species[i][2]}"
+        }
+        let demo = demo_plants(list, 24)
+        for i in 0..24 {
+            let w = want.gardens[0].plants[i]
+            assert demo[i].id == w.id && demo[i].species == w.species && demo[i].slot == w.slot
+        }
+        let pal = scene.mesh.palette()
+        for g in want.gardens {
+            let land = scene.world.Land.of(g.world)
+            for w in g.plants {
+                let p: scene.plants.Plant = .{ id: w.id.clone(), species: w.species.clone(), slot: w.slot }
+                assert plant_seed(p.id) == w.seed
+                assert near(plant_start(p.id), w.start, 1e-12)
+                let at = place_for(p.slot)
+                assert near(at.x, w.foot[0], 1e-9) && near(at.z, w.foot[2], 1e-9) && near(ground_for(land, at.x, at.z), w.foot[1], 1e-9)
+                let whole = build_plant(mut pal, list, land, p, .Whole)
+                same(mut wrong, pal, whole, w.whole)
+                let far = build_plant(mut pal, list, land, p, .Far)
+                same(mut wrong, pal, far, w.far)
+                let legendary = list[species_at(list, p.species)].rarity == .Legendary
+                assert w.whole.halo == (if legendary { LEGEND_HALO } else { 0 }) && w.far.halo == 0
+            }
+        }
+        let other = build_plant(mut pal, list, scene.world.Land.of(7), .{ id: "later", species: "not-yet-known", slot: 3 }, .Whole)
+        same(mut wrong, pal, other, want.unknown)
+        std.test.assert_eq("plants unlike the garden's", "${wrong}", "[]")
+    }
+}
+
+/// How high a plant stands and how far it reaches from its foot, the specks over it aside.
+priv fn measure(land: scene.world.Land, p: scene.plants.Plant, m: scene.Mesh) -> (f64, f64) {
+    let at = place_for(p.slot)
+    let ground = ground_for(land, at.x, at.z)
+    let (top, reach) = (-std.f64.INFINITY, 0.0f64)
+    for v in 0..m.verts.to_u64() {
+        if m.kind[v] == scene.SPECK { continue }
+        top = top.max(m.pos[v * 3 + 1].to_f64() - ground)
+        reach = reach.max((m.pos[v * 3].to_f64() - at.x).hypot(m.pos[v * 3 + 2].to_f64() - at.z))
+    }
+    (top, reach)
+}
+
+test "plants: all 24 species build the same in any order, with small far shapes, in their height bands and within their reach" {
+    let list = catalog()
+    let gardens: Vec<(u32, Vec<scene.plants.Plant>)> = [(7, demo_plants(list, 24))]
+    let second: Vec<scene.plants.Plant> = []
+    for p in demo_plants(list, 24) { second.push(.{ id: "second-${p.slot}", species: p.species.clone(), slot: p.slot + 100 }) }
+    gardens.push((12345, move second))
+    for (world, sample) in gardens {
+        let land = scene.world.Land.of(world)
+        let pal = scene.mesh.palette()
+        let whole: Vec<Vec<f64>> = []
+        let far: Vec<Vec<f64>> = []
+        for i in 0..24 {
+            let p = sample[i]
+            let m = build_plant(mut pal, list, land, p, .Whole)
+            let f = build_plant(mut pal, list, land, p, .Far)
+            assert m.verts > 0 && m.tris > 0
+            assert f.verts > 0 && f.tris > 0 && f.verts * 4 < m.verts
+            for x in m.pos { assert x.is_finite() }
+            let (top, reach) = measure(land, p, m)
+            let (lo, hi) = scene.plant_forms.height_band(list[i].rarity)
+            assert top >= lo && top <= hi
+            assert reach <= PLANT_REACH + REACH_SLACK
+            whole.push(sums_of(pal, m))
+            far.push(sums_of(pal, f))
+        }
+        // Backwards, the far one first, in a palette of their own.
+        let back = scene.mesh.palette()
+        for k in 0..24 {
+            let i = 23 - k
+            let f = build_plant(mut back, list, land, sample[i], .Far)
+            let m = build_plant(mut back, list, land, sample[i], .Whole)
+            assert sums_of(back, m) == whole[i]
+            assert sums_of(back, f) == far[i]
+        }
+        // A plant's id is its seed: another id grows another plant of the same species.
+        let other = build_plant(mut pal, list, land, .{ id: "another", species: sample[0].species.clone(), slot: sample[0].slot }, .Whole)
+        assert sums_of(pal, other) != whole[0]
+    }
+}
+
+test "plants: 30 more ids of each species stay in their height band and within their reach" {
+    let list = catalog()
+    let pal = scene.mesh.palette()
+    for k in 0i64..30 {
+        let land = scene.world.Land.of((1 + k).to_u32())
+        for s in list {
+            let p: scene.plants.Plant = .{ id: "any-${s.id}-${k}", species: s.id.clone(), slot: if k % 2 == 0 { k } else { 200 + k } }
+            let (top, reach) = measure(land, p, build_plant(mut pal, list, land, p, .Whole))
+            let (lo, hi) = scene.plant_forms.height_band(s.rarity)
+            assert top >= lo && top <= hi
+            assert reach <= PLANT_REACH + REACH_SLACK
+        }
+    }
+}
+
+// ---- the bed ----
+
+priv fn home() -> scene.camera.Rig {
+    let rig = scene.camera.Rig.new(.{ top: 4.0, floor: -3.0 })
+    rig.fit(2560.0, 1600.0)
+    rig
+}
+
+/// A frame with all the time it needs.
+priv fn frame(mut bed: scene.plants.PlantBed, mut pal: scene.Palette, cam: scene.Camera, now: f64) -> Vec<scene.plants.Shown> {
+    bed.pick_by(mut pal, cam, scene.camera.view_of(cam), now, 1e9) { => 0.0 }
+}
+
+/// Whether a plant is drawn as it stands, neither growing nor glinting.
+priv fn plain(s: scene.plants.Shown) -> bool { s.showing.grow is .None && s.showing.glint == 0.0 }
+
+priv fn with_new(list: [scene.plants.Species]) -> Vec<scene.plants.Plant> {
+    let all = demo_plants(list, 24)
+    all.push(.{ id: "new-plant", species: "starbloom", slot: 24 })
+    all
+}
+
+test "plants: the bed builds only a new plant, which grows in and glints, then is done" {
+    let (rig, pal, list) = (home(), scene.mesh.palette(), catalog())
+    let bed = PlantBed.new(7)
+    let _ = bed.set(demo_plants(list, 24), .Some(0.0))
+    let first = frame(mut bed, mut pal, rig.cam, 0.0)
+    assert first.len() == 24
+    for s in first { assert plain(s) }
+    assert !bed.busy()
+    let before = bed.verts
+    assert bed.set(with_new(list), .Some(1000.0)) == 1
+    // The plants already there keep their meshes.
+    assert bed.verts == before
+    let second = frame(mut bed, mut pal, rig.cam, 1000.0)
+    assert second.len() == 25
+    for i in 0..24 { assert plain(second[i]) }
+    let new = second[24]
+    assert bed.verts - before == bed.mesh(new.key).verts.to_u64()
+    assert bed.mesh(new.key).verts > 0
+    assert (new.showing.grow ?? 1.0) < 1.0 && new.showing.glint > 0.0
+    assert bed.busy()
+    let half = frame(mut bed, mut pal, rig.cam, 1000.0 + GROW_IN_MS / 2.0)[24].showing.grow ?? 1.0
+    assert half > (new.showing.grow ?? 1.0) && half < 1.0
+    assert (frame(mut bed, mut pal, rig.cam, 1000.0 + GROW_IN_MS)[24].showing.grow ?? 1.0) > half
+    assert plain(frame(mut bed, mut pal, rig.cam, 11000.0)[24])
+    assert !bed.busy()
+    // Only a whole legendary is cut out.
+    for s in second { assert s.showing.halo == (if s.key % 2 == 0 && s.key / 2 % 24 >= 21 { LEGEND_HALO } else { 0 }) }
+}
+
+test "plants: with motion paused a new plant simply appears, and a growing one settles at once" {
+    let (rig, pal, list) = (home(), scene.mesh.palette(), catalog())
+    let still = PlantBed.new(7)
+    let _ = still.set(demo_plants(list, 24))
+    let _ = frame(mut still, mut pal, rig.cam, 0.0)
+    let _ = still.set(with_new(list))
+    let shown = frame(mut still, mut pal, rig.cam, 0.0)
+    assert shown.len() == 25
+    for s in shown { assert plain(s) }
+    assert !still.busy()
+
+    let bed = PlantBed.new(7)
+    let _ = bed.set(demo_plants(list, 24), .Some(0.0))
+    let _ = frame(mut bed, mut pal, rig.cam, 0.0)
+    let _ = bed.set(with_new(list), .Some(1000.0))
+    let growing: u64 = 0
+    for s in frame(mut bed, mut pal, rig.cam, 1000.0) { if s.showing.grow is .Some(_) { growing += 1 } }
+    assert growing == 1
+    assert bed.busy()
+    bed.settle()
+    assert !bed.busy()
+    for s in frame(mut bed, mut pal, rig.cam, 1100.0) { assert plain(s) }
+}
+
+test "plants: far plants stay cheap, gone ones are dropped and bad slots are left out" {
+    let (rig, pal, list) = (home(), scene.mesh.palette(), catalog())
+    let big = PlantBed.new(7)
+    let _ = big.set(demo_plants(list, 500))
+    let out = frame(mut big, mut pal, rig.cam, 0.0)
+    let (whole, far) = big.shown
+    assert whole > 0 && whole <= 60
+    assert far > whole && whole + far == out.len()
+    assert big.verts <= PLANT_CAP_VERTS
+    let _ = big.set(demo_plants(list, 10))
+    assert big.count() == 10
+    let held: u64 = 0
+    for s in frame(mut big, mut pal, rig.cam, 0.0) { held += big.mesh(s.key).verts.to_u64() }
+    assert big.verts == held
+    let damaged = demo_plants(list, 10)
+    for slot in [-1i64, MAX_SLOT + 1, 1000000000000, std.i64.MIN, std.i64.MAX] { damaged.push(.{ id: "bad", species: "daisy", slot }) }
+    let began = std.perf.now_ns()
+    assert big.set(damaged) == 0
+    assert big.count() == 10
+    assert place_for(std.i64.MAX) == place_for(MAX_SLOT)
+    // None of it walks the spiral past MAX_SLOT.
+    assert std.perf.now_ns() - began < 2000000000
+}
+
+test "plants: a frame short of time builds one plant, then shows the rest as they come" {
+    let (rig, pal, list) = (home(), scene.mesh.palette(), catalog())
+    let bed = PlantBed.new(7)
+    let _ = bed.set(demo_plants(list, 24))
+    let cam = rig.cam
+    let view_ = scene.camera.view_of(cam)
+    // No time at all: the first is whole, the others wait as far shapes, which may take a little longer.
+    assert bed.pick_by(mut pal, cam, view_, 0.0, 0.0) { => 5.0 }.len() == 24
+    assert bed.waiting && bed.shown == (1, 23)
+    // Each frame one more is whole, and the far shape of the others stands in.
+    assert bed.pick_by(mut pal, cam, view_, 0.0, 0.0) { => 5.0 }.len() == 24
+    assert bed.waiting && bed.shown == (2, 22)
+    assert frame(mut bed, mut pal, cam, 0.0).len() == 24
+    assert !bed.waiting && bed.shown == (24, 0)
+}
+
+test "plants: over 1,500 plants the bed keeps to its cap, and never drops the frame's own" {
+    let (rig, pal, list) = (home(), scene.mesh.palette(), catalog())
+    rig.limit = .Round(40.0)
+    let roam = PlantBed.new(7)
+    let _ = roam.set(demo_plants(list, 1500))
+    let peak: u64 = 0
+    for i in 0..11 {
+        for j in 0..11 {
+            rig.travel(-20.0 + 4.0 * i.to_f64(), -20.0 + 4.0 * j.to_f64(), false)
+            let out = frame(mut roam, mut pal, rig.cam, 0.0)
+            let own: u64 = 0
+            for s in out {
+                assert roam.mesh(s.key).verts > 0
+                own += roam.mesh(s.key).verts.to_u64()
+            }
+            assert roam.verts <= (if own > PLANT_CAP_VERTS { own } else { PLANT_CAP_VERTS })
+            // The same view again builds nothing and shows the very same meshes.
+            let held = roam.verts
+            let again = frame(mut roam, mut pal, rig.cam, 0.0)
+            assert roam.verts == held && again.len() == out.len()
+            for k in 0..out.len() { assert again[k].key == out[k].key }
+            if held > peak { peak = held }
+        }
+    }
+    assert peak.to_f64() > PLANT_CAP_VERTS.to_f64() * 0.8
+}

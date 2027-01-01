@@ -1,0 +1,358 @@
+/// The ground: the island the study tree stands on with its grass, the specks in the air, and the plots of the grown world around it with their trees,
+/// small things and wild flowers, each at three details.
+namespace scene.land
+
+const TAU: f64 = std.f64.TAU
+const PI: f64 = std.f64.PI
+
+// ---- base and air ----
+
+/// A small island: a low grassy dome over a bowl of earth. Kept dark, so it carries the garden without competing.
+const TURF: [str; 4] = ["#06200e", "#0e3a18", "#18592a", "#2e7a36"]
+const BLADES: [str; 4] = ["#0c3416", "#17602a", "#2c8a3a", "#58b050"]
+const SOIL: [str; 4] = ["#140c08", "#2e1e12", "#4a3420", "#6a4e30"]
+
+priv fn island(mut b: scene.mesh.Builder) {
+    let turf = b.ramp(TURF)
+    let blades = b.ramp(BLADES)
+    let soil = b.ramp(SOIL)
+    let depth = 1.15f64
+    let still = scene.mesh.SheetOpt { origin: base.v3(0.0, -0.6, 0.0), birth: 0.0, span: 0.07, sway: 0.0, closed: true }
+    b.sheet({ u, v =>
+        let a = v * PI
+        let r = scene.mesh.island_rim(a) * u
+        base.v3(r * a.sin(), scene.mesh.ground_at(scene.ISLAND * u), r * a.cos())
+    }, 8, 48, turf, still) { u, _, rng => .{ tone: 0.15 + 0.5 * rng.next() + 0.2 * u, ao: 0.7 + 0.3 * u } }
+    b.sheet({ u, v =>
+        let a = v * PI
+        let r = scene.mesh.island_rim(a) * (1.0 - u).sqrt() * (1.0 + 0.05 * (a * 5.0 + u * 5.0).sin())
+        base.v3(r * a.sin(), -scene.RIM_DROP - depth * u.pow(0.85), r * a.cos())
+    }, 7, 48, soil, still) { u, v, rng =>
+        .{ tone: 0.25 + 0.5 * (0.5 + 0.5 * (u * 16.0 + (v * 9.0).sin() * 1.5).sin()) + 0.15 * rng.next(), ao: 0.9 - 0.55 * u }
+    }
+    // Short grass, thickest at the rim where it softens the edge. Where base plants stand (1.9 to 4.45 out) it is kept lower still, so a
+    // common plant's head stands clear of it; at the rim it keeps its full length. The stream draws the same numbers either way.
+    for i in 0u32..260 {
+        let r = scene.ISLAND * (if i % 3 > 0 { 0.25 + 0.75 * b.rand().sqrt() } else { 0.9 + 0.1 * b.rand() })
+        let a = b.rand() * TAU
+        let foot = base.v3(r * a.sin() * 0.98, scene.mesh.ground_at(r), r * a.cos() * 0.98)
+        let axis = tuft_axis(mut b)
+        let low = if r < 4.7 { 0.5 } else { 1.0 }
+        let len = (0.25 + 0.35 * b.rand()) * low
+        let birth = 0.02 + 0.012 * r + b.rand() * 0.03
+        b.leaf(foot, axis, len, 0.13, birth, blades, 0.02, b.rand() * 0.4, .{ nu: 3, ao: 0.85 })
+    }
+}
+
+/// The way a blade of grass points: mostly up, leaning any way.
+priv fn tuft_axis(mut b: scene.mesh.Builder) -> base.V3 {
+    let out = base.v3(0.5 + b.rand() * 0.5, 0.0, 0.0)
+    out.turn(base.UP, b.rand() * TAU).add_by(base.UP, 2.2).norm()
+}
+
+priv fn specks(mut b: scene.mesh.Builder) {
+    let tones = b.ramp(["#fff1b8", "#ffd0ea", "#bfe4ff", "#ffffff"])
+    for _ in 0..70 {
+        let r = 2.0 + 8.0 * b.rand()
+        let a = b.rand() * TAU
+        let p = base.v3(r * a.sin(), 0.6 + 10.0 * b.rand(), r * a.cos())
+        let birth = 0.05 + 0.85 * b.rand()
+        let tone = b.rand()
+        let ao = 0.45 + 0.55 * b.rand()
+        let at = b.vert(p, p.add_by(base.UP, -0.8), base.UP, .{ birth, span: 0.1, tone, ao, sway: 0.25, kind: scene.SPECK })
+        // Each speck drifts on its own.
+        b.dot(at, tones, b.rand() * TAU)
+    }
+}
+
+/// What the island's first flowers hung out past its rim. They are not drawn, but what a plot grows still keeps out of their way, so the first ring's
+/// flowers and small things stand where they always stood. Empty until the island's flowers are built.
+pub struct Overhang {
+    at: Vec<base.V3> = []
+    /// No vertex is further than this from the middle.
+    reach: f64 = 0.0
+}
+
+/// Whether something this wide and tall would grow into them. They lean out over the first ring.
+pub fn Overhang.crowds(o: scene.land.Overhang, x: f64, z: f64, reach: f64, top: f64) -> bool {
+    let room = reach + SWAY_ROOM
+    if x.hypot(z) > o.reach + room + 0.001 { return false }
+    for v in o.at {
+        if v.y < top && (v.x - x).hypot(v.z - z) < room { return true }
+    }
+    false
+}
+
+/// Builds the island's flowers aside. Nothing of them is drawn: every flower on the island is a base plant someone earned (decision 42). They give the
+/// overhang, they keep their colours' places in the palette, and the island's stream moves on past them to the specks.
+priv fn flowers(mut b: scene.mesh.Builder) -> Overhang {
+    let kept = std.mem.replace(mut b.parts, .{})
+    let stems = b.ramp(scene.heads.STEMS)
+    let leaves = b.ramp(scene.heads.LEAVES)
+    for i in 0..scene.heads.FLOWERS.len() {
+        let spot = scene.heads.SPOTS[i]
+        let az = spot.az * scene.mesh.RAD
+        let away = base.v3(az.sin(), 0.0, az.cos())
+        // Heads lean out from the trunk and toward the first camera, so their faces show.
+        let face = base.v3(away.x * 0.5, 0.0, away.z * 0.5 + 0.85).norm()
+        let foot = away.mul(spot.dist).add_by(base.UP, scene.mesh.ground_at(spot.dist))
+        scene.heads.flower(mut b, scene.heads.FLOWERS[i], .{ base: foot, away, face, start: 0.46 + i.to_f64() * 0.018 }, stems, leaves)
+    }
+    let aside = std.mem.replace(mut b.parts, move kept)
+    let out = Overhang { }
+    for i in 0..aside.pos.len() / 3 {
+        let v = base.v3(aside.pos[i * 3], aside.pos[i * 3 + 1], aside.pos[i * 3 + 2])
+        let r = v.x.hypot(v.z)
+        if r > scene.ISLAND {
+            out.at.push(v)
+            out.reach = out.reach.max(r)
+        }
+    }
+    out
+}
+
+// ---- the world's ground plots ----
+
+/// Per detail: corners around the ground and rings from its middle to its rim.
+const AROUND: [u32; 3] = [32, 16, 8]
+const RINGS: [u32; 3] = [3, 2, 1]
+/// A plot's flowers are about a third the size of the island's, so half the mesh density still puts more triangles under each cell.
+const PLOT_FINE: f64 = 0.5
+/// How far a plot's rim sits below the lie of the land, and how far its earth shows below the rim. Neighbours overlap, so the dip only shows at the world's edge.
+pub const PLOT_DROP: f64 = 0.18
+const SKIRT: f64 = 0.7
+/// How far wind can carry two flowers toward each other.
+const SWAY_ROOM: f64 = 0.15
+/// Flower hues are rounded to this many degrees, so the palette stays small.
+const HUE_STEP: f64 = 8.0
+
+/// Near home the wild flowers sit back, so the base plants someone earned read as the garden's flowers (decision 45). Out to QUIET_NEAR from the trunk a drift
+/// is built at most QUIET_SHORT of its size, and no taller than QUIET_TOP (the tallest base plant) to the top of its head, with its light scaled by QUIET_DIM.
+/// From there to QUIET_FAR it eases back to its full look, so no ring-shaped edge shows. It is keyed on the plot's centre alone, so every plot keeps one look.
+pub const QUIET_NEAR: f64 = 14.0
+pub const QUIET_FAR: f64 = 22.0
+pub const QUIET_SHORT: f64 = 0.7
+pub const QUIET_TOP: f64 = 1.15
+pub const QUIET_DIM: f64 = 0.62
+
+/// How quiet a plot's flowers are, from 1 near home to 0 from QUIET_FAR out.
+pub fn quiet_at(x: f64, z: f64) -> f64 {
+    let u = base.clamp01((QUIET_FAR - x.hypot(z)) / (QUIET_FAR - QUIET_NEAR))
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// A head's outline for the light version, per unit of size: radius and height from its foot (u 0) to its rim or tip (u 1).
+priv fn profile(s: scene.world.Species, u: f64) -> (f64, f64) {
+    match s {
+        .Lily => cup(u, 1.2, 0.35)
+        .Daisy => cup(u, 1.05, 0.1)
+        .Tulip => cup(u, 0.55, 1.6)
+        .Bell => cup(u, 0.5, 1.4)
+        .Rose => cup(u, 0.85, 0.6)
+        .Poppy => cup(u, 0.9, 0.45)
+        .Cosmos => cup(u, 1.05, 0.08)
+        .Iris => cup(u, 0.75, 0.9)
+        .Cornflower => cup(u, 0.9, 0.35)
+        // A spire narrows to its tip, and a ball closes over its top.
+        .Foxglove => (0.5 * (1.0 - 0.85 * u), 1.75 * u)
+        .Allium => (0.64 * (PI * u).sin(), 0.64 * (1.0 - (PI * u).cos()))
+    }
+}
+/// A cup this wide at the rim, whose rim lifts by `lift` of that width.
+priv fn cup(u: f64, spread: f64, lift: f64) -> (f64, f64) { (spread * u, spread * lift * u * u) }
+
+/// Ground and grass of a kind of country, dark to light, and how long its grass grows against a meadow's.
+priv struct Country { turf: [str; 4], blades: [str; 4], blade: f64 }
+
+/// All kept dark, so the ground carries the garden without competing.
+priv fn country(k: scene.world.Biome) -> Country {
+    match k {
+        .Meadow => .{ turf: TURF, blades: BLADES, blade: 1.2 }
+        .Clearing => .{ turf: ["#0a1e0c", "#1a4016", "#2e6422", "#52862e"], blades: ["#1c3e14", "#387020", "#5c9a2e", "#9ac84e"], blade: 0.7 }
+        .Woodland => .{ turf: ["#061408", "#0c2a12", "#173f1a", "#2f5626"], blades: ["#0a2a12", "#14491f", "#256b2c", "#4c8f3c"], blade: 0.9 }
+        .Glade => .{ turf: ["#04221a", "#0a4028", "#126338", "#2a8a4a"], blades: ["#0a3a22", "#13703c", "#2a9a4a", "#6ad070"], blade: 0.6 }
+        .Scrub => .{ turf: ["#0e1808", "#253a12", "#405a1c", "#667f2c"], blades: ["#22300e", "#4a6222", "#7a9436", "#b4c860"], blade: 1.1 }
+        .Rocky => .{ turf: ["#0e1410", "#243028", "#405046", "#647768"], blades: ["#1c241a", "#3a4a30", "#5e7248", "#93a570"], blade: 0.6 }
+    }
+}
+
+/// A ramp of stops shifted warm and dry (tint 1) or cool and dark (tint -1).
+priv fn tinted(mut b: scene.mesh.Builder, stops: [str], tint: f64) -> u16 {
+    let shifted = stops.map { s =>
+        let c = base.hex(s)
+        let to = if tint > 0.0 { base.v3(c.y * 1.1, c.y * 0.95, c.z * 0.5) } else { base.v3(c.x * 0.5, c.y * 0.75, c.y * 0.7) }
+        c.mix(to, tint.abs() * 0.4)
+    }
+    b.ramp_of(shifted)
+}
+
+/// A flower for the middle distance: one thin stem and a six-sided cup in the species' colours. At a few cells across nothing more would show.
+priv fn puff(mut b: scene.mesh.Builder, f: scene.world.FlowerSpec, petals: [str], foot: base.V3, start: f64, stems: u16) {
+    let away = base.v3(f.yaw.sin(), 0.0, f.yaw.cos())
+    let hang = f.species == .Bell
+    // A bell's stem arches over and its cup hangs from the end, mouth down.
+    let top = foot.add_by(base.UP, f.tall * (if hang { 0.85 } else { f.lean.cos() })).add_by(away, f.tall * (f.lean.sin() + if hang { 0.4 } else { 0.1 }))
+    let sway = 0.08 * f.scale
+    let t = top.sub(foot).norm()
+    b.tube([.{ p: foot, t, r: scene.MIN_R, birth: start, sway: 0.0 }, .{ p: top, t, r: scene.MIN_R, birth: start + 0.13, sway }], stems, .{ span: 0.06 })
+    let tip = f.nod * scene.mesh.RAD
+    let h = if hang { base.v3(0.0, -1.0, 0.0) } else { base.UP.mul(tip.cos()).add_by(away, tip.sin()).norm() }
+    let rho = h.perp()
+    let side = h.cross(rho)
+    let c = Cup { species: f.species, top, h, rho, side }
+    let (full, bud) = (f.scale, f.scale * 0.35)
+    let ramp = b.ramp(petals)
+    b.sheet_from({ u, v => c.at(full, u, v) }, { u, v => c.at(bud, u, v) }, 2, 6, ramp, .{ origin: top, birth: start + 0.13, span: 0.17, sway, closed: true }) { u, _, _ =>
+        .{ tone: 0.15 + 0.7 * u, ao: 0.55 + 0.5 * u }
+    }
+}
+
+/// A light head's place and the way it points.
+@derive(Copy)
+priv struct Cup { species: scene.world.Species, top: base.V3, h: base.V3, rho: base.V3, side: base.V3 }
+priv fn Cup.at(c: Cup, k: f64, u: f64, v: f64) -> base.V3 {
+    let (r, z) = profile(c.species, u)
+    c.top.add_by(c.rho, k * r * (v * PI).cos()).add_by(c.side, k * r * (v * PI).sin()).add_by(c.h, k * z)
+}
+
+/// A spot on a plot's ground: a share `u` of the way to its rim at angle `a`, `drop` below the lie of the land.
+/// Every plot follows the same land, so neighbours' turf joins without a step.
+priv fn edge(land: scene.world.Land, p: scene.world.Plot, u: f64, a: f64, drop: f64) -> base.V3 {
+    let r = scene.world.outline_at(p, a) * u
+    let x = p.x + r * a.sin()
+    let z = p.z + r * a.cos()
+    base.v3(x, land.ground_at(x, z) - drop, z)
+}
+
+/// One plot of the grown world: its patch of the rolling ground, grass, trees, small things and flowers. `land` gives the lie of the land.
+priv fn plot(mut b: scene.mesh.Builder, land: scene.world.Land, p: scene.world.Plot, detail: scene.scenery.Detail, seed: u32, over: Overhang) {
+    let tint = base.round_up(p.tint * 2.0) / 2.0
+    let kind = country(p.biome)
+    let turf = tinted(mut b, kind.turf, tint)
+    let soil = b.ramp(SOIL)
+    let level = detail.rank().to_u64()
+    let around = AROUND[level]
+    // The world swells outward from the tree when it opens, so a far plot arrives a little later.
+    let born = (0.012 * p.x.hypot(p.z)).min(0.3)
+    let still = scene.mesh.SheetOpt { origin: base.v3(p.x, p.height - 0.6, p.z), birth: born, span: 0.07, sway: 0.0, closed: true }
+    b.sheet({ u, v => edge(land, p, u, v * PI, PLOT_DROP * u * u) }, RINGS[level], around, turf, still) { u, _, rng =>
+        .{ tone: 0.15 + 0.5 * rng.next() + 0.2 * u, ao: 0.7 + 0.3 * u }
+    }
+    b.sheet({ u, v => edge(land, p, 1.0 - 0.12 * u, v * PI, PLOT_DROP + SKIRT * u) }, 1, around, soil, still) { u, _, rng =>
+        .{ tone: 0.3 + 0.4 * rng.next(), ao: 0.85 - 0.5 * u }
+    }
+
+    // Everything draws from its own stream, so the light version of a thing is its full version seen from afar.
+    let nth = seed.wrapping_add(16)
+    for t in p.trees {
+        b.rng = base.Rng.new(nth)
+        nth = nth.wrapping_add(1)
+        scene.scenery.tree(mut b, t, detail, born)
+    }
+    if detail == .Bare { return }
+
+    b.rng = base.Rng.new(seed.wrapping_add(1))
+    let blades = tinted(mut b, kind.blades, tint)
+    let tufts = if detail == .Full { p.tufts } else { base.round_up(p.tufts.to_f64() / 4.0).to_u32() }
+    for i in 0u32..tufts {
+        let a = b.rand() * TAU
+        let u = (if i % 3 > 0 { 0.25 + 0.75 * b.rand().sqrt() } else { 0.9 + 0.1 * b.rand() }) * 0.98
+        let axis = tuft_axis(mut b)
+        // Half the rim's dip: a tuft neither floats at the world's edge nor drowns where a neighbour's turf lies over it.
+        let foot = edge(land, p, u, a, PLOT_DROP * u * u * 0.5)
+        let len = (0.25 + 0.35 * b.rand()) * kind.blade
+        let birth = born + 0.02 + b.rand() * 0.03
+        b.leaf(foot, axis, len, 0.13, birth, blades, 0.02, b.rand() * 0.4, .{ nu: 3, ao: 0.85 })
+    }
+
+    nth = seed.wrapping_add(64)
+    for q in p.props {
+        b.rng = base.Rng.new(nth)
+        nth = nth.wrapping_add(1)
+        if !over.crowds(q.x, q.z, q.reach, q.y + q.rise) { scene.scenery.prop(mut b, q, detail, born) }
+    }
+
+    b.rng = base.Rng.new(seed.wrapping_add(2))
+    let stems = b.ramp(scene.heads.STEMS)
+    let leaves = b.ramp(scene.heads.LEAVES)
+    b.fine = PLOT_FINE
+    let quiet = quiet_at(p.x, p.z)
+    b.bright = 1.0 - quiet * (1.0 - QUIET_DIM)
+    // The island's flowers of a species are its patterns, with the wild colourways: one of them lends its colours and leaves. A drift is of one species.
+    let kin: Vec<scene.heads.Pattern> = []
+    for i in 0..p.flowers.len() {
+        let f = p.flowers[i]
+        if kin.is_empty() || kin[0].head != f.species { kin = scene.heads.kin(f.species) }
+        let pick = f.variant.to_u64() % kin.len()
+        let away = base.v3(f.yaw.sin(), 0.0, f.yaw.cos())
+        let foot = base.v3(f.x, f.y, f.z)
+        let high = f.tall + f.scale * scene.world.HEAD_ROOM
+        // Which flowers stand is settled at their full size, so a quiet drift holds the same flowers in the same places.
+        if over.crowds(f.x, f.z, f.reach, f.y + high) { continue }
+        let k = 1.0 - quiet * (1.0 - (QUIET_TOP / high).min(QUIET_SHORT))
+        let (scale, tall) = (f.scale * k, f.tall * k)
+        let start = 0.46 + born * 0.2 + i.to_f64() * 0.008
+        b.hue = base.round_up(f.hue / HUE_STEP) * HUE_STEP
+        if detail == .Light {
+            puff(mut b, .{ scale, tall, ..f }, kin[pick].petals, foot, start, stems)
+        } else {
+            let like = kin[pick].clone()
+            let drawn = like.size
+            // The stem keeps the sides its full size would have, so the mesh and the stream after it are as they were, only smaller.
+            let sides = base.round_up(4.0 + 0.075 * (f.scale / drawn) * 28.0).max(4.0).min(scene.mesh.MAX_SIDES.to_f64()).to_u32()
+            like.size = scale
+            like.tall = tall
+            like.nod = f.nod
+            scene.heads.flower(mut b, like, .{ base: foot, away, face: away, lean: f.lean, start, girth: scale / drawn, sides }, stems, leaves)
+        }
+    }
+    b.hue = 0.0
+    b.fine = 1.0
+    b.bright = 1.0
+}
+
+// ---- meshes ----
+
+/// One thing to draw. The island and what stands on it are built at the middle; a plot knows its own place. The study tree is its own mesh.
+pub enum Thing { Island, Flowers, Specks, Ground(scene.world.Plot, scene.scenery.Detail) }
+
+/// The island is the same in every garden, so it has one seed of its own.
+pub const ISLAND_SEED: u32 = 12
+/// Where in the island's stream its flowers and specks begin, which keeps every speck where it is.
+const FLOWER_STREAM: u32 = 3663976969
+
+/// Builds one mesh from the things, in order. The same list and seed always give the same mesh. `land` is the garden the plots lie in. Building the
+/// island's flowers fills `over`, which every plot built after them keeps clear of.
+pub fn build_mesh(mut pal: scene.Palette, mut over: Overhang, land: scene.world.Land, things: [Thing], seed: u32 = ISLAND_SEED) -> scene.Mesh {
+    let b = scene.mesh.Builder.new(mut pal, seed, 1.0, 1.0)
+    for thing in things {
+        match thing {
+            .Island => island(mut b)
+            .Flowers => {
+                b.rng = base.Rng.new(FLOWER_STREAM)
+                over = flowers(mut b)
+            }
+            .Specks => specks(mut b)
+            .Ground(p, detail) => plot(mut b, land, p, detail, seed, over)
+        }
+    }
+    b.finish(mut pal)
+}
+
+/// The island with its grass and specks, as every garden has it, and what its first flowers hang over the rim.
+pub fn build_island(mut pal: scene.Palette) -> (scene.Mesh, Overhang) {
+    let over = Overhang { }
+    let b = scene.mesh.Builder.new(mut pal, ISLAND_SEED, 1.0, 1.0)
+    island(mut b)
+    b.rng = base.Rng.new(FLOWER_STREAM)
+    over = flowers(mut b)
+    specks(mut b)
+    (b.finish(mut pal), move over)
+}
+
+/// One plot of the grown world at a detail.
+pub fn build_plot(mut pal: scene.Palette, land: scene.world.Land, p: scene.world.Plot, detail: scene.scenery.Detail, seed: u32, over: Overhang) -> scene.Mesh {
+    let b = scene.mesh.Builder.new(mut pal, seed, 1.0, 1.0)
+    plot(mut b, land, p, detail, seed, over)
+    b.finish(mut pal)
+}

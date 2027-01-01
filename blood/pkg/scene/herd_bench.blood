@@ -1,0 +1,37 @@
+/// What the animals cost: building all ten once, and a frame with five of them out, without and with a lucky visitor among them.
+/// Run it with `blood bench pkg/scene -k herd`.
+namespace scene.herd
+
+pub fn bench_build(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() {
+        let pal = scene.mesh.palette()
+        n += scene.animals.Zoo.new(mut pal).all.len()
+    }
+    n
+}
+
+/// A frame's update and posed parts, a thirtieth of a second on from the last.
+priv fn frames(mut b: std.perf.Bencher, guest: Option<str>) -> u64 {
+    let pal = scene.mesh.palette()
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let h = scene.herd.Herd.new(11, 5)
+    h.set_animals(["snail", "butterfly", "rabbit", "bird", "cat", "fox", "owl"], 5)
+    h.set_visitor(zoo, guest.clone())
+    h.set_land(.{})
+    let cam = scene.Camera {
+        yaw: 0.0, pitch: 0.3, dist: 26.0, target: base.v3(0.0, 0.0, 0.0), focal: 1500.0, half_w: 1280.0, half_h: 800.0, home: 26.0,
+        haze_from: 0.0, haze_depth: 10.0, far_from: 60.0, far_depth: 10.0, near: 0.05,
+    }
+    let view = scene.camera.view_of(cam)
+    let (n, i) = (0u64, 0u64)
+    while b.step() {
+        h.update(zoo, i.to_f64() / 30.0, .{ night: true, paused: false }, scene.herd.Unseen {})
+        n += h.drawn(zoo, cam, view, 10.0).len()
+        i += 1
+    }
+    n
+}
+
+pub fn bench_frame(mut b: std.perf.Bencher) -> u64 { frames(mut b, .None) }
+pub fn bench_frame_with_a_visitor(mut b: std.perf.Bencher) -> u64 { frames(mut b, .Some("white-stag")) }

@@ -1,0 +1,244 @@
+/// The study tree's mesh from its shape (scene.tree): a ridged trunk, a bough per subject in that subject's colour, and a pad of leaves on every tip.
+/// Each limb draws from streams of its own, keyed by its id, so the tree can be rebuilt as it grows without one part's look disturbing another's.
+namespace scene.skin
+
+const BARK: [str; 4] = ["#2e1c10", "#6e4a2c", "#b08052", "#f0d8ac"]
+/// The colour of a subject that was given none.
+const NO_COLOUR: str = "#808080"
+const WHITE: base.V3 = base.V3 { x: 1.0, y: 1.0, z: 1.0 }
+
+/// Length at a grown limb's tip that glints with its leaves.
+pub const FRESH_TIP: f64 = 0.6
+/// The most leaves the whole tree draws. A frame's cost follows the vertices it projects, and leaves are most of the tree's, so past this (about 16 subjects
+/// of 100 hours each) each crown keeps at most an even share of it. The crowns stay full to the eye: their cores still fill them.
+pub const LEAF_BUDGET: u32 = 7000
+
+/// Which of a subject's ramps its limbs and its leaves are drawn in.
+@derive(Copy)
+priv struct Look { wood: u16, leaf: u16 }
+
+/// Subject pigments are mixed for paper. On black they are pushed up to full strength so they glow.
+pub fn glow(c: base.V3) -> base.V3 { c.mul(1.0 / c.x.max(c.y).max(c.z).max(0.000001)).mix(WHITE, 0.1) }
+
+/// A subject's colour, written "#rrggbb", as its leaves and its label glow on black.
+pub fn subject_glow(colour: str) -> base.V3 { scene.skin.glow(base.hex(colour)) }
+
+/// How full a pad is drawn at its leaf density.
+priv fn fullness(q: scene.tree.Pad) -> f64 { q.density.pow(1.5) }
+
+/// Leaves a pad of this size and density carries.
+priv fn leaves_of(q: scene.tree.Pad) -> f64 { 64.0 * q.r * q.r * fullness(q) }
+
+/// A pad of leaves on a twig tip: a dome of blades over a dark core, lit as one mass so the crown reads as separate clusters. Its leaf density runs from
+/// 0 (bare twigs) to 1 (full). `thin` is the share of its leaves to draw, for a tree with more leaves than a frame can afford.
+priv fn pad(mut b: scene.mesh.Builder, q: scene.tree.Pad, look: Look, thin: f64) {
+    let c = q.c
+    let r = q.r
+    let full = fullness(q)
+    let tint = b.rand() * 0.2
+    let spin = b.rand() * std.f64.TAU
+    let sway = scene.mesh.wind_at(c) * 1.2
+    let heart = c.add_by(base.UP, -0.25 * r)
+    let held = b.mark
+    // Bare twigs fan out under the leaves. They show when a subject has been left alone.
+    for k in 0u32..5 {
+        let a = spin + k.to_f64() * 2.4
+        let d = base.v3(a.cos(), 0.5 + 0.3 * b.rand(), a.sin()).norm()
+        let twig: [scene.mesh.Node; 2] = [
+            .{ p: c, t: d, r: 0.03, birth: q.birth, sway, fresh: held },
+            .{ p: c.add_by(d, 0.55 * r), t: d, r: 0.02, birth: q.birth, sway, fresh: held },
+        ]
+        b.tube(twig, look.wood, .{ span: 0.05, origin: .Some(c), sides: 5 })
+        b.mark = held
+    }
+    // The core keeps the pad from being seen through.
+    let core = 0.5 * r * full
+    if core > 0.12 {
+        b.sheet({ u, v =>
+            let ring = (u * std.f64.PI).sin()
+            c.add(base.v3(core * ring * (v * std.f64.PI).cos(), core * 0.8 * (u * std.f64.PI).cos() + 0.05, core * ring * (v * std.f64.PI).sin()))
+        }, 5, 8, look.leaf, .{ origin: c, birth: q.birth + 0.01, span: 0.06, sway, kind: scene.BUSH, clump: .Some(heart), closed: true }) { _, _, _ => .{ tone: 0.2 + tint * 0.5, ao: 0.6 } }
+    }
+    let count = base.round_up(leaves_of(q) * thin).to_u32()
+    for j in 0..count {
+        // Leaves run from the top of the dome down to just under its waist.
+        let y = 1.0 - (j.to_f64() + 0.5) / count.to_f64() * 1.6
+        let ring = (1.0 - y * y).max(0.0).sqrt()
+        let a = spin + j.to_f64() * 2.4
+        let dir = base.v3(ring * a.cos(), y, ring * a.sin())
+        let foot = c.add(base.v3(dir.x * r * 0.5, dir.y * r * 0.42, dir.z * r * 0.5))
+        // Leaves lie half along the dome, tips up, like shingles: seen from outside they show their faces, not their edges.
+        let along = base.UP.sub(dir.mul(dir.y)).norm()
+        let stray_x = b.rand() - 0.5
+        let stray_y = b.rand() - 0.5
+        let stray_z = b.rand() - 0.5
+        let axis = dir.mul(0.6).add_by(along, 0.6).add_by(base.v3(stray_x, stray_y, stray_z), 0.5).norm()
+        let len = (0.5 + b.rand() * 0.3) * (r / 0.7).sqrt()
+        let birth = q.birth + 0.01 + b.rand() * 0.04
+        let shade = 0.12 + tint + b.rand() * 0.22
+        b.leaf(foot, axis, len, 0.45, birth, look.leaf, sway, shade, .{ clump: .Some(heart), ao: 0.58 + 0.42 * base.clamp01((y + 0.6) / 1.3) })
+    }
+}
+
+/// A limb's nodes as the rings of its tube. Those at least `fresh_from` along it glint.
+priv fn rings(nodes: [scene.tree.LimbNode], fresh_from: f64) -> Vec<scene.mesh.Node> {
+    nodes.map { n => scene.mesh.Node { p: n.p, t: n.t, r: n.r, birth: n.birth, sway: scene.mesh.wind_at(n.p), fresh: n.s >= fresh_from } }
+}
+
+/// The colours one subject's limbs are drawn in: its wood, and its leaves.
+priv fn look_of(mut b: scene.mesh.Builder, colour: str) -> Look {
+    let c = scene.skin.subject_glow(colour)
+    let wood = c.mix(base.hex("#c09a70"), 0.4)
+    let bark = b.ramp_of([wood.mul(0.4), wood.mul(0.8), wood.mix(WHITE, 0.25)])
+    Look { wood: bark, leaf: b.ramp_of([c.mul(0.3), c.mul(0.7), c, c.mix(WHITE, 0.45)]) }
+}
+
+/// One subject's limbs in a shape, as their places in its list, and the share of its leaves the crown draws.
+priv struct Crown { subject: u32, limbs: Vec<u64>, share: f64 }
+
+/// Every subject's crown, in the order the shape names them.
+///
+/// The tree draws at most LEAF_BUDGET leaves. While the crowns ask for no more than that in all, every crown is full. Past it, each subject with a bough may
+/// have an even part of the budget, and a crown that asks for more draws the same part of every one of its pads. Then a share depends only on the subject's own
+/// pads and on how many subjects have a bough, so a minute of study thins no other crown and leaves the other subjects' meshes as they were. A new subject's
+/// first bough does take its part from the others, and crossing the budget changes every share once.
+priv fn crowns(shape: scene.tree.TreeShape) -> Vec<Crown> {
+    let out: Vec<Crown> = []
+    // Leaves asked for, in step with `out`.
+    let asked: Vec<f64> = []
+    let place: Map<u32, u64> = Map.new()
+    let total: f64 = 0.0
+    for i in 0..shape.limbs.len() {
+        let subject = shape.limbs[i].subject
+        let at = place.lookup(subject) ?? out.len()
+        if at == out.len() {
+            place.insert(subject, at)
+            out.push(Crown { subject, limbs: [], share: 1.0 })
+            asked.push(0.0)
+        }
+        let leaves = base.round_up(leaves_of(shape.limbs[i].pad))
+        out[at].limbs.push(i)
+        asked[at] += leaves
+        total += leaves
+    }
+    let budget = LEAF_BUDGET.to_f64()
+    if total > budget {
+        let each = budget / out.len().to_f64()
+        for i in 0..out.len() { out[i].share = (each / asked[i].max(1.0)).min(1.0) }
+    }
+    out
+}
+
+priv fn trunk_of(mut b: scene.mesh.Builder, shape: scene.tree.TreeShape, seed: u32) {
+    b.rng = base.Rng.new(base.hash32(seed, 0x7a11))
+    let bark = b.ramp(BARK)
+    b.tube(rings(shape.trunk, std.f64.INFINITY), bark, .{ span: 0.3, ridges: 5.0, amp: 0.1, roots: 5.0, steady: true })
+}
+
+/// A subject's limbs, each from its own streams: the same limb gives the same vertices whatever else is built with it.
+priv fn limbs_of(mut b: scene.mesh.Builder, shape: scene.tree.TreeShape, crown: Crown, colour: str, grown: Set<u32>) {
+    let look = look_of(mut b, colour)
+    for i in crown.limbs {
+        let id = shape.limbs[i].id
+        let is_new = grown.contains(id)
+        b.rng = base.Rng.new(id)
+        b.tube(rings(shape.limbs[i].nodes, if is_new { shape.limbs[i].len - FRESH_TIP } else { std.f64.INFINITY }), look.wood, .{ span: 0.12, steady: true })
+        b.rng = base.Rng.new(base.hash32(id, 0x1eaf))
+        b.mark = is_new
+        pad(mut b, shape.limbs[i].pad, look, crown.share)
+        b.mark = false
+    }
+}
+
+priv fn tuft_of(mut b: scene.mesh.Builder, q: scene.tree.Pad, seed: u32) {
+    b.rng = base.Rng.new(base.hash32(seed, 0x5eed))
+    let bark = b.ramp(BARK)
+    pad(mut b, q, .{ wood: bark, leaf: b.ramp(scene.heads.LEAVES) }, 1.0)
+}
+
+/// The colour at a subject's place, or grey for one past the list's end.
+priv fn colour_at(colours: [str], subject: u32) -> str {
+    if subject.to_u64() < colours.len() { colours[subject.to_u64()].clone() } else { NO_COLOUR.clone() }
+}
+
+/// The whole tree as one mesh. `colours` holds one "#rrggbb" per subject, in the shape's order. Limbs named in `grown` are marked as the newest growth.
+pub fn build_tree(mut pal: scene.Palette, shape: scene.tree.TreeShape, colours: [str], seed: u32, grown: Set<u32>) -> scene.Mesh {
+    scene.mesh.build_with(mut pal, 0, 1.0, 1.0) { b =>
+        trunk_of(mut b, shape, seed)
+        for crown in crowns(shape) { limbs_of(mut b, shape, crown, colour_at(colours, crown.subject), grown) }
+        if shape.sprout is .Some(q) { tuft_of(mut b, q, seed) }
+    }
+}
+
+// ---- the tree in parts ----
+
+/// Everything a subject's mesh is made from but its colour, as numbers, so a rebuild can tell whether anything changed.
+priv fn signature(shape: scene.tree.TreeShape, crown: Crown, grown: Set<u32>) -> Vec<f64> {
+    let out: Vec<f64> = [crown.share]
+    for i in crown.limbs {
+        let l: view scene.tree.Limb = shape.limbs[i]
+        let q = l.pad
+        for x in [l.id.to_f64(), l.depth.to_f64(), l.len, if grown.contains(l.id) { 1.0 } else { 0.0 }, q.c.x, q.c.y, q.c.z, q.r, q.birth, q.density, l.nodes.len().to_f64()] { out.push(x) }
+        for n in l.nodes { for x in [n.p.x, n.p.y, n.p.z, n.t.x, n.t.y, n.t.z, n.r, n.s, n.birth] { out.push(x) } }
+    }
+    out
+}
+
+/// One subject's limbs and leaves as a mesh of their own.
+pub struct Bough {
+    /// The subject's place in the shape's input.
+    subject: u32
+    mesh: scene.Mesh
+    /// Which build of the tree made this mesh. A mesh that was kept has the number it had.
+    made: u64
+    priv colour: str
+    priv sig: Vec<f64>
+}
+
+/// The study tree as separate meshes, rebuilt part by part as it grows: the trunk, one mesh for each subject's limbs, and the sprout's tuft.
+/// A subject whose limbs, colour, leaf share and glint are as they were keeps its mesh. Once the trunk is full grown (about 73 hours in all) nothing moves the
+/// other subjects' boughs, so a minute of study rebuilds the trunk and the studied subject alone, however many subjects there are.
+/// The trunk, the boughs in order and the tuft, laid end to end, are the same vertices as build_tree's one mesh.
+pub struct TreeMeshes {
+    trunk: Option<scene.Mesh> = .None
+    boughs: Vec<scene.skin.Bough> = []
+    tuft: Option<scene.Mesh> = .None
+    /// Subjects whose mesh was built afresh by the last build, for the frame readout.
+    rebuilt: u32 = 0
+    /// How many times the tree has been built.
+    builds: u64 = 0
+}
+
+pub fn TreeMeshes.new() -> scene.skin.TreeMeshes { .{} }
+
+/// Brings the meshes up to a shape. The arguments are build_tree's.
+pub fn TreeMeshes.build(mut t: scene.skin.TreeMeshes, mut pal: scene.Palette, shape: scene.tree.TreeShape, colours: [str], seed: u32, grown: Set<u32>) {
+    // Another seed needs no clearing: it names every limb afresh, so no kept signature can match.
+    t.rebuilt = 0
+    t.builds += 1
+    t.trunk = .Some(scene.mesh.build_with(mut pal, 0, 1.0, 1.0) { b => trunk_of(mut b, shape, seed) })
+    // Kept by the subject's place in the shape: a place only changes with a reorder, and then the boughs move anyway.
+    let kept: Map<u32, scene.skin.Bough> = Map.new()
+    while t.boughs.try_pop() is .Some(was) { kept.insert(was.subject, move was) }
+    for crown in crowns(shape) {
+        let colour = colour_at(colours, crown.subject)
+        let sig = signature(shape, crown, grown)
+        if kept.remove(crown.subject) is .Some(was) {
+            if was.colour == colour && was.sig == sig {
+                t.boughs.push(move was)
+                continue
+            }
+        }
+        let mesh = scene.mesh.build_with(mut pal, 0, 1.0, 1.0) { b => limbs_of(mut b, shape, crown, colour, grown) }
+        t.boughs.push(.{ subject: crown.subject, mesh: move mesh, made: t.builds, colour: move colour, sig: move sig })
+        t.rebuilt += 1
+    }
+    t.tuft = if shape.sprout is .Some(q) { .Some(scene.mesh.build_with(mut pal, 0, 1.0, 1.0) { b => tuft_of(mut b, q, seed) }) } else { .None }
+}
+
+/// Visits every mesh of the tree: the trunk, each subject's in the shape's order, then the tuft. The second argument is the subject, when it is one's.
+pub fn TreeMeshes.each(t: scene.skin.TreeMeshes, visit: (scene.Mesh, Option<u32>) -> ()) {
+    if t.trunk is .Some(m) { visit(m, .None) }
+    for bough in t.boughs { visit(bough.mesh, .Some(bough.subject)) }
+    if t.tuft is .Some(m) { visit(m, .None) }
+}

@@ -1,0 +1,125 @@
+/// What a whole frame of a garden costs, and the first one with everything built: the window as it opens, 1100 x 720, on 157 x 72 cells of 7 x 10 pixels.
+/// Run it with `blood bench pkg/scene -k picture`.
+namespace scene.raster
+
+/// A garden as the window holds it.
+priv struct Window {
+    pal: scene.Palette
+    r: scene.raster.Raster
+    tree: scene.skin.TreeMeshes
+    isle: scene.Mesh
+    over: scene.land.Overhang
+    rig: scene.camera.Rig
+    terrain: scene.terrain.Terrain
+    bed: scene.plants.PlantBed
+    zoo: scene.animals.Zoo
+    herd: scene.herd.Herd
+    decor: scene.decor.DecorBed
+    sky: scene.Backdrop
+    frame: u64
+}
+
+priv fn open(points: f64, subjects: u32, plants: u64) -> Window {
+    let pal = scene.mesh.palette()
+    let r = Raster.new()
+    lay_out(mut r, 1100, 720, 7, 10)
+    let mask: Vec<u8> = []
+    for level in 0..12u64 {
+        mask.clear()
+        for i in 0u64..70 { mask.push(if (i * 7 + level) % 12 <= level { 200u8 } else { 0u8 }) }
+        set_mask(mut r, level, mask[..])
+    }
+    let list: Vec<scene.tree.SubjectIn> = []
+    let colours: Vec<str> = []
+    for i in 0..subjects {
+        list.push(.{ key: "s${i}", points: points / subjects.to_f64(), leaf: 1.0 })
+        colours.push(scene.theme.subject_color(i.to_u64()).clone())
+    }
+    let shape = scene.tree.tree_shape(.{ seed: 99, subjects: list })
+    let tree = scene.skin.TreeMeshes.new()
+    tree.build(mut pal, shape, colours[..], 99, Set.new())
+    let (isle, over) = scene.land.build_island(mut pal)
+    let head = std.f64.NEG_INFINITY
+    tree.each { m, _ => head = head.max(m.top) }
+    let rig = scene.camera.Rig.new(.{ top: isle.top.max(head), floor: isle.floor, head: .Some(head), edge: .Some(.{ reach: scene.mesh.ISLAND_EDGE.0, height: scene.mesh.ISLAND_EDGE.1 }) })
+    rig.limit = .Land { seed: 99, points }
+    let fitted = rig.fit(1100.0, 720.0, 78.0)
+    let terrain = scene.terrain.Terrain.new(99, points)
+    let grown = scene.plants.demo_plants(scene.plants.catalog(), plants)
+    let bed = scene.plants.PlantBed.new(99)
+    let _ = bed.set(grown[..])
+    let zoo = scene.animals.Zoo.new(mut pal)
+    let herd = scene.herd.Herd.new(99)
+    let all: Vec<str> = []
+    for c in zoo.all { if !c.visitor { all.push(c.id.clone()) } }
+    herd.set_animals(all[..], 5)
+    let decor = scene.decor.DecorBed.new(99)
+    let _ = decor.set_land(points)
+    let ids: Vec<str> = []
+    for d in scene.decor.catalog() { ids.push(d.id.clone()) }
+    let _ = decor.set(ids[..])
+    let spots: Vec<scene.herd.Spot> = []
+    for plant in grown {
+        let at = scene.plants.place_for(plant.slot)
+        spots.push(.{ x: at.x, z: at.z })
+    }
+    herd.set_land(.{ trunk: 1.6 * shape.girth, trunk_top: shape.height, plants: spots, obstacles: decor.obstacles(), perches: scene.herd.perches_of(shape) })
+    let sky = scene.sky.build_sky(23.0, r.cols.to_i32(), r.rows.to_i32(), 7.0, 10.0, fitted)
+    .{ pal, r, tree, isle, over, rig, terrain, bed, zoo, herd, decor, sky, frame: 0 }
+}
+
+priv fn draw_tree(mut r: scene.raster.Raster, pal: scene.Palette, tree: scene.skin.TreeMeshes) { tree.each { m, _ => r.draw(pal, m, scene.PLAIN) } }
+
+/// One frame, 33 ms after the one before.
+priv fn Window.draw(mut w: Window) -> u64 {
+    let clock = w.frame.to_f64() * 33.0
+    w.frame += 1
+    w.rig.aim(clock)
+    let cam = w.rig.cam
+    let view_ = scene.camera.view_of(cam)
+    let sight = scene.herd.Sight { cam, view: view_, row_px: w.r.row_px().to_f64() }
+    w.herd.update(w.zoo, clock / 1000.0, .{ night: true, paused: false, sight: .Some(sight) }, w.r)
+    let animals = w.herd.drawn(w.zoo, cam, view_, sight.row_px)
+    let planted = w.bed.pick(mut w.pal, cam, view_, clock, 1e9)
+    let stood = w.decor.pick(mut w.pal, cam, view_, clock, true, 1e9)
+    let land = w.terrain.pick(mut w.pal, w.over, cam, view_, 1e9)
+    w.r.begin(cam, 1.0, clock / 1000.0, 0.0, .None)
+    w.r.draw(w.pal, w.isle, scene.PLAIN)
+    draw_tree(mut w.r, w.pal, w.tree)
+    for d in animals { w.r.draw(w.pal, w.zoo.all[d.creature].parts[d.part].mesh, d.how) }
+    for d in planted { w.r.draw(w.pal, w.bed.mesh(d.key), d.showing) }
+    for d in stood { w.r.draw(w.pal, w.decor.mesh(d.key), d.showing) }
+    for key in land { w.r.draw(w.pal, w.terrain.mesh(key), scene.PLAIN) }
+    compose(mut w.r, .Some(w.sky.clone()), .None, [], [], .None)
+    w.r.tris.to_u64()
+}
+
+pub fn bench_picture_open_old(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    while b.step() {
+        let w = open(30000.0, 10, 120)
+        n += w.draw()
+    }
+    n
+}
+
+pub fn bench_picture_frame_new(mut b: std.perf.Bencher) -> u64 {
+    let w = open(0.0, 2, 0)
+    let n = w.draw()
+    while b.step() { n += w.draw() }
+    n
+}
+
+pub fn bench_picture_frame_old(mut b: std.perf.Bencher) -> u64 {
+    let w = open(30000.0, 10, 120)
+    let n = w.draw()
+    while b.step() { n += w.draw() }
+    n
+}
+
+pub fn bench_picture_frame_huge(mut b: std.perf.Bencher) -> u64 {
+    let w = open(600000.0, 24, 12000)
+    let n = w.draw()
+    while b.step() { n += w.draw() }
+    n
+}
