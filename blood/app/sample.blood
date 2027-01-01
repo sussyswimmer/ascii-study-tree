@@ -459,15 +459,21 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
         .Apps => .Good(.Apps(some_apps()))
         .Inbox => .Good(.Inbox(w.inbox.clone()))
         .Resolve { id, action, subject_id, split_at } => {
-            let _ = split_at
             let .Some(i) = w.waiting_at(id) else { return .Bad("That session is not in the inbox.") }
             let planted: Option<rules.Planted> = .None
             match action {
                 .Plant => {
                     let gone = try { w.inbox.remove(i)? } catch { _ => return .Bad("That session is not in the inbox.") }
-                    planted = .Some(w.plant(gone.id, now))
+                    let p = w.plant(gone.id, now)
+                    // A plant is told of wherever it was planted, as Stop tells of its own.
+                    news.push(.Planted(p.clone()))
+                    planted = .Some(move p)
                 }
                 .Discard => { let _ = (try w.inbox.remove(i)).ok() }
+                .Split => {
+                    let .Some(at) = split_at else { return .Bad("Pick a time inside the session.") }
+                    if !split_waiting(mut w, i, at) { return .Bad("Pick a time inside the session.") }
+                }
                 _ => { w.inbox[i].subject_id = subject_id }
             }
             w.garden.inbox_count = w.inbox.len().to_i64()
@@ -667,4 +673,31 @@ pub fn World.settle(mut w: World, mut s: app.State) {
         for n in move std.mem.take(mut news) { app.on(mut s, .News(move n), mut cmds) }
         if s.out.is_empty() { return }
     }
+}
+
+/// Splits the waiting session at `i` as the store does (`rules.engine.split_session`): the first part keeps its id, the second gets one of
+/// its own, and a part under 10 focused minutes is discarded. False when `at` is not strictly inside the session.
+priv fn split_waiting(mut w: World, i: u64, at: i64) -> bool {
+    let x = w.inbox[i].clone()
+    let runs: Vec<rules.engine.StoredRun> = []
+    for k in 0..x.runs.len() { runs.push(rules.engine.StoredRun { id: "${x.id}-run-$k", started_at: x.runs[k].started_at, ended_at: x.runs[k].ended_at }) }
+    let whole = rules.engine.Whole { started_at: x.started_at, ended_at: x.ended_at, focused_s: x.focused_s, idle_s: x.idle_s, distracted_s: x.distracted_s }
+    let parts = try { rules.engine.split_session(whole, move runs, at)? } catch { rules.names.Refused { .. } => return false }
+    let out: Vec<rules.InboxSession> = []
+    for k in 0..w.inbox.len() {
+        if k != i {
+            out.push(w.inbox[k].clone())
+            continue
+        }
+        if parts.first.status is .Inbox { out.push(waiting_half(x.id, x.subject_id, parts.first)) }
+        if parts.second.status is .Inbox { out.push(waiting_half("${x.id}-b", x.subject_id, parts.second)) }
+    }
+    w.inbox = move out
+    true
+}
+
+priv fn waiting_half(id: str, subject_id: Option<str>, h: rules.engine.Half) -> rules.InboxSession {
+    let runs: Vec<rules.Run> = []
+    for r in h.runs { if r.ended_at > r.started_at { runs.push(rules.Run { started_at: r.started_at, ended_at: r.ended_at }) } }
+    rules.InboxSession { id: id.clone(), subject_id: subject_id.clone(), started_at: h.started_at, ended_at: h.ended_at, focused_s: h.focused_s, idle_s: h.idle_s, distracted_s: h.distracted_s, longest_run_s: h.longest_run_s, runs }
 }

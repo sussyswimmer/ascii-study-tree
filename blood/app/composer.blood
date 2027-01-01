@@ -655,9 +655,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .ResultOver(n) => {
             if n == s.composer.result_n { s.composer.result = "" }
         }
-        .Lucky => {
-            if !(s.panel is .Collection) { cmds.send(.Open(.Collection)) }
-        }
+        .Lucky => cmds.send(.Collection(.Lucky))
         .Fix => {
             if !(s.panel is .Rules) { cmds.send(.Open(.Rules)) }
             // At the "Window titles" row, with the keyboard on its button.

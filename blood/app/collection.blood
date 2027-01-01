@@ -1,53 +1,308 @@
-/// The Collection: every species by rarity, and the lucky visitors (spec 2.3, 2.15).
+/// The Collection card: the herbarium of species found and not yet found, and the lucky visitors (spec 2.3, 2.4, 2.15).
+/// Every species by rarity, each rarity with its own count. One not yet found shows only ???, and a legendary how it is earned.
+/// What each row says is `rules.shell_collection` and `rules.lucky`; the marks' colours are the catalogues' own.
 namespace app.collection
 
 pub struct State {
     /// What went wrong last, in a plain sentence; "" when nothing did.
     pub problem: str = ""
+    /// The catalogues, read once when the app starts.
+    pub species: rules.plants.SpeciesCatalog
+    pub visitors: rules.visitors.VisitorCatalog
+    /// Each species' colour for its mark: the middle of its petals in the catalogue.
+    pub marks: Map<str, str>
+    /// Each visitor's colour for its mark: the third of its fur.
+    pub visitor_marks: Map<str, str>
+    /// How often the composer's line has asked for the Lucky visitors part. A screen reader goes to the part's head once for each.
+    pub lucky_asks: u64 = 0
+    /// The part is to be brought to the top of the card at the window's next turn.
+    pub lucky_due: bool = false
+    /// What the keys asked of the card since the window's last turn.
+    pub keys: Vec<app.kit.CardKey> = []
 }
 
-pub fn State.new() -> State { State {} }
+// The catalogues' looks, as far as the card needs them: art stays in assets.
+@derive(std.Json)
+priv struct RawLook { petals: Vec<str> = [] }
+@derive(std.Json)
+priv struct RawSpecies { id: str, look: Option<RawLook> = .None }
+@derive(std.Json)
+priv struct RawSpeciesFile { species: Vec<RawSpecies> }
+@derive(std.Json)
+priv struct RawColors { fur: Vec<str> = [] }
+@derive(std.Json)
+priv struct RawVisitorLook { colors: Option<RawColors> = .None }
+@derive(std.Json)
+priv struct RawVisitor { id: str, look: Option<RawVisitorLook> = .None }
+@derive(std.Json)
+priv struct RawVisitorFile { visitors: Vec<RawVisitor> }
+
+/// Each species' colour for its mark, by id: the middle of its petals. A species with no petals has none.
+pub fn species_marks(text: str) -> Map<str, str> {
+    let out: Map<str, str> = []
+    let raw = try { std.json.decode<RawSpeciesFile>(text)? } catch { std.json.Bad { .. } => return out }
+    for s in raw.species {
+        let .Some(look) = s.look else { continue }
+        let n = look.petals.len()
+        if n == 0 { continue }
+        out.insert(s.id.clone(), look.petals[std.num.min(n - 1, n / 2)].clone())
+    }
+    out
+}
+
+/// Each visitor's colour for its mark, by id: the third of its fur, or its last when it has fewer.
+pub fn visitor_marks(text: str) -> Map<str, str> {
+    let out: Map<str, str> = []
+    let raw = try { std.json.decode<RawVisitorFile>(text)? } catch { std.json.Bad { .. } => return out }
+    for r in raw.visitors {
+        let .Some(look) = r.look else { continue }
+        let .Some(colors) = look.colors else { continue }
+        let n = colors.fur.len()
+        if n == 0 { continue }
+        out.insert(r.id.clone(), colors.fur[std.num.min(n - 1, 2)].clone())
+    }
+    out
+}
+
+pub fn State.new() -> State {
+    State {
+        species: rules.plants.species_catalog()
+        visitors: rules.visitors.visitor_catalog()
+        marks: species_marks(assets.SPECIES)
+        visitor_marks: visitor_marks(assets.VISITORS)
+    }
+}
 
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    /// The composer's lucky line: the card opens if it is shut, and its Lucky visitors part comes to the top.
+    Lucky
+    /// A key the card keeps: its list scrolls, the garden stays.
+    Key(app.kit.CardKey)
 }
 
-/// The card was just opened: asks for what it shows.
+/// The card was just opened. It shows the garden as it is read, so it asks for nothing.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
     s.collection.problem = ""
+    s.collection.keys.clear()
+}
+
+/// Where the card and its Lucky visitors head are in the garden's window.
+pub fn card_id() -> ui.Id { app.card_at("collection").child("card") }
+pub fn lucky_id() -> ui.Id { card_id().child("body").child("in").child("lucky").child("head") }
+/// The part's heading, which a screen reader is brought to.
+pub fn lucky_name_id() -> ui.Id { lucky_id().child("name") }
+
+/// A mark's ink from a colour of the catalogue, as it glows in the garden. None for a colour that cannot be read.
+priv fn ink_of(hex: Option<str>) -> Option<ui.Color> {
+    let .Some(h) = hex else { return .None }
+    let .Some(c) = app.theme.parse_hex(h) else { return .None }
+    .Some(ui.Color.srgb(c[0], c[1], c[2], 1.0))
+}
+
+priv const MARK_W: f32 = 20.0
+priv const MARK_GAP: f32 = 9.0
+
+/// A part's head: its name, a dotted leader like a label line on a herbarium sheet, and a count. `said` is what a screen reader hears.
+/// The heading is the name; a non-zero `focus` brings a screen reader to it, once for each new number.
+priv fn part_head(mut v: ui.View<Msg>, key: str, title: str, count: str, said: str, room: f32, focus: u64) {
+    let name_font = app.kit.lined(app.theme.semi(app.theme.T_BODY), app.theme.T_BODY * 1.45)
+    let count_font = app.theme.mono(12.0)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        app.kit.text(mut v, "name", title, app.theme.text(name_font, app.theme.ink()))
+        v.describe_heading()
+        v.describe_label(said)
+        if focus != 0 { v.request_a11y_focus(focus) }
+        let used = v.measure_text(title, name_font) + 10.0 + (if count == "" { 0.0 } else { v.measure_text(count, count_font) + 10.0 })
+        let w = (room - used).max(0.0).floor()
+        v.canvas_static("rule", ui.Size { w, h: 1.0 }) { mut c =>
+            c.line(ui.canvas.Pt.new(0.0, 0.5), ui.canvas.Pt.new(w, 0.5), ui.canvas.StrokeStyle { width: 1.0, ink: app.theme.edge_line(), caps: ui.CAP_DASH, dash_period: 2.0, dash_duty: 0.5 })
+        }
+        v.decorative()
+        if count != "" {
+            app.kit.text(mut v, "count", count, app.theme.text(count_font, app.theme.ink3()))
+            v.decorative()
+        }
+    }
+    v.spacer("${key}-under", .Fill, .Fixed(4.0))
+}
+
+/// A row's mark: one glyph in the middle of its box.
+priv fn mark(mut v: ui.View<Msg>, glyph: str, size: f32, ink: ui.Color) {
+    v.row("mark", ui.Box { w: .Fixed(MARK_W), h: .Fixed(MARK_W), align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        app.kit.text(mut v, "glyph", glyph, app.theme.text(app.theme.centered(app.theme.mono(size)), ink))
+    }
+}
+
+/// A row's second line, under its name.
+priv fn under(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: MARK_W + MARK_GAP, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        v.decorative()
+        let st = v.style(style)
+        v.text_box("words", words, .Fill, .Hug, st)
+    }
+}
+
+priv fn meta_style() -> ui.Style { app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink3()) }
+
+/// One species. Found: its mark in its own colour, its name, how many are planted and the day it was found. Not found yet: a faint mark
+/// and three marks where its name will be, and for a legendary how it is earned.
+priv fn herb_row(s: app.State, mut v: ui.View<Msg>, row: rules.shell_collection.CollectionRow, room: f32) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, if row.found { 5.0 } else { 3.0 }) })
+    v.col("row", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        if !row.found {
+            let said = if row.hint is .Some(h) { "${rules.shell_collection.UNFOUND_LABEL}. How to earn: $h" } else { rules.shell_collection.UNFOUND_LABEL.clone() }
+            v.describe_label(said)
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: MARK_GAP, align: .Center }) { mut v =>
+                v.decorative()
+                mark(mut v, "\u{25cb}", 13.0, app.theme.ink4())
+                app.kit.text(mut v, "name", rules.shell_collection.UNFOUND_TEXT, app.theme.text(app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45), app.theme.ink3()))
+            }
+            if row.hint is .Some(h) { under(mut v, "hint", h, meta_style()) }
+            return
+        }
+        let n = rules.shell_collection.planted_text(row.planted)
+        let found = if row.found_at is .Some(at) { "found ${rules.shell_collection.day_text(s.zone.day(at))}" } else { "" }
+        v.describe_label(if found == "" { "${row.name}, $n" } else { "${row.name}, $n, $found" })
+        let name_font = app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.45)
+        let n_font = app.theme.mono(12.0)
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: MARK_GAP, align: .Center }) { mut v =>
+            v.decorative()
+            mark(mut v, "\u{25cf}", 13.0, ink_of(s.collection.marks.lookup(row.id)) ?? app.theme.ink3())
+            let name_room = room - MARK_W - 2.0 * MARK_GAP - v.measure_text(n, n_font)
+            app.kit.text(mut v, "name", app.kit.clipped(mut v, row.name, name_font, name_room), app.theme.text(name_font, app.theme.ink()))
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.text(mut v, "n", n, app.theme.text(n_font, app.theme.ink2()))
+        }
+        if found != "" { under(mut v, "found", found, meta_style()) }
+    }
+}
+
+/// One lucky visitor: a full mark for the one that is here, its name, its luck and how long it takes, and what the one here has left.
+priv fn lucky_row(s: app.State, mut v: ui.View<Msg>, row: rules.lucky.LuckyRow, room: f32) {
+    let here = row.here != ""
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 5.0) })
+    v.col("row", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label(if here { "${row.name}, ${row.luck}, ${row.after}. Here now: ${row.here}" } else { "${row.name}, ${row.luck}, ${row.after}" })
+        let name_font = app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.45)
+        let n_font = app.theme.mono(12.0)
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: MARK_GAP, align: .Center }) { mut v =>
+            v.decorative()
+            mark(mut v, if here { "\u{25c6}" } else { "\u{25c7}" }, 10.0, ink_of(s.collection.visitor_marks.lookup(row.id)) ?? app.theme.ink3())
+            let name_room = room - MARK_W - 2.0 * MARK_GAP - v.measure_text(row.luck, n_font)
+            app.kit.text(mut v, "name", app.kit.clipped(mut v, row.name, name_font, name_room), app.theme.text(name_font, app.theme.ink()))
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.text(mut v, "n", row.luck, app.theme.text(n_font, app.theme.ink2()))
+        }
+        under(mut v, "after", row.after, meta_style())
+        if here { under(mut v, "here", "Here now: ${row.here}", app.theme.text(app.kit.lined(app.theme.medium(app.theme.T_SMALL), app.theme.T_SMALL * 1.45), app.theme.ink())) }
+    }
+}
+
+/// A quiet sentence under a list.
+priv fn note(mut v: ui.View<Msg>, key: str, words: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed(8.0))
+        let st = v.style(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5), app.theme.ink3()))
+        v.text_box("words", words, .Fill, .Hug, st)
+    }
+}
+
+/// What the card shows of the garden as it is read: every species of the catalogue, found or not.
+pub fn shown(s: app.State) -> rules.shell_collection.Collection {
+    match s.read {
+        .Some(g) => rules.shell_collection.collection(g.plants, g.unlocks, s.collection.species)
+        .None => rules.shell_collection.collection([], [], s.collection.species)
+    }
 }
 
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Collection", wide: false, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
-    }
+    let c = shown(s)
+    let room = app.kit.panel_room(v.vp().w, false)
+    let spec = app.kit.PanelSpec { label: "Collection", top: s.card_top() }
+    app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
+        app.kit.text(mut v, "title", "Collection", ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
+        v.describe_heading()
+        v.spacer("gap", .Fill, .Fixed(0.0))
+        app.kit.text(mut v, "count", "${c.found} of ${c.total}", app.theme.text(app.theme.mono(12.0), app.theme.ink2()))
+        v.describe_label("${c.found} of ${c.total} found")
+    }, { mut v =>
+        for i in 0..c.groups.len() {
+            let g = c.groups[i]
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: if i == 0 { 2.0 } else { 16.0 }, right: 0.0, bottom: 2.0 } })
+            v.col(g.rarity.word(), ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                let count = "${g.found} of ${g.total}"
+                part_head(mut v, "head", g.title, count, "${g.title}, $count found", room, 0)
+                for j in 0..g.rows.len() {
+                    v.col_ix(j, ui.Box { w: .Fill, h: .Hug }) { mut v => herb_row(s, mut v, g.rows[j], room) }
+                }
+            }
+        }
+        note(mut v, "how", "A species is found the first time it is planted.")
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 2.0 } })
+        v.col("lucky", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+            let stretch = if s.read is .Some(g) { rules.lucky.stretch_text(g.stretch_s) } else { "" }
+            // The composer's line brings a screen reader here, once for each time it asks.
+            part_head(mut v, "head", "Lucky visitors", stretch, if stretch == "" { "Lucky visitors" } else { "Lucky visitors, $stretch" }, room, s.collection.lucky_asks)
+            let visit: Option<rules.Visit> = if s.read is .Some(g) { g.visit.clone() } else { .None }
+            let rows = rules.lucky.lucky_rows(visit, s.wall_ms, s.zone, s.collection.visitors)
+            for j in 0..rows.len() {
+                v.col_ix(j, ui.Box { w: .Fill, h: .Hug }) { mut v => lucky_row(s, mut v, rows[j], room) }
+            }
+            note(mut v, "how", rules.lucky.lucky_how(s.collection.visitors))
+        }
+    })
 }
 
-/// What lies over everything while the card is open: its menus.
+priv fn in_key(k: app.kit.CardKey) -> Msg { Msg.Key(k) }
+
+/// What lies over everything while the card is open: the keys it keeps from the garden.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.collection.problem
-    let _ = v.vp()
+    let _ = s.still
+    app.kit.card_keys(mut v, "keys", in_key)
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.collection.problem
     match move m {
         .Close => cmds.send(app.Msg.Close)
+        .Lucky => {
+            s.collection.lucky_asks += 1
+            s.collection.lucky_due = true
+            if !(s.panel is .Collection) { cmds.send(app.Msg.Open(.Collection)) }
+        }
+        .Key(k) => { if s.panel is .Collection { s.collection.keys.push(k) } }
     }
 }
 
-/// What came of an Ask made with `s.ask(.Collection, tag, …)`.
-pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.collection.problem = why }
+/// After a turn of the window: the card's list is scrolled as the keys asked, and the Lucky visitors part is brought to the top when the
+/// composer's line asked for it. Called where the window can be reached. True when the card's body moved.
+pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let keys = std.mem.take(mut s.collection.keys)
+    if !(s.panel is .Collection) { return false }
+    let moved = false
+    for k in keys {
+        if app.kit.card_scroll(mut w, card_id(), k, t_ns) { moved = true }
+    }
+    if s.collection.lucky_due && w.rect_of(lucky_id()) is .Some(_) {
+        s.collection.lucky_due = false
+        if app.kit.card_show(mut w, card_id(), lucky_id(), t_ns) { moved = true }
+    }
+    moved
 }
 
-/// Something happened of its own accord. Heard whether the card is open or not.
-pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
+/// What came of what this screen asked for. It asks for nothing.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
-    let _ = s.collection.problem
+    let _ = tag
+    if move a is .Bad(why) { s.collection.problem = why.clone() }
+}
+
+/// What happened of its own accord. The card shows the garden as it is read, so nothing is kept here.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    if n is .Another { s.collection.problem = "" }
 }

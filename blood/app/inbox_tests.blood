@@ -1,0 +1,656 @@
+namespace app.inbox
+
+// The Review inbox drawn in the garden's window over the sample, pressed and typed at as a user does.
+
+struct Rig { s: app.State, world: app.sample.World }
+
+fn rig_draw(r: Rig, mut v: ui.View<app.Msg>) { app.draw(.Garden, r.s, mut v) }
+
+/// One message, then everything it asked of the store answered and told, as the loop does, with what it asks of the window kept.
+fn rig_on(mut r: Rig, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut r.s, move m, mut cmds)
+    let news: Vec<app.News> = []
+    for _ in 0..16 {
+        for a in move r.s.take_asks() {
+            let answer = r.world.carry(mut r.s, a.ask, mut news)
+            if !(a.who is .Shell) { app.on(mut r.s, .Answered { who: a.who, tag: a.tag, answer: move answer }, mut cmds) }
+        }
+        for n in move std.mem.take(mut news) { app.on(mut r.s, .News(move n), mut cmds) }
+        if r.s.out.is_empty() { break }
+    }
+    move cmds
+}
+
+struct Desk { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+fn rig(panel: app.Panel, moment: str) -> Rig {
+    let (s, world) = app.sample.stage(.None)
+    if moment != "" {
+        world.at_moment(moment, mut s)
+        world.show(mut s)
+    }
+    let r = Rig { s, world }
+    if !(panel is .None) { let _ = rig_on(mut r, .Open(panel.clone()), ui.Cmds.new<app.Msg>()) }
+    r
+}
+
+fn Desk.show(mut d: Desk, mut r: Rig) {
+    d.w.invalidate()
+    let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    // What the window does after each turn: the cards follow, and what moved is drawn.
+    for _ in 0..4 {
+        if !r.s.follow_focus(mut d.w, 0) { break }
+        d.w.invalidate()
+        let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    }
+}
+
+fn desk(mut r: Rig, w: f32, h: f32) -> Desk {
+    r.s.room = app.Room { w, h }
+    r.s.garden.resize(w, h, 1.0, app.theme.COMPOSER_PX)
+    let d = Desk { w: ui.Scene.open<app.Msg>(4096, w, h), sh: ui.FakeShell {} }
+    d.w.prefer(.Instant)
+    d.show(mut r)
+    d
+}
+
+fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
+    d.w.input_with(mut r, .Key { key }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
+    let .Some(b) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.w.input_with(mut r, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn Desk.send(mut d: Desk, mut r: Rig, move m: app.Msg) {
+    let cmds = rig_on(mut r, move m, ui.Cmds.new<app.Msg>())
+    // A message the screen sends on to the shell is carried as the window carries it.
+    let later: Vec<app.Msg> = []
+    cmds.drain({ (move e: ui.Effect<app.Msg>) -> () => if move e is .Send { msg } { later.push(move msg) } })
+    for next in move later { let _ = rig_on(mut r, move next, ui.Cmds.new<app.Msg>()) }
+    d.show(mut r)
+}
+
+fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.w.input_with(mut r, .Focus { id }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
+fn body() -> ui.Id { card_id().child("body") }
+fn at(name: str) -> ui.Id { body().child("in").child(name) }
+fn form(id: str) -> ui.Id { item_id(id).child("more") }
+fn ids(r: Rig) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.s.inbox.list is .Some(l) { for x in l { out.push(x.id.clone()) } }
+    out
+}
+fn one(r: Rig, id: str) -> rules.InboxSession {
+    if r.s.inbox.list is .Some(l) { for x in l { if x.id == id { return x.clone() } } }
+    assert false
+    rules.InboxSession { id: "", subject_id: .None, started_at: 0, ended_at: 0, focused_s: 0, idle_s: 0, distracted_s: 0, longest_run_s: 0, runs: [] }
+}
+/// The minute a session's split starts at, and the ends it may be cut at.
+fn mid_of(x: rules.InboxSession) -> i64 { rules.shell_detect.split_middle(x.started_at, x.ended_at) ?? 0 }
+/// What the slider says at a cut: the time, then both parts.
+fn said_at(r: Rig, id: str, cut: i64) -> str {
+    let x = one(r, id)
+    let .Some(p) = rules.shell_detect.split_preview(x, cut) else { return "" }
+    "${rules.shell_detect.time_text(cut, r.s.zone)}. ${rules.shell_detect.split_text(p)}"
+}
+
+test "each waiting session says its subject or Unsorted, when it ran and its focused minutes" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    assert ids(r) == ["inb-1", "inb-2", "inb-3"]
+    assert d.w.a11y.speak(card_id()) == "Review inbox, dialog"
+    assert d.w.a11y.speak(card_id().child("head").child("title")) == "Review inbox, heading"
+    assert d.w.a11y.speak(card_id().child("head").child("count")) == "3 waiting, text"
+    assert d.w.a11y.speak(close_id()) == "Close Review inbox, button"
+    assert d.w.a11y.speak(at("sub")) == "Sessions Tilth noticed on its own. They grow nothing until you plant them., text"
+    let .Some(g) = r.s.read else { assert false; return }
+    for id in ids(r) {
+        let x = one(r, id)
+        let name = name_of(subject_in(g, x))
+        let mins = rules.shell_detect.min_text(x.focused_s)
+        assert d.w.a11y.speak(item_id(id)) == "$name, $mins, group"
+        let when = rules.shell_detect.inbox_when(x.started_at, x.ended_at, r.s.wall_ms, r.s.zone)
+        let aside = rules.shell_detect.inbox_aside(x.idle_s, x.distracted_s)
+        let words = if aside == "" { when } else { "$when \u{b7} $aside" }
+        assert d.w.a11y.speak(item_id(id).child("when").child("words")) == "$words, text"
+        assert d.w.a11y.speak(act_id(id, "plant")) == "Plant, button"
+        assert d.w.a11y.speak(act_id(id, "reassign")) == "Reassign, button"
+        assert d.w.a11y.speak(act_id(id, "split")) == "Split, button"
+        assert d.w.a11y.speak(act_id(id, "discard")) == "Discard, button"
+    }
+    assert name_of(subject_in(g, one(r, "inb-1"))) == "Economics"
+    assert name_of(subject_in(g, one(r, "inb-2"))) == "Unsorted"
+    assert name_of(subject_in(g, one(r, "inb-3"))) == "An old subject"
+    // Only an archived subject's session carries the word.
+    assert d.w.rect_of(item_id("inb-3").child("head").child("tag")) is .Some(_)
+    assert d.w.rect_of(item_id("inb-1").child("head").child("tag")) is .None
+    assert d.w.rect_of(at("empty")) is .None && d.w.rect_of(at("problem")) is .None
+}
+
+test "what a form starts from: the session's own live subject, else the first, and the middle minute" {
+    let r = rig(.Inbox, "")
+    let .Some(g) = r.s.read else { assert false; return }
+    let live = live_of(g)
+    assert live.len() == 7
+    for l in live { assert !l.archived }
+    let none: Vec<rules.Subject> = []
+    // What was picked stands while that subject is live.
+    assert pick_of("sub-3", subject_in(g, one(r, "inb-1")), live) == "sub-3"
+    assert pick_of("", subject_in(g, one(r, "inb-1")), live) == "sub-1"
+    assert pick_of("gone", subject_in(g, one(r, "inb-1")), live) == "sub-1"
+    // Unsorted, or an archived subject: the first live one.
+    assert pick_of("", subject_in(g, one(r, "inb-2")), live) == live[0].id
+    assert pick_of("", subject_in(g, one(r, "inb-3")), live) == live[0].id
+    assert pick_of("", subject_in(g, one(r, "inb-2")), none) == ""
+    assert plantable(subject_in(g, one(r, "inb-1"))) && !plantable(subject_in(g, one(r, "inb-2"))) && !plantable(subject_in(g, one(r, "inb-3")))
+    // The cut starts in the middle, and one kept for another stretch of time is not used.
+    let x = one(r, "inb-1")
+    let .Some(range) = rules.shell_detect.split_range(x.started_at, x.ended_at) else { assert false; return }
+    let mid = mid_of(x)
+    assert mid > range.min && mid < range.max && (mid - range.min) % range.step == 0
+    assert cut_of(Item {}, x) == .Some(mid)
+    assert cut_of(Item { at: range.min, from: x.started_at, to: x.ended_at }, x) == .Some(range.min)
+    assert cut_of(Item { at: range.min, from: x.started_at - 60000, to: x.ended_at }, x) == .Some(mid)
+    let short = rules.InboxSession { ended_at: x.started_at + 60000, ..x.clone() }
+    assert cut_of(Item {}, short) is .None
+    let opts = options(live, "sub-2")
+    assert opts.len() == 7 && opts[1].checked && !opts[0].checked && opts[0].label == live[0].name
+}
+
+test "Plant plants a session with a live subject at once: it leaves, its plant is told of and the next row takes the keyboard" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let plants = r.world.garden.plants.len()
+    d.press(mut r, act_id("inb-1", "plant"))
+    assert ids(r) == ["inb-2", "inb-3"]
+    assert r.world.garden.plants.len() == plants + 1
+    assert r.s.inbox.said == "Planted 68 min of Economics."
+    // It is said aloud in the window's own quiet line.
+    assert r.s.notes.said == "Planted 68 min of Economics."
+    assert d.w.a11y.speak(card_id().child("head").child("count")) == "2 waiting, text"
+    assert d.w.rect_of(item_id("inb-1")) is .None
+    // The row that took its place has the keyboard.
+    assert d.w.focused() == act_id("inb-2", "plant")
+    assert r.s.inbox.pending.len() == 0 && r.s.panel is .Inbox
+}
+
+test "Plant on an unsorted session asks which subject; the arrows pick, Enter plants, and the last row's leaving moves the keyboard up" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.focus(mut r, act_id("inb-2", "plant"))
+    d.key(mut r, .Enter)
+    assert r.s.inbox.item("inb-2").mode is .Plant && ids(r).len() == 3
+    assert d.w.a11y.speak(form("inb-2").child("ask")) == "Which subject was this?, text"
+    // The four buttons give way to the form, and its list has the keyboard.
+    assert d.w.rect_of(act_id("inb-2", "plant")) is .None
+    assert d.w.focused() == select_id("inb-2")
+    assert d.w.a11y.speak(select_id("inb-2")) == "Plant as, button, Economics"
+    assert d.w.a11y.speak(form_id("inb-2", "go")) == "Plant, button"
+    assert d.w.a11y.speak(form_id("inb-2", "cancel")) == "Cancel, button"
+    d.key(mut r, .Down)
+    d.key(mut r, .Down)
+    assert r.s.inbox.item("inb-2").picked == "sub-3"
+    d.key(mut r, .Up)
+    assert r.s.inbox.item("inb-2").picked == "sub-2"
+    for _ in 0..9 { d.key(mut r, .Up) }
+    assert r.s.inbox.item("inb-2").picked == "sub-1"
+    for _ in 0..9 { d.key(mut r, .Down) }
+    assert r.s.inbox.item("inb-2").picked == "sub-7"
+    // The arrows on the list did not scroll the card or move the garden.
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .Up)
+    let .Some(g) = r.s.read else { assert false; return }
+    let name = name_of(subject_in(g, rules.InboxSession { subject_id: .Some("sub-6"), ..one(r, "inb-2") }))
+    assert d.w.a11y.speak(select_id("inb-2")) == "Plant as, button, $name"
+    let plants = r.world.garden.plants.len()
+    d.focus(mut r, form_id("inb-2", "go"))
+    d.key(mut r, .Enter)
+    assert ids(r) == ["inb-1", "inb-3"]
+    assert r.world.garden.plants.len() == plants + 1
+    assert r.s.inbox.said == "Planted 23 min of $name."
+    assert d.w.focused() == act_id("inb-3", "plant")
+    // The last row planted: the keyboard goes to the row that is now last.
+    d.key(mut r, .Enter)
+    assert r.s.inbox.item("inb-3").mode is .Plant
+    assert d.w.a11y.speak(form("inb-3").child("ask")) == "An old subject is archived. Plant it as:, text"
+    d.focus(mut r, form_id("inb-3", "go"))
+    d.key(mut r, .Space)
+    assert ids(r) == ["inb-1"]
+    assert d.w.focused() == act_id("inb-1", "plant")
+    assert r.s.inbox.said == "Planted 41 min of Economics."
+}
+
+test "the list of subjects opens under its button, takes the keys and the pointer, and gives the keyboard back" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, act_id("inb-2", "reassign"))
+    assert r.s.inbox.item("inb-2").mode is .Reassign && d.w.focused() == select_id("inb-2")
+    assert d.w.a11y.speak(select_id("inb-2")) == "Subject, button, Economics"
+    d.key(mut r, .Enter)
+    assert r.s.inbox.menu.open && r.s.inbox.menu_of == "inb-2" && r.s.inbox.menu_due == ""
+    // It stands just under its button, and is on the entry in force.
+    let .Some(b) = d.w.rect_of(select_id("inb-2")) else { assert false; return }
+    let .Some(m) = d.w.rect_of(option_id(0)) else { assert false; return }
+    assert m.y >= b.y + b.h && m.y <= b.y + b.h + 16.0
+    assert r.s.inbox.menu.at == 0
+    d.key(mut r, .Down)
+    d.key(mut r, .Down)
+    assert r.s.inbox.menu.at == 2 && r.s.inbox.item("inb-2").picked == ""
+    d.key(mut r, .Enter)
+    assert !r.s.inbox.menu.open && r.s.inbox.item("inb-2").picked == "sub-3"
+    assert d.w.focused() == select_id("inb-2")
+    // Escape closes the list and leaves the form open; a press on an entry picks it.
+    d.key(mut r, .Space)
+    assert r.s.inbox.menu.open && r.s.inbox.menu.at == 2
+    d.key(mut r, .Escape)
+    assert !r.s.inbox.menu.open && r.s.inbox.item("inb-2").mode is .Reassign && r.s.panel is .Inbox
+    assert d.w.focused() == select_id("inb-2")
+    d.press(mut r, select_id("inb-2"))
+    assert r.s.inbox.menu.open
+    d.press(mut r, option_id(4))
+    assert !r.s.inbox.menu.open && r.s.inbox.item("inb-2").picked == "sub-5"
+    // Save moves the session and it stays in the inbox, with its row back.
+    d.press(mut r, form_id("inb-2", "go"))
+    assert ids(r).len() == 3 && one(r, "inb-2").subject_id == .Some("sub-5")
+    assert r.s.inbox.item("inb-2").mode is .Main
+    let .Some(g) = r.s.read else { assert false; return }
+    let name = name_of(subject_in(g, one(r, "inb-2")))
+    assert r.s.inbox.said == "Moved to $name."
+    assert d.w.a11y.speak(item_id("inb-2")) == "$name, 23 min, group"
+    assert d.w.focused() == act_id("inb-2", "plant")
+}
+
+test "Save is dead while the pick is the session's own subject, and Cancel and Escape back out of a form to its button" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, act_id("inb-1", "reassign"))
+    assert d.w.a11y.speak(form_id("inb-1", "go")) == "Save, button, dimmed"
+    d.press(mut r, form_id("inb-1", "go"))
+    assert r.s.out.is_empty() && r.s.inbox.item("inb-1").mode is .Reassign
+    d.focus(mut r, select_id("inb-1"))
+    d.key(mut r, .Down)
+    assert d.w.a11y.speak(form_id("inb-1", "go")) == "Save, button"
+    // Escape on the list backs out of the form, and the card stays open.
+    d.key(mut r, .Escape)
+    assert r.s.inbox.item("inb-1").mode is .Main && r.s.panel is .Inbox
+    assert d.w.focused() == act_id("inb-1", "reassign")
+    assert one(r, "inb-1").subject_id == .Some("sub-1")
+    // From each form, Escape on its own button and Cancel both go back to the button that opened it.
+    let keys = ["reassign", "split", "discard"]
+    for k in keys {
+        d.press(mut r, act_id("inb-1", k))
+        assert !(r.s.inbox.item("inb-1").mode is .Main)
+        d.focus(mut r, form_id("inb-1", "cancel"))
+        d.key(mut r, .Escape)
+        assert r.s.inbox.item("inb-1").mode is .Main && r.s.panel is .Inbox && d.w.focused() == act_id("inb-1", k)
+        d.press(mut r, act_id("inb-1", k))
+        d.press(mut r, form_id("inb-1", "cancel"))
+        assert r.s.inbox.item("inb-1").mode is .Main && d.w.focused() == act_id("inb-1", k)
+    }
+    d.press(mut r, act_id("inb-2", "plant"))
+    d.focus(mut r, form_id("inb-2", "go"))
+    d.key(mut r, .Escape)
+    assert r.s.inbox.item("inb-2").mode is .Main && d.w.focused() == act_id("inb-2", "plant")
+    // With every form shut, Escape closes the card.
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+}
+
+test "Split shows both parts before it cuts: the slider moves by whole minutes inside the session, and the keys are its own" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let x = one(r, "inb-1")
+    let .Some(range) = rules.shell_detect.split_range(x.started_at, x.ended_at) else { assert false; return }
+    d.press(mut r, act_id("inb-1", "split"))
+    assert r.s.inbox.item("inb-1").mode is .Split && d.w.focused() == slider_id("inb-1")
+    let mid = mid_of(x)
+    let steps = (range.max - range.min) / range.step
+    assert d.w.a11y.speak(slider_id("inb-1")) == "Split at, button, ${said_at(r, "inb-1", mid)}"
+    assert d.w.a11y.speak(form("inb-1").child("rule")) == "A part under 10 focused minutes is discarded., text"
+    assert d.w.a11y.speak(form_id("inb-1", "go")) == "Split, button"
+    let .Some(p) = rules.shell_detect.split_preview(x, mid) else { assert false; return }
+    assert d.w.a11y.speak(form("inb-1").child("preview")) == "${rules.shell_detect.split_text(p)}, text"
+    // A minute at a time, and never outside the session.
+    d.key(mut r, .Right)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(mid + range.step)
+    d.key(mut r, .Up)
+    d.key(mut r, .Left)
+    d.key(mut r, .Down)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(mid)
+    d.key(mut r, .Home)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.min)
+    d.key(mut r, .Left)
+    d.key(mut r, .PageDown)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.min)
+    d.key(mut r, .PageUp)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.min + std.num.max(1, steps / 10) * range.step)
+    d.key(mut r, .End)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.max)
+    d.key(mut r, .Right)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.max)
+    assert d.w.a11y.speak(slider_id("inb-1")) == "Split at, button, ${said_at(r, "inb-1", range.max)}"
+    // None of them scrolled the card.
+    assert d.w.scroll_of(body()) == 0.0
+    // A cut that leaves a part under ten focused minutes says that part is discarded.
+    let .Some(end) = rules.shell_detect.split_preview(x, range.max) else { assert false; return }
+    assert !end.second_kept && std.text.contains(rules.shell_detect.split_text(end), "discarded")
+    // The pointer moves it too: pressed at its far left it is the first minute.
+    let .Some(b) = d.w.rect_of(slider_id("inb-1")) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.w.input_with(mut r, .Move { x: b.x + 3.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.w.input_with(mut r, .Up { x: b.x + 3.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+    assert cut_of(r.s.inbox.item("inb-1"), x) == .Some(range.min)
+    assert ids(r).len() == 3
+}
+
+test "Enter on the slider splits: the first part keeps the session's place and the second follows it" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let x = one(r, "inb-1")
+    let .Some(range) = rules.shell_detect.split_range(x.started_at, x.ended_at) else { assert false; return }
+    let mid = mid_of(x)
+    assert mid > range.min && mid < range.max
+    let .Some(p) = rules.shell_detect.split_preview(x, mid) else { assert false; return }
+    assert p.first_kept && p.second_kept
+    d.press(mut r, act_id("inb-1", "split"))
+    d.key(mut r, .Enter)
+    assert ids(r) == ["inb-1", "inb-1-b", "inb-2", "inb-3"]
+    // Each part has the minutes the form showed.
+    assert one(r, "inb-1").focused_s / 60 == p.first && one(r, "inb-1-b").focused_s / 60 == p.second
+    assert one(r, "inb-1").ended_at == mid && one(r, "inb-1-b").started_at == mid
+    assert r.s.inbox.said == "Split at ${rules.shell_detect.time_text(mid, r.s.zone)}."
+    assert r.s.inbox.item("inb-1").mode is .Main
+    assert d.w.focused() == act_id("inb-1", "plant")
+    assert d.w.a11y.speak(card_id().child("head").child("count")) == "4 waiting, text"
+    // A split that leaves a part too short keeps only the other.
+    let y = one(r, "inb-3")
+    let .Some(yr) = rules.shell_detect.split_range(y.started_at, y.ended_at) else { assert false; return }
+    let .Some(yp) = rules.shell_detect.split_preview(y, yr.min) else { assert false; return }
+    assert !yp.first_kept && yp.second_kept
+    // The fourth row is below the card's foot: End brings it up.
+    d.key(mut r, .End)
+    d.press(mut r, act_id("inb-3", "split"))
+    d.key(mut r, .Home)
+    d.press(mut r, form_id("inb-3", "go"))
+    assert ids(r) == ["inb-1", "inb-1-b", "inb-2", "inb-3-b"]
+    assert one(r, "inb-3-b").focused_s / 60 == yp.second
+    assert d.w.focused() == act_id("inb-3-b", "plant")
+}
+
+test "Discard asks first, and then the session is gone without growing anything" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let plants = r.world.garden.plants.len()
+    d.press(mut r, act_id("inb-1", "discard"))
+    assert r.s.inbox.item("inb-1").mode is .Discard && ids(r).len() == 3
+    assert d.w.a11y.speak(form("inb-1").child("ask")) == "Discard this session? It will not grow the tree., text"
+    assert d.w.a11y.speak(form_id("inb-1", "go")) == "Discard, button"
+    assert d.w.focused() == form_id("inb-1", "go")
+    d.key(mut r, .Enter)
+    assert ids(r) == ["inb-2", "inb-3"]
+    assert r.world.garden.plants.len() == plants
+    assert r.s.inbox.said == "Discarded."
+    assert d.w.focused() == act_id("inb-2", "plant")
+}
+
+test "with the last session gone the card says there is nothing to review, and the keyboard is on its close button" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    for id in ["inb-1", "inb-2", "inb-3"] {
+        d.press(mut r, act_id(id, "discard"))
+        d.press(mut r, form_id(id, "go"))
+    }
+    assert ids(r).len() == 0
+    assert d.w.a11y.speak(at("empty").child("words")) == "Nothing to review., text"
+    assert d.w.rect_of(card_id().child("head").child("count")) is .None
+    assert d.w.focused() == close_id()
+    d.key(mut r, .Enter)
+    assert r.s.panel is .None
+    // Opened again it is still empty, and a message for a session that is gone does nothing.
+    d.send(mut r, .Open(.Inbox))
+    assert d.w.a11y.speak(at("empty").child("words")) == "Nothing to review., text"
+    d.send(mut r, .Inbox(.Plant("inb-1")))
+    d.send(mut r, .Inbox(.Open("inb-1", .Split)))
+    d.send(mut r, .Inbox(.Go("inb-1")))
+    d.send(mut r, .Inbox(.At("inb-1", 5)))
+    assert r.s.out.is_empty() && r.s.inbox.pending.len() == 0
+}
+
+test "what the store refuses is said under its own session, which stays as it was; a list that cannot be read is said in the card" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    // While an answer is awaited nothing else is sent for that session, and its buttons are dimmed.
+    d.press(mut r, act_id("inb-2", "discard"))
+    act(mut r.s, "inb-2", .Discard, "Discarded.", .None, .None)
+    assert r.s.out.len() == 1 && r.s.inbox.item("inb-2").busy
+    act(mut r.s, "inb-2", .Discard, "Discarded.", .None, .None)
+    assert r.s.out.len() == 1
+    d.w.invalidate()
+    let _ = d.w.step_with(r, mut d.sh, ui.OutlineText {}, rig_draw)
+    assert d.w.a11y.speak(form_id("inb-2", "go")) == "Discard, button, dimmed"
+    assert d.w.a11y.speak(act_id("inb-1", "plant")) == "Plant, button"
+    // The store says no: the session stays, its form stays open, and the reason stands under it and nowhere else.
+    let cmds = ui.Cmds.new<app.Msg>()
+    answer(mut r.s, "act-${r.s.inbox.asked}", .Bad("The garden is not open."), mut cmds)
+    let item = r.s.inbox.item("inb-2")
+    assert item.error == "The garden is not open." && !item.busy && item.mode is .Discard && cmds.is_empty()
+    assert r.s.inbox.pending.len() == 0 && r.s.inbox.said == "" && ids(r).len() == 3
+    let _ = r.s.take_asks()
+    d.show(mut r)
+    assert d.w.a11y.speak(item_id("inb-2").child("error").child("body").child("words")) == "The garden is not open., text"
+    assert d.w.rect_of(item_id("inb-1").child("error")) is .None && d.w.rect_of(at("problem")) is .None
+    assert d.w.a11y.speak(form_id("inb-2", "go")) == "Discard, button"
+    // Backing out of the form takes the complaint away.
+    d.press(mut r, form_id("inb-2", "cancel"))
+    assert r.s.inbox.item("inb-2").error == "" && d.w.rect_of(item_id("inb-2").child("error")) is .None
+    // A session that left the store meanwhile: the store says so, and the list read again no longer has it.
+    let kept: Vec<rules.InboxSession> = []
+    for x in r.world.inbox { if x.id != "inb-1" { kept.push(x.clone()) } }
+    r.world.inbox = move kept
+    d.press(mut r, act_id("inb-1", "plant"))
+    assert ids(r) == ["inb-2", "inb-3"] && r.s.inbox.said == ""
+    // An answer nobody waits for changes nothing.
+    answer(mut r.s, "act-999", .Bad("No."), mut cmds)
+    assert r.s.inbox.problem == ""
+    answer(mut r.s, "list", .Bad("The garden is not open."), mut cmds)
+    assert r.s.inbox.problem == "The garden is not open."
+    d.show(mut r)
+    assert d.w.a11y.speak(at("problem").child("body").child("words")) == "The garden is not open., text"
+    assert ids(r).len() == 2
+    // The next good read takes it away.
+    d.send(mut r, .News(.Read))
+    assert r.s.inbox.problem == "" && d.w.rect_of(at("problem")) is .None
+}
+
+test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not the garden, while no form holds them" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 520.0)
+    let view = r.s.garden.view()
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .Down)
+    assert d.w.scroll_of(body()) == app.kit.CARD_STEP
+    d.key(mut r, .End)
+    let end = d.w.scroll_of(body())
+    assert end > app.kit.CARD_STEP
+    d.key(mut r, .PageUp)
+    assert d.w.scroll_of(body()) < end
+    d.key(mut r, .Home)
+    assert d.w.scroll_of(body()) == 0.0
+    d.key(mut r, .PageDown)
+    assert d.w.scroll_of(body()) > 0.0
+    d.key(mut r, .Up)
+    d.key(mut r, .Left)
+    d.key(mut r, .Right)
+    assert r.s.garden.view() == view && r.s.inbox.keys.len() == 0
+    // How far a key goes: a step, a page short of one step, the ends.
+    assert app.kit.card_key_to(.Down, 0.0, 300.0) == 40.0 && app.kit.card_key_to(.Up, 30.0, 300.0) == 0.0
+    assert app.kit.card_key_to(.PageDown, 10.0, 300.0) == 270.0 && app.kit.card_key_to(.PageUp, 500.0, 300.0) == 240.0
+    assert app.kit.card_key_to(.PageDown, 0.0, 50.0) == 40.0
+    assert app.kit.card_key_to(.Top, 500.0, 300.0) == 0.0 && app.kit.card_key_to(.End, 5.0, 300.0) > 100000.0
+    assert app.kit.card_key_to(.Held, 77.0, 300.0) == 77.0
+}
+
+test "Tab goes through the card in order, and the whole of it works without a pointer" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.focus(mut r, close_id())
+    let order = [act_id("inb-1", "plant"), act_id("inb-1", "reassign"), act_id("inb-1", "split"), act_id("inb-1", "discard"), act_id("inb-2", "plant")]
+    for id in order {
+        d.key(mut r, .Tab)
+        assert d.w.focused() == id
+    }
+    // Inside an open form: its list, what it does, Cancel, then the next session.
+    d.key(mut r, .Enter)
+    assert d.w.focused() == select_id("inb-2")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_id("inb-2", "go")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_id("inb-2", "cancel")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == act_id("inb-3", "plant")
+    // Split's form: the slider, Split, Cancel.
+    d.focus(mut r, act_id("inb-3", "split"))
+    d.key(mut r, .Space)
+    assert d.w.focused() == slider_id("inb-3")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_id("inb-3", "go")
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_id("inb-3", "cancel")
+    d.key(mut r, .Enter)
+    assert r.s.inbox.item("inb-3").mode is .Main && d.w.focused() == act_id("inb-3", "split")
+}
+
+test "a garden with no subject left says to add one first, and nothing can be planted" {
+    let r = rig(.Inbox, "")
+    for i in 0..r.world.garden.subjects.len() { r.world.garden.subjects[i].archived = true }
+    r.world.show(mut r.s)
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, act_id("inb-1", "plant"))
+    assert r.s.inbox.item("inb-1").mode is .Plant
+    assert d.w.a11y.speak(form("inb-1").child("none")) == "Add a subject first., text"
+    assert d.w.rect_of(select_id("inb-1")) is .None
+    assert d.w.a11y.speak(form_id("inb-1", "go")) == "Plant, button, dimmed"
+    assert d.w.focused() == form_id("inb-1", "cancel")
+    d.press(mut r, form_id("inb-1", "go"))
+    d.send(mut r, .Inbox(.Go("inb-1")))
+    d.send(mut r, .Inbox(.Select("inb-1")))
+    d.send(mut r, .Inbox(.Step("inb-1", 1)))
+    assert ids(r).len() == 3 && r.s.out.is_empty() && !r.s.inbox.menu.open
+    d.focus(mut r, form_id("inb-1", "cancel"))
+    d.key(mut r, .Enter)
+    assert r.s.inbox.item("inb-1").mode is .Main
+}
+
+test "a session too short to cut cannot be split" {
+    let r = rig(.Inbox, "")
+    for i in 0..r.world.inbox.len() {
+        if r.world.inbox[i].id == "inb-2" { r.world.inbox[i].ended_at = r.world.inbox[i].started_at + 60000 }
+    }
+    let d = desk(mut r, 1100.0, 720.0)
+    d.send(mut r, .News(.Read))
+    assert rules.shell_detect.split_range(one(r, "inb-2").started_at, one(r, "inb-2").ended_at) is .None
+    assert d.w.a11y.speak(act_id("inb-2", "split")) == "Split, button, dimmed"
+    d.press(mut r, act_id("inb-2", "split"))
+    d.send(mut r, .Inbox(.Open("inb-2", .Split)))
+    assert r.s.inbox.item("inb-2").mode is .Main
+    assert d.w.a11y.speak(act_id("inb-1", "split")) == "Split, button"
+}
+
+test "the list is read again when the garden changes, and another garden starts it clean" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, act_id("inb-1", "discard"))
+    // A session planted from somewhere else: the garden is read again and so is the list.
+    let told: Vec<app.News> = []
+    let _ = r.world.carry(mut r.s, .Resolve { id: "inb-2", action: .Discard, subject_id: .None, split_at: .None }, mut told)
+    d.send(mut r, .News(.Read))
+    assert ids(r) == ["inb-1", "inb-3"]
+    assert r.s.inbox.item("inb-1").mode is .Discard
+    d.send(mut r, .News(.Another))
+    assert r.s.inbox.item("inb-1").mode is .Main && r.s.inbox.said == "" && ids(r) == ["inb-1", "inb-3"]
+    // Shut, it asks for nothing.
+    d.key(mut r, .Escape)
+    assert r.s.panel is .None
+    d.send(mut r, .News(.Read))
+    d.send(mut r, .Inbox(.Key(.Down)))
+    assert r.s.inbox.keys.len() == 0
+}
+
+test "a long name in any script is cut to its row, and the card holds in the smallest window and in one too small for it" {
+    let sizes: [(f32, f32); 5] = [(760.0, 520.0), (1600.0, 1000.0), (420.0, 300.0), (200.0, 140.0), (90.0, 60.0)]
+    for size in sizes {
+        let r = rig(.Inbox, "")
+        for i in 0..r.world.garden.subjects.len() {
+            if r.world.garden.subjects[i].id == "sub-1" { r.world.garden.subjects[i].name = "Kinh t\u{1ebf} h\u{1ecd}c v\u{0129} m\u{00f4} v\u{00e0} vi m\u{00f4} n\u{00e2}ng cao 2026" }
+        }
+        r.world.show(mut r.s)
+        let d = desk(mut r, size.0, size.1)
+        if size.0 >= 760.0 {
+            let .Some(c) = d.w.rect_of(card_id()) else { assert false; return }
+            assert c.x >= 0.0 && c.x + c.w <= size.0 && c.y + c.h <= size.1 - 88.0 + 1.5
+            assert (c.w - app.theme.panel_w(size.0, true)).abs() <= 2.0
+            // The name is cut short of the minutes, which stay whole at the row's right.
+            let .Some(row) = d.w.rect_of(item_id("inb-1")) else { assert false; return }
+            let .Some(name) = d.w.rect_of(item_id("inb-1").child("head").child("name")) else { assert false; return }
+            let .Some(mins) = d.w.rect_of(item_id("inb-1").child("head").child("mins")) else { assert false; return }
+            assert name.x + name.w <= mins.x && mins.x + mins.w <= row.x + row.w - 13.0
+            // The four buttons fit the row.
+            let .Some(last) = d.w.rect_of(act_id("inb-1", "discard")) else { assert false; return }
+            assert last.x + last.w <= row.x + row.w - 13.0
+        }
+        // It is read whole all the same.
+        if size.0 >= 760.0 { assert std.text.starts_with(d.w.a11y.speak(item_id("inb-1")), "Kinh t\u{1ebf} h\u{1ecd}c v\u{0129} m\u{00f4} v\u{00e0} vi m\u{00f4} n\u{00e2}ng cao 2026, 68 min") }
+        d.send(mut r, .Inbox(.Open("inb-1", .Split)))
+        d.send(mut r, .Inbox(.At("inb-1", one(r, "inb-1").started_at)))
+        d.send(mut r, .Inbox(.Back("inb-1")))
+        d.send(mut r, .Inbox(.Open("inb-2", .Plant)))
+        d.send(mut r, .Inbox(.Select("inb-2")))
+        d.key(mut r, .Escape)
+        d.send(mut r, .Inbox(.Back("inb-2")))
+        d.key(mut r, .End)
+        d.send(mut r, .Inbox(.Open("inb-3", .Discard)))
+        d.send(mut r, .Inbox(.Go("inb-3")))
+        assert ids(r) == ["inb-1", "inb-2"]
+        d.key(mut r, .Escape)
+        assert r.s.panel is .None
+    }
+}
+
+test "the sample's inbox answers a split as the store does: two parts from the runs, or the one that is long enough" {
+    let (s, world) = app.sample.stage(.None)
+    let news: Vec<app.News> = []
+    let before = world.inbox.len()
+    // No time, or a time outside the session, is refused and changes nothing.
+    assert world.carry(mut s, .Resolve { id: "inb-1", action: .Split, subject_id: .None, split_at: .None }, mut news) is .Bad(_)
+    let start = world.inbox[0].started_at
+    assert world.carry(mut s, .Resolve { id: "inb-1", action: .Split, subject_id: .None, split_at: .Some(start - 1) }, mut news) is .Bad(_)
+    assert world.inbox.len() == before
+    let x = world.inbox[0].clone()
+    let .Some(range) = rules.shell_detect.split_range(x.started_at, x.ended_at) else { assert false; return }
+    let mid = mid_of(x)
+    assert mid >= range.min && mid <= range.max
+    let .Some(p) = rules.shell_detect.split_preview(x, mid) else { assert false; return }
+    let got = world.carry(mut s, .Resolve { id: "inb-1", action: .Split, subject_id: .None, split_at: .Some(mid) }, mut news)
+    let .Good(.Resolved(res)) = got else { assert false; return }
+    assert res.planted is .None && res.sessions.len() == before + 1
+    assert res.sessions[0].id == "inb-1" && res.sessions[1].id == "inb-1-b"
+    assert res.sessions[0].focused_s / 60 == p.first && res.sessions[1].focused_s / 60 == p.second
+    assert res.sessions[0].subject_id == x.subject_id && res.sessions[1].subject_id == x.subject_id
+    // Planting tells of the plant, as Stop does.
+    news.clear()
+    let got = world.carry(mut s, .Resolve { id: "inb-1", action: .Plant, subject_id: .None, split_at: .None }, mut news)
+    let .Good(.Resolved(res)) = got else { assert false; return }
+    let .Some(plant) = res.planted else { assert false; return }
+    let told = false
+    for n in news { if n is .Planted(q) { told = q.id == plant.id } }
+    assert told
+}

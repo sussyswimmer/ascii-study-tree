@@ -1127,3 +1127,168 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
         }
     }
 }
+
+// ---- for the cards that hold lists and forms (inbox, collection, subject) ----
+
+/// The card beside the garden with a head of the caller's own before its close button: a dot and a name, a field to rename it in, a count
+/// with words for a screen reader. Everything else is `panel`'s: the dialog's name, Escape, the close button at "head" / "close" / "action"
+/// and the body under "body" / "in". `spec.count` is not drawn; the head shows what it has. What `head` draws fills the row.
+pub fn panel_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, spec: PanelSpec, move close: Msg, head: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    let room = (vp.w - app.theme.RAIL - 32.0).max(120.0)
+    let w = (if spec.width > 0.0 { spec.width } else { app.theme.panel_w(vp.w, spec.wide) }).min(room)
+    let st = v.style(ui.Style { pad: ui.Insets.all(1.0), ..app.theme.card() })
+    v.col(key, ui.Box { style: st, w: .Fixed(w + 2.0), h: .Hug }) { mut v =>
+        v.describe_dialog()
+        v.describe_label(spec.label)
+        v.key(.Escape, ui.Mods {}, close.clone())
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 6.0, right: 8.0, bottom: 0.0 } })
+        v.row("head", ui.Box { style: pad, w: .Fill, h: .Hug, min_h: PANEL_HEAD_H - 1.0, gap: 8.0, align: .Center }) { mut v =>
+            head(mut v)
+            icon_button(mut v, "close", "Close ${spec.label}", .Close, false, move close)
+        }
+        rule2(mut v, "rule")
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: panel_body_max(vp.h, spec.top, spec.foot) }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 16.0 } })
+            v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => body(mut v) }
+        }
+    }
+    solid(mut v)
+}
+
+/// A button of a small form opened in place: Escape on it backs out of the form before the card's own Escape closes the card.
+/// Drawn and named as `button` draws it; `escape` is sent only while this button has the keyboard.
+pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg, move escape: Msg) {
+    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
+    let look = match spec.kind {
+        .Plain => app.theme.button(h)
+        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
+        .Strong => app.theme.button_strong(h)
+        .Quiet => app.theme.button_quiet(h)
+    }
+    let dead = spec.disabled
+    let hugs = spec.w is .Hug
+    v.stack(key, ui.Box { w: spec.w, h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let none = ui.Insets.zero()
+        let st = if dead {
+            v.style(ui.Style { pad: none, opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+        } else {
+            v.style(ui.Style { pad: none, focus_for: id, ..look })
+        }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        if dead { v.describe(ui.DISABLED, "") }
+        v.on_key(.Escape, ui.Mods {}, move escape)
+        let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
+        let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
+        v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: .Some(ink), font: look.font, opacity: if dead { 0.45 } else { 1.0 } })
+            v.text("word", label, t)
+        }
+    }
+}
+
+/// What the keys ask of a card that keeps them: its list is read down with the arrows, which scroll it and not the garden.
+@derive(Copy, Eq, Show)
+pub enum CardKey {
+    Up
+    Down
+    PageUp
+    PageDown
+    Top
+    End
+    /// Left and Right: taken from the garden, and nothing moves.
+    Held
+}
+
+/// One step of an arrow in a card's list, in points.
+pub const CARD_STEP: f32 = 40.0
+
+/// The keys of a card that keeps them, while it is open: the arrows, Page Up and Down, Home and End, with Shift too. Draw it among what
+/// lies over everything, before a menu of the same screen: it takes no room and no pointer, and a menu drawn after it has its own keys.
+/// A field that is typed in and a control with arrows of its own (a slider) keep theirs.
+pub fn card_keys<Msg>(mut v: ui.View<Msg>, key: str, send: |CardKey| -> Msg) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack(key, ui.Box { style: over, w: .Fixed(0.0), h: .Fixed(0.0) }) { mut v =>
+        v.decorative()
+        for shift in [false, true] {
+            let mods = ui.Mods { shift }
+            v.key(.Up, mods, send(.Up))
+            v.key(.Down, mods, send(.Down))
+            v.key(.Left, mods, send(.Held))
+            v.key(.Right, mods, send(.Held))
+            v.key(.PageUp, mods, send(.PageUp))
+            v.key(.PageDown, mods, send(.PageDown))
+            v.key(.Home, mods, send(.Top))
+            v.key(.End, mods, send(.End))
+        }
+    }
+}
+
+/// Where a card's body is scrolled to by a key, from where it is: a step, most of a page, or an end. The body itself stops at its foot.
+pub fn card_key_to(k: CardKey, scroll: f32, body_h: f32) -> f32 {
+    let page = (body_h - CARD_STEP).max(CARD_STEP)
+    let to = match k {
+        .Up => scroll - CARD_STEP
+        .Down => scroll + CARD_STEP
+        .PageUp => scroll - page
+        .PageDown => scroll + page
+        .Top => 0.0
+        .End => scroll + 1000000.0
+        .Held => scroll
+    }
+    to.max(0.0)
+}
+
+/// Scrolls the body of the panel `card` as a key asked. True when it moved.
+pub fn card_scroll<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, k: CardKey, t_ns: u64) -> bool {
+    let body = card.child("body")
+    let .Some(b) = w.rect_of(body) else { return false }
+    let now = w.scroll_of(body)
+    let to = card_key_to(k, now, b.h)
+    if to == now { return false }
+    let _ = w.set_host_scroll(body, to, .Settled, t_ns)
+    w.scroll_of(body) != now
+}
+
+/// Brings the node `part` of the panel `card` to the top of its body, as far as the body scrolls. True when it moved.
+pub fn card_show<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, part: ui.Id, t_ns: u64) -> bool {
+    let body = card.child("body")
+    let .Some(b) = w.rect_of(body) else { return false }
+    let .Some(p) = w.rect_of(part) else { return false }
+    let now = w.scroll_of(body)
+    let to = (now + p.y - b.y).max(0.0)
+    if to == now { return false }
+    let _ = w.set_host_scroll(body, to, .Settled, t_ns)
+    w.scroll_of(body) != now
+}
+
+/// How wide the body of a card beside the garden is inside its padding, in a window this wide: what a row in it has to fit in.
+pub fn panel_room(window_w: f32, wide: bool) -> f32 {
+    app.theme.panel_w(window_w, wide).min((window_w - app.theme.RAIL - 32.0).max(120.0)) - 32.0
+}
+
+/// Words kept to one line of `room` points: a name too long for its row is cut at a letter, with an ellipsis at the cut.
+pub fn clipped<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(words, font) <= room { return words.clone() }
+    let cuts: Vec<u64> = []
+    let i: u64 = 0
+    while i < words.len() {
+        i = std.text.next_grapheme(words, i)
+        cuts.push(i)
+    }
+    let lo: u64 = 0
+    let hi = cuts.len()
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if v.measure_text("${words[0..cuts[mid - 1]]}\u{2026}", font) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    if lo == 0 { return "\u{2026}" }
+    "${words[0..cuts[lo - 1]]}\u{2026}"
+}
+
+/// A font with a line of its own height, as the page's rows have: text that is not trimmed to its letters.
+pub fn lined(f: ui.Font, line: f32) -> ui.Font { ui.Font { line_height: line, trim_line_height: false, ..f } }

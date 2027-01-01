@@ -318,8 +318,8 @@ test "composer the lucky visitors' line is a quiet button that opens the Collect
     d.key(mut s, .Enter)
     assert s.panel is .Collection
     // Pressed again with the Collection open it leaves it open.
-    let again = raw(mut s, .Lucky)
-    assert again.sent.is_empty()
+    let _ = raw(mut s, .Lucky)
+    assert s.panel is .Collection
     // It keeps quiet while anything else speaks there.
     d.press(mut s, field_id())
     d.key(mut s, .Down)

@@ -1,9 +1,27 @@
-/// A subject's own card: its hours, its branch, its last sessions and its keyword rules (spec 2.11).
+/// The Subject panel (spec 2.11): a subject's name with its colour, where it is kept, its hours, this week and when it was last studied,
+/// Start, and Rename, Colour, Archive and Delete. Its keyword rules are at the foot (`app.keywords`).
+/// The figures are the garden's own: `scene.labels.hours_text` of the subject's points and of its week, and `rules.shell.ago_text`.
 namespace app.subject
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Main, Rename, Colour, Delete }
 
 pub struct State {
     /// What went wrong last, in a plain sentence; "" when nothing did.
     pub problem: str = ""
+    /// Which small form is open in the card.
+    pub mode: Mode = .Main
+    /// The subject the card was opened for.
+    pub of: str = ""
+    /// The new name as it is typed, and what was wrong with the last one that was sent.
+    pub name: str = ""
+    pub name_problem: str = ""
+    /// The new name is on its way to the store.
+    pub busy: bool = false
+    /// The name's field has had the keyboard since it was opened: leaving it empty or unchanged puts it away.
+    pub name_held: bool = false
+    /// The subject's keyword rules.
+    pub words: app.keywords.State = app.keywords.State {}
 }
 
 pub fn State.new() -> State { State {} }
@@ -11,43 +29,425 @@ pub fn State.new() -> State { State {} }
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    /// Start a session on this subject.
+    Start
+    /// Rename is pressed: the name becomes a field, or the field is put away.
+    Rename
+    Typed(str)
+    /// Enter in the name's field.
+    Save
+    /// Escape in the name's field, or the field left as it was.
+    Unname
+    /// Colour is pressed: the eight pigments show, or go.
+    Colour
+    Pick(u64)
+    Archive
+    /// Delete is pressed: the card asks first.
+    AskDelete
+    Delete
+    Keep
+    /// Something in the keyword rules.
+    Words(app.keywords.Msg)
 }
 
-/// The card was just opened: asks for what it shows.
+/// The longest name the field takes, as the page's field does.
+pub const NAME_MOST: u64 = 80
+
+/// The subject the card is open for, in the garden as it is read.
+pub fn subject_of(s: app.State) -> Option<rules.Subject> {
+    let .Subject(id) = s.panel else { return .None }
+    let .Some(g) = s.read else { return .None }
+    for x in g.subjects { if x.id == id { return .Some(x.clone()) } }
+    .None
+}
+
+/// The session the user started that is running, if any. A tracked one is not theirs: Start closes it, and it holds nothing back.
+pub fn running(s: app.State) -> Option<rules.Session> {
+    let .Some(g) = s.read else { return .None }
+    let .Some(open) = g.open_session else { return .None }
+    if open.source is .Manual { .Some(open.clone()) } else { .None }
+}
+
+priv fn is_running(s: app.State, id: str) -> bool {
+    if running(s) is .Some(open) { open.subject_id == .Some(id.clone()) } else { false }
+}
+
+/// The line under the name: where the subject is kept, and whether it is being studied.
+pub fn sub_line(s: app.State, x: rules.Subject) -> str {
+    let place = "No section"
+    if x.archived {
+        place = "Archived. Its branch stays on the tree and stops growing."
+    } else if x.section_id is .Some(sid) {
+        if s.read is .Some(g) {
+            for sec in g.sections { if sec.id == sid { place = sec.name.clone() } }
+        }
+    }
+    if is_running(s, x.id) { "$place \u{b7} studying now" } else { place }
+}
+
+/// Where the card's parts are in the garden's window.
+pub fn card_id() -> ui.Id { app.card_at("subject").child("card") }
+priv fn body_id() -> ui.Id { card_id().child("body").child("in") }
+pub fn name_id() -> ui.Id { card_id().child("head").child("rename").child("name").child("in") }
+/// What is wrong with the name that was typed, under its field.
+pub fn name_problem_id() -> ui.Id { card_id().child("head").child("rename").child("problem") }
+pub fn action_id(key: str) -> ui.Id { body_id().child("actions").child("small").child(key).child("action") }
+pub fn confirm_id(key: str) -> ui.Id { body_id().child("confirm").child("row").child(key).child("action") }
+/// How many pigments a row of this room holds: all eight, or as many as fit.
+pub fn swatches_per(room: f32) -> u64 {
+    let n = ((room + SWATCH_GAP) / (SWATCH_CELL + SWATCH_GAP)).floor()
+    if n >= 8.0 { 8 } else if n < 1.0 { 1 } else { n.to_u64() }
+}
+pub fn swatch_id(i: u64, per: u64) -> ui.Id {
+    body_id().child("colour").child("swatches").index(i / std.num.max(1, per)).child(scene.theme.PIGMENT_NAMES[i]).child("action")
+}
+/// A pigment's cell: its 28 point disc with room for the ring of the one that is picked.
+priv const SWATCH_CELL: f32 = 34.0
+priv const SWATCH_GAP: f32 = 2.0
+pub fn start_id() -> ui.Id { body_id().child("actions").child("start").child("action") }
+
+/// Where the keyword rules are drawn.
+pub fn words_id() -> ui.Id { body_id().child("keywords") }
+
+/// The card was just opened for a subject: nothing is open in it, and its keyword rules are read.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
-    s.subject.problem = ""
+    let id = if s.panel is .Subject(i) { i.clone() } else { "" }
+    s.subject = State { of: id }
+    s.subject.words.opened().run(mut s, .Subject, mut cmds)
+}
+
+/// How tall a fact's row is under its rule: 9 above and below a line of the body's type with a figure on its baseline.
+priv const FACT_H: f32 = 38.67
+
+/// One fact of the subject: its name on the left, its figure on the right, under a rule.
+priv fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        app.kit.rule(mut v, "rule")
+        v.row("row", ui.Box { w: .Fill, h: .Fixed(FACT_H), gap: 12.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "name", name, app.theme.body2())
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.text(mut v, "value", value, app.theme.figure())
+        }
+    }
+}
+
+/// A quiet sentence.
+priv fn note(mut v: ui.View<Msg>, key: str, words: str, lead: f32, under: f32, color: ui.Color) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        if lead > 0.0 { v.spacer("lead", .Fill, .Fixed(lead)) }
+        let st = v.style(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5), color))
+        v.text_box("words", words, .Fill, .Hug, st)
+        if under > 0.0 { v.spacer("under", .Fill, .Fixed(under)) }
+    }
+}
+
+/// A button of the card's own: Start is taller than the kit's buttons and takes the subject's colour, and Colour says whether its
+/// pigments are showing. Drawn as the kit draws a button, with the press, the focus and the name on the child "action".
+priv fn own_button(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, h: f32, dead: bool, flags: u8, value: str, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = if dead {
+            v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+        } else {
+            v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
+        }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        if dead { v.describe(flags | ui.DISABLED, value) } else if flags != 0u8 || value != "" { v.describe(flags, value) }
+        let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            app.kit.text(mut v, "word", label, app.theme.text(look.font, ink))
+        }
+    }
+}
+
+/// Start, across the card: taller than the other buttons, in the colour of the subject it starts.
+priv fn start_button(mut v: ui.View<Msg>, x: rules.Subject, dead: bool) {
+    let look = app.theme.button_primary(app.theme.tint(x.color), 40.0)
+    own_button(mut v, "start", "Start", ui.Style { font: app.theme.centered(app.theme.semi(15.0)), ..look }, 40.0, dead, 0u8, "", Msg.Start)
+}
+
+/// One pigment: a disc named after it. The one the subject has carries a ring and a mark.
+priv fn swatch(mut v: ui.View<Msg>, i: u64, hex: str, name: str, picked: bool) {
+    // A ring of ink a ground's width off the disc marks the one that is picked.
+    let cell = v.style(ui.Style { pad: ui.Insets.all(3.0), corners: .Circle, border_w: if picked { 1.0 } else { 0.0 }, border: if picked { .Some(app.theme.ink()) } else { .None } })
+    v.stack(name, ui.Box { style: cell, w: .Fixed(SWATCH_CELL), h: .Fixed(SWATCH_CELL) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let fill = app.theme.tint(hex).fill()
+        let st = v.style(ui.Style { focus_for: id, corners: .Circle, bg: .Some(fill), hover_bg: .Some(app.theme.lit(fill)), pressed_bg: .Some(app.theme.lit(fill)) })
+        v.button_box("action", "", .Fill, .Fill, st, Msg.Pick(i))
+        v.describe_label(name)
+        v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        if picked {
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                app.kit.text(mut v, "mark", "\u{25cf}", app.theme.text(app.theme.centered(app.theme.mono(10.0)), app.theme.ground()))
+            }
+        }
+    }
 }
 
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Subject", wide: false, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
-    }
+    let .Some(x) = subject_of(s) else { return }
+    let mode = s.subject.mode
+    let room = app.kit.panel_room(v.vp().w, false)
+    let open = running(s)
+    let this_runs = is_running(s, x.id)
+    let spec = app.kit.PanelSpec { label: "${x.name} details", top: s.card_top() }
+    app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
+        if mode is .Rename {
+            // The field stands where the name did, and what is wrong with the name under it, in the head.
+            v.col("rename", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                app.kit.field_keys(mut v, "name", "New name for ${x.name}", s.subject.name, "", .Fill, { (move t: str) -> Msg => Msg.Typed(move t) }, .Some(Msg.Save), .Some(Msg.Unname))
+                if s.subject.name_problem != "" {
+                    v.spacer("problem-lead", .Fill, .Fixed(4.0))
+                    app.kit.problem(mut v, "problem", s.subject.name_problem)
+                    v.spacer("problem-under", .Fill, .Fixed(1.0))
+                }
+            }
+            return
+        }
+        v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            app.kit.dot(mut v, "dot", x.color)
+            let font = ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }
+            // The head holds the dot, the name and the close button.
+            let name_room = room + 32.0 - 24.0 - 20.0 - 8.0 - app.theme.ICON_BTN
+            app.kit.text(mut v, "name", app.kit.clipped(mut v, x.name, font, name_room), app.theme.text(font, app.theme.ink()))
+            // Cut or not, it is read whole.
+            v.describe_heading()
+            v.describe_label(x.name)
+        }
+    }, { mut v =>
+        note(mut v, "sub", sub_line(s, x), 0.0, 12.0, app.theme.ink2())
+        fact(mut v, "hours", "Hours studied", scene.labels.hours_text(x.points.to_f64()))
+        fact(mut v, "week", "This week", scene.labels.hours_text(x.minutes7d.to_f64()))
+        fact(mut v, "last", "Last studied", rules.shell.ago_text(x.last_studied_at, s.wall_ms, s.zone))
+
+        if mode is .Colour {
+            v.col("colour", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("lead", .Fill, .Fixed(18.0))
+                app.kit.rule(mut v, "rule")
+                v.spacer("air", .Fill, .Fixed(14.0))
+                app.kit.text(mut v, "label", "Colour", app.theme.text(app.kit.lined(app.theme.semi(app.theme.T_SMALL), app.theme.T_SMALL * 1.45), app.theme.ink2()))
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 5.0, right: 0.0, bottom: 7.0 } })
+                let per = swatches_per(room)
+                v.col("swatches", ui.Box { style: pad, w: .Fill, h: .Hug, gap: SWATCH_GAP }) { mut v =>
+                    v.describe_label("Colour")
+                    let n = scene.theme.PIGMENTS.len()
+                    for r in 0..(n + per - 1) / per {
+                        v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: SWATCH_GAP }) { mut v =>
+                            for i in r * per..std.num.min(n, (r + 1) * per) {
+                                let hex = scene.theme.PIGMENTS[i]
+                                swatch(mut v, i, hex, scene.theme.PIGMENT_NAMES[i], rules.classify.lower(hex) == rules.classify.lower(x.color))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if mode is .Delete {
+            v.col("confirm", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("lead", .Fill, .Fixed(18.0))
+                app.kit.rule(mut v, "rule")
+                v.spacer("air", .Fill, .Fixed(14.0))
+                let st = v.style(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.5), app.theme.ink()))
+                v.text_box("ask", "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings.", .Fill, .Hug, st)
+                v.spacer("under", .Fill, .Fixed(12.0))
+                v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    app.kit.button_esc(mut v, "delete", "Delete", app.kit.Btn { kind: .Strong }, Msg.Delete, Msg.Keep)
+                    app.kit.button_esc(mut v, "cancel", "Cancel", app.kit.Btn {}, Msg.Keep, Msg.Keep)
+                }
+            }
+        } else {
+            v.col("actions", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                app.kit.rule(mut v, "rule")
+                v.spacer("air", .Fill, .Fixed(14.0))
+                if !x.archived {
+                    start_button(mut v, x, open is .Some(_))
+                    v.spacer("gap", .Fill, .Fixed(10.0))
+                }
+                v.row("small", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    // The four share the row evenly and keep no room beside their words, so each word fits in a narrow card too.
+                    let look = app.theme.button(app.theme.BTN_SMALL_H)
+                    let h = app.theme.BTN_SMALL_H
+                    let showing = mode is .Colour
+                    own_button(mut v, "rename", "Rename", look, h, false, 0u8, "", Msg.Rename)
+                    own_button(mut v, "colour", "Colour", look, h, false, if showing { ui.EXPANDED } else { 0u8 }, if showing { "" } else { "collapsed" }, Msg.Colour)
+                    own_button(mut v, "archive", if x.archived { "Unarchive" } else { "Archive" }, look, h, this_runs && !x.archived, 0u8, "", Msg.Archive)
+                    own_button(mut v, "delete", "Delete", look, h, this_runs, 0u8, "", Msg.AskDelete)
+                }
+            }
+        }
+        if open is .Some(_) && !this_runs && !x.archived { note(mut v, "held", "A session is running. Stop it to start this one.", 8.0, 0.0, app.theme.ink3()) }
+        if this_runs { note(mut v, "runs", "Stop the session to archive or delete it.", 8.0, 0.0, app.theme.ink3()) }
+        if s.subject.problem != "" {
+            v.spacer("problem-lead", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "problem", s.subject.problem)
+        }
+        if !(mode is .Delete) { v.scope("keywords", { (move m: app.keywords.Msg) -> Msg => Msg.Words(move m) }, { mut c => app.keywords.draw(mut c, s.subject.words, x, room) }) }
+    })
 }
 
-/// What lies over everything while the card is open: its menus.
+/// What lies over everything while the card is open. Nothing: its keys are the garden's.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.subject.problem
+    let _ = s.still
     let _ = v.vp()
 }
 
+/// A name cut to what the field takes.
+priv fn held_to(text: str, most: u64) -> str {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() && n < most {
+        i = std.text.next_grapheme(text, i)
+        n += 1
+    }
+    text[0..i].clone()
+}
+
+priv fn unname(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, focus: bool) {
+    s.subject.mode = .Main
+    s.subject.name_problem = ""
+    s.subject.busy = false
+    s.subject.name_held = false
+    if focus { cmds.focus(action_id("rename")) }
+}
+
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.subject.problem
+    if m is .Close {
+        cmds.send(app.Msg.Close)
+        return
+    }
+    let .Some(x) = subject_of(s) else { return }
     match move m {
-        .Close => cmds.send(app.Msg.Close)
+        .Close => {}
+        .Start => {
+            if x.archived || running(s) is .Some(_) { return }
+            s.subject.problem = ""
+            s.ask(.Subject, "start", .Start { subject_id: x.id.clone(), link: .None, whole: false })
+        }
+        .Rename => {
+            if s.subject.mode is .Rename {
+                unname(mut s, mut cmds, true)
+            } else {
+                s.subject.mode = .Rename
+                s.subject.name = x.name.clone()
+                s.subject.name_problem = ""
+                s.subject.busy = false
+                s.subject.name_held = false
+                cmds.focus(name_id())
+            }
+        }
+        .Typed(t) => {
+            if s.subject.busy { return }
+            s.subject.name = held_to(t, NAME_MOST)
+            s.subject.name_problem = ""
+        }
+        .Save => {
+            if s.subject.busy || !(s.subject.mode is .Rename) { return }
+            if rules.classify.trim(s.subject.name) == "" || s.subject.name == x.name {
+                unname(mut s, mut cmds, true)
+                return
+            }
+            s.subject.busy = true
+            s.ask(.Subject, "name", .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { name: .Some(s.subject.name.clone()) } })
+        }
+        .Unname => { if s.subject.mode is .Rename { unname(mut s, mut cmds, true) } }
+        .Colour => {
+            s.subject.mode = if s.subject.mode is .Colour { .Main } else { .Colour }
+        }
+        .Pick(i) => {
+            if i >= scene.theme.PIGMENTS.len() { return }
+            s.subject.problem = ""
+            s.ask(.Subject, "color", .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { color: .Some(scene.theme.PIGMENTS[i].clone()) } })
+        }
+        .Archive => {
+            if is_running(s, x.id) && !x.archived { return }
+            s.subject.problem = ""
+            s.ask(.Subject, "archive", .ArchiveSubject { id: x.id.clone(), archived: !x.archived })
+        }
+        .AskDelete => {
+            if is_running(s, x.id) { return }
+            s.subject.mode = .Delete
+            cmds.focus(confirm_id("delete"))
+        }
+        .Keep => {
+            if s.subject.mode is .Delete {
+                s.subject.mode = .Main
+                cmds.focus(action_id("delete"))
+            }
+        }
+        .Delete => {
+            s.subject.problem = ""
+            s.ask(.Subject, "delete", .DeleteSubject { id: x.id.clone() })
+        }
+        .Words(m) => s.subject.words.on(move m, x, words_id()).run(mut s, .Subject, mut cmds)
     }
 }
 
-/// What came of an Ask made with `s.ask(.Subject, tag, …)`.
-pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.subject.problem = why }
+/// After a turn of the window: a name's field that was left empty or as it was is put away, as the page does when it loses the keyboard.
+/// Called where the window can be reached. True when the card changed.
+pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let _ = t_ns
+    if !(s.panel is .Subject(_)) || !(s.subject.mode is .Rename) || s.subject.busy { return false }
+    let here = w.focused() == name_id()
+    if here {
+        s.subject.name_held = true
+        return false
+    }
+    if !s.subject.name_held { return false }
+    let .Some(x) = subject_of(s) else { return false }
+    if rules.classify.trim(s.subject.name) != "" && s.subject.name != x.name { return false }
+    s.subject.mode = .Main
+    s.subject.name_problem = ""
+    s.subject.name_held = false
+    true
 }
 
-/// Something happened of its own accord. Heard whether the card is open or not.
+/// What came of what this screen asked for.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    if app.keywords.owns(tag) {
+        s.subject.words.answer(tag, move a, words_id()).run(mut s, .Subject, mut cmds)
+        return
+    }
+    match move a {
+        .Good(got) => {
+            match tag {
+                "name" => unname(mut s, mut cmds, true)
+                "color" => {
+                    if s.subject.mode is .Colour {
+                        s.subject.mode = .Main
+                        cmds.focus(action_id("colour"))
+                    }
+                }
+                "delete" => cmds.send(app.Msg.Close)
+                _ => {}
+            }
+        }
+        .Bad(why) => {
+            match tag {
+                "name" => {
+                    s.subject.name_problem = why.clone()
+                    s.subject.busy = false
+                    if s.subject.mode is .Rename { cmds.focus(name_id()) }
+                }
+                _ => { s.subject.problem = why.clone() }
+            }
+        }
+    }
+}
+
+/// What happened of its own accord. The garden read again may have other rules, and a subject that is gone takes its card with it.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
-    let _ = cmds.len()
-    let _ = s.subject.problem
+    if !(s.panel is .Subject(_)) { return }
+    match n {
+        .Read => {
+            if subject_of(s) is .None { cmds.send(app.Msg.Close) } else { s.subject.words.news(n).run(mut s, .Subject, mut cmds) }
+        }
+        .Another => cmds.send(app.Msg.Close)
+        _ => {}
+    }
 }

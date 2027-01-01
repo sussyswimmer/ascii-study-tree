@@ -1,9 +1,60 @@
-/// The Review inbox: sessions the tracker noticed, to plant, reassign, split or discard (spec 2.7).
+/// The Review inbox (spec 2.7 "The Review inbox", 2.11): sessions Tilth noticed on its own wait here, and grow nothing until the user plants
+/// them. Each shows its subject (or Unsorted), when it ran and its focused minutes, with Plant, Reassign, Split and Discard. A choice opens
+/// in place under its session, and what went wrong shows under the session it belongs to. Every word and number is `rules.shell_detect`'s.
 namespace app.inbox
 
+/// What is open under a session.
+@derive(Copy, Eq, Show)
+pub enum Mode { Main, Plant, Reassign, Split, Discard }
+
+/// The key of a mode's button in a session's main row.
+pub fn Mode.key(m: Mode) -> str {
+    match m { .Main => "plant", .Plant => "plant", .Reassign => "reassign", .Split => "split", .Discard => "discard" }
+}
+
+/// What the card keeps for one session, by its id.
+pub struct Item {
+    pub mode: Mode = .Main
+    /// What went wrong with its last action; "" when nothing did.
+    pub error: str = ""
+    /// An action on it is on its way.
+    pub busy: bool = false
+    /// The subject picked in its Plant or Reassign form; "" until one is.
+    pub picked: str = ""
+    /// Where its Split would cut, and the start and end the session had when that was set: a session a split cut shorter starts again from
+    /// its own middle.
+    pub at: i64 = 0
+    pub from: i64 = 0
+    pub to: i64 = 0
+}
+
+/// An action that was asked for and has not been answered yet.
+pub struct Pending {
+    pub tag: str
+    pub id: str
+    /// Where the session stood in the list: focus goes to whatever stands there afterwards.
+    pub at: u64
+    /// What is said once it is done.
+    pub words: str
+}
+
 pub struct State {
-    /// What went wrong last, in a plain sentence; "" when nothing did.
+    /// Why the inbox could not be read; "" when it could.
     pub problem: str = ""
+    /// The sessions that wait, oldest first. None until the first read is back.
+    pub list: Option<Vec<rules.InboxSession>> = .None
+    pub items: Map<str, Item> = []
+    /// What was done last, said to a screen reader.
+    pub said: str = ""
+    /// The list of subjects of one session's form, while it is open, and the session it is for.
+    pub menu: app.kit.MenuState = app.kit.MenuState {}
+    pub menu_of: str = ""
+    /// The session whose list of subjects is to open at the window's next turn, by its button.
+    pub menu_due: str = ""
+    /// What the keys asked of the card since the window's last turn.
+    pub keys: Vec<app.kit.CardKey> = []
+    pub pending: Vec<Pending> = []
+    pub asked: u64 = 0
 }
 
 pub fn State.new() -> State { State {} }
@@ -11,43 +62,639 @@ pub fn State.new() -> State { State {} }
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    /// A key the card keeps: its list scrolls, the garden stays.
+    Key(app.kit.CardKey)
+    /// Plant in a session's row: it is planted as it is, or asked which subject it was.
+    Plant(str)
+    /// Reassign, Split or Discard in a session's row: its form opens under it.
+    Open(str, Mode)
+    /// Cancel, or Escape in a form: back to the session's row.
+    Back(str)
+    /// The form's own button: Plant, Save, Split or Discard.
+    Go(str)
+    /// The form's list of subjects is pressed.
+    Select(str)
+    /// An arrow on the list of subjects: the one before or after.
+    Step(str, i64)
+    Menu(app.kit.MenuMsg)
+    /// The split's slider was moved to a time.
+    At(str, i64)
 }
 
-/// The card was just opened: asks for what it shows.
+// ---- what the card shows, worked out from the garden and the list ----
+
+/// The live subjects in the tree's order: what a session can be planted as.
+pub fn live_of(g: rules.Garden) -> Vec<rules.Subject> {
+    let out: Vec<rules.Subject> = []
+    for i in rules.shell.lists(g.sections, g.subjects).live { out.push(g.subjects[i].clone()) }
+    out
+}
+
+/// A session's own subject, if the garden still has it.
+pub fn subject_in(g: rules.Garden, x: rules.InboxSession) -> Option<rules.Subject> {
+    let .Some(id) = x.subject_id else { return .None }
+    for sub in g.subjects { if sub.id == id { return .Some(sub.clone()) } }
+    .None
+}
+
+/// A session's name in the list: its subject's, or Unsorted.
+pub fn name_of(subject: Option<rules.Subject>) -> str { if subject is .Some(sub) { sub.name.clone() } else { "Unsorted" } }
+
+/// Its subject can be planted as it is: live and not archived.
+pub fn plantable(subject: Option<rules.Subject>) -> bool { if subject is .Some(sub) { !sub.archived } else { false } }
+
+/// The pick in force: what the user picked while it is still live, else the session's own subject when it can be planted, else the first
+/// live subject. So a subject archived or deleted while the card is open, or one added to an empty list, never leaves the list blank.
+pub fn pick_of(picked: str, subject: Option<rules.Subject>, live: [rules.Subject]) -> str {
+    for l in live { if l.id == picked { return picked.clone() } }
+    if subject is .Some(sub) { if !sub.archived { return sub.id.clone() } }
+    if live.len() > 0 { live[0].id.clone() } else { "" }
+}
+
+priv fn pick_name(pick: str, live: [rules.Subject]) -> str {
+    for l in live { if l.id == pick { return l.name.clone() } }
+    ""
+}
+
+/// Where a session's Split would cut: where the slider was put, kept inside the session, or its middle. None when it is too short to cut.
+pub fn cut_of(item: Item, x: rules.InboxSession) -> Option<i64> {
+    let at = if item.from == x.started_at && item.to == x.ended_at { item.at } else { rules.shell_detect.split_middle(x.started_at, x.ended_at) ?? x.started_at }
+    rules.shell_detect.split_cut(x.started_at, x.ended_at, at)
+}
+
+pub fn State.item(s: State, id: str) -> Item { if s.items.lookup(id) is .Some(i) { i.clone() } else { Item {} } }
+
+priv fn session_in(s: app.State, id: str) -> Option<(u64, rules.InboxSession)> {
+    let .Some(list) = s.inbox.list else { return .None }
+    for i in 0..list.len() { if list[i].id == id { return .Some((i, list[i].clone())) } }
+    .None
+}
+
+// ---- where its parts are in the garden's window ----
+
+pub fn card_id() -> ui.Id { app.card_at("inbox").child("card") }
+pub fn close_id() -> ui.Id { card_id().child("head").child("close").child("action") }
+pub fn item_id(id: str) -> ui.Id { card_id().child("body").child("in").child("list").child(id) }
+/// A button of a session's main row: "plant", "reassign", "split" or "discard".
+pub fn act_id(id: str, key: str) -> ui.Id { item_id(id).child("acts").child(key).child("action") }
+/// A button at the foot of a session's form: "go" or "cancel".
+pub fn form_id(id: str, key: str) -> ui.Id { item_id(id).child("more").child("foot").child(key).child("action") }
+pub fn select_id(id: str) -> ui.Id { item_id(id).child("more").child("pick").child("select").child("action") }
+pub fn slider_id(id: str) -> ui.Id { item_id(id).child("more").child("range").child("action") }
+/// An entry of the list of subjects while it is open.
+pub fn option_id(i: u64) -> ui.Id { app.over_at("inbox-over").child("menu").child("frame").child("panel").index(i).child("item") }
+
+/// The card was just opened: it reads the sessions that wait.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
     s.inbox.problem = ""
+    s.inbox.said = ""
+    s.inbox.keys.clear()
+    s.inbox.menu = app.kit.MenuState {}
+    s.inbox.menu_of = ""
+    s.inbox.menu_due = ""
+    s.ask(.Inbox, "list", .Inbox)
+}
+
+// ---- drawing ----
+
+priv const PAD_X: f32 = 14.0
+priv const FORM_PAD: f32 = 12.0
+/// The slider is drawn as the system's own range control is on a dark page, in the shell's ink: a knob of 16 on a groove of 8, the groove
+/// grey past the knob with a lighter line round it.
+priv const THUMB: f32 = 16.0
+priv const TRACK: f32 = 8.0
+priv fn groove_rest() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
+priv fn groove_line() -> ui.Color { ui.Color.from_rgb(0x858585u32, 1.0) }
+
+priv fn small_font() -> ui.Font { app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5) }
+
+/// A quiet sentence of a form.
+priv fn note(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
+    let st = v.style(app.theme.text(small_font(), color))
+    v.text_box(key, words, .Fill, .Hug, st)
+}
+
+/// How wide a small button with this word is.
+priv fn small_w(mut v: ui.View<Msg>, word: str, heavy: bool) -> f32 {
+    v.measure_text(word, if heavy { app.theme.semi(app.theme.T_SMALL) } else { app.theme.medium(app.theme.T_SMALL) }) + 22.0
+}
+
+/// The list of subjects of a form, shut: a field with the pick's name and a mark that it opens. Enter, Space or a press opens it, and the
+/// arrows go through the subjects without opening it.
+priv fn select(mut v: ui.View<Msg>, id: str, label: str, name: str, open: bool, room: f32) {
+    v.stack("select", ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
+        let action = v.scope_id().child("action")
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: action, ..app.theme.field() })
+        v.button_box("action", "", .Fill, .Fill, st, Msg.Select(id.clone()))
+        v.describe_label(label)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, name)
+        v.on_key(.Down, ui.Mods {}, Msg.Step(id.clone(), 1))
+        v.on_key(.Up, ui.Mods {}, Msg.Step(id.clone(), -1))
+        v.on_key(.Escape, ui.Mods {}, Msg.Back(id.clone()))
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 12.0, bottom: 0.0 } })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            let font = app.theme.sans(app.theme.T_BODY)
+            app.kit.text(mut v, "name", app.kit.clipped(mut v, name, font, room - 25.0 - 8.0 - 10.0), app.theme.text(font, app.theme.ink()))
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            v.canvas_static("mark", ui.Size { w: 10.0, h: 6.0 }) { mut c =>
+                let pen = ui.canvas.StrokeStyle { width: 1.5, ink: app.theme.ink2(), caps: ui.CAP_ROUND }
+                c.line(ui.canvas.Pt.new(1.0, 1.0), ui.canvas.Pt.new(5.0, 5.0), pen)
+                c.line(ui.canvas.Pt.new(5.0, 5.0), ui.canvas.Pt.new(9.0, 1.0), pen)
+            }
+        }
+    }
+}
+
+/// A form's row with the list of subjects, or a note when there is no subject to pick.
+priv fn picker(mut v: ui.View<Msg>, id: str, label: str, pick: str, live: [rules.Subject], open: bool, room: f32) {
+    if live.len() == 0 {
+        note(mut v, "none", "Add a subject first.", app.theme.ink3())
+        return
+    }
+    v.row("pick", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("label", ui.Box { w: .Fixed(64.0), h: .Hug }) { mut v =>
+            v.decorative()
+            app.kit.text(mut v, "words", label, app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink2()))
+        }
+        select(mut v, id, label, pick_name(pick, live), open, room - 74.0)
+    }
+    v.spacer("pick-under", .Fill, .Fixed(8.0))
+}
+
+/// The foot of a form: what it does, and Cancel. Escape on either backs out of the form.
+priv fn foot(mut v: ui.View<Msg>, id: str, word: str, kind: app.kit.Kind, dead: bool) {
+    v.spacer("foot-lead", .Fill, .Fixed(12.0))
+    v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        app.kit.button_esc(mut v, "go", word, app.kit.Btn { kind, small: true, disabled: dead }, Msg.Go(id.clone()), Msg.Back(id.clone()))
+        app.kit.button_esc(mut v, "cancel", "Cancel", app.kit.Btn { small: true }, Msg.Back(id.clone()), Msg.Back(id.clone()))
+    }
+}
+
+/// The time a session is split at, as a slider over its whole minutes. The arrows move it a minute, Page Up and Page Down a tenth of
+/// the way, Home and End to its ends, and Enter splits.
+priv fn slider(mut v: ui.View<Msg>, id: str, r: rules.shell_detect.SplitRange, cut: i64, said: str, w: f32) {
+    let steps = (r.max - r.min) / r.step
+    let here = (cut - r.min) / r.step
+    let ratio: f32 = if steps > 0 { here.to_f32() / steps.to_f32() } else { 0.0 }
+    let travel = (w - THUMB).max(0.0)
+    let x = (travel * ratio).round()
+    let big = std.num.max(1, steps / 10) * r.step
+    v.stack("range", ui.Box { w: .Fixed(w), h: .Fixed(THUMB) }) { mut v =>
+        let action = v.scope_id().child("action")
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: action, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()) })
+        v.button_box("action", "", .Fill, .Fill, st, Msg.At(id.clone(), cut))
+        v.describe_label("Split at")
+        v.describe(0u8, said)
+        v.describe_range(here.to_f32(), 0.0, steps.to_f32(), true, true)
+        let sid = id.clone()
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            if ev.kind is .Cancel { return .None }
+            let span = ev.rect.w - THUMB
+            let share = if span > 0.0 { ((ev.x - ev.rect.x - THUMB * 0.5) / span).max(0.0).min(1.0) } else { 0.0 }
+            let to = r.min + (share * steps.to_f32()).round().to_i64() * r.step
+            if to == cut { .None } else { .Some(Msg.At(sid.clone(), to)) }
+        })
+        v.on_key(.Left, ui.Mods {}, Msg.At(id.clone(), cut - r.step))
+        v.on_key(.Down, ui.Mods {}, Msg.At(id.clone(), cut - r.step))
+        v.on_key(.Right, ui.Mods {}, Msg.At(id.clone(), cut + r.step))
+        v.on_key(.Up, ui.Mods {}, Msg.At(id.clone(), cut + r.step))
+        v.on_key(.PageDown, ui.Mods {}, Msg.At(id.clone(), cut - big))
+        v.on_key(.PageUp, ui.Mods {}, Msg.At(id.clone(), cut + big))
+        v.on_key(.Home, ui.Mods {}, Msg.At(id.clone(), r.min))
+        v.on_key(.End, ui.Mods {}, Msg.At(id.clone(), r.max))
+        v.on_key(.Enter, ui.Mods {}, Msg.Go(id.clone()))
+        v.on_key(.Escape, ui.Mods {}, Msg.Back(id.clone()))
+        v.row("track", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let groove = v.style(ui.Style { corners: .Capsule, pad: ui.Insets.all(1.0), bg: .Some(groove_rest()), border_w: 1.0, border: .Some(groove_line()), clip_children: true })
+            v.row("groove", ui.Box { style: groove, w: .Fill, h: .Fixed(TRACK) }) { mut v =>
+                let lit = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+                v.rect("lit", ui.Box { style: lit, w: .Fixed((x + THUMB * 0.5 - 1.0).max(0.0)), h: .Fill })
+            }
+        }
+        let lead = v.style(ui.Style { pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.row("thumb", ui.Box { style: lead, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let knob = v.style(ui.Style { corners: .Circle, bg: .Some(app.theme.ink()) })
+            v.rect("knob", ui.Box { style: knob, w: .Fixed(THUMB), h: .Fixed(THUMB) })
+        }
+    }
+}
+
+/// A form opened under a session: a slip on the card's own ground.
+priv fn more(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    v.spacer("more-lead", .Fill, .Fixed(10.0))
+    let st = v.style(ui.Style { pad: ui.Insets.all(FORM_PAD), radius: app.theme.R_CTL, bg: .Some(app.theme.ground()), border_w: 1.0, border: .Some(app.theme.line()) })
+    v.col("more", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => body(mut v) }
+}
+
+/// One session that waits: a raised slip of its own, so each reads as one thing to decide.
+priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rules.Garden, live: [rules.Subject], room: f32) {
+    let item = s.inbox.item(x.id)
+    let subject = subject_in(g, x)
+    let name = name_of(subject)
+    let mins = rules.shell_detect.min_text(x.focused_s)
+    let can = plantable(subject)
+    let pick = pick_of(item.picked, subject, live)
+    let range = rules.shell_detect.split_range(x.started_at, x.ended_at)
+    let cut = cut_of(item, x)
+    let inner = room - 2.0 * PAD_X
+    let form_w = inner - 2.0 * FORM_PAD
+    let id = x.id.clone()
+    let st = v.style(ui.Style { pad: ui.Insets { left: PAD_X, top: 12.0, right: PAD_X, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line()) })
+    v.col(x.id, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        v.describe_label("$name, $mins")
+        // Its subject with its colour, or a ring and the word where no rule named one; then its focused minutes.
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+            v.decorative()
+            let archived = if subject is .Some(sub) { sub.archived } else { false }
+            if subject is .Some(sub) { app.kit.dot(mut v, "dot", sub.color) } else { app.kit.ring(mut v, "dot") }
+            let name_font = app.kit.lined(app.theme.semi(app.theme.T_BODY), app.theme.T_BODY * 1.45)
+            let mins_font = app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45)
+            let tag_w: f32 = if archived { v.measure_text("Archived", app.theme.medium(app.theme.T_SMALL)) + 14.0 + 9.0 } else { 0.0 }
+            // The row holds the dot, the name, the tag if any, the room between and the minutes, 9 apart.
+            let name_room = inner - 10.0 - 3.0 * 9.0 - v.measure_text(mins, mins_font) - tag_w - 1.0
+            app.kit.text(mut v, "name", app.kit.clipped(mut v, name, name_font, name_room), app.theme.text(name_font, if subject is .Some(_) { app.theme.ink() } else { app.theme.ink2() }))
+            if archived { app.kit.tag(mut v, "tag", "Archived") }
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.text(mut v, "mins", mins, app.theme.text(mins_font, app.theme.ink()))
+        }
+        let when_pad = v.style(ui.Style { pad: ui.Insets { left: 19.0, top: 2.0, right: 0.0, bottom: 12.0 } })
+        v.col("when", ui.Box { style: when_pad, w: .Fill, h: .Hug }) { mut v =>
+            let aside = rules.shell_detect.inbox_aside(x.idle_s, x.distracted_s)
+            let when = rules.shell_detect.inbox_when(x.started_at, x.ended_at, s.wall_ms, s.zone)
+            let st = v.style(app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink3()))
+            v.text_box("words", if aside == "" { when } else { "$when \u{b7} $aside" }, .Fill, .Hug, st)
+        }
+
+        if item.mode is .Main {
+            // Four buttons side by side; in a card too narrow for their words they share its width.
+            let need = small_w(mut v, "Plant", true) + small_w(mut v, "Reassign", false) + small_w(mut v, "Split", false) + small_w(mut v, "Discard", false) + 18.0
+            let w: ui.Sizing = if need > inner { .Fill } else { .Hug }
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.describe_label("$name, $mins")
+                let tint: Option<app.theme.Tint> = if subject is .Some(sub) { .Some(app.theme.tint(sub.color)) } else { .None }
+                app.kit.button(mut v, "plant", "Plant", app.kit.Btn { kind: .Primary, small: true, tint, disabled: item.busy, w }, Msg.Plant(id.clone()))
+                app.kit.button(mut v, "reassign", "Reassign", app.kit.Btn { small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Reassign))
+                app.kit.button(mut v, "split", "Split", app.kit.Btn { small: true, disabled: item.busy || range is .None, w }, Msg.Open(id.clone(), .Split))
+                app.kit.button(mut v, "discard", "Discard", app.kit.Btn { kind: .Quiet, small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Discard))
+            }
+        }
+
+        let menu_open = s.inbox.menu.open && s.inbox.menu_of == x.id
+        if item.mode is .Plant {
+            more(mut v) { mut v =>
+                let archived_name = if subject is .Some(sub) { if sub.archived { sub.name.clone() } else { "" } } else { "" }
+                note(mut v, "ask", if archived_name != "" { "$archived_name is archived. Plant it as:" } else { "Which subject was this?" }, app.theme.ink3())
+                v.spacer("ask-under", .Fill, .Fixed(8.0))
+                picker(mut v, id, "Plant as", pick, live, menu_open, form_w)
+                foot(mut v, id, "Plant", .Primary, item.busy || pick == "")
+            }
+        }
+        if item.mode is .Reassign {
+            more(mut v) { mut v =>
+                picker(mut v, id, "Subject", pick, live, menu_open, form_w)
+                foot(mut v, id, "Save", .Primary, item.busy || pick == "" || x.subject_id == .Some(pick.clone()))
+            }
+        }
+        if item.mode is .Split {
+            if range is .Some(r) {
+                if cut is .Some(c) {
+                    if rules.shell_detect.split_preview(x, c) is .Some(p) {
+                        more(mut v) { mut v =>
+                            let time = rules.shell_detect.time_text(c, s.zone)
+                            let words = rules.shell_detect.split_text(p)
+                            v.row("at", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                                v.decorative()
+                                app.kit.text(mut v, "label", "Split at", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink2()))
+                                v.spacer("gap", .Fill, .Fixed(0.0))
+                                app.kit.text(mut v, "time", time, app.theme.text(app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45), app.theme.ink()))
+                            }
+                            v.spacer("at-under", .Fill, .Fixed(7.0))
+                            slider(mut v, id, r, c, "$time. $words", form_w)
+                            v.spacer("range-under", .Fill, .Fixed(5.0))
+                            v.row("ends", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                                v.decorative()
+                                let ends = app.theme.text(app.kit.lined(app.theme.mono(12.0), 12.0 * 1.45), app.theme.ink3())
+                                app.kit.text(mut v, "from", rules.shell_detect.time_text(x.started_at, s.zone), ends)
+                                v.spacer("gap", .Fill, .Fixed(0.0))
+                                app.kit.text(mut v, "to", rules.shell_detect.time_text(x.ended_at, s.zone), ends)
+                            }
+                            v.spacer("ends-under", .Fill, .Fixed(8.0))
+                            let st = v.style(app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink()))
+                            v.text_box("preview", words, .Fill, .Hug, st)
+                            v.spacer("preview-under", .Fill, .Fixed(8.0))
+                            note(mut v, "rule", "A part under 10 focused minutes is discarded.", app.theme.ink3())
+                            foot(mut v, id, "Split", .Primary, item.busy)
+                        }
+                    }
+                }
+            }
+        }
+        if item.mode is .Discard {
+            more(mut v) { mut v =>
+                note(mut v, "ask", "Discard this session? It will not grow the tree.", app.theme.ink3())
+                foot(mut v, id, "Discard", .Strong, item.busy)
+            }
+        }
+        if item.error != "" {
+            v.spacer("error-lead", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "error", item.error)
+        }
+    }
 }
 
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Review inbox", wide: true, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
+    let room = app.kit.panel_room(v.vp().w, true)
+    let n: u64 = if s.inbox.list is .Some(l) { l.len() } else { 0 }
+    let spec = app.kit.PanelSpec { label: "Review inbox", wide: true, top: s.card_top() }
+    app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
+        app.kit.text(mut v, "title", "Review inbox", ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
+        v.describe_heading()
+        v.spacer("gap", .Fill, .Fixed(0.0))
+        if n > 0 { app.kit.text(mut v, "count", "$n waiting", app.theme.text(app.theme.mono(12.0), app.theme.ink2())) }
+    }, { mut v =>
+        note(mut v, "sub", "Sessions Tilth noticed on its own. They grow nothing until you plant them.", app.theme.ink2())
+        v.spacer("sub-under", .Fill, .Fixed(2.0))
+        if s.inbox.list is .Some(l) {
+            if l.len() == 0 {
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 6.0 } })
+                v.col("empty", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                    app.kit.text(mut v, "words", "Nothing to review.", app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink2()))
+                }
+            }
+            if s.read is .Some(g) {
+                let live = live_of(g)
+                v.col("list", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    for x in l {
+                        v.spacer("${x.id}-lead", .Fill, .Fixed(10.0))
+                        session(s, mut v, x, g, live, room)
+                    }
+                }
+            }
+        }
+        if s.inbox.problem != "" {
+            v.spacer("problem-lead", .Fill, .Fixed(10.0))
+            app.kit.problem(mut v, "problem", s.inbox.problem)
+        }
+    })
+}
+
+priv fn in_key(k: app.kit.CardKey) -> Msg { Msg.Key(k) }
+priv fn in_menu(m: app.kit.MenuMsg) -> Msg { Msg.Menu(m) }
+
+/// The entries of a form's list of subjects: every live subject, the pick marked.
+pub fn options(live: [rules.Subject], pick: str) -> Vec<app.kit.MenuItem> {
+    let out: Vec<app.kit.MenuItem> = []
+    for l in live { out.push(app.kit.MenuItem { label: l.name.clone(), checked: l.id == pick }) }
+    out
+}
+
+/// The subjects a form's list offers, with the pick in force, for the session it is open for.
+priv fn menu_for(s: app.State, id: str) -> Option<(Vec<rules.Subject>, str)> {
+    let .Some(g) = s.read else { return .None }
+    let .Some((_, x)) = session_in(s, id) else { return .None }
+    let live = live_of(g)
+    let pick = pick_of(s.inbox.item(id).picked, subject_in(g, x), live)
+    .Some((move live, pick))
+}
+
+/// What lies over everything while the card is open: the keys it keeps from the garden, and a form's list of subjects.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    app.kit.card_keys(mut v, "keys", in_key)
+    if !s.inbox.menu.open { return }
+    let .Some((live, pick)) = menu_for(s, s.inbox.menu_of) else { return }
+    let label = if s.inbox.item(s.inbox.menu_of).mode is .Plant { "Plant as" } else { "Subject" }
+    app.kit.menu(mut v, "menu", label, "", s.inbox.menu, options(live, pick), in_menu)
+}
+
+// ---- what the user did ----
+
+priv fn put(mut s: app.State, id: str, move item: Item) { s.inbox.items.insert(id.clone(), move item) }
+
+/// The first control of a form takes the keyboard: its list of subjects, its slider, or the first of its buttons that can be pressed.
+priv fn focus_form(s: app.State, id: str, mode: Mode, mut cmds: ui.Cmds<app.Msg>) {
+    match mode {
+        .Main => {}
+        .Plant => {
+            let .Some((live, pick)) = menu_for(s, id) else { return }
+            if live.len() > 0 { cmds.focus(select_id(id)) } else { cmds.focus(form_id(id, if pick == "" { "cancel" } else { "go" })) }
+        }
+        .Reassign => {
+            let .Some((live, _)) = menu_for(s, id) else { return }
+            if live.len() > 0 { cmds.focus(select_id(id)) } else { cmds.focus(form_id(id, "cancel")) }
+        }
+        .Split => cmds.focus(slider_id(id))
+        .Discard => cmds.focus(form_id(id, "go"))
     }
 }
 
-/// What lies over everything while the card is open: its menus.
-pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.inbox.problem
-    let _ = v.vp()
+priv fn open_form(mut s: app.State, id: str, mode: Mode, mut cmds: ui.Cmds<app.Msg>) {
+    let item = s.inbox.item(id)
+    if item.busy { return }
+    item.mode = mode
+    put(mut s, id, move item)
+    focus_form(s, id, mode, mut cmds)
+}
+
+/// Sends an action on a session to the store, and keeps what to say and where it stood for when the answer is back.
+priv fn act(mut s: app.State, id: str, action: rules.InboxAction, words: str, subject_id: Option<str>, split_at: Option<i64>) {
+    let .Some((at, _)) = session_in(s, id) else { return }
+    let item = s.inbox.item(id)
+    if item.busy { return }
+    item.busy = true
+    item.error = ""
+    put(mut s, id, move item)
+    s.inbox.asked += 1
+    let tag = "act-${s.inbox.asked}"
+    s.inbox.pending.push(Pending { tag: tag.clone(), id: id.clone(), at, words: words.clone() })
+    s.ask(.Inbox, tag, .Resolve { id: id.clone(), action, subject_id: subject_id.clone(), split_at })
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.inbox.problem
     match move m {
         .Close => cmds.send(app.Msg.Close)
+        .Key(k) => { if s.panel is .Inbox { s.inbox.keys.push(k) } }
+        .Plant(id) => {
+            let .Some(g) = s.read else { return }
+            let .Some((_, x)) = session_in(s, id) else { return }
+            let subject = subject_in(g, x)
+            if plantable(subject) {
+                act(mut s, id, .Plant, "Planted ${rules.shell_detect.min_text(x.focused_s)} of ${name_of(subject)}.", .None, .None)
+            } else {
+                open_form(mut s, id, .Plant, mut cmds)
+            }
+        }
+        .Open(id, mode) => {
+            let .Some((_, x)) = session_in(s, id) else { return }
+            if mode is .Split && rules.shell_detect.split_range(x.started_at, x.ended_at) is .None { return }
+            open_form(mut s, id, mode, mut cmds)
+        }
+        .Back(id) => {
+            let item = s.inbox.item(id)
+            if item.mode is .Main { return }
+            let from = item.mode
+            item.mode = .Main
+            item.error = ""
+            put(mut s, id, move item)
+            if s.inbox.menu_of == id { s.inbox.menu = app.kit.MenuState {} }
+            cmds.focus(act_id(id, from.key()))
+        }
+        .Go(id) => {
+            let .Some(g) = s.read else { return }
+            let .Some((_, x)) = session_in(s, id) else { return }
+            let item = s.inbox.item(id)
+            let live = live_of(g)
+            let pick = pick_of(item.picked, subject_in(g, x), live)
+            match item.mode {
+                .Main => {}
+                .Plant => {
+                    if pick != "" { act(mut s, id, .Plant, "Planted ${rules.shell_detect.min_text(x.focused_s)} of ${pick_name(pick, live)}.", .Some(pick.clone()), .None) }
+                }
+                .Reassign => {
+                    if pick != "" && x.subject_id != .Some(pick.clone()) { act(mut s, id, .Reassign, "Moved to ${pick_name(pick, live)}.", .Some(pick.clone()), .None) }
+                }
+                .Split => {
+                    if cut_of(item, x) is .Some(c) { act(mut s, id, .Split, "Split at ${rules.shell_detect.time_text(c, s.zone)}.", .None, .Some(c)) }
+                }
+                .Discard => act(mut s, id, .Discard, "Discarded.", .None, .None)
+            }
+        }
+        .Select(id) => {
+            if s.inbox.menu.open {
+                s.inbox.menu = app.kit.MenuState {}
+                return
+            }
+            if menu_for(s, id) is .None { return }
+            // It opens by its button, which only the window knows the place of: at its next turn.
+            s.inbox.menu_due = id.clone()
+        }
+        .Step(id, step) => {
+            let .Some((live, pick)) = menu_for(s, id) else { return }
+            if live.len() == 0 { return }
+            let at: u64 = 0
+            for i in 0..live.len() { if live[i].id == pick { at = i } }
+            let to = if step > 0 { std.num.min(live.len() - 1, at + 1) } else if at > 0 { at - 1 } else { 0 }
+            let item = s.inbox.item(id)
+            item.picked = live[to].id.clone()
+            put(mut s, id, move item)
+        }
+        .Menu(mm) => {
+            let id = s.inbox.menu_of.clone()
+            let .Some((live, pick)) = menu_for(s, id) else {
+                s.inbox.menu = app.kit.MenuState {}
+                return
+            }
+            let refocus = if mm is .Close { refocus } { refocus } else { true }
+            if s.inbox.menu.on(mm, options(live, pick)) is .Some(i) {
+                let item = s.inbox.item(id)
+                item.picked = live[i].id.clone()
+                put(mut s, id, move item)
+            }
+            if !s.inbox.menu.open && refocus { cmds.focus(select_id(id)) }
+        }
+        .At(id, to) => {
+            let .Some((_, x)) = session_in(s, id) else { return }
+            let .Some(c) = rules.shell_detect.split_cut(x.started_at, x.ended_at, to) else { return }
+            let item = s.inbox.item(id)
+            item.at = c
+            item.from = x.started_at
+            item.to = x.ended_at
+            put(mut s, id, move item)
+        }
     }
 }
 
-/// What came of an Ask made with `s.ask(.Inbox, tag, …)`.
-pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.inbox.problem = why }
+/// After a turn of the window: the card's list is scrolled as the keys asked, and a form's list of subjects opens by its button. Called
+/// where the window can be reached. True when something changed that is to be drawn.
+pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let keys = std.mem.take(mut s.inbox.keys)
+    let due = std.mem.take(mut s.inbox.menu_due)
+    if !(s.panel is .Inbox) { return false }
+    let moved = false
+    for k in keys {
+        if app.kit.card_scroll(mut w, card_id(), k, t_ns) { moved = true }
+    }
+    if due != "" {
+        if menu_for(s, due) is .Some((live, pick)) {
+            if w.rect_of(select_id(due)) is .Some(r) {
+                let items = options(live, pick)
+                let m = app.kit.MenuState.open_at(r.x, r.y + r.h + 2.0, items)
+                for i in 0..live.len() { if live[i].id == pick { m.at = i } }
+                s.inbox.menu = m
+                s.inbox.menu_of = due
+                moved = true
+            }
+        }
+    }
+    moved
 }
 
-/// Something happened of its own accord. Heard whether the card is open or not.
+/// What came of what this screen asked for.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    if tag == "list" {
+        match move a {
+            .Good(got) => {
+                if move got is .Inbox(l) {
+                    s.inbox.list = .Some(move l)
+                    s.inbox.problem = ""
+                }
+            }
+            .Bad(why) => { s.inbox.problem = why.clone() }
+        }
+        return
+    }
+    let found: Option<u64> = .None
+    for i in 0..s.inbox.pending.len() { if s.inbox.pending[i].tag == tag { found = .Some(i) } }
+    let .Some(i) = found else { return }
+    let p = Pending { tag: s.inbox.pending[i].tag.clone(), id: s.inbox.pending[i].id.clone(), at: s.inbox.pending[i].at, words: s.inbox.pending[i].words.clone() }
+    s.inbox.pending.retain({ (q: Pending) -> bool => q.tag != tag })
+    let item = s.inbox.item(p.id)
+    item.busy = false
+    match move a {
+        .Good(got) => {
+            let .Resolved(r) = move got else {
+                put(mut s, p.id, move item)
+                return
+            }
+            // A part that stays (a split keeps the first part's id, a reassign keeps the session) shows its row again.
+            item.mode = .Main
+            item.error = ""
+            put(mut s, p.id, move item)
+            if s.inbox.menu_of == p.id { s.inbox.menu = app.kit.MenuState {} }
+            // What was done is said aloud: nothing of it stays on the page.
+            s.inbox.said = p.words.clone()
+            app.notes.say(mut s, p.words)
+            // Focus goes to the session that took its place, or the last, or the card.
+            let n = r.sessions.len()
+            if s.panel is .Inbox {
+                if n == 0 { cmds.focus(close_id()) } else { cmds.focus(act_id(r.sessions[std.num.min(p.at, n - 1)].id, "plant")) }
+            }
+            s.inbox.list = .Some(r.sessions.clone())
+        }
+        .Bad(why) => {
+            item.error = why.clone()
+            put(mut s, p.id, move item)
+        }
+    }
+}
+
+/// What happened of its own accord. The list is read again when the garden changes: a session closed into the inbox, or one planted
+/// elsewhere.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
     let _ = cmds.len()
-    let _ = s.inbox.problem
+    match n {
+        .Read => { if s.panel is .Inbox { s.ask(.Inbox, "list", .Inbox) } }
+        .Another => {
+            s.inbox.items = []
+            s.inbox.pending.clear()
+            s.inbox.list = .None
+            s.inbox.said = ""
+            s.inbox.menu = app.kit.MenuState {}
+            if s.panel is .Inbox { s.ask(.Inbox, "list", .Inbox) }
+        }
+        _ => {}
+    }
 }
