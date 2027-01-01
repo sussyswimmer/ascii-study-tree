@@ -1,15 +1,16 @@
 # Builds and tests Tilth in Blood (blood/) on Linux, macOS and Windows.
 #
 # Blood's own installer comes from the release's tag and is held to a checksum here; it checks the
-# toolchain's. The tests are each package's own; the build is the whole app.
+# toolchain's. The tests are each package's own; the build is the whole app. Then each system packs it
+# (blood/packaging), installs the package as a user would, uses it and takes it off again.
 name: Blood
 
 on:
   pull_request:
-    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/icons/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
   push:
     branches: [main]
-    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/icons/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,6 +38,9 @@ jobs:
         include:
           - { name: Linux, on: ubuntu-24.04 }
           - { name: macOS, on: macos-15 }
+    env:
+      # Only whether the keys are there, not the keys: those go to the one step that needs them.
+      SIGN: ${{ secrets.APPLE_CERTIFICATE != '' && github.event_name != 'pull_request' && matrix.name == 'macOS' }}
     defaults:
       run:
         working-directory: blood
@@ -71,6 +75,55 @@ jobs:
       - name: Build
         if: success() || failure()
         run: blood build app --release -o "$RUNNER_TEMP/tilth"
+      - name: Build for Intel Macs
+        if: runner.os == 'macOS' && (success() || failure())
+        run: blood build app --release --target x86_64-apple-darwin -o "$RUNNER_TEMP/tilth-intel"
+      # A package is made and tried even when a test failed, as long as there is a program to pack.
+      - name: Pack
+        if: (success() || failure()) && env.SIGN != 'true'
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            package="$(packaging/macos/pack.sh "$RUNNER_TEMP/package" "$RUNNER_TEMP/tilth" "$RUNNER_TEMP/tilth-intel")"
+          else
+            package="$(packaging/linux/pack.sh "$RUNNER_TEMP/tilth" "$RUNNER_TEMP/package")"
+          fi
+          ls -l "$package"
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+      - name: Pack, sign and notarize
+        if: (success() || failure()) && env.SIGN == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || 'Developer ID Application' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          package="$(packaging/macos/pack.sh "$RUNNER_TEMP/package" "$RUNNER_TEMP/tilth" "$RUNNER_TEMP/tilth-intel")"
+          ls -l "$package"
+          echo "PACKAGE=$package" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && env.PACKAGE != ''
+        with:
+          name: tilth-blood-${{ runner.os == 'macOS' && 'disk-image' || 'linux' }}
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install, use, upgrade and remove it
+        if: (success() || failure()) && env.PACKAGE != ''
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            packaging/macos/try.sh "$PACKAGE" "$RUNNER_TEMP/shots"
+          else
+            sudo apt-get install -qy --no-install-recommends x11-utils imagemagick desktop-file-utils
+            packaging/linux/try.sh "$PACKAGE" "$RUNNER_TEMP/shots"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && env.PACKAGE != ''
+        with:
+          name: blood-screenshots-${{ runner.os }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
 
   windows:
     name: Windows
@@ -118,3 +171,25 @@ jobs:
       - name: Build
         if: success() || failure()
         run: blood build app --release -o "$env:RUNNER_TEMP\tilth.exe"
+      - name: Pack
+        if: success() || failure()
+        run: |
+          $package = packaging\windows\pack.ps1 "$env:RUNNER_TEMP\tilth.exe" "$env:RUNNER_TEMP\package"
+          Get-Item $package | Format-List Name, Length
+          "PACKAGE=$package" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && env.PACKAGE != ''
+        with:
+          name: tilth-blood-windows-installer
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install, use, upgrade and remove it
+        if: (success() || failure()) && env.PACKAGE != ''
+        run: packaging\windows\try.ps1 $env:PACKAGE "$env:RUNNER_TEMP\shots"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (success() || failure()) && env.PACKAGE != ''
+        with:
+          name: blood-screenshots-Windows
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
