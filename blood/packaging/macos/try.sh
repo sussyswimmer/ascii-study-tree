@@ -40,7 +40,20 @@ pids() { ps -axo pid=,comm= | awk -v exe="$exe" '{ p = $1; sub(/^ *[0-9]+ /, "")
 running() { tilth="$(pids)"; [ -n "$tilth" ]; }
 ended() { [ -z "$(pids)" ]; }
 window() { "$work/windows" "$(pids | head -1)" 2>/dev/null | grep -Ev "another title" >/dev/null; }
-quit() { kill -TERM "$tilth"; until_ok "it quits" 20 ended; }
+quit() {
+  local end=$((SECONDS + 20))
+  kill -TERM "$tilth"
+  until ended; do
+    if [ "$SECONDS" -ge "$end" ]; then
+      echo "told $tilth to end, and these run:"
+      ps -axo pid=,ppid=,lstart=,stat=,comm= | grep -F "$exe" || true
+      for p in $(pids); do sample "$p" 2 -file "$shots/quit-$p.txt" >/dev/null 2>&1 || true; done
+      fail "Not in time: it quits"
+    fi
+    sleep 0.5
+  done
+  ok "it quits"
+}
 install() {
   mkdir -p "$work/volume"
   hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work/volume" "$image"
@@ -58,10 +71,14 @@ install
 [ "$(info CFBundleIdentifier)" = com.tilth.app.blood ] || fail "The bundle id is wrong."
 [ "$(info CFBundleShortVersionString)" = "$(sh "$here/../version.sh")" ] || fail "The version is wrong."
 lipo "$exe" -verify_arch arm64 x86_64 || fail "It is not for both kinds of Mac."
+# otool takes a path that ends in brackets for a member of an archive, so it gets one without.
+cp "$exe" "$work/tilth"
 for arch in arm64 x86_64; do
   floor="$(vtool -arch "$arch" -show-build "$exe" | awk '$1 == "minos" { print $2 }')"
   [ "$floor" = "$(info LSMinimumSystemVersion)" ] || fail "The $arch half is for macOS $floor and the app says $(info LSMinimumSystemVersion)."
-  if otool -arch "$arch" -L "$exe" | tail -n +2 | grep -Ev '^	(/usr/lib/|/System/Library/)|:$'; then fail "The $arch half needs a library that no Mac has."; fi
+  needs="$(otool -arch "$arch" -L "$work/tilth" | tail -n +2)"
+  [ -n "$needs" ] || fail "What the $arch half needs could not be read."
+  if echo "$needs" | grep -Ev '^	(/usr/lib/|/System/Library/)|:$'; then fail "The $arch half needs a library that no Mac has."; fi
 done
 for f in icon.icns fonts/JetBrainsMono-Regular.ttf; do [ -s "$app/Contents/Resources/$f" ] || fail "No $f in the app."; done
 codesign --verify --strict --deep "$app" || fail "The signature does not hold."
