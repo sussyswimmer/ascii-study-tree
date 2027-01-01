@@ -1,0 +1,40 @@
+/// The seam between the screens and the loop: what a screen asks for, and how the answer finds its way back.
+namespace app
+
+test "what the screens ask for is taken once, in order, with the name and the mark of each" {
+    let s = State.new()
+    let before = s.take_asks().len()
+    s.ask(.Inbox, "list", .Inbox)
+    s.ask(.Composer, "start", .Start { subject_id: "a", link: .None, whole: false })
+    let asks = s.take_asks()
+    assert asks.len() == 2
+    assert asks[0].who == For.Inbox
+    assert asks[0].tag == "list"
+    assert asks[1].who == For.Composer
+    assert asks[1].tag == "start"
+    assert s.take_asks().len() == 0
+    assert before == 0
+}
+
+test "a timer's message asks for the loop's own work" {
+    let s = State.new()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Due(.Look), mut cmds)
+    let asks = s.take_asks()
+    assert asks.len() == 1
+    assert asks[0].who == For.Shell
+}
+
+test "an answer reaches the screen that asked and no other" {
+    let s = State.new()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Answered { who: .Inbox, tag: "list", answer: .Bad("The garden is not open.") }, mut cmds)
+    assert s.inbox.problem == "The garden is not open."
+    assert s.rulebook.problem == ""
+    assert s.settings.problem == ""
+}
+
+test "nothing is waited on until the garden is open" {
+    let s = State.new()
+    assert s.wait == Wait {}
+}

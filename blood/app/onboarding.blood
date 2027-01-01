@@ -1,0 +1,46 @@
+/// The first visit: the subjects, which apps count, launch at login and the window titles (spec 2.6, 2.7).
+namespace app.onboarding
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+    /// Whether it lies over the garden now.
+    pub up: bool = false
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Close
+}
+
+/// Over everything in the garden's window while it is up.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.onboarding.up
+    let _ = v.vp()
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.onboarding.problem
+    match move m {
+        .Close => {
+            s.onboarding.up = false
+            let _ = cmds.len()
+        }
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Onboarding, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.onboarding.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.onboarding.problem
+}

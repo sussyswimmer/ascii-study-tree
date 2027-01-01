@@ -1,0 +1,120 @@
+/// The slim rail at the window's left, and the full sidebar it widens into (spec 2.11).
+namespace app.sidebar
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Home
+    /// Opens a card, or closes the one that is open.
+    Open(app.Panel)
+}
+
+/// The rail's entry for a card: its icon in a box 44 wide, lit while its card is open, with a mark at the rail's edge then.
+/// Its press, focus and name are "box" / "b" / "action".
+priv fn rail_entry(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, current: bool, h: f32, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.stack("b", ui.Box { w: .Fixed(44.0), h: .Fixed(h) }) { mut v =>
+                let id = v.scope_id().child("action")
+                let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+                v.button_box("action", "", .Fill, .Fill, st, move msg)
+                v.describe_label(label)
+                if current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+                let lit = current || v.is_hovered(id)
+                v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.decorative()
+                    app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() })
+                }
+            }
+        }
+        if current {
+            v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                let bar = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+                v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fixed(18.0) })
+            }
+        }
+    }
+}
+
+/// The slim rail at the window's left: the mark, today's goal as five cells, and the way to each card.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let h = app.theme.nav_h(v.vp().h)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0), bg: .Some(app.theme.ground()) })
+    v.stack("rail", ui.Box { w: .Fixed(app.theme.RAIL), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.col("mark", ui.Box { w: .Fixed(44.0), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                app.kit.text(mut v, "glyphs", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+            }
+            let goal = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+            v.col("goal", ui.Box { style: goal, w: .Fill, h: .Fixed(app.theme.GOAL_H), align: .Center }) { mut v =>
+                if s.read is .Some(g) { app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, 5).to_f64(), 5) }
+            }
+            rail_entry(mut v, "home", "Back to the tree", .Garden, false, h, .Home)
+            let waiting = if s.read is .Some(g) { g.inbox_count } else { 0 }
+            v.stack("inbox-slot", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+                rail_entry(mut v, "inbox", if waiting > 0 { "Inbox, $waiting to review" } else { "Inbox" }, .Inbox, s.panel is .Inbox, h, .Open(.Inbox))
+                if waiting > 0 {
+                    let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } })
+                    v.row("badge", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        v.spacer("lead", .Fill, .Fixed(0.0))
+                        app.kit.count(mut v, "count", rules.shell_detect.inbox_badge(waiting))
+                    }
+                }
+            }
+            rail_entry(mut v, "stats", "Stats", .Stats, s.panel is .Stats, h, .Open(.Stats))
+            rail_entry(mut v, "collection", "Collection", .Collection, s.panel is .Collection, h, .Open(.Collection))
+            rail_entry(mut v, "rules", "Rules", .Rules, s.panel is .Rules, h, .Open(.Rules))
+            v.spacer("air", .Fill, .Fixed(8.0))
+            let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+            v.rect("rule", ui.Box { style: line, w: .Fixed(20.0), h: .Fixed(1.0) })
+            v.decorative()
+            v.spacer("room", .Fixed(0.0), .Fill)
+            rail_entry(mut v, "settings", "Settings", .Settings, s.panel is .Settings, h, .Open(.Settings))
+        }
+        app.kit.solid(mut v)
+        // The hairline that parts the rail from the garden, drawn on the rail's own last point.
+        v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fixed(0.0))
+            let edge = v.style(ui.Style { bg: .Some(app.theme.rim()) })
+            v.rect("line", ui.Box { style: edge, w: .Fixed(1.0), h: .Fill })
+        }
+    }
+}
+
+/// What lies over everything: the sidebar while it is out, and its menus.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.sidebar.problem
+    let _ = v.vp()
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.sidebar.problem
+    match move m {
+        .Home => cmds.send(app.Msg.Hand(.Home))
+        .Open(p) => cmds.send(app.Msg.Open(move p))
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Sidebar, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.sidebar.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.sidebar.problem
+}

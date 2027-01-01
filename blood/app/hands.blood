@@ -1,0 +1,86 @@
+/// The garden under the user's hands: what the pointer and the keys do to the view, and each frame as it comes.
+namespace app
+
+/// A press that moves less than this and is let go within this long is a click.
+pub const CLICK_PT: f32 = 5.0
+pub const CLICK_NS: u64 = 400000000
+/// A wheel's notch is 120 points here and counts as the 100 a page gets.
+pub const NOTCH: f64 = 100.0 / 120.0
+
+/// Whether the frame timer runs: never while the window is hidden, and with motion paused only while a frame is owed.
+pub fn State.ticking(s: State) -> bool { s.shown && (!s.still || s.owed) }
+
+/// The hands on the picture, as messages. A press with another button than the left is taken and does nothing.
+priv fn hand(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, clicks: _ } => if button is .Left { .Send(.Hand(.Press { x: e.x, y: e.y, at_ns: e.time_ns })) } else { .Take }
+        .Move => .Send(.Hand(.Move { x: e.x, y: e.y }))
+        .Up { button } => if button is .Left { .Send(.Hand(.Release { x: e.x, y: e.y, at_ns: e.time_ns })) } else { .Take }
+        .Cancel => .Send(.Hand(.Cancel))
+        .Wheel { dx: _, dy, precise } => .Send(.Hand(.Wheel { dy, notch: !precise, pinch: e.mods.cmd || e.mods.ctrl }))
+        _ => .Pass
+    }
+}
+
+/// The arrow keys step across the screen, right and ahead into the view, and Home goes back to the tree.
+priv fn garden_keys(mut v: ui.View<Msg>, mods: ui.Mods) {
+    v.key(.Left, mods, .Hand(.Pan { right: -1.0, ahead: 0.0 }))
+    v.key(.Right, mods, .Hand(.Pan { right: 1.0, ahead: 0.0 }))
+    v.key(.Up, mods, .Hand(.Pan { right: 0.0, ahead: 1.0 }))
+    v.key(.Down, mods, .Hand(.Pan { right: 0.0, ahead: -1.0 }))
+    v.key(.Home, mods, .Hand(.Home))
+}
+
+/// One tick of the frame timer: time passes in the picture, and a frame is painted if one is owed.
+priv fn frame(mut s: State) {
+    let dt: f64 = if s.frame_ns == 0 || s.now_ns <= s.frame_ns { 0.0 } else { ((s.now_ns - s.frame_ns).to_f64() / 1000000000.0).min(0.1) }
+    s.frame_ns = s.now_ns
+    s.owed = false
+    if !s.shown { return }
+    if s.garden.tick(dt, !s.still) { s.paint = true }
+}
+
+/// A hand on the picture. A press that stays within the click's slack and is let go in time is a click; past the slack it turns the view.
+priv fn touch(mut s: State, h: Hand) {
+    match h {
+        .Press { x, y, at_ns } => { s.press = .Some(Press { x, y, last_x: x, last_y: y, at_ns }) }
+        .Move { x, y } => {
+            let .Some(p) = s.press else { return }
+            let dx = x - p.x
+            let dy = y - p.y
+            // The view holds still until the pointer has left the click's slack, so a click never nudges it.
+            if !p.drag && (dx * dx + dy * dy) < CLICK_PT * CLICK_PT { return }
+            // Turn by the whole way since the last turn, so the slack is not lost from the start of the drag.
+            s.garden.turn(x - p.last_x, y - p.last_y)
+            s.press = .Some(Press { drag: true, last_x: x, last_y: y, ..p })
+            s.owed = true
+        }
+        .Release { x, y, at_ns } => {
+            let .Some(p) = s.press else { return }
+            s.press = .None
+            if !p.drag && !p.zoomed && at_ns >= p.at_ns && at_ns - p.at_ns <= CLICK_NS {
+                s.garden.click(x, y)
+                s.owed = true
+            }
+        }
+        .Cancel => { s.press = .None }
+        .Wheel { dy, notch, pinch: _ } => {
+            if s.press is .Some(p) { s.press = .Some(Press { zoomed: true, ..p }) }
+            let turned = dy.to_f64() * (if notch { NOTCH } else { 1.0 })
+            s.garden.zoom((turned * 0.001).exp())
+            s.owed = true
+        }
+        .Pan { right, ahead } => {
+            s.garden.pan(right.to_f64(), ahead.to_f64())
+            s.owed = true
+        }
+        .Home => {
+            s.garden.home()
+            s.owed = true
+        }
+        .Escape => {
+            s.garden.escape()
+            s.owed = true
+        }
+    }
+}

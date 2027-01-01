@@ -1,6 +1,7 @@
-/// What the running app holds and what can happen to it. Every screen has one place in each of the three types below, marked
-/// "screens add theirs here": a variant of Panel when it is a card beside the garden (and its name in `Panel.scope`), a field of State
-/// for what it keeps, and a variant of Msg that carries its own messages.
+/// What the running app holds and what can happen to it. Every screen is a file of its own with a State, a Msg and the functions main.blood
+/// calls (draw, on, answer, news), and has one place in each of the types below: a variant of Panel when it is a card beside the garden
+/// (and its name in `Panel.scope`), a field of State for what it keeps, and a variant of Msg that carries its own messages. A screen
+/// changes its own field of State and nothing else there: the rest is for reading, and what it wants done it asks for (seam.blood).
 namespace app
 
 /// The app's windows.
@@ -25,7 +26,6 @@ pub enum Panel {
     Settings
     /// A subject's own card, by the subject's id.
     Subject(str)
-    // screens add theirs here
 }
 
 /// The name a card's nodes stand under in the garden's window (`app.card_at`), one for each kind of card. "" for none.
@@ -38,7 +38,6 @@ pub fn Panel.scope(p: Panel) -> str {
         .Rules => "rules"
         .Settings => "settings"
         .Subject(_) => "subject"
-        // screens add theirs here
     }
 }
 
@@ -57,6 +56,19 @@ pub enum Hand {
     Pan { right: f32, ahead: f32 }
     Home
     Escape
+}
+
+/// What the loop waits on besides the windows, as the last turn's work left it.
+@derive(Copy, Eq, Show)
+pub struct Wait {
+    /// The garden is open: the front window is looked at every 5 s.
+    pub look: bool = false
+    /// A session runs: it is credited every 60 s.
+    pub tick: bool = false
+    /// The system's own events (hotkeys, the tray, a second launch) are ready to be read here; -1 for none.
+    pub system_fd: i32 = -1
+    /// How often the browser's side of the link lock is asked, in ms; 0 for never.
+    pub browser_ms: i64 = 0
 }
 
 /// A press on the picture that has not been let go.
@@ -108,9 +120,32 @@ pub struct State {
     pub widget_on: bool = false
     pub overlay_on: bool = false
 
-    // ---- the garden ----
-    /// What the store last gave. None while the garden is shut.
+    // ---- what is known: kept fresh by the loop (work.blood), only read by the screens ----
+    /// What the store last gave. None while the garden is shut. Its `settings` are all the settings there are.
     pub read: Option<rules.Garden> = .None
+    /// Why the garden could not be opened, while it is shut.
+    pub recovery: Option<rules.Recovery> = .None
+    /// The tray, the hotkeys, launch at login, and whether this is a Mac.
+    pub desktop: rules.host.DesktopSeen
+    pub link: rules.LinkState
+    /// The open session's last sample, and what the overlay says while it is up.
+    pub sample: Option<rules.SampleEvent> = .None
+    pub lockin: Option<rules.LockinEvent> = .None
+    /// The wall clock in Unix milliseconds as the loop last read it, and the local time zone around it.
+    pub wall_ms: i64 = 0
+    pub zone: base.zone.Zone
+    /// Until when `zone` holds; the loop reads it again then.
+    pub zone_to: i64 = 0
+    /// Where the shell stands in the garden's opening.
+    pub opening: rules.host.OpeningState = .Done
+    /// The system asks for less motion: motion is then paused and its switch is off, with a note that says why.
+    pub calm: bool = false
+    /// What the screens have asked for since the last turn (`State.ask`).
+    pub out: Vec<app.Asked> = []
+    /// What the loop waits on besides the windows.
+    pub wait: app.Wait = app.Wait {}
+
+    // ---- the card ----
     /// The card beside the garden.
     pub panel: Panel = .None
     /// Where the keyboard's focus was when the card was last looked at, so a control it moves to is brought into sight once.
@@ -119,12 +154,50 @@ pub struct State {
     // ---- the screens ----
     /// The kit's gallery, shown with --gallery.
     pub gallery_on: bool = false
+    /// A made-up garden stands in for the real one (--sample): nothing is opened and nothing is kept.
+    pub sample_on: bool = false
+    pub sample_moment: str = ""
+    /// The card that --open names, until the garden's window is there to show it.
+    pub open_first: Panel = .None
+    pub ask_open: bool = false
     pub gallery: app.gallery.State
-    // screens add theirs here
+    pub sidebar: app.sidebar.State
+    pub notes: app.notes.State
+    pub composer: app.composer.State
+    pub inbox: app.inbox.State
+    pub stats: app.stats.State
+    pub collection: app.collection.State
+    pub rulebook: app.rulebook.State
+    pub settings: app.settings.State
+    pub subject: app.subject.State
+    pub onboarding: app.onboarding.State
+    pub visits: app.visits.State
+    pub widget: app.widget.State
+    pub overlay: app.overlay.State
 }
 
 pub fn State.new() -> State {
-    State { garden: app.garden.Picture.new(), image: ui.ImageId.none(), gallery: app.gallery.State.new() }
+    State {
+        garden: app.garden.Picture.new()
+        image: ui.ImageId.none()
+        desktop: rules.host.DesktopSeen.new(false)
+        link: rules.LinkState { phase: .Off, browser: .None, away: false, stuck: false, lost: false, returns: 0, keys: "" }
+        zone: base.zone.Zone.utc()
+        gallery: app.gallery.State.new()
+        sidebar: app.sidebar.State.new()
+        notes: app.notes.State.new()
+        composer: app.composer.State.new()
+        inbox: app.inbox.State.new()
+        stats: app.stats.State.new()
+        collection: app.collection.State.new()
+        rulebook: app.rulebook.State.new()
+        settings: app.settings.State.new()
+        subject: app.subject.State.new()
+        onboarding: app.onboarding.State.new()
+        visits: app.visits.State.new()
+        widget: app.widget.State.new()
+        overlay: app.overlay.State.new()
+    }
 }
 
 @derive(Eq, Show)
@@ -143,8 +216,28 @@ pub enum Msg {
     Widget(bool)
     Overlay(bool)
     Still(bool)
+    /// Time for the loop to do one of its own things: a look at what is in front, the minute's tick.
+    Due(Ask)
+
+    // ---- from the loop ----
+    /// What came of what a screen asked for.
+    Answered { who: For, tag: str, answer: Answer }
+    /// What happened of its own accord.
+    News(News)
 
     // ---- the screens ----
     Gallery(app.gallery.Msg)
-    // screens add theirs here
+    Sidebar(app.sidebar.Msg)
+    Notes(app.notes.Msg)
+    Composer(app.composer.Msg)
+    Inbox(app.inbox.Msg)
+    Stats(app.stats.Msg)
+    Collection(app.collection.Msg)
+    Rules(app.rulebook.Msg)
+    Settings(app.settings.Msg)
+    Subject(app.subject.Msg)
+    Onboarding(app.onboarding.Msg)
+    Visits(app.visits.Msg)
+    WidgetPage(app.widget.Msg)
+    OverlayPage(app.overlay.Msg)
 }

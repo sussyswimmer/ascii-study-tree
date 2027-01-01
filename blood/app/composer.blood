@@ -1,0 +1,59 @@
+/// The composer at the foot of the window, and the timer bar it becomes (spec 2.11), with the link lock, the lucky line and the blocking cue over it.
+namespace app.composer
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// Puts the keyboard in the box.
+    Ready
+}
+
+/// How wide the composer's bar is in a window this wide.
+pub fn composer_w(window_w: f32) -> f32 {
+    let room = window_w - 2.0 * app.theme.RAIL - 32.0
+    if room < app.theme.COMPOSER_W { room } else { app.theme.COMPOSER_W }
+}
+
+/// The composer's bar, floating at the foot of the window. Until its screen is written it is the bar alone, with its question.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.shown
+    app.kit.card(mut v, "bar", ui.Box { w: .Fixed(composer_w(v.vp().w)), h: .Fixed(app.theme.COMPOSER_H), justify: .Center }, ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }) { mut v =>
+        v.row("in", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            app.kit.ring(mut v, "lead")
+            app.kit.text(mut v, "question", "What are you studying?", app.theme.text(app.theme.sans(15.0), app.theme.ink3()))
+        }
+    }
+}
+
+/// What lies over everything: the list of subjects and the link's slip.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.composer.problem
+    let _ = v.vp()
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.composer.problem
+    match move m {
+        .Ready => { let _ = cmds.len() }
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Composer, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.composer.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.composer.problem
+}

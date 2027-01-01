@@ -1,0 +1,161 @@
+/// The windows that are up, what the loop waits on, and the loop itself.
+namespace app
+
+priv fn garden_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Garden, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
+
+/// The windows that are up and the timers that run, from the state alone.
+pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Garden, "Tilth", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.Size { w: WINDOW_W, h: WINDOW_H }
+            min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
+            close: .Hide
+            visible: s.shown
+        }
+        capacity: 4096
+    })
+    sh.on_close(.Closed(.Garden))
+    sh.on_change(garden_room)
+    if s.widget_on {
+        sh.window_with(.Widget, "Tilth widget", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h: WIDGET_H }, focus: .NonActivating, close: .Hide }
+        })
+        sh.on_close(.Closed(.Widget))
+    }
+    if s.overlay_on {
+        sh.window_with(.Overlay, "Tilth lock-in", ui.app.WindowSpec {
+            kind: .OverlayHud { size: ui.Size { w: 560.0, h: 300.0 }, level: .Status, close: .Hide }
+        })
+        sh.on_close(.Closed(.Overlay))
+    }
+    if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
+    if s.wait.look { sh.every("look", std.time.millis(5000), .Due(.Look)) }
+    if s.wait.tick { sh.every("tick", std.time.millis(60000), .Due(.Tick)) }
+    if s.wait.system_fd >= 0 { sh.fd(s.wait.system_fd, .Due(.System)) }
+    if s.wait.browser_ms > 0 { sh.every("browser", std.time.millis(s.wait.browser_ms), .Due(.Browser)) }
+}
+
+/// Looks at the garden's window after a turn, so a focused control scrolled out of its card comes into sight.
+priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
+    let .Some(ix) = r.find_slot(Win.Garden) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(lw) {
+        defer r.restore_slot(ix, move lw)
+        if s.follow_focus(mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+    }
+}
+
+/// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
+/// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
+/// --widget and --overlay put those windows up, and --open=stats and the like open a card.
+pub fn State.with_flag(mut s: State, flag: str) {
+    if (try flag.strip_prefix("--sample=")).ok() is .Some(moment) {
+        s.sample_on = true
+        s.sample_moment = moment.clone()
+    }
+    if (try flag.strip_prefix("--open=")).ok() is .Some(card) {
+        s.open_first = match card {
+            "inbox" => .Inbox
+            "stats" => .Stats
+            "collection" => .Collection
+            "rules" => .Rules
+            "settings" => .Settings
+            "subject" => .Subject("sub-1")
+            _ => .None
+        }
+    }
+    match flag {
+        "--gallery" => { s.gallery_on = true }
+        "--sample" => { s.sample_on = true }
+        "--still" => { s.still = true }
+        "--widget" => { s.widget_on = true }
+        "--overlay" => { s.overlay_on = true }
+        _ => {}
+    }
+}
+
+/// Hands a message from the loop to the app. The garden's window takes it, so a screen can move the focus; a window that is not there
+/// yet, or no longer, gives no focus to move, and the message still counts.
+priv fn hand_on(mut r: ui.app.Runner<Win, Msg>, mut s: State, move m: Msg) needs { ui.WindowHost } {
+    if r.is_open(.Garden) {
+        let _ = r.send(mut s, .Garden, move m, on)
+    } else {
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, move m, mut cmds)
+    }
+    r.invalidate_all()
+}
+
+/// Does everything the screens have asked for, hands back the answers and tells the news, until nothing is left to do. An answer may make
+/// a screen ask for more; after a few rounds the rest waits for the next turn, so the window never stands still. False when some is left.
+priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State) -> bool needs { ui.WindowHost } {
+    for _ in 0..8 {
+        for a in move s.take_asks() {
+            let answer = w.carry(mut s, a.ask)
+            if !(a.who is .Shell) { hand_on(mut r, mut s, .Answered { who: a.who, tag: a.tag, answer: move answer }) }
+        }
+        for n in move w.take_news() { hand_on(mut r, mut s, .News(move n)) }
+        if s.out.is_empty() { return true }
+    }
+    false
+}
+
+/// Reads the wall clock, and the local time zone again when its stretch runs out.
+priv fn tell_time(mut s: State) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    s.wall_ms = t.ns / 1000000
+    if s.wall_ms >= s.zone_to {
+        s.zone_to = s.wall_ms + 300 * 86400000
+        s.zone = try { base.zone.Zone.local(s.wall_ms - 800 * 86400000, s.zone_to + 86400000)? } catch { _ => base.zone.Zone.utc() }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    match app.theme.font_dir() {
+        .Some(dir) => r.set_fonts(app.theme.font_set(dir))
+        .None => {
+            std.sys.Stdio.eprintln("Tilth: its typefaces were not found. Set TILTH_FONTS to the folder that holds them.")
+            r.set_fonts(app.theme.font_names())
+        }
+    }
+    let s = State.new()
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(flag) {
+        s.with_flag(flag)
+        i += 1
+    }
+    s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
+    tell_time(mut s)
+    let w = Work.open(mut s)
+    if !(s.open_first is .None) { s.ask_open = true }
+    while r.next(mut s, windows, draw, on) {
+        s.now_ns = r.now_ns()
+        tell_time(mut s)
+        if !settle(mut r, mut w, mut s) { r.wake_now() }
+        if s.ask_open && r.is_open(.Garden) {
+            s.ask_open = false
+            let card = std.mem.replace(mut s.open_first, .None)
+            hand_on(mut r, mut s, .Open(move card))
+        }
+        follow(mut r, mut s)
+        if s.paint {
+            s.paint = false
+            s.garden.paint()
+            let id = s.image
+            let w = s.garden.width().to_u64()
+            let h = s.garden.height().to_u64()
+            let _ = r.with_window(.Garden, { mut win => { id = win.replace_image(id, s.garden.pixels(), w, h) } })
+            s.image = id
+            r.invalidate(.Garden)
+        }
+    }
+    w.close()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } { run() }
+}

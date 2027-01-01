@@ -1,0 +1,54 @@
+/// The lock-in overlay's window, over a blocked app or one that keeps the user from their link (spec 2.7, 2.16).
+namespace app.overlay
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Back
+    Allow
+}
+
+/// The lock-in overlay's window, with its own words. What it covers and when comes with the tracker.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.shown
+    let st = v.style(ui.Style { pad: ui.Insets.all(28.0), ..app.theme.surface() })
+    v.col("overlay", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
+        app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+        v.decorative()
+        app.kit.text(mut v, "title", "Your tree is waiting", app.theme.text(app.theme.mono(app.theme.T_CLOCK), app.theme.ink()))
+        v.describe_heading()
+        v.spacer("air", .Fill, .Fixed(10.0))
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            app.kit.button(mut v, "back", "Back to work", app.kit.Btn { kind: .Primary }, .Back)
+            app.kit.button(mut v, "allow", "Allow 5 min", app.kit.Btn {}, .Allow)
+        }
+    }
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.overlay.problem
+    match move m {
+        .Back => cmds.send(app.Msg.Overlay(false))
+        .Allow => cmds.send(app.Msg.Overlay(false))
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Overlay, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.overlay.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.overlay.problem
+}

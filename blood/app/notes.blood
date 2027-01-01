@@ -1,0 +1,57 @@
+/// The top line, the notes that stand in it one at a time, and what is said aloud (spec 2.4).
+namespace app.notes
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+    /// What a screen reader was last told, in the window's one quiet line of its own.
+    pub said: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    /// The note showing has had its time.
+    Next
+}
+
+/// Has a screen reader say something that is not otherwise on the page.
+pub fn say(mut s: app.State, text: str) { s.notes.said = text.clone() }
+
+/// The quiet top line at the top right: the streak, and today against its goal. A garden with no subjects has nothing to count yet.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let .Some(g) = s.read else { return }
+    if !s.has_top_line() { return }
+    let line = rules.shell_onboard.top_line(g.today, g.streak)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 3.0), bg: .Some(app.theme.black()) })
+    v.row("line", ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.describe_label("${line.streak}, ${line.best.lower()}, today ${line.day}")
+        let font = ui.Font { line_height: 18.0, trim_line_height: false, ..app.theme.mono(12.0) }
+        app.kit.text(mut v, "streak", line.streak, app.theme.text(font, app.theme.ink2()))
+        let sep = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), color: .Some(app.theme.ink3()), font })
+        v.text("dot", "\u{00b7}", sep)
+        app.kit.text(mut v, "day", line.day, app.theme.text(font, app.theme.ink()))
+    }
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.notes.problem
+    match move m {
+        .Next => {}
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Notes, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.notes.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.notes.problem
+}

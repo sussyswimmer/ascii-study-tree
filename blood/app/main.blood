@@ -1,8 +1,10 @@
 /// The running windows. The garden's picture is the bottom layer of its window and the shell lies over it in layers of its own: a press on
 /// the shell stays there, a press beside it reaches the garden. The widget and the lock-in overlay are windows of their own.
 ///
-/// A screen joins at the places marked "screens add theirs here": its Panel (with the name of its scope), State and Msg in model.blood,
-/// and below its line in `draw_card` (or `draw_over`, for what lies over everything, or `draw_composer`) and its line in `on`.
+/// This file only hands things on. Each screen is a file of its own (sidebar, notes, composer, the cards, onboarding, visits, widget, overlay)
+/// and is called from here: `draw` and `draw_over` in its place in the window, `on` with its own messages, `opened` when its card opens,
+/// `answer` with what came of what it asked for, and `news` with what happened of its own accord. The garden under the pointer and the
+/// keys is in hands.blood, the windows and the loop are in loop.blood, and what the screens ask for is done in work.blood.
 namespace app
 
 /// The garden's window as it first opens, and the least it may be.
@@ -14,76 +16,15 @@ pub const WIDGET_W: f32 = 240.0
 pub const WIDGET_H: f32 = 200.0
 /// A frame every 33 ms: 30 a second at most.
 pub const FRAME_MS: i64 = 33
-/// A press that moves less than this and is let go within this long is a click.
-pub const CLICK_PT: f32 = 5.0
-pub const CLICK_NS: u64 = 400000000
-/// A wheel's notch is 120 points here and counts as the 100 a page gets.
-pub const NOTCH: f64 = 100.0 / 120.0
-
-// ---- windows, timers ----
-
-priv fn garden_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Garden, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
-
-/// Whether the frame timer runs: never while the window is hidden, and with motion paused only while a frame is owed.
-pub fn State.ticking(s: State) -> bool { s.shown && (!s.still || s.owed) }
-
-/// The windows that are up and the timers that run, from the state alone.
-pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
-    sh.window_with(.Garden, "Tilth", ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.Size { w: WINDOW_W, h: WINDOW_H }
-            min: .Some(ui.Size { w: WINDOW_MIN_W, h: WINDOW_MIN_H })
-            close: .Hide
-            visible: s.shown
-        }
-        capacity: 4096
-    })
-    sh.on_close(.Closed(.Garden))
-    sh.on_change(garden_room)
-    if s.widget_on {
-        sh.window_with(.Widget, "Tilth widget", ui.app.WindowSpec {
-            kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h: WIDGET_H }, focus: .NonActivating, close: .Hide }
-        })
-        sh.on_close(.Closed(.Widget))
-    }
-    if s.overlay_on {
-        sh.window_with(.Overlay, "Tilth lock-in", ui.app.WindowSpec {
-            kind: .OverlayHud { size: ui.Size { w: 560.0, h: 300.0 }, level: .Status, close: .Hide }
-        })
-        sh.on_close(.Closed(.Overlay))
-    }
-    if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
-}
 
 // ---- drawing ----
 
 pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     match w {
         .Garden => draw_window(s, mut v)
-        .Widget => draw_widget(s, mut v)
-        .Overlay => draw_overlay(s, mut v)
+        .Widget => v.scope("page", { (move m: app.widget.Msg) -> Msg => Msg.WidgetPage(move m) }, { mut c => app.widget.draw(s, mut c) })
+        .Overlay => v.scope("page", { (move m: app.overlay.Msg) -> Msg => Msg.OverlayPage(move m) }, { mut c => app.overlay.draw(s, mut c) })
     }
-}
-
-/// The hands on the picture, as messages. A press with another button than the left is taken and does nothing.
-priv fn hand(move e: ui.InputEvent) -> ui.Reply<Msg> {
-    match e.kind {
-        .Down { button, clicks: _ } => if button is .Left { .Send(.Hand(.Press { x: e.x, y: e.y, at_ns: e.time_ns })) } else { .Take }
-        .Move => .Send(.Hand(.Move { x: e.x, y: e.y }))
-        .Up { button } => if button is .Left { .Send(.Hand(.Release { x: e.x, y: e.y, at_ns: e.time_ns })) } else { .Take }
-        .Cancel => .Send(.Hand(.Cancel))
-        .Wheel { dx: _, dy, precise } => .Send(.Hand(.Wheel { dy, notch: !precise, pinch: e.mods.cmd || e.mods.ctrl }))
-        _ => .Pass
-    }
-}
-
-/// The arrow keys step across the screen, right and ahead into the view, and Home goes back to the tree.
-priv fn garden_keys(mut v: ui.View<Msg>, mods: ui.Mods) {
-    v.key(.Left, mods, .Hand(.Pan { right: -1.0, ahead: 0.0 }))
-    v.key(.Right, mods, .Hand(.Pan { right: 1.0, ahead: 0.0 }))
-    v.key(.Up, mods, .Hand(.Pan { right: 0.0, ahead: 1.0 }))
-    v.key(.Down, mods, .Hand(.Pan { right: 0.0, ahead: -1.0 }))
-    v.key(.Home, mods, .Hand(.Home))
 }
 
 /// The garden's window: the picture, then the shell's layers over it, then what lies over everything.
@@ -105,14 +46,16 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         garden_keys(mut v, ui.Mods { shift: true })
         if !s.card_open() { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
 
-        v.row("left", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_rail(s, mut v) }
+        v.row("left", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scope("nav", { (move m: app.sidebar.Msg) -> Msg => Msg.Sidebar(move m) }, { mut c => app.sidebar.draw(s, mut c) })
+        }
         // The top line, pushed left by a card beside it, or in its own strip above the card where there is no room beside it.
         let beside = s.beside()
         let push: f32 = if beside is .None || strip(beside, vp.w) { 0.0 } else { beside_w(beside, vp.w) + 16.0 }
         let line = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: 10.0, right: 14.0 + push, bottom: 0.0 } })
         v.row("line", ui.Box { style: line, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
-            draw_top_line(s, mut v)
+            v.scope("notes", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw(s, mut c) })
         }
         // The card at the top right. Its hairline lies outside its place, so it starts one point sooner.
         let top = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 16.0, top: s.card_top() - 1.0, right: 15.0, bottom: 0.0 } })
@@ -123,7 +66,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         let foot = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP } })
         v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.spacer("lead", .Fixed(0.0), .Fill)
-            draw_composer(s, mut v)
+            v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
         }
         draw_over(s, mut v)
     }
@@ -201,13 +144,12 @@ priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     }
     match s.panel {
         .None => {}
-        // screens add theirs here, in place of the line that says the screen is not here yet
-        .Inbox => draw_unbuilt(s, mut v, "Review inbox", true)
-        .Stats => draw_unbuilt(s, mut v, "Stats", true)
-        .Collection => draw_unbuilt(s, mut v, "Collection", false)
-        .Rules => draw_unbuilt(s, mut v, "Rules", true)
-        .Settings => draw_unbuilt(s, mut v, "Settings", false)
-        .Subject(_) => draw_unbuilt(s, mut v, "Subject", false)
+        .Inbox => v.scope("inbox", { (move m: app.inbox.Msg) -> Msg => Msg.Inbox(move m) }, { mut c => app.inbox.draw(s, mut c) })
+        .Stats => v.scope("stats", { (move m: app.stats.Msg) -> Msg => Msg.Stats(move m) }, { mut c => app.stats.draw(s, mut c) })
+        .Collection => v.scope("collection", { (move m: app.collection.Msg) -> Msg => Msg.Collection(move m) }, { mut c => app.collection.draw(s, mut c) })
+        .Rules => v.scope("rules", { (move m: app.rulebook.Msg) -> Msg => Msg.Rules(move m) }, { mut c => app.rulebook.draw(s, mut c) })
+        .Settings => v.scope("settings", { (move m: app.settings.Msg) -> Msg => Msg.Settings(move m) }, { mut c => app.settings.draw(s, mut c) })
+        .Subject(_) => v.scope("subject", { (move m: app.subject.Msg) -> Msg => Msg.Subject(move m) }, { mut c => app.subject.draw(s, mut c) })
     }
 }
 
@@ -216,162 +158,19 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
     if s.gallery_on {
         v.scope("gallery-over", { (move m: app.gallery.Msg) -> Msg => Msg.Gallery(move m) }, { mut c => app.gallery.draw_over(s, mut c) })
     }
-    // screens add theirs here
-}
-
-/// A card whose screen is not written yet: its frame, its name and its close button, and one line that says so.
-priv fn draw_unbuilt(s: State, mut v: ui.View<Msg>, label: str, wide: bool) {
-    v.col(s.panel.scope(), ui.Box { w: .Hug, h: .Hug }) { mut v =>
-        app.kit.panel(mut v, "card", app.kit.PanelSpec { label: label.clone(), wide, top: s.card_top() }, Msg.Close) { mut v =>
-            app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
-        }
+    match s.panel {
+        .None => {}
+        .Inbox => v.scope("inbox-over", { (move m: app.inbox.Msg) -> Msg => Msg.Inbox(move m) }, { mut c => app.inbox.draw_over(s, mut c) })
+        .Stats => v.scope("stats-over", { (move m: app.stats.Msg) -> Msg => Msg.Stats(move m) }, { mut c => app.stats.draw_over(s, mut c) })
+        .Collection => v.scope("collection-over", { (move m: app.collection.Msg) -> Msg => Msg.Collection(move m) }, { mut c => app.collection.draw_over(s, mut c) })
+        .Rules => v.scope("rules-over", { (move m: app.rulebook.Msg) -> Msg => Msg.Rules(move m) }, { mut c => app.rulebook.draw_over(s, mut c) })
+        .Settings => v.scope("settings-over", { (move m: app.settings.Msg) -> Msg => Msg.Settings(move m) }, { mut c => app.settings.draw_over(s, mut c) })
+        .Subject(_) => v.scope("subject-over", { (move m: app.subject.Msg) -> Msg => Msg.Subject(move m) }, { mut c => app.subject.draw_over(s, mut c) })
     }
-}
-
-/// The rail's entry for a card: its icon in a box 44 wide, lit while its card is open, with a mark at the rail's edge then.
-/// Its press, focus and name are "box" / "b" / "action".
-priv fn rail_entry(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, current: bool, h: f32, move msg: Msg) {
-    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-        v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            v.stack("b", ui.Box { w: .Fixed(44.0), h: .Fixed(h) }) { mut v =>
-                let id = v.scope_id().child("action")
-                let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
-                v.button_box("action", "", .Fill, .Fill, st, move msg)
-                v.describe_label(label)
-                if current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
-                let lit = current || v.is_hovered(id)
-                v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    v.decorative()
-                    app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() })
-                }
-            }
-        }
-        if current {
-            v.row("mark", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                v.decorative()
-                let bar = v.style(ui.Style { bg: .Some(app.theme.ink()) })
-                v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fixed(18.0) })
-            }
-        }
-    }
-}
-
-/// The slim rail at the window's left: the mark, today's goal as five cells, and the way to each card.
-priv fn draw_rail(s: State, mut v: ui.View<Msg>) {
-    let h = app.theme.nav_h(v.vp().h)
-    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0), bg: .Some(app.theme.ground()) })
-    v.stack("rail", ui.Box { w: .Fixed(app.theme.RAIL), h: .Fill }) { mut v =>
-        v.col("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            v.col("mark", ui.Box { w: .Fixed(44.0), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
-                v.decorative()
-                app.kit.text(mut v, "glyphs", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
-            }
-            let goal = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
-            v.col("goal", ui.Box { style: goal, w: .Fill, h: .Fixed(app.theme.GOAL_H), align: .Center }) { mut v =>
-                if s.read is .Some(g) { app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, 5).to_f64(), 5) }
-            }
-            rail_entry(mut v, "home", "Back to the tree", .Garden, false, h, .Hand(.Home))
-            let waiting = if s.read is .Some(g) { g.inbox_count } else { 0 }
-            v.stack("inbox-slot", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-                rail_entry(mut v, "inbox", if waiting > 0 { "Inbox, $waiting to review" } else { "Inbox" }, .Inbox, s.panel is .Inbox, h, .Open(.Inbox))
-                if waiting > 0 {
-                    let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 2.0, bottom: 0.0 } })
-                    v.row("badge", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
-                        v.decorative()
-                        v.spacer("lead", .Fill, .Fixed(0.0))
-                        app.kit.count(mut v, "count", rules.shell_detect.inbox_badge(waiting))
-                    }
-                }
-            }
-            rail_entry(mut v, "stats", "Stats", .Stats, s.panel is .Stats, h, .Open(.Stats))
-            rail_entry(mut v, "collection", "Collection", .Collection, s.panel is .Collection, h, .Open(.Collection))
-            rail_entry(mut v, "rules", "Rules", .Rules, s.panel is .Rules, h, .Open(.Rules))
-            v.spacer("air", .Fill, .Fixed(8.0))
-            let line = v.style(ui.Style { bg: .Some(app.theme.line2()) })
-            v.rect("rule", ui.Box { style: line, w: .Fixed(20.0), h: .Fixed(1.0) })
-            v.decorative()
-            v.spacer("room", .Fixed(0.0), .Fill)
-            rail_entry(mut v, "settings", "Settings", .Settings, s.panel is .Settings, h, .Open(.Settings))
-        }
-        app.kit.solid(mut v)
-        // The hairline that parts the rail from the garden, drawn on the rail's own last point.
-        v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.decorative()
-            v.spacer("lead", .Fill, .Fixed(0.0))
-            let edge = v.style(ui.Style { bg: .Some(app.theme.rim()) })
-            v.rect("line", ui.Box { style: edge, w: .Fixed(1.0), h: .Fill })
-        }
-    }
-}
-
-/// The quiet top line at the top right: the streak, and today against its goal. A garden with no subjects has nothing to count yet.
-priv fn draw_top_line(s: State, mut v: ui.View<Msg>) {
-    let .Some(g) = s.read else { return }
-    if !s.has_top_line() { return }
-    let line = rules.shell_onboard.top_line(g.today, g.streak)
-    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 3.0), bg: .Some(app.theme.black()) })
-    v.row("line", ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
-        v.describe_label("${line.streak}, ${line.best.lower()}, today ${line.day}")
-        let font = ui.Font { line_height: 18.0, trim_line_height: false, ..app.theme.mono(12.0) }
-        app.kit.text(mut v, "streak", line.streak, app.theme.text(font, app.theme.ink2()))
-        let sep = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0), color: .Some(app.theme.ink3()), font })
-        v.text("dot", "\u{00b7}", sep)
-        app.kit.text(mut v, "day", line.day, app.theme.text(font, app.theme.ink()))
-    }
-}
-
-/// How wide the composer's bar is in a window this wide.
-pub fn composer_w(window_w: f32) -> f32 {
-    let room = window_w - 2.0 * app.theme.RAIL - 32.0
-    if room < app.theme.COMPOSER_W { room } else { app.theme.COMPOSER_W }
-}
-
-/// The composer's bar, floating at the foot of the window. Until its screen is written it is the bar alone, with its question.
-priv fn draw_composer(s: State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    app.kit.card(mut v, "composer", ui.Box { w: .Fixed(composer_w(v.vp().w)), h: .Fixed(app.theme.COMPOSER_H), justify: .Center }, ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 }) { mut v =>
-        // screens add theirs here, in place of the bar's question
-        v.row("bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            app.kit.ring(mut v, "lead")
-            app.kit.text(mut v, "question", "What are you studying?", app.theme.text(app.theme.sans(15.0), app.theme.ink3()))
-        }
-    }
-}
-
-/// The mini widget's window. Its picture and its words come with the widget's own screen; until then it says what it is.
-priv fn draw_widget(s: State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    let st = v.style(ui.Style { pad: ui.Insets.all(12.0), ..app.theme.surface() })
-    v.col("widget", ui.Box { style: st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
-            v.decorative()
-            app.kit.text(mut v, "name", "Tilth", app.theme.title())
-            v.spacer("gap", .Fill, .Fixed(0.0))
-            app.kit.icon_button(mut v, "close", "Close the widget", .Close, false, .Widget(false))
-        }
-        app.kit.rule2(mut v, "rule")
-        v.spacer("room", .Fixed(0.0), .Fill)
-        app.kit.meter(mut v, "bar", 0.0, 36)
-        app.kit.text(mut v, "words", "The widget's picture is not here yet.", app.theme.small())
-    }
-}
-
-/// The lock-in overlay's window, with its own words. What it covers and when comes with the tracker.
-priv fn draw_overlay(s: State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    let st = v.style(ui.Style { pad: ui.Insets.all(28.0), ..app.theme.surface() })
-    v.col("overlay", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
-        app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
-        v.decorative()
-        app.kit.text(mut v, "title", "Your tree is waiting", app.theme.text(app.theme.mono(app.theme.T_CLOCK), app.theme.ink()))
-        v.describe_heading()
-        v.spacer("air", .Fill, .Fixed(10.0))
-        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            app.kit.button(mut v, "back", "Back to work", app.kit.Btn { kind: .Primary }, .Overlay(false))
-            app.kit.button(mut v, "allow", "Allow 5 min", app.kit.Btn {}, .Overlay(false))
-        }
-    }
+    v.scope("composer-over", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw_over(s, mut c) })
+    v.scope("nav-over", { (move m: app.sidebar.Msg) -> Msg => Msg.Sidebar(move m) }, { mut c => app.sidebar.draw_over(s, mut c) })
+    v.scope("visits", { (move m: app.visits.Msg) -> Msg => Msg.Visits(move m) }, { mut c => app.visits.draw_over(s, mut c) })
+    v.scope("onboarding", { (move m: app.onboarding.Msg) -> Msg => Msg.Onboarding(move m) }, { mut c => app.onboarding.draw_over(s, mut c) })
 }
 
 // ---- what each message does ----
@@ -399,7 +198,12 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Hand(h) => touch(mut s, h)
-        .Open(p) => { s.panel = if s.panel == p { Panel.None } else { move p } }
+        .Open(p) => {
+            if s.panel == p { s.panel = Panel.None } else {
+                s.panel = move p
+                opened(mut s, mut cmds)
+            }
+        }
         .Close => { s.panel = Panel.None }
         .Widget(on) => { s.widget_on = on }
         .Overlay(on) => { s.overlay_on = on }
@@ -407,123 +211,72 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.still = on
             s.owed = true
         }
+        .Due(ask) => s.ask(.Shell, "", move ask)
+        .Answered { who, tag, answer } => answered(mut s, who, tag, move answer, mut cmds)
+        .News(n) => heard(mut s, n, mut cmds)
         .Gallery(g) => app.gallery.on(mut s, move g, mut cmds)
-        // screens add theirs here
+        .Sidebar(m) => app.sidebar.on(mut s, move m, mut cmds)
+        .Notes(m) => app.notes.on(mut s, move m, mut cmds)
+        .Composer(m) => app.composer.on(mut s, move m, mut cmds)
+        .Inbox(m) => app.inbox.on(mut s, move m, mut cmds)
+        .Stats(m) => app.stats.on(mut s, move m, mut cmds)
+        .Collection(m) => app.collection.on(mut s, move m, mut cmds)
+        .Rules(m) => app.rulebook.on(mut s, move m, mut cmds)
+        .Settings(m) => app.settings.on(mut s, move m, mut cmds)
+        .Subject(m) => app.subject.on(mut s, move m, mut cmds)
+        .Onboarding(m) => app.onboarding.on(mut s, move m, mut cmds)
+        .Visits(m) => app.visits.on(mut s, move m, mut cmds)
+        .WidgetPage(m) => app.widget.on(mut s, move m, mut cmds)
+        .OverlayPage(m) => app.overlay.on(mut s, move m, mut cmds)
     }
 }
 
-/// Looks at the garden's window after a turn, so a focused control scrolled out of its card comes into sight.
-priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
-    let .Some(ix) = r.find_slot(Win.Garden) else { return }
-    let leased = r.take_slot(ix)
-    if move leased is .Some(lw) {
-        defer r.restore_slot(ix, move lw)
-        if s.follow_focus(mut lw.session.scene, s.now_ns) { lw.session.invalidate() }
+/// The card that was just opened asks for what it shows.
+priv fn opened(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    match s.panel {
+        .None => {}
+        .Inbox => app.inbox.opened(mut s, mut cmds)
+        .Stats => app.stats.opened(mut s, mut cmds)
+        .Collection => app.collection.opened(mut s, mut cmds)
+        .Rules => app.rulebook.opened(mut s, mut cmds)
+        .Settings => app.settings.opened(mut s, mut cmds)
+        .Subject(_) => app.subject.opened(mut s, mut cmds)
     }
 }
 
-/// One tick of the frame timer: time passes in the picture, and a frame is painted if one is owed.
-priv fn frame(mut s: State) {
-    let dt: f64 = if s.frame_ns == 0 || s.now_ns <= s.frame_ns { 0.0 } else { ((s.now_ns - s.frame_ns).to_f64() / 1000000000.0).min(0.1) }
-    s.frame_ns = s.now_ns
-    s.owed = false
-    if !s.shown { return }
-    if s.garden.tick(dt, !s.still) { s.paint = true }
-}
-
-/// A hand on the picture. A press that stays within the click's slack and is let go in time is a click; past the slack it turns the view.
-priv fn touch(mut s: State, h: Hand) {
-    match h {
-        .Press { x, y, at_ns } => { s.press = .Some(Press { x, y, last_x: x, last_y: y, at_ns }) }
-        .Move { x, y } => {
-            let .Some(p) = s.press else { return }
-            let dx = x - p.x
-            let dy = y - p.y
-            // The view holds still until the pointer has left the click's slack, so a click never nudges it.
-            if !p.drag && (dx * dx + dy * dy) < CLICK_PT * CLICK_PT { return }
-            // Turn by the whole way since the last turn, so the slack is not lost from the start of the drag.
-            s.garden.turn(x - p.last_x, y - p.last_y)
-            s.press = .Some(Press { drag: true, last_x: x, last_y: y, ..p })
-            s.owed = true
-        }
-        .Release { x, y, at_ns } => {
-            let .Some(p) = s.press else { return }
-            s.press = .None
-            if !p.drag && !p.zoomed && at_ns >= p.at_ns && at_ns - p.at_ns <= CLICK_NS {
-                s.garden.click(x, y)
-                s.owed = true
-            }
-        }
-        .Cancel => { s.press = .None }
-        .Wheel { dy, notch, pinch: _ } => {
-            if s.press is .Some(p) { s.press = .Some(Press { zoomed: true, ..p }) }
-            let turned = dy.to_f64() * (if notch { NOTCH } else { 1.0 })
-            s.garden.zoom((turned * 0.001).exp())
-            s.owed = true
-        }
-        .Pan { right, ahead } => {
-            s.garden.pan(right.to_f64(), ahead.to_f64())
-            s.owed = true
-        }
-        .Home => {
-            s.garden.home()
-            s.owed = true
-        }
-        .Escape => {
-            s.garden.escape()
-            s.owed = true
-        }
+/// An answer goes to the screen that asked, open or not.
+priv fn answered(mut s: State, who: For, tag: str, move a: Answer, mut cmds: ui.Cmds<Msg>) {
+    match who {
+        .Shell => {}
+        .Sidebar => app.sidebar.answer(mut s, tag, move a, mut cmds)
+        .Notes => app.notes.answer(mut s, tag, move a, mut cmds)
+        .Composer => app.composer.answer(mut s, tag, move a, mut cmds)
+        .Inbox => app.inbox.answer(mut s, tag, move a, mut cmds)
+        .Stats => app.stats.answer(mut s, tag, move a, mut cmds)
+        .Collection => app.collection.answer(mut s, tag, move a, mut cmds)
+        .Rules => app.rulebook.answer(mut s, tag, move a, mut cmds)
+        .Settings => app.settings.answer(mut s, tag, move a, mut cmds)
+        .Subject => app.subject.answer(mut s, tag, move a, mut cmds)
+        .Onboarding => app.onboarding.answer(mut s, tag, move a, mut cmds)
+        .Visits => app.visits.answer(mut s, tag, move a, mut cmds)
+        .Widget => app.widget.answer(mut s, tag, move a, mut cmds)
+        .Overlay => app.overlay.answer(mut s, tag, move a, mut cmds)
     }
 }
 
-// ---- the program ----
-
-/// What the command line asks for: --gallery shows the kit, --still pauses motion, --widget and --overlay put those windows up.
-pub fn State.with_flag(mut s: State, flag: str) {
-    match flag {
-        "--gallery" => { s.gallery_on = true }
-        "--still" => { s.still = true }
-        "--widget" => { s.widget_on = true }
-        "--overlay" => { s.overlay_on = true }
-        _ => {}
-    }
-}
-
-priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
-    let r = ui.app.Runner.open<Win, Msg>()
-    defer r.close()
-    r.set_quit_policy(.Explicit)
-    match app.theme.font_dir() {
-        .Some(dir) => r.set_fonts(app.theme.font_set(dir))
-        .None => {
-            std.sys.Stdio.eprintln("Tilth: its typefaces were not found. Set TILTH_FONTS to the folder that holds them.")
-            r.set_fonts(app.theme.font_names())
-        }
-    }
-    let s = State.new()
-    let i: u64 = 0
-    while std.sys.Env.arg(i) is .Some(flag) {
-        s.with_flag(flag)
-        i += 1
-    }
-    s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
-    while r.next(mut s, windows, draw, on) {
-        s.now_ns = r.now_ns()
-        follow(mut r, mut s)
-        if s.paint {
-            s.paint = false
-            s.garden.paint()
-            let id = s.image
-            let w = s.garden.width().to_u64()
-            let h = s.garden.height().to_u64()
-            let _ = r.with_window(.Garden, { mut win => { id = win.replace_image(id, s.garden.pixels(), w, h) } })
-            s.image = id
-            r.invalidate(.Garden)
-        }
-    }
-    0u8
-}
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } { run() }
+/// News goes to every screen, open or not.
+priv fn heard(mut s: State, n: News, mut cmds: ui.Cmds<Msg>) {
+    app.sidebar.news(mut s, n, mut cmds)
+    app.notes.news(mut s, n, mut cmds)
+    app.composer.news(mut s, n, mut cmds)
+    app.inbox.news(mut s, n, mut cmds)
+    app.stats.news(mut s, n, mut cmds)
+    app.collection.news(mut s, n, mut cmds)
+    app.rulebook.news(mut s, n, mut cmds)
+    app.settings.news(mut s, n, mut cmds)
+    app.subject.news(mut s, n, mut cmds)
+    app.onboarding.news(mut s, n, mut cmds)
+    app.visits.news(mut s, n, mut cmds)
+    app.widget.news(mut s, n, mut cmds)
+    app.overlay.news(mut s, n, mut cmds)
 }

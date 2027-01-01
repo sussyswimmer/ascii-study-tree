@@ -1,0 +1,47 @@
+/// The one who does what the screens ask for: it holds the store, the tracker, the link lock and the desktop, and nothing else in the app
+/// does. It runs between the turns of the loop, never inside a screen's `on`.
+namespace app
+
+pub struct Work {
+    /// What happened since it was last taken, in order.
+    news: Vec<News> = []
+    /// The made-up garden (--sample), in place of everything else here.
+    sample: Option<app.sample.World> = .None
+}
+
+/// Opens the garden and everything around it, and puts what they say into the state. The state's clock and zone are right already.
+pub fn Work.open(mut s: State) -> Work {
+    s.wait = Wait {}
+    let w = Work {}
+    if s.sample_on {
+        let world = app.sample.World.new(s.wall_ms, s.zone)
+        world.at_moment(s.sample_moment, mut s)
+        world.show(mut s)
+        w.sample = .Some(move world)
+        w.news.push(.Read)
+        w.news.push(.Desktop)
+        // A minute of the sample goes by at every look, so a session shows itself.
+        s.wait.look = true
+    }
+    w
+}
+
+/// Does one thing. Whatever it changed is in the state before the answer goes out.
+pub fn Work.carry(mut w: Work, mut s: State, move ask: Ask) -> Answer {
+    let taken = std.mem.take(mut w.sample)
+    if move taken is .Some(world) {
+        let answer = world.carry(mut s, move ask, mut w.news)
+        w.sample = .Some(move world)
+        return answer
+    }
+    match move ask {
+        .Look => .Good(.Done)
+        .Tick => .Good(.Done)
+        _ => .Bad("This does not work yet.")
+    }
+}
+
+pub fn Work.take_news(mut w: Work) -> Vec<News> { std.mem.take(mut w.news) }
+
+/// Saves the last of it. Called once, as the app ends.
+pub fn Work.close(mut w: Work) { w.news.clear() }

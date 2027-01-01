@@ -1,0 +1,53 @@
+/// A subject's own card: its hours, its branch, its last sessions and its keyword rules (spec 2.11).
+namespace app.subject
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Close
+}
+
+/// The card was just opened: asks for what it shows.
+pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = cmds.len()
+    s.subject.problem = ""
+}
+
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Subject", wide: false, top: s.card_top() }, Msg.Close) { mut v =>
+        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
+    }
+}
+
+/// What lies over everything while the card is open: its menus.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.subject.problem
+    let _ = v.vp()
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.subject.problem
+    match move m {
+        .Close => cmds.send(app.Msg.Close)
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Subject, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.subject.problem = why }
+}
+
+/// Something happened of its own accord. Heard whether the card is open or not.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.subject.problem
+}

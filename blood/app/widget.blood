@@ -1,0 +1,54 @@
+/// The mini widget's window: the tip of the branch being studied, the time and Start or Stop (spec 2.8).
+namespace app.widget
+
+pub struct State {
+    /// What went wrong last, in a plain sentence; "" when nothing did.
+    pub problem: str = ""
+}
+
+pub fn State.new() -> State { State {} }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Close
+}
+
+/// The mini widget's window. Its picture and its words come with the widget's own screen; until then it says what it is.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let _ = s.shown
+    let st = v.style(ui.Style { pad: ui.Insets.all(12.0), ..app.theme.surface() })
+    v.col("widget", ui.Box { style: st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+            v.decorative()
+            app.kit.text(mut v, "name", "Tilth", app.theme.title())
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            app.kit.icon_button(mut v, "close", "Close the widget", .Close, false, .Close)
+        }
+        app.kit.rule2(mut v, "rule")
+        v.spacer("room", .Fixed(0.0), .Fill)
+        app.kit.meter(mut v, "bar", 0.0, 36)
+        app.kit.text(mut v, "words", "The widget's picture is not here yet.", app.theme.small())
+    }
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = s.widget.problem
+    match move m {
+        .Close => cmds.send(app.Msg.Widget(false))
+    }
+}
+
+/// What came of an Ask made with `s.ask(.Widget, tag, …)`.
+pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = tag.len()
+    let _ = cmds.len()
+    if move a is .Bad(why) { s.widget.problem = why }
+}
+
+/// Something happened of its own accord.
+pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
+    let _ = n is .Read
+    let _ = cmds.len()
+    let _ = s.widget.problem
+}

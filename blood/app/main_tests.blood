@@ -43,10 +43,10 @@ fn Desk.key(mut d: Desk, mut s: State, key: ui.KeyIn) {
     d.show(s)
 }
 
-fn rail_id(name: str) -> ui.Id { ui.key("root").child("left").child("rail").child("in").child(name).child("box").child("b").child("action") }
+fn rail_id(name: str) -> ui.Id { ui.key("root").child("left").child("nav").child("rail").child("in").child(name).child("box").child("b").child("action") }
 
 fn kit_id() -> ui.Id { card_at("gallery").child("card") }
-fn composer_id() -> ui.Id { ui.key("root").child("foot").child("composer") }
+fn composer_id() -> ui.Id { ui.key("root").child("foot").child("composer").child("bar") }
 
 fn sample(subjects: u64, inbox: i64) -> rules.Garden {
     let list: Vec<rules.Subject> = []
@@ -78,7 +78,7 @@ test "a press on the shell stays on the shell, and a press beside it reaches the
     let s = fresh()
     s.panel = .Settings
     let d = open(s)
-    let .Some(r) = d.w.rect_of(ui.key("root").child("left").child("rail")) else { assert false; return }
+    let .Some(r) = d.w.rect_of(ui.key("root").child("left").child("nav").child("rail")) else { assert false; return }
     assert r.x == 0.0 && r.w == app.theme.RAIL && r.h == WINDOW_H
     // The rail's own ground, between two of its entries.
     d.click(mut s, 26.0, 430.0)
@@ -112,13 +112,13 @@ test "the shell stands where the original's does: rail 52 wide, the card 16 from
     let .Some(b) = d.w.rect_of(composer_id()) else { assert false; return }
     assert b.h == app.theme.COMPOSER_H && b.y + b.h == WINDOW_H - app.theme.COMPOSER_GAP
     assert b.w == app.theme.COMPOSER_W && (b.x + b.w / 2.0 - WINDOW_W / 2.0).abs() <= 0.5
-    assert composer_w(1100.0) == 680.0 && composer_w(760.0) == 760.0 - 104.0 - 32.0
+    assert app.composer.composer_w(1100.0) == 680.0 && app.composer.composer_w(760.0) == 760.0 - 104.0 - 32.0
     let .Some(p) = d.w.rect_of(ui.key("root").child("picture")) else { assert false; return }
     assert p.x == 0.0 && p.y == 0.0 && p.w == WINDOW_W && p.h == WINDOW_H
     let .Some(e) = d.w.rect_of(rail_id("stats")) else { assert false; return }
     assert e.x == 4.0 && e.w == 44.0 && e.h == app.theme.NAV_H
     // The open card's entry carries a mark at the rail's own edge.
-    let .Some(m) = d.w.rect_of(ui.key("root").child("left").child("rail").child("in").child("settings").child("mark").child("bar")) else { assert false; return }
+    let .Some(m) = d.w.rect_of(ui.key("root").child("left").child("nav").child("rail").child("in").child("settings").child("mark").child("bar")) else { assert false; return }
     assert m.x == 0.0 && m.w == 2.0 && m.h == 18.0
 }
 
@@ -239,7 +239,7 @@ test "the rail's entries say what they open, open it, and close it when pressed 
     s.read = .Some(sample(2, 3))
     let d = open(s)
     assert d.w.a11y.speak(rail_id("home")) == "Back to the tree, button"
-    assert d.w.a11y.speak(ui.key("root").child("left").child("rail").child("in").child("inbox-slot").child("inbox").child("box").child("b").child("action")) == "Inbox, 3 to review, button"
+    assert d.w.a11y.speak(ui.key("root").child("left").child("nav").child("rail").child("in").child("inbox-slot").child("inbox").child("box").child("b").child("action")) == "Inbox, 3 to review, button"
     assert d.w.a11y.speak(rail_id("stats")) == "Stats, button"
     assert d.w.a11y.speak(rail_id("collection")) == "Collection, button"
     assert d.w.a11y.speak(rail_id("rules")) == "Rules, button"
@@ -274,7 +274,7 @@ test "the rail's entries say what they open, open it, and close it when pressed 
 test "the top line says the streak and today against the goal, and moves left of a card or into a strip above it" {
     let s = fresh()
     let d = open(s)
-    let line = ui.key("root").child("line").child("line")
+    let line = ui.key("root").child("line").child("notes").child("line")
     assert d.w.rect_of(line) is .None && !s.has_top_line()
     s.read = .Some(sample(0, 0))
     let d0 = open(s)
@@ -459,7 +459,7 @@ test "the widget and the overlay are windows of their own with named controls" {
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, widget_draw)
-    let close = ui.key("widget").child("head").child("close").child("action")
+    let close = ui.key("page").child("widget").child("head").child("close").child("action")
     assert w.a11y.speak(close) == "Close the widget, button"
     w.input_with(mut s, .Activate { id: close }, widget_draw, drive)
     assert !s.widget_on
@@ -468,11 +468,11 @@ test "the widget and the overlay are windows of their own with named controls" {
     o.prefer(.Instant)
     let osh = ui.FakeShell {}
     let _ = o.step_with(s, mut osh, ui.OutlineText {}, overlay_draw)
-    let .Some(title) = o.a11y.node(ui.key("overlay").child("title")) else { assert false; return }
+    let .Some(title) = o.a11y.node(ui.key("page").child("overlay").child("title")) else { assert false; return }
     assert title.role is .Heading
-    let back = ui.key("overlay").child("actions").child("back").child("action")
+    let back = ui.key("page").child("overlay").child("actions").child("back").child("action")
     assert o.a11y.speak(back) == "Back to work, button"
-    assert o.a11y.speak(ui.key("overlay").child("actions").child("allow").child("action")) == "Allow 5 min, button"
+    assert o.a11y.speak(ui.key("page").child("overlay").child("actions").child("allow").child("action")) == "Allow 5 min, button"
     o.input_with(mut s, .Activate { id: back }, overlay_draw, drive)
     assert !s.overlay_on
 }
