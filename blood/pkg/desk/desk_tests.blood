@@ -82,3 +82,9 @@ test "how Tilth's own window stands" {
     assert own_of(7) == Own { there: true, maximized: true, minimized: true }
     assert own_of(9) == Own { there: true, maximized: false, minimized: false, full: true }
 }
+
+test "the tray's picture is told to the system with what it is" {
+    assert tray_flags(.Linux, false) == 0 && tray_flags(.MacOs, false) == 1 && tray_flags(.Windows, false) == 2
+    // The mark of a running session is for the tray alone, so a notification does not carry it.
+    assert tray_flags(.Linux, true) == 4 && tray_flags(.MacOs, true) == 5 && tray_flags(.Windows, true) == 6
+}

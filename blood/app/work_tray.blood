@@ -41,7 +41,7 @@ priv fn show_icon(running: bool, mac: bool) -> bool needs { desk.Sys } {
         (true, true) => app.png.read(assets.TRAY_MAC_RUNNING)
     }
     let .Some(icon) = file else { return false }
-    desk.tray_show(icon.rgba, icon.w, icon.h)
+    desk.tray_show(icon.rgba, icon.w, icon.h, running)
 }
 
 /// Puts the icon up for the first time.

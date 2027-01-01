@@ -41,6 +41,9 @@ static struct {
     // The picture as the bus wants it: ARGB, highest byte first.
     uint8_t *argb;
     uint32_t w, h;
+    // The last one without the mark of a running session, which notifications carry.
+    uint8_t *plain;
+    uint32_t plain_w, plain_h;
     uint8_t *tip;
     size_t tip_len;
     Line now[LINES], next[LINES];
@@ -477,7 +480,6 @@ static bool connected(void) {
 static bool tray_answered(void) { return tray.owner_serial == 0u && tray.host_serial == 0u; }
 
 int32_t tilth_desk_tray_show(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t flags) {
-    (void)flags;
     if (!rgba || w == 0u || h == 0u || w > 512u || h > 512u || len != (size_t)w * h * 4u) return 0;
     uint8_t *argb = malloc(len);
     if (!argb) return 0;
@@ -486,6 +488,16 @@ int32_t tilth_desk_tray_show(const uint8_t *rgba, size_t len, uint32_t w, uint32
         argb[i + 1u] = rgba[i];
         argb[i + 2u] = rgba[i + 1u];
         argb[i + 3u] = rgba[i + 2u];
+    }
+    if (!(flags & TILTH_TRAY_MARKED)) {
+        uint8_t *plain = malloc(len);
+        if (plain) {
+            memcpy(plain, argb, len);
+            free(tray.plain);
+            tray.plain = plain;
+            tray.plain_w = w;
+            tray.plain_h = h;
+        }
     }
     free(tray.argb);
     tray.argb = argb;
@@ -618,21 +630,21 @@ int32_t tilth_desk_notify(const uint8_t *title, size_t title_len, const uint8_t 
     out_align(&b, 8u);
     out_text(&b, "desktop-entry");
     out_v_text(&b, "s", TILTH_APP_ID);
-    if (tray.argb) {
+    if (tray.plain) {
         // Tilth's own mark, as (iiibiiay): width, height, row, alpha, bits, channels, RGBA.
         out_align(&b, 8u);
         out_text(&b, "image-data");
         out_type(&b, "(iiibiiay)");
         out_align(&b, 8u);
-        out_u32(&b, tray.w);
-        out_u32(&b, tray.h);
-        out_u32(&b, tray.w * 4u);
+        out_u32(&b, tray.plain_w);
+        out_u32(&b, tray.plain_h);
+        out_u32(&b, tray.plain_w * 4u);
         out_bool(&b, true);
         out_u32(&b, 8u);
         out_u32(&b, 4u);
         BusArray bytes = out_array(&b, 1u);
-        for (size_t i = 0u; i < (size_t)tray.w * tray.h * 4u; i += 4u) {
-            const uint8_t *p = tray.argb + i;
+        for (size_t i = 0u; i < (size_t)tray.plain_w * tray.plain_h * 4u; i += 4u) {
+            const uint8_t *p = tray.plain + i;
             const uint8_t rgba[4] = { p[1], p[2], p[3], p[0] };
             out_bytes(&b, rgba, 4u);
         }

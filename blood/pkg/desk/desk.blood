@@ -380,9 +380,14 @@ pub fn wait_fd() -> Option<i32> needs { Sys } {
 
 /// Shows the icon in the tray or the menu bar, or changes its picture: `w` by `h` pixels of RGBA. False when there is no tray, where closing the garden's
 /// window has to quit. A tray that comes later shows the icon by itself and says so with `Event.Tray`.
-pub fn tray_show(rgba: [u8], w: u32, h: u32) -> bool needs { Sys } {
-    let flags: u32 = if std.os.target() is .MacOs { 1 } else if std.os.target() is .Windows { 2 } else { 0 }
-    Sys.raw_tray_show(rgba, w, h, flags) == 1
+/// `marked` says the picture has the mark of a running session, which is for the tray alone: a notification carries the last one without it.
+pub fn tray_show(rgba: [u8], w: u32, h: u32, marked: bool) -> bool needs { Sys } {
+    Sys.raw_tray_show(rgba, w, h, tray_flags(std.os.target(), marked)) == 1
+}
+
+priv fn tray_flags(on: std.os.Os, marked: bool) -> u32 {
+    let flags: u32 = if on is .MacOs { 1 } else if on is .Windows { 2 } else { 0 }
+    if marked { flags + 4 } else { flags }
 }
 
 /// The tooltip and the menu as they now read.

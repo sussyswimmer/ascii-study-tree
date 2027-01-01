@@ -187,6 +187,7 @@ int32_t tilth_desk_wait_fd(void);
 enum {
     TILTH_TRAY_TEMPLATE = 1,  // the picture is a shape for the system to tint (Mac)
     TILTH_TRAY_CLICKS = 2,    // a left click is an event of its own and does not open the menu (Windows)
+    TILTH_TRAY_MARKED = 4,    // the picture has the mark of a running session: notifications keep the last one without it (Linux)
 };
 
 enum {
