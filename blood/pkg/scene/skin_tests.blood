@@ -610,12 +610,6 @@ test "skin: a point in an old garden rebuilds the studied subject alone" {
     assert is_whole(t, build_tree(mut pal, reseeded, colours, 4, Set.new()))
 }
 
-priv fn median(list: [f64]) -> f64 {
-    let sorted = list.to_vec()
-    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
-    sorted[sorted.len() / 2]
-}
-
 test "skin: a tick in an old garden costs a small part of a whole build" {
     provide { std.sys.Host } {
         let colours = colours_of(24)
@@ -641,26 +635,12 @@ test "skin: a tick in an old garden costs a small part of a whole build" {
             now = move next
         }
         // Both are measured in the same run, so the comparison holds on any machine.
-        assert median(ticks) < whole / 4.0
+        assert base.yardstick.median(ticks) < whole / 4.0
     }
 }
 
 /// Milliseconds a timer has run.
 priv fn ms_of(timer: std.time.Timer) -> f64 needs { std.sys.Clock } { timer.elapsed_ns().to_f64() / 1000000.0 }
-
-/// Milliseconds a fixed piece of arithmetic takes, which owes nothing to the code under test: how the limits stretch on a slow or busy machine.
-priv fn yard() -> f64 needs { std.sys.Clock } {
-    let cells = Vec.filled(4096, 0.0f64)
-    let timer = std.time.Timer.start()
-    let x: f64 = 0.0
-    for i in 0u64..1000000 {
-        x += i.to_f64().sqrt() * (i.to_f64() * 0.001).sin()
-        cells[i % 4096] = x
-    }
-    let took = ms_of(timer)
-    assert cells[7].is_finite()
-    took
-}
 
 test "skin: a big tree's shape, the placeholder tree's mesh and a big tree's mesh are made in time" {
     provide { std.sys.Host } {
@@ -669,7 +649,7 @@ test "skin: a big tree's shape, the placeholder tree's mesh and a big tree's mes
         let bigs: Vec<f64> = []
         let yards: Vec<f64> = []
         for run in 0u32..9 {
-            yards.push(yard())
+            yards.push(base.yardstick.yard())
             let timer = std.time.Timer.start()
             let shape = shape_of(run, old_points(0.0))
             shapes.push(ms_of(timer))
@@ -683,9 +663,9 @@ test "skin: a big tree's shape, the placeholder tree's mesh and a big tree's mes
             bigs.push(ms_of(big))
         }
         // Medians, so one slow run fails nothing. A garden at rest pays none of these: a minute of study pays the first and a part of the others.
-        let slow = std.num.max(1.0, median(yards) / 9.0)
-        assert median(shapes) < 4.5 * slow
-        assert median(meshes) < 100.0 * slow
-        assert median(bigs) < 600.0 * slow
+        let slow = base.yardstick.slowness(yards)
+        assert base.yardstick.median(shapes) < 4.5 * slow
+        assert base.yardstick.median(meshes) < 100.0 * slow
+        assert base.yardstick.median(bigs) < 600.0 * slow
     }
 }

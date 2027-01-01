@@ -1,0 +1,35 @@
+/// How much slower this machine is than the one the tests' speed limits were set on. A limit is multiplied by it, so that a slow or busy machine still passes and a
+/// slower build does not. Measure it beside the code under test, so that both meet the same load. It never shrinks a limit. Used by tests alone.
+namespace base.yardstick
+
+/// Milliseconds the yardstick took where the limits were set.
+const YARD: f64 = 9.0
+
+/// The time a fixed piece of arithmetic takes, in milliseconds, which owes nothing to the code under test.
+pub fn yard() -> f64 {
+    let from = std.perf.now_ns()
+    let cells = Vec.filled(4096, 0.0f64)
+    let x = 0.0
+    for i in 0u64..1000000 {
+        x += i.to_f64().sqrt() * (i.to_f64() * 0.001).sin()
+        cells[i % 4096] = x
+    }
+    // What came of it is used, so that none of it is left out.
+    if (x + cells[7]).is_finite() { (std.perf.now_ns() - from).to_f64() / 1000000.0 } else { 0.0 }
+}
+
+pub fn median(list: [f64]) -> f64 {
+    let sorted = list.to_vec()
+    sorted.sort()
+    sorted[sorted.len() / 2]
+}
+
+/// What a limit is multiplied by, from several measurements.
+pub fn slowness(yards: [f64]) -> f64 { (median(yards) / YARD).max(1.0) }
+
+/// The same from five measurements made here and now.
+pub fn slowness_now() -> f64 {
+    let yards: Vec<f64> = []
+    for _ in 0..5u32 { yards.push(yard()) }
+    slowness(yards)
+}

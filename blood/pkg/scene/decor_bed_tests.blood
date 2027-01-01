@@ -199,5 +199,5 @@ test "decor bed: with all 21 built, choosing them costs a frame under a tenth of
     let (start, n) = (std.perf.now_ns(), 0u64)
     for i in 0..2000 { n += drawn(mut bed, mut pal, rig, 0.0, i % 2 == 0).len() }
     assert n == 42000
-    assert (std.perf.now_ns() - start).to_f64() / 2000.0 / 1e6 < 0.1
+    assert (std.perf.now_ns() - start).to_f64() / 2000.0 / 1e6 < 0.1 * base.yardstick.slowness_now()
 }

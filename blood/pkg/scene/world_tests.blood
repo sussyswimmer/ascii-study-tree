@@ -260,27 +260,6 @@ test "the land grows with every point and never stops" {
     for seed in SEEDS { for v in flat(plot_at(seed, plot_count(1000000000.0) - 1)) { assert v.is_finite() } }
 }
 
-/// Milliseconds a fixed piece of arithmetic takes, which owes nothing to the code under test.
-priv fn yardstick() -> f64 needs { std.sys.Clock } {
-    let from = std.sys.Clock.now()
-    let cells: Vec<f32> = []
-    for _ in 0..4096u32 { cells.push(0.0) }
-    let x = 0.0
-    for i in 0..1000000u64 {
-        x += i.to_f64().sqrt() * (i.to_f64() * 0.001).sin()
-        cells[i % 4096] = x.to_f32()
-    }
-    assert (x + cells[7].to_f64()).is_finite()
-    (std.sys.Clock.now() - from).to_f64() / 1000000.0
-}
-
-priv fn median(xs: [f64]) -> f64 {
-    let sorted: Vec<f64> = []
-    for x in xs { sorted.push(x) }
-    sorted.sort()
-    sorted[sorted.len() / 2]
-}
-
 // A 60 x 40 rect at a million points. The limit stretches by how much longer this machine takes over the yardstick than the one it was set on, and never shrinks.
 // The yardstick runs beside each measurement, so both meet the same load.
 test "finding the plots in view stays quick in a huge garden" {
@@ -290,7 +269,7 @@ test "finding the plots in view stays quick in a huge garden" {
         let yards: Vec<f64> = []
         let cx = world_radius(1000000.0) * 0.5
         for n in 0..25u32 {
-            let yard = yardstick()
+            let yard = base.yardstick.yard()
             let from = std.sys.Clock.now()
             let got = land.plots_in(1000000.0, cx, -20.0, cx + 60.0, 20.0)
             let took = (std.sys.Clock.now() - from).to_f64() / 1000000.0
@@ -299,9 +278,9 @@ test "finding the plots in view stays quick in a huge garden" {
             runs.push(took)
             yards.push(yard)
         }
-        let slowness = (median(yards) / 9.0).max(1.0)
-        std.sys.Stdio.eprintln("plots in a 60 x 40 rect at 1e6 points: median ${median(runs)} ms, yardstick ${median(yards)} ms")
-        assert median(runs) < 5.0 * slowness
+        let slowness = base.yardstick.slowness(yards)
+        std.sys.Stdio.eprintln("plots in a 60 x 40 rect at 1e6 points: median ${base.yardstick.median(runs)} ms, yardstick ${base.yardstick.median(yards)} ms")
+        assert base.yardstick.median(runs) < 5.0 * slowness
     }
 }
 

@@ -808,27 +808,6 @@ priv fn five_years() -> rules.StatsData {
     data
 }
 
-// The middle of a few times, in ms.
-priv fn median(list: Vec<f64>) -> f64 {
-    let sorted = list.clone()
-    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
-    sorted[sorted.len() / 2]
-}
-
-// The same arithmetic on every machine, in ms: how the limits below stretch on a slow or busy one.
-priv fn yard() -> f64 needs { std.sys.Clock } {
-    let cells: Vec<f64> = []
-    for i in 0..4096 { cells.push(0.0) }
-    let timer = std.time.Timer.start()
-    for i in 0u64..1000000 {
-        let x = i.to_f64()
-        cells[i % 4096] = cells[i % 4096] + x.sqrt() * (x * 0.001).sin()
-    }
-    let took = timer.elapsed_ns().to_f64() / 1000000.0
-    assert cells[1] == cells[1]
-    took
-}
-
 // How long one view takes, and something it found, so its work is used.
 priv fn time_view(which: u64, data: rules.StatsData, q: Query, r: Range, zone: base.zone.Zone) -> (f64, i64) needs { std.sys.Clock } {
     let timer = std.time.Timer.start()
@@ -857,9 +836,7 @@ test "speed: every view answers within 50 ms on 5 years of data" {
         let r = resolve_range(data, all(), "", zone) ?? today_only()
         let filtered = Query { range: .All, section_id: .Some("c1"), source: .Some(.Manual) }
         for which in 0u64..10 {
-            let yards: Vec<f64> = []
-            for i in 0..5 { yards.push(yard()) }
-            let slowness = std.num.max(1.0, median(yards) / 9.0)
+            let slowness = base.yardstick.slowness_now()
             for q in [all(), filtered.clone()] {
                 let times: Vec<f64> = []
                 for i in 0..7 {
@@ -867,7 +844,7 @@ test "speed: every view answers within 50 ms on 5 years of data" {
                     assert t.1 > 0
                     times.push(t.0)
                 }
-                let took = median(times)
+                let took = base.yardstick.median(times)
                 assert took < 50.0 * slowness
             }
         }

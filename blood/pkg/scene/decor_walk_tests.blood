@@ -285,7 +285,12 @@ test "decor walk: in 331 gardens everything stands clear, in sight and where it 
     let (cams, slots) = (sights(isle), slots_near())
     assert cams.len() == 90
     let t = Tally { }
-    for seed: u32 in 1..EVERYDAY + 1 { walk(mut t, seed, cams, slots) }
+    // Beside the gardens, so that both meet the same load.
+    let yards: Vec<f64> = []
+    for seed: u32 in 1..EVERYDAY + 1 {
+        if seed % 6 == 1 { yards.push(base.yardstick.yard()) }
+        walk(mut t, seed, cams, slots)
+    }
     for seed in HARD_SEEDS { walk(mut t, seed, cams, slots) }
     std.test.assert_eq("gardens laid out wrong", "${t.wrong}", "[]")
     let n = t.gardens.to_f64()
@@ -296,7 +301,7 @@ test "decor walk: in 331 gardens everything stands clear, in sight and where it 
     assert t.same_side.to_f64() <= 0.2 * n
     assert t.overlapped.to_f64() <= 0.05 * n
     std.test.assert_eq("forward, among soft growth, round the back, one side, overlapped", "${t.forward} ${t.brushed} ${t.round_back} ${t.same_side} ${t.overlapped}", "8 108 1 33 12")
-    assert t.slowest < 400.0
+    assert t.slowest < 400.0 * base.yardstick.slowness(yards)
 }
 
 test "decor walk: the trees the places are held to are the trees there are" {

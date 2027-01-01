@@ -478,5 +478,5 @@ test "a frame costs next to nothing to work out" {
     }
     let each = (std.perf.now_ns() - begin).to_f64() / 20000.0 / 1000000.0
     assert n > 0
-    assert each < 0.05
+    assert each < 0.05 * base.yardstick.slowness_now()
 }

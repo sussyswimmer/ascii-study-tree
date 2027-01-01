@@ -974,6 +974,8 @@ priv fn frame_ms(w: World, visitor: bool) -> f64 {
 
 test "a frame's five animals cost under half a millisecond, with a visitor or without" {
     let w = world()
-    assert frame_ms(w, false) < 0.5
-    assert frame_ms(w, true) < 0.5
+    for visitor in [false, true] {
+        let took = frame_ms(w, visitor)
+        assert took < 0.5 * base.yardstick.slowness_now()
+    }
 }
