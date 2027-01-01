@@ -58,11 +58,12 @@ static size_t give(uint8_t *out, size_t room, const void *text, size_t len) {
 // ---- the X server ----
 
 enum {
-    A_ACTIVE, A_NAME, A_PID, A_CLIENTS, A_WORKAREA, A_DESKTOP, A_UTF8, ATOMS
+    A_ACTIVE, A_NAME, A_PID, A_CLIENTS, A_WORKAREA, A_DESKTOP, A_UTF8,
+    A_STATE, A_MAX_H, A_MAX_V, A_HIDDEN, ATOMS
 };
 static const char *const ATOM_NAMES[ATOMS] = {
     "_NET_ACTIVE_WINDOW", "_NET_WM_NAME", "_NET_WM_PID", "_NET_CLIENT_LIST", "_NET_WORKAREA", "_NET_CURRENT_DESKTOP",
-    "UTF8_STRING",
+    "UTF8_STRING", "_NET_WM_STATE", "_NET_WM_STATE_MAXIMIZED_HORZ", "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_HIDDEN",
 };
 
 typedef struct Hold {
@@ -274,8 +275,7 @@ static xcb_get_property_reply_t *clients(const xcb_window_t **w, size_t *n) {
     return r;
 }
 
-int32_t tilth_desk_forward(int64_t pid) {
-    if (pid <= 0 || !x_up()) return 0;
+static xcb_window_t window_of(int64_t pid) {
     const xcb_window_t *w = NULL;
     size_t n = 0u;
     xcb_get_property_reply_t *r = clients(&w, &n);
@@ -283,12 +283,56 @@ int32_t tilth_desk_forward(int64_t pid) {
     while (n-- > 0u && found == XCB_WINDOW_NONE)
         if (pid_of(w[n]) == pid) found = w[n];
     free(r);
-    if (found == XCB_WINDOW_NONE) return 0;
-    // 2: asked for by the user's own tool, not by an app that wants to push itself forward.
-    xcb_client_message_event_t e = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = found,
-                                     .type = x.atom[A_ACTIVE], .data.data32 = { 2u, XCB_CURRENT_TIME, 0u } };
+    return found;
+}
+
+// Asks the window manager to do something to a window.
+static void tell_manager(xcb_window_t w, xcb_atom_t what, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    xcb_client_message_event_t e = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = w,
+                                     .type = what, .data.data32 = { a, b, c, d } };
     xcb_send_event(x.c, 0, x.s->root, XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT,
                    (const char *)&e);
+}
+
+// 2: asked for by the user's own tool, not by an app that wants to push itself forward.
+static void bring_forward(xcb_window_t w) { tell_manager(w, x.atom[A_ACTIVE], 2u, XCB_CURRENT_TIME, 0u, 0u); }
+
+int32_t tilth_desk_forward(int64_t pid) {
+    if (pid <= 0 || !x_up()) return 0;
+    xcb_window_t found = window_of(pid);
+    if (found == XCB_WINDOW_NONE) return 0;
+    bring_forward(found);
+    xcb_flush(x.c);
+    return 1;
+}
+
+// ---- Tilth's own main window ----
+
+// The panels are not the window manager's, so the one window it lists of this process is the main one.
+int32_t tilth_desk_own(void) {
+    xcb_window_t w = x_up() ? window_of((int64_t)getpid()) : XCB_WINDOW_NONE;
+    if (w == XCB_WINDOW_NONE) return 0;
+    int32_t how = TILTH_OWN_THERE;
+    bool wide = false, tall = false;
+    xcb_get_property_reply_t *r = property(w, x.atom[A_STATE], XCB_ATOM_ATOM, 32u);
+    if (r && r->format == 32u) {
+        const xcb_atom_t *is = xcb_get_property_value(r);
+        for (size_t n = (size_t)xcb_get_property_value_length(r) / 4u; n-- > 0u;) {
+            wide = wide || is[n] == x.atom[A_MAX_H];
+            tall = tall || is[n] == x.atom[A_MAX_V];
+            if (is[n] == x.atom[A_HIDDEN]) how |= TILTH_OWN_MINIMIZED;
+        }
+    }
+    free(r);
+    return wide && tall ? how | TILTH_OWN_MAXIMIZED : how;
+}
+
+int32_t tilth_desk_set_own(int32_t how) {
+    xcb_window_t w = x_up() ? window_of((int64_t)getpid()) : XCB_WINDOW_NONE;
+    if (w == XCB_WINDOW_NONE) return 0;
+    // 1: add these. The last 1: an app asks, not a pager.
+    if (how & TILTH_OWN_MAXIMIZE) tell_manager(w, x.atom[A_STATE], 1u, x.atom[A_MAX_H], x.atom[A_MAX_V], 1u);
+    if (how & TILTH_OWN_RAISE) bring_forward(w);
     xcb_flush(x.c);
     return 1;
 }

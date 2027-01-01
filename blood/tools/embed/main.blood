@@ -30,6 +30,10 @@ priv fn pictures() -> Vec<(str, str)> {
     [
     ("LINK_ICON_32", "../extension/icon-32.png"),
     ("LINK_ICON_128", "../extension/icon-128.png"),
+    ("TRAY", "../src-tauri/icons/tray.png"),
+    ("TRAY_RUNNING", "../src-tauri/icons/tray-running.png"),
+    ("TRAY_MAC", "../src-tauri/icons/tray-mac.png"),
+    ("TRAY_MAC_RUNNING", "../src-tauri/icons/tray-mac-running.png"),
 ]
 }
 

@@ -68,6 +68,24 @@ int64_t tilth_desk_idle_ms(void);
 // the front on, so there it only allows the other app to take it, and returns 0.
 int32_t tilth_desk_forward(int64_t pid);
 
+// ---- Tilth's own main window ----
+
+enum {
+    TILTH_OWN_THERE = 1,      // it is open and not hidden
+    TILTH_OWN_MAXIMIZED = 2,  // also while it is minimized and comes back maximized (Windows, X11)
+    TILTH_OWN_MINIMIZED = 4,
+};
+// How the one window of this program that the taskbar or the Dock shows stands: the flags above, or 0
+// when there is none. Panels are not it. A Mac window is never maximized.
+int32_t tilth_desk_own(void);
+
+enum {
+    TILTH_OWN_RAISE = 1,     // out of the taskbar or the Dock if it is there, and to the front with the keyboard
+    TILTH_OWN_MAXIMIZE = 2,  // nothing on a Mac
+};
+// Does that to it. Returns 1 when the system was asked, 0 when there is no such window.
+int32_t tilth_desk_set_own(int32_t how);
+
 // ---- screens ----
 
 typedef struct TilthScreen {

@@ -59,6 +59,12 @@ pub shareable extern service Sys {
     fn raw_notify(title: [u8], body: [u8]) -> i32 = "tilth_desk_notify"
 
     @target(os = "macos", os = "linux", os = "windows")
+    fn raw_own() -> i32 = "tilth_desk_own"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_set_own(how: i32) -> i32 = "tilth_desk_set_own"
+
+    @target(os = "macos", os = "linux", os = "windows")
     fn raw_login(name: [u8]) -> i32 = "tilth_desk_login"
 
     @target(os = "macos", os = "linux", os = "windows")
@@ -175,6 +181,24 @@ pub fn idle_s() -> Option<i64> needs { Sys } {
 
 /// Brings the app of that process to the front. False when the system does not let Tilth.
 pub fn forward(pid: i64) -> bool needs { Sys } { Sys.raw_forward(pid) == 1 }
+
+// ---- Tilth's own main window ----
+
+/// How Tilth's own window stands: open and not hidden, filling the screen (also while it is minimized and would come back so; never on a Mac), and in the
+/// taskbar or the Dock.
+@derive(Copy, Eq, Show)
+pub struct Own { there: bool, maximized: bool, minimized: bool }
+
+/// The window that the taskbar or the Dock shows. Panels are not it, and a hidden one is not there.
+pub fn own() -> desk.Own needs { Sys } { own_of(Sys.raw_own()) }
+
+priv fn own_of(flags: i32) -> desk.Own { Own { there: flags & 1 != 0, maximized: flags & 2 != 0, minimized: flags & 4 != 0 } }
+
+/// Brings it to the front with the keyboard, out of the taskbar if it was there. False when it is not on screen yet.
+pub fn raise() -> bool needs { Sys } { Sys.raw_set_own(1) == 1 }
+
+/// Makes it fill its screen. Nothing on a Mac. False when it is not on screen yet.
+pub fn maximize() -> bool needs { Sys } { Sys.raw_set_own(2) == 1 }
 
 // ---- screens ----
 

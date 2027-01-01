@@ -377,6 +377,38 @@ int32_t tilth_desk_forward(int64_t pid) {
     }
 }
 
+// ---- Tilth's own main window ----
+
+// The one with a title bar. Panels and AppKit's own windows are not it.
+static NSWindow *main_window(void) {
+    if (!at_home()) return nil;
+    for (NSWindow *w in NSApp.windows)
+        if ((w.styleMask & NSWindowStyleMaskTitled) && ![w isKindOfClass:NSPanel.class] && (w.visible || w.miniaturized)) return w;
+    return nil;
+}
+
+int32_t tilth_desk_own(void) {
+    @autoreleasepool {
+        NSWindow *w = main_window();
+        return !w ? 0 : w.miniaturized ? TILTH_OWN_THERE | TILTH_OWN_MINIMIZED : TILTH_OWN_THERE;
+    }
+}
+
+int32_t tilth_desk_set_own(int32_t how) {
+    @autoreleasepool {
+        NSWindow *w = main_window();
+        if (!w) return 0;
+        if (how & TILTH_OWN_RAISE) {
+            if (w.miniaturized) [w deminiaturize:nil];
+            [w makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+            // macOS 14 and later let a program behind another do that only when it was asked to come forward.
+            (void)tilth_desk_forward((int64_t)getpid());
+        }
+        return 1;
+    }
+}
+
 // ---- screens ----
 
 // AppKit counts from the foot of the first screen upward, and desk.h from its top down.

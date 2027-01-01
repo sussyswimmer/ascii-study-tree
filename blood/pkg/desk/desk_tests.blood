@@ -57,3 +57,10 @@ test "nothing comes of a click on the first line, or of what is not known" {
     assert event_of(0, 0) is .None
     assert event_of(99, 1) is .None
 }
+
+test "how Tilth's own window stands" {
+    assert own_of(0) == Own { there: false, maximized: false, minimized: false }
+    assert own_of(1) == Own { there: true, maximized: false, minimized: false }
+    assert own_of(3) == Own { there: true, maximized: true, minimized: false }
+    assert own_of(7) == Own { there: true, maximized: true, minimized: true }
+}

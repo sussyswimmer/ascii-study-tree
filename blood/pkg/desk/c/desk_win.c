@@ -638,6 +638,42 @@ int32_t tilth_desk_forward(int64_t pid) {
     return 0;
 }
 
+// ---- Tilth's own main window ----
+
+// One of the app's own windows that the taskbar shows: not a panel, not owned, and not hidden.
+static BOOL CALLBACK is_main(HWND w, LPARAM out) {
+    LONG_PTR kind = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (kind & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return TRUE;
+    *(HWND *)out = w;
+    return FALSE;
+}
+
+static HWND main_window(void) {
+    HWND w = NULL;
+    (void)EnumThreadWindows(GetCurrentThreadId(), is_main, (LPARAM)&w);
+    return w;
+}
+
+int32_t tilth_desk_own(void) {
+    HWND w = main_window();
+    WINDOWPLACEMENT p = { .length = sizeof p };
+    if (!w || !GetWindowPlacement(w, &p)) return 0;
+    if (IsZoomed(w)) return TILTH_OWN_THERE | TILTH_OWN_MAXIMIZED;
+    if (!IsIconic(w)) return TILTH_OWN_THERE;
+    return TILTH_OWN_THERE | TILTH_OWN_MINIMIZED | (p.flags & WPF_RESTORETOMAXIMIZED ? TILTH_OWN_MAXIMIZED : 0);
+}
+
+int32_t tilth_desk_set_own(int32_t how) {
+    HWND w = main_window();
+    if (!w) return 0;
+    if (how & TILTH_OWN_MAXIMIZE) (void)ShowWindow(w, SW_SHOWMAXIMIZED);
+    if (how & TILTH_OWN_RAISE) {
+        if (IsIconic(w)) (void)ShowWindow(w, SW_RESTORE);
+        (void)SetForegroundWindow(w);
+    }
+    return 1;
+}
+
 // ---- screens ----
 
 typedef struct Screens {
