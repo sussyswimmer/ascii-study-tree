@@ -285,6 +285,11 @@ test "work: coming back after hours tells what is new, once" {
     }
 }
 
+/// This computer's zone, as the loop reads it.
+priv fn zone_here(s: State) -> base.zone.Zone needs { std.sys.Clock } {
+    try { base.zone.Zone.local(s.wall_ms - 800 * 86_400_000, s.wall_ms)? } catch { _ => base.zone.Zone.fixed(1) }
+}
+
 test "work: midnight and another time zone have the garden read again" {
     provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
@@ -300,6 +305,19 @@ test "work: midnight and another time zone have the garden read again" {
         w.pass(mut s)
         std.test.assert_eq("the next day", news_of(mut w), "read")
         std.test.assert_eq("is today", if s.read is .Some(g) { g.today.date.clone() } else { "" }, "2027-01-16")
+        // The loop reads the computer's zone once a minute. Only another one counts.
+        s.zone = zone_here(s)
+        w.pass(mut s)
+        let _ = news_of(mut w)
+        later(mut s, 60_000)
+        s.zone = zone_here(s)
+        w.pass(mut s)
+        std.test.assert_eq("the same zone", news_of(mut w), "")
+        later(mut s, 1_000)
+        s.zone = base.zone.Zone.fixed(-12 * 3_600)
+        w.pass(mut s)
+        std.test.assert_eq("another zone", news_of(mut w), "read")
+        std.test.assert_eq("its day", if s.read is .Some(g) { g.today.date.clone() } else { "" }, "2027-01-15")
         w.close(s)
     }
 }

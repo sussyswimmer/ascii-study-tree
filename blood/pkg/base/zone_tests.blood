@@ -93,11 +93,15 @@ test "the computer's zone is found change by change" {
     provide { Made } {
         let z = Zone.local(1770000000500, 1790000000000)?
         assert z.spans.len() == 4
-        assert z.spans[0] == base.zone.Span { from_ms: 1770000000000, offset_s: 39600 }
+        assert z.spans[0] == base.zone.Span { from_ms: 0, offset_s: 39600 }
         assert z.spans[1] == base.zone.Span { from_ms: 1775314800000, offset_s: 37800 }
         assert z.spans[2] == base.zone.Span { from_ms: 1777000001000, offset_s: 3600 }
         assert z.spans[3] == base.zone.Span { from_ms: 1777030000000, offset_s: 7200 }
         assert Zone.local(std.i64.MAX, 0)?.spans.len() == 1
+        // Read again a minute later it is the same zone, and one whose past or coming changes differ is not.
+        assert Zone.local(1770000060500, 1790000060000)? == z
+        assert Zone.local(1776000000000, 1790000000000)? != z && Zone.local(1770000000500, 1777000000000)? != z
+        assert Zone.local(1780000000000, 1790000000000)? == Zone.fixed(7200)
     }
 }
 

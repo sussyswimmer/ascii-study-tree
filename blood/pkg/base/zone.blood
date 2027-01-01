@@ -24,13 +24,14 @@ pub fn Zone.utc() -> base.zone.Zone { Zone.fixed(0) }
 pub fn Zone.of(move spans: Vec<base.zone.Span>) -> base.zone.Zone { base.zone.Zone { spans } }
 
 /// This computer's zone, with every clock change between two times. Outside them its first and last offsets go on, so a program that stays open makes it again
-/// before `to_ms`.
+/// before `to_ms`. While the computer keeps to one zone and passes no clock change, zones made at different times are equal.
 pub fn Zone.local(from_ms: i64, to_ms: i64) -> base.zone.Zone needs { std.sys.Clock } fails { std.sys.IoError } {
     // A clock change falls on a whole second, and timestamps reach from 1677 to 2262.
     let at = within(std.i64.div_floor(from_ms, 1000))
     let end = within(std.i64.div_floor(to_ms, 1000))
     let here = offset_at(at)?
-    let spans: Vec<base.zone.Span> = [base.zone.Span { from_ms: at * 1000, offset_s: here }]
+    // The first span holds for all time before it too, so it is not told when this stretch happened to begin.
+    let spans: Vec<base.zone.Span> = [base.zone.Span { from_ms: 0, offset_s: here }]
     while at < end {
         let next = std.num.min(at + DAY_S, end)
         let there = offset_at(next)?
