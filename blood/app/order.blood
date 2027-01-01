@@ -16,7 +16,7 @@ const APART: str = "\u{200c}"
 const PAIRS: [(u32, u32); 6] = [(0x28, 0x29), (0x5b, 0x5d), (0x7b, 0x7d), (0x3c, 0x3e), (0xab, 0xbb), (0x2039, 0x203a)]
 
 /// The Arabic letters that have shapes of their own in Unicode: the letter, its shape alone, and how many follow in the order end, start, middle.
-const SHAPES: [(u32, u32, u32); 50] = [
+const SHAPES: [(u32, u32, u32); 76] = [
     (0x0621, 0xfe80, 1), (0x0622, 0xfe81, 2), (0x0623, 0xfe83, 2), (0x0624, 0xfe85, 2), (0x0625, 0xfe87, 2), (0x0626, 0xfe89, 4), (0x0627, 0xfe8d, 2)
     (0x0628, 0xfe8f, 4), (0x0629, 0xfe93, 2), (0x062a, 0xfe95, 4), (0x062b, 0xfe99, 4), (0x062c, 0xfe9d, 4), (0x062d, 0xfea1, 4), (0x062e, 0xfea5, 4)
     (0x062f, 0xfea9, 2), (0x0630, 0xfeab, 2), (0x0631, 0xfead, 2), (0x0632, 0xfeaf, 2), (0x0633, 0xfeb1, 4), (0x0634, 0xfeb5, 4), (0x0635, 0xfeb9, 4)
@@ -25,7 +25,35 @@ const SHAPES: [(u32, u32, u32); 50] = [
     (0x064a, 0xfef1, 4), (0x0679, 0xfb66, 4), (0x067e, 0xfb56, 4), (0x0686, 0xfb7a, 4), (0x0688, 0xfb88, 2), (0x0691, 0xfb8c, 2), (0x0698, 0xfb8a, 2)
     (0x06a9, 0xfb8e, 4), (0x06af, 0xfb92, 4), (0x06ba, 0xfb9e, 2), (0x06be, 0xfbaa, 4), (0x06c0, 0xfba4, 2), (0x06c1, 0xfba6, 4), (0x06cc, 0xfbfc, 4)
     (0x06d2, 0xfbae, 2)
+    // Kurdish, Uyghur, Pashto, Sindhi and the rest.
+    (0x0671, 0xfb50, 2), (0x067a, 0xfb5e, 4), (0x067b, 0xfb52, 4), (0x067f, 0xfb62, 4), (0x0680, 0xfb5a, 4), (0x0683, 0xfb76, 4), (0x0684, 0xfb72, 4)
+    (0x0687, 0xfb7e, 4), (0x068c, 0xfb84, 2), (0x068d, 0xfb82, 2), (0x068e, 0xfb86, 2), (0x06a4, 0xfb6a, 4), (0x06a6, 0xfb6e, 4), (0x06ad, 0xfbd3, 4)
+    (0x06b1, 0xfb9a, 4), (0x06b3, 0xfb96, 4), (0x06bb, 0xfba0, 4), (0x06c5, 0xfbe0, 2), (0x06c6, 0xfbd9, 2), (0x06c7, 0xfbd7, 2), (0x06c8, 0xfbdb, 2)
+    (0x06c9, 0xfbe2, 2), (0x06cb, 0xfbde, 2), (0x06d0, 0xfbe4, 4), (0x06d3, 0xfbb0, 2), (0x06d5, 0xfee9, 2)
 ]
+
+/// Letters without such shapes, from the first to the last of each row. They are left as they are, and their neighbours join them: on both sides, or only from
+/// before.
+const BOTH: [(u32, u32); 22] = [
+    (0x0620, 0x0620), (0x063b, 0x063f), (0x066e, 0x066f), (0x0678, 0x0687), (0x069a, 0x06bf), (0x06c1, 0x06c2), (0x06cc, 0x06cc), (0x06ce, 0x06ce)
+    (0x06d0, 0x06d1), (0x06fa, 0x06fc), (0x06ff, 0x06ff), (0x0750, 0x0758), (0x075c, 0x076a), (0x076d, 0x0770), (0x0772, 0x0772), (0x0775, 0x0777)
+    (0x077a, 0x077f), (0x0886, 0x0886), (0x08a0, 0x08a9), (0x08af, 0x08b0), (0x08b3, 0x08b8), (0x08ba, 0x08c8)
+]
+const ONE: [(u32, u32); 17] = [
+    (0x0672, 0x0673), (0x0675, 0x0677), (0x0688, 0x0699), (0x06c3, 0x06cb), (0x06cd, 0x06cd), (0x06cf, 0x06cf), (0x06ee, 0x06ef), (0x0759, 0x075b)
+    (0x076b, 0x076c), (0x0771, 0x0771), (0x0773, 0x0774), (0x0778, 0x0779), (0x088e, 0x088e), (0x08aa, 0x08ac), (0x08ae, 0x08ae), (0x08b1, 0x08b2)
+    (0x08b9, 0x08b9)
+]
+
+/// The i of Uyghur, which has its shapes for the start and the middle of a word in another place than the two it has in Arabic.
+const UYGHUR_I: u32 = 0x0649
+const UYGHUR_I_STARTS: u32 = 0xfbe8
+
+/// Two marks that belong to the letter before them: one keeps the next letter off it, as in Persian plurals, the other joins it to whatever comes.
+const PARTS: u32 = 0x200c
+const TIES: u32 = 0x200d
+/// The stroke that only lengthens a join.
+const STROKE: u32 = 0x0640
 
 /// Lam, and the alefs that are written as one shape with it: that shape alone, and joined to the letter before in the one after it.
 const LAM: u32 = 0x0644
@@ -125,8 +153,10 @@ fn mirrored(cp: u32) -> Option<u32> {
 
 /// How a letter joins its neighbours: to the one before it, and to the one after.
 fn joins(cp: u32) -> (bool, bool) {
-    if cp == 0x0640 { return (true, true) }
+    if cp == STROKE || cp == UYGHUR_I { return (true, true) }
     for s in SHAPES { if s.0 == cp { return (s.2 > 1, s.2 == 4) } }
+    for r in BOTH { if cp >= r.0 && cp <= r.1 { return (true, true) } }
+    for r in ONE { if cp >= r.0 && cp <= r.1 { return (true, false) } }
     (false, false)
 }
 
@@ -135,6 +165,7 @@ fn shape(cp: u32, before: u32, after: u32) -> u32 {
     for s in SHAPES {
         if s.0 != cp { continue }
         let back = s.2 > 1 && joins(before).1
+        if cp == UYGHUR_I && joins(after).0 { return UYGHUR_I_STARTS + if back { 1u32 } else { 0u32 } }
         let on = s.2 == 4 && joins(after).0
         return s.1 + if back && on { 3u32 } else if on { 2u32 } else if back { 1u32 } else { 0u32 }
     }
@@ -149,6 +180,19 @@ fn with_lam(alef: u32, before: u32) -> u32 {
 
 /// The character that reads right to left at a place, 0 past the end of its part.
 fn rtl_at(pieces: Vec<Piece>, k: u64) -> u32 { if k < pieces.len() && pieces[k].level % 2 == 1 { pieces[k].cp } else { 0 } }
+
+/// What the letter after this piece meets there: `cp`, unless a mark at the piece's end keeps the two apart or ties them.
+fn over(line: str, p: Piece, cp: u32) -> u32 {
+    let met = cp
+    for c: u32 in line[p.from..p.to].chars() { if c == PARTS { met = 0 } else if c == TIES { met = STROKE } }
+    met
+}
+
+/// What the piece at a place meets on the side it is joined from: the letter before it in the word, which lies one further to the right.
+fn before(line: str, pieces: Vec<Piece>, k: u64) -> u32 {
+    let cp = rtl_at(pieces, k + 1)
+    if cp == 0 { 0 } else { over(line, pieces[k + 1], cp) }
+}
 
 /// A line for a window that sets its run from right to left once its first letter does.
 fn first_line(line: str, turn: bool) -> str {
@@ -190,8 +234,8 @@ fn left_line(line: str, turn: bool) -> str {
             out.push(std.text.from_scalar(m))
             continue
         }
-        let s = shape(p.cp, rtl_at(pieces, i), if i > 1 { rtl_at(pieces, i - 2) } else { 0 })
-        let one = if rtl_at(pieces, i) == LAM { with_lam(p.cp, rtl_at(pieces, i + 1)) } else { 0u32 }
+        let s = shape(p.cp, before(line, pieces, i - 1), over(line, p, if i > 1 { rtl_at(pieces, i - 2) } else { 0 }))
+        let one = if before(line, pieces, i - 1) == LAM { with_lam(p.cp, before(line, pieces, i)) } else { 0u32 }
         if one != 0 {
             // The marks of both stand over the one shape.
             out.push(std.text.from_scalar(one))

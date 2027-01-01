@@ -49,6 +49,26 @@ test "order: on Windows Arabic letters take the shapes their neighbours give the
     std.test.assert_eq("a mark", laid_on("بَب", .Left, false), "\u{fe90}\u{fe91}\u{064e}")
 }
 
+test "order: on Windows a mark between two letters keeps them apart or ties them" {
+    // As Persian writes its prefixes and plurals: the letter before the mark ends a word, the one after starts one.
+    std.test.assert_eq("i read", laid_on("می\u{200c}خوانم", .Left, false), "\u{fee2}\u{fee7}\u{fe8d}\u{feee}\u{fea7}\u{fbfd}\u{200c}\u{fee3}")
+    std.test.assert_eq("a plural", laid_on("می\u{200c}ها", .Left, false), "\u{fe8e}\u{feeb}\u{fbfd}\u{200c}\u{fee3}")
+    std.test.assert_eq("planning", laid_on("برنامه\u{200c}ریزی", .Left, false), "\u{fbfc}\u{feb0}\u{fbfe}\u{fead}\u{feea}\u{200c}\u{fee3}\u{fe8e}\u{fee7}\u{feae}\u{fe91}")
+    std.test.assert_eq("no lam and alef", laid_on("ل\u{200c}ا", .Left, false), "\u{fe8d}\u{fedd}\u{200c}")
+    std.test.assert_eq("tied to nothing", laid_on("ه\u{200d}", .Left, false), "\u{feeb}\u{200d}")
+}
+
+test "order: on Windows the letters of Kurdish, Uyghur, Pashto and Sindhi join as they should" {
+    std.test.assert_eq("sindhi", laid_on("\u{067b}ار", .Left, false), "\u{fead}\u{fe8e}\u{fb54}")
+    std.test.assert_eq("uyghur", laid_on("ئ\u{06c7}يغ\u{06c7}ر", .Left, false), "\u{fead}\u{fbd8}\u{fed0}\u{fef3}\u{fbd8}\u{fe8b}")
+    std.test.assert_eq("uyghur's i", laid_on("ت\u{0649}ل", .Left, false), "\u{fede}\u{fbe9}\u{fe97}")
+    std.test.assert_eq("the same letter at an arabic end", laid_on("ت\u{0649}", .Left, false), "\u{fef0}\u{fe97}")
+    // Two letters with no shapes in Unicode: they stay, and the letters beside them still join.
+    std.test.assert_eq("kurdish", laid_on("\u{06be}\u{06d5}ول\u{06ce}ر", .Left, false), "\u{feae}\u{06ce}\u{fedf}\u{feed}\u{feea}\u{fbac}")
+    std.test.assert_eq("pashto", laid_on("\u{069a}ار", .Left, false), "\u{fead}\u{fe8e}\u{069a}")
+    std.test.assert_eq("one that joins only to what is before it", laid_on("ب\u{0695}ب", .Left, false), "\u{fe8f}\u{0695}\u{fe91}")
+}
+
 test "order: a name by itself starts at the side its first letter asks for" {
     std.test.assert_eq("arabic letters first", laid_on("עב AB 12", .Left, true), "AB 12 בע")
     std.test.assert_eq("latin first", laid_on("AB עב 12", .Left, true), laid_on("AB עב 12", .Left, false))
