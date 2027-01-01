@@ -19,6 +19,10 @@ test "settings brings back what was removed" {
     d.press(mut b, latin)
     assert !app.settings.there(d, latin)
     assert app.settings.reads(d, at.child("none"), "Nothing here.")
+    // No row is left to take its place: the keyboard is on the heading, where Enter does nothing.
+    assert d.w.focused() == at.child("heading")
+    d.key(mut b, .Enter)
+    assert b.s.settings.live
     assert !app.settings.there(d, at.child("error"))
     let back = false
     for sub in b.w.garden.subjects { if sub.id == "sub-9" { back = true } }
@@ -78,4 +82,5 @@ test "settings lists sections, subjects and rules that were removed, newest firs
     assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")
     d.press(mut b, app.settings_trash.restore_id(at, "sec-9"))
     assert app.settings.reads(d, at.child("none"), "Nothing here.")
+    assert d.w.focused() == at.child("heading")
 }
