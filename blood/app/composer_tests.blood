@@ -37,6 +37,10 @@ fn Desk.show(mut d: Desk, mut s: app.State) {
     // The state may have changed outside the window's own messages: a frame is drawn only when one is asked for.
     d.w.invalidate()
     let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, t_draw)
+    if follow(mut s, d.w) {
+        d.w.invalidate()
+        let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, t_draw)
+    }
 }
 
 fn Desk.click(mut d: Desk, mut s: app.State, x: f32, y: f32) {
@@ -120,6 +124,13 @@ fn asked(move cmds: ui.Cmds<app.Msg>) -> Asked {
 fn raw(mut s: app.State, move m: Msg) -> Asked {
     let cmds = ui.Cmds.new<app.Msg>()
     app.on(mut s, .Composer(move m), mut cmds)
+    asked(move cmds)
+}
+
+/// The garden is read again, with what the composer asked of the window for it.
+fn read_again(mut s: app.State) -> Asked {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.composer.news(mut s, .Read, mut cmds)
     asked(move cmds)
 }
 
@@ -587,4 +598,44 @@ test "composer a link that waits when the browser goes can be removed" {
     d.world.link.browser = .Some("Brave")
     d.news(mut s)
     assert d.has(link_field_id()) && d.says(slip_part("head").child("ready")).starts_with("Brave is ready.")
+}
+
+test "composer Start keeps the keyboard while its press is answered, and its ring is for the keyboard alone" {
+    let (s, d) = at_rest()
+    let ring = row_part("start").child("in").child("ring")
+    d.focus(mut s, start_id())
+    d.show(mut s)
+    assert d.has(ring)
+    let _ = raw(mut s, .Submit)
+    let _ = s.take_asks()
+    assert s.composer.busy
+    d.show(mut s)
+    assert d.w.focused() == start_id()
+    let _ = answered(mut s, "start", .Bad("The disk is full."))
+    d.show(mut s)
+    assert d.w.focused() == start_id() && d.has(ring) && s.composer.error == "The disk is full."
+    d.focus(mut s, link_button_id())
+    d.show(mut s)
+    assert !d.has(ring) && !s.composer.block_focus
+    // The mouse gives it the keyboard and no ring.
+    let .Some(at) = d.w.rect_of(start_id()) else { assert false; return }
+    d.w.input_with(mut s, .Down { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }, t_draw, t_drive)
+    d.show(mut s)
+    assert d.w.focused() == start_id() && !d.has(ring)
+}
+
+test "composer the keyboard in the link's slip goes with what there is to do as the browser goes and comes" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.focus(mut s, link_field_id())
+    s.link.browser = .None
+    assert read_again(mut s).focus == .Some(set_up_id())
+    d.show(mut s)
+    s.link.browser = .Some("Brave")
+    assert read_again(mut s).focus == .Some(link_field_id())
+    // Once for each change, and never out of anything else.
+    assert read_again(mut s).focus is .None
+    d.focus(mut s, link_button_id())
+    s.link.browser = .None
+    assert read_again(mut s).focus is .None
 }

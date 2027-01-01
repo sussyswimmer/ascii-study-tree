@@ -57,6 +57,7 @@ pub struct Block {
     pub ink: ui.Color
     /// A rule at its left, where it is not filled.
     pub ruled: bool = false
+    /// Its press is being answered: it is faded and does nothing, and it keeps the keyboard.
     pub dead: bool = false
     /// It has the keyboard: a ring in its own ink, a little inside it.
     pub ringed: bool = false
@@ -91,7 +92,7 @@ pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app
             }
             v.button_box("action", "", .Fill, .Fill, st, move msg)
             v.describe_label(b.label)
-            if b.dead { v.describe(ui.DISABLED, "") }
+            if b.dead { v.describe(0u8, app.kit.DIMMED) }
             v.on_input(block_hears)
             if b.ringed && !b.dead {
                 let room = v.style(ui.Style { pad: ui.Insets.all(RING_IN) })
@@ -241,7 +242,7 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
             if shows_key { key_cap(mut v, "key", keys) }
             let said = if c.address == "" { with_keys(app.composer.START, keys) } else { app.composer.START }
             let fill = tint.fill()
-            block(mut v, "start", Block { word: app.composer.START, label: said, w: start_w, fill, over: app.theme.lit(fill), ink: tint.ink(), dead: c.busy, ringed: c.block_focus }, .Submit)
+            block(mut v, "start", Block { word: app.composer.START, label: said, w: start_w, fill, over: app.theme.lit(fill), ink: tint.ink(), dead: c.busy, ringed: c.block_ring }, .Submit)
         }
     }
     app.kit.solid(mut v)

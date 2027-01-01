@@ -162,7 +162,7 @@ pub fn draw(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.
                 ink: app.theme.ink(),
                 ruled: true,
                 dead: s.composer.busy,
-                ringed: s.composer.block_focus,
+                ringed: s.composer.block_ring,
             }, .Stop)
         }
     }
