@@ -1,0 +1,45 @@
+/// What the shell and the garden agree on that needs no window: where the shell stands in the opening, and the desktop as the panels know it (spec 2.8).
+namespace rules.host
+
+/// Where the shell stands in the garden's opening: `Wait` while the garden opens and the shell is not to be seen or used yet, `In` once it has arrived and
+/// can be used while it fades in, `Done` when the opening is over, or when none plays. Onboarding waits for `In`; notes, the what's-new card and the
+/// tour wait for `Done`.
+@derive(Copy, Eq, Show)
+pub enum OpeningState { Wait, In, Done }
+
+pub fn OpeningState.word(s: rules.host.OpeningState) -> str { match s { .Wait => "wait", .In => "in", .Done => "done" } }
+
+/// The desktop as the page knows it: read once, then kept current from each change heard. Settings shows and changes all of it, onboarding asks about
+/// launch at login, and the composer shows the Start/Stop hotkey.
+pub struct DesktopSeen {
+    /// None until it is first read.
+    desktop: Option<rules.Desktop> = .None
+    /// Why it could not be read; "" when nothing went wrong.
+    failed: str
+    /// Whether a change has been heard.
+    heard: bool
+    /// Whether this is a Mac, for a word that is written where no desktop is at hand (the sidebar's "Option and arrow keys"). It is the desktop's own
+    /// answer once one has been read; until then the guess made at the start.
+    mac: bool
+}
+
+pub fn DesktopSeen.new(mac_guess: bool) -> rules.host.DesktopSeen { DesktopSeen { failed: "", heard: false, mac: mac_guess } }
+
+/// A change to the desktop was heard, or a change made here resolved to it.
+pub fn DesktopSeen.hear(mut s: rules.host.DesktopSeen, move next: rules.Desktop) {
+    s.heard = true
+    s.mac = next.mac
+    s.desktop = .Some(next)
+}
+
+/// The first read came back. A change may come while it is on its way: whichever is later stands, and the change is the later one.
+pub fn DesktopSeen.first(mut s: rules.host.DesktopSeen, move read: rules.Desktop) {
+    s.mac = read.mac
+    if !s.heard { s.desktop = .Some(read) }
+}
+
+/// The first read failed.
+pub fn DesktopSeen.failed_read(mut s: rules.host.DesktopSeen, message: str) { s.failed = message.clone() }
+
+/// The desktop a change resolved to, so the row that made it shows it without waiting to hear of it.
+pub fn DesktopSeen.set(mut s: rules.host.DesktopSeen, move next: rules.Desktop) { s.desktop = .Some(next) }

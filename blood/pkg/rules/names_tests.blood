@@ -1,0 +1,87 @@
+namespace rules.names
+
+priv fn name_or(raw: str) -> str {
+    try { "ok ${clean_name(raw)?}" } catch { rules.names.Refused { message } => "no $message" }
+}
+
+priv fn color_or(raw: str) -> str {
+    try { "ok ${clean_color(raw)?}" } catch { rules.names.Refused { message } => "no $message" }
+}
+
+test "names are trimmed, visible, free of control characters and at most 40 long" {
+    assert name_or("  Econ  ") == "ok Econ"
+    assert name_or("   ") == "no A name is needed."
+    assert name_or("") == "no A name is needed."
+    assert name_or("\u{200B}") == "no A name is needed."
+    assert name_or("\u{FEFF}") == "no A name is needed."
+    assert name_or("a\nb") == "no Names can't hold control characters."
+    assert name_or("\u{85}Econ") == "ok Econ"
+    assert name_or("\u{3000}Econ\u{2003}") == "ok Econ"
+    assert name_or("\u{FEFF}Econ") == "ok \u{FEFF}Econ"
+    let long = ""
+    for _ in 0..41u64 { long.push("中") }
+    assert name_or(long) == "no Names need 1 to 40 characters."
+    assert name_or("a\u{200D}b") == "ok a\u{200D}b"
+    assert color_or(" #a63a2b ") == "ok #a63a2b"
+    assert color_or("red") == "no Colours look like #A63A2B."
+}
+
+test "a colour is the least used pigment, and ids keep their time" {
+    let none: Vec<str> = []
+    assert pick_color(none) == "#A63A2B"
+    assert pick_color(["#a63a2b", "#1F6B52"]) == "#2F4A8A"
+    assert pick_color(pigments()) == "#A63A2B"
+    let bytes: Vec<u8> = [90, 90, 90, 90, 90, 90, 90, 90, 90, 90]
+    let id = uuidv7(1797845400000, bytes)
+    assert uuidv7_time(id) == 1797845400000
+    let parts: [u8] = id
+    assert parts.len() == 36 && parts[14] == 55u8
+    assert uuidv7(1797845400000, [255u8, 255, 255, 255, 255, 255, 255, 255, 255, 255]) < uuidv7(1797845400001, [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    assert seed_from([255u8, 255, 255, 255]) == 0xffffffffu32
+    assert seed_from([0u8, 0, 1, 2]) == 258u32
+}
+
+@derive(std.Json)
+priv struct WantText { raw: str, ok: str, error: str }
+@derive(std.Json)
+priv struct WantPick { used: Vec<str>, color: str }
+@derive(std.Json)
+priv struct WantId { ms: i64, random: Vec<u8>, id: str, time: i64 }
+@derive(std.Json)
+priv struct WantSeed { random: Vec<u8>, seed: u32 }
+@derive(std.Json)
+priv struct WantSection { id: str, sort: i64 }
+@derive(std.Json)
+priv struct WantSubject { id: str, section_id: Option<str>, sort: i64 }
+@derive(std.Json)
+priv struct WantOrder { sections: Vec<WantSection>, subjects: Vec<WantSubject>, order: Vec<str> }
+@derive(std.Json)
+priv struct Want { names: Vec<WantText>, colors: Vec<WantText>, picks: Vec<WantPick>, ids: Vec<WantId>, seeds: Vec<WantSeed>, orders: Vec<WantOrder> }
+
+priv fn wanted(t: WantText) -> str { if t.error == "" { "ok ${t.ok}" } else { "no ${t.error}" } }
+
+test "names, colours, ids, seeds and the tree's order match the TypeScript" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/names.json")?)?
+        assert want.names.len() > 300
+        for t in want.names { assert "${t.raw}: ${name_or(t.raw)}" == "${t.raw}: ${wanted(t)}" }
+        for t in want.colors { assert "${t.raw}: ${color_or(t.raw)}" == "${t.raw}: ${wanted(t)}" }
+        for p in want.picks { assert pick_color(p.used) == p.color }
+        for i in want.ids {
+            assert uuidv7(i.ms, i.random) == i.id
+            assert uuidv7_time(i.id) == i.time
+        }
+        for s in want.seeds { assert seed_from(s.random) == s.seed }
+        for o in want.orders {
+            let sections: Vec<rules.Section> = []
+            for s in o.sections { sections.push(rules.Section { id: s.id.clone(), name: "", sort: s.sort }) }
+            let subjects: Vec<rules.Subject> = []
+            for s in o.subjects {
+                subjects.push(rules.Subject { id: s.id.clone(), section_id: s.section_id.clone(), name: "", color: "", sort: s.sort, archived: false, points: 0, minutes7d: 0, last_studied_at: .None, week: [] })
+            }
+            let got: Vec<str> = []
+            for i in tree_order(sections, subjects) { got.push(subjects[i].id.clone()) }
+            assert std.text.join(got, " ") == std.text.join(o.order.clone(), " ")
+        }
+    } catch { _ => assert false }
+}

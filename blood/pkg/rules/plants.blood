@@ -1,0 +1,457 @@
+/// Base plants, animal unlocks and decorations (spec 2.3, 2.4 and 2.5). Nothing here reads a clock or a disk.
+///
+/// The roll, in exact integer arithmetic:
+/// - `h` is FNV-1a 32 over the session id's UTF-8 bytes; `u1 = hash32(h, 1)` and `u2 = hash32(h, 2)`.
+/// - The odds row is the last whose `min_run_s` is at most the session's longest unbroken run.
+/// - The rarity is the first of common, uncommon, rare, epic whose cumulative percent `c` has `u1 * 100 < c * 2^32`.
+/// - An epic with `epic_per_week` live epics already planted in its local week (Monday to Sunday, by the local date of `planted_at`) becomes a rare.
+/// - The species is the first of that rarity's, in catalogue order, whose cumulative weight `c` has `u2 * W < c * 2^32`, `W` being the rarity's total weight.
+/// - Luck `L` (1 with no visitor here) multiplies the rare and epic percents, and the weight of a species never planted. The cuts are then shares of the new
+///   totals. `L` = 1 gives the plain roll to the bit, and more luck never gives a lower rarity.
+/// - A legendary owed takes the place of the roll: the first milestone, in catalogue order, that is reached and whose species has never been planted.
+///
+/// Animals and decorations unlock once the total counted seconds reach `hours * 3600`.
+namespace rules.plants
+
+/// The settings key of the on-screen animal cap.
+pub const ANIMALS_MAX_KEY: str = "animals.max"
+/// The error for an `animals.max` value that is not a whole number from 0 to 5.
+pub const BAD_ANIMALS_MAX: str = "The animal limit is 0 to 5."
+/// Seconds in an hour, for the hours milestones and the animals' and decorations' marks.
+pub const HOUR_S: i64 = 3600
+
+const TWO_32: u64 = 4294967296
+
+// ---- the catalogues ----
+
+@derive(Eq, Show)
+pub struct Species {
+    id: str
+    name: str
+    rarity: rules.Rarity
+    /// Its weight among its rarity's species, above 0.
+    weight: i64
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct OddsRow {
+    /// The row holds from this longest run, in seconds.
+    min_run_s: i64
+    /// Percent for each rarity of `odds_order`, adding to 100.
+    percent: Vec<i64>
+}
+
+/// What a milestone counts: the best streak in days, or the total counted hours.
+@derive(Copy, Eq, Show)
+pub enum MilestoneKind { Streak, Hours }
+
+@derive(Eq, Show)
+pub struct Milestone { kind: rules.plants.MilestoneKind, at: i64, species: str }
+
+@derive(Eq, Show)
+pub struct SpeciesCatalog {
+    version: i64
+    species: Vec<rules.plants.Species>
+    odds: Vec<rules.plants.OddsRow>
+    odds_order: Vec<rules.Rarity>
+    epic_per_week: i64
+    /// In the order they are owed.
+    milestones: Vec<rules.plants.Milestone>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Animal {
+    id: str
+    name: str
+    /// Total counted hours that unlock it.
+    hours: i64
+    night: bool = false
+    perches: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct AnimalCatalog { version: i64, max_default: i64, max_limit: i64, animals: Vec<rules.plants.Animal> }
+
+/// A decoration. Several may share a name (the lanterns).
+@derive(Eq, Show, std.Json)
+pub struct Decor {
+    id: str
+    name: str
+    /// Total counted hours that earn it.
+    hours: i64
+}
+
+/// In the order they are earned.
+@derive(Eq, Show, std.Json)
+pub struct DecorCatalog { version: i64, decorations: Vec<rules.plants.Decor> }
+
+// The species file as it is written, before its words are read.
+@derive(std.Json)
+priv struct RawSpecies { id: str, name: str, rarity: str, weight: i64 = 1 }
+
+@derive(std.Json)
+priv struct RawMilestone { kind: str, at: i64, species: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct RawCatalog {
+    version: i64
+    species: Vec<RawSpecies>
+    odds: Vec<rules.plants.OddsRow>
+    odds_order: Vec<str>
+    epic_per_week: i64
+    milestones: Vec<RawMilestone>
+}
+
+// A word the catalogue gets wrong reads as common (a rarity) or as hours (a milestone), and `check_species` or the tests then say so.
+priv fn rarity_word(word: str) -> rules.Rarity { rules.parse_rarity(word) ?? .Common }
+
+priv fn read_species(text: str) -> rules.plants.SpeciesCatalog fails { std.json.Bad } {
+    let raw = std.json.decode<RawCatalog>(text)?
+    let species: Vec<rules.plants.Species> = []
+    for s in raw.species {
+        assert rules.parse_rarity(s.rarity) is .Some(_)
+        species.push(rules.plants.Species { id: s.id.clone(), name: s.name.clone(), rarity: rarity_word(s.rarity), weight: s.weight })
+    }
+    let odds_order: Vec<rules.Rarity> = []
+    for word in raw.odds_order { odds_order.push(rarity_word(word)) }
+    let milestones: Vec<rules.plants.Milestone> = []
+    for m in raw.milestones {
+        assert m.kind == "streak" || m.kind == "hours"
+        let kind: rules.plants.MilestoneKind = if m.kind == "streak" { .Streak } else { .Hours }
+        milestones.push(rules.plants.Milestone { kind, at: m.at, species: m.species.clone() })
+    }
+    let odds: Vec<rules.plants.OddsRow> = []
+    for row in raw.odds { odds.push(row.clone()) }
+    rules.plants.SpeciesCatalog { version: raw.version, species, odds, odds_order, epic_per_week: raw.epic_per_week, milestones }
+}
+
+/// The species catalogue, read from its file. Read it once and keep it.
+pub fn species_catalog() -> rules.plants.SpeciesCatalog {
+    try { read_species(assets.SPECIES)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            rules.plants.SpeciesCatalog { version: 0, species: [], odds: [], odds_order: [], epic_per_week: 0, milestones: [] }
+        }
+    }
+}
+
+/// The animal catalogue, read from its file. Read it once and keep it.
+pub fn animal_catalog() -> rules.plants.AnimalCatalog {
+    try { std.json.decode<rules.plants.AnimalCatalog>(assets.ANIMALS)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            rules.plants.AnimalCatalog { version: 0, max_default: 0, max_limit: 0, animals: [] }
+        }
+    }
+}
+
+/// The decoration catalogue, read from its file. Read it once and keep it.
+pub fn decor_catalog() -> rules.plants.DecorCatalog {
+    try { std.json.decode<rules.plants.DecorCatalog>(assets.DECORATIONS)? } catch {
+        std.json.Bad { .. } => {
+            assert false
+            rules.plants.DecorCatalog { version: 0, decorations: [] }
+        }
+    }
+}
+
+// The order the odds lay rarities out in.
+priv fn rolled() -> Vec<rules.Rarity> { [.Common, .Uncommon, .Rare, .Epic] }
+
+/// What is wrong with a species catalogue, if anything: the rules the roll relies on.
+pub fn check_species(c: rules.plants.SpeciesCatalog) -> Option<str> {
+    if c.species.len() < 24 { return .Some("fewer than 24 species") }
+    let ids: Set<str> = Set.new()
+    for s in c.species {
+        if s.id == "" || !ids.insert(s.id.clone()) { return .Some("species id \"${s.id}\" empty or repeated") }
+        if s.weight <= 0 { return .Some("${s.id} has weight 0") }
+    }
+    let wanted: Vec<rules.Rarity> = [.Common, .Uncommon, .Rare, .Epic, .Legendary]
+    for r in wanted {
+        let any = false
+        for s in c.species { if s.rarity == r { any = true } }
+        if !any { return .Some("no ${r.word()} species") }
+    }
+    if c.odds_order != rolled() { return .Some("oddsOrder must be common, uncommon, rare, epic") }
+    if c.odds.len() == 0 || c.odds[0].min_run_s != 0 { return .Some("the first odds row must start at 0 s") }
+    for i in 1..c.odds.len() {
+        if c.odds[i].min_run_s <= c.odds[i - 1].min_run_s { return .Some("odds rows must rise in minRunS") }
+    }
+    for row in c.odds {
+        let sum: i64 = 0
+        for p in row.percent { sum = sum + p }
+        if row.percent.len() != 4 || sum != 100 { return .Some("the row from ${row.min_run_s} s must hold 4 percents adding to 100") }
+    }
+    if c.epic_per_week < 0 { return .Some("epicPerWeek below 0") }
+    for m in c.milestones {
+        if m.at <= 0 { return .Some("milestone ${m.species} at ${m.at}") }
+        let found = false
+        for s in c.species { if s.id == m.species && s.rarity == .Legendary { found = true } }
+        if !found { return .Some("milestone species ${m.species} is not a legendary") }
+    }
+    .None
+}
+
+/// What is wrong with an animal catalogue, if anything.
+pub fn check_animals(c: rules.plants.AnimalCatalog) -> Option<str> {
+    if c.max_default < 0 || c.max_default > c.max_limit { return .Some("maxDefault must be 0 to maxLimit") }
+    let ids: Set<str> = Set.new()
+    for a in c.animals {
+        if a.id == "" || !ids.insert(a.id.clone()) { return .Some("animal id \"${a.id}\" empty or repeated") }
+        if a.hours <= 0 { return .Some("${a.id} unlocks at ${a.hours} hours") }
+    }
+    .None
+}
+
+/// What is wrong with a decoration catalogue, if anything: its own rows, and the promise that every 10 total hours from 10 to 250 bring one thing, an animal or
+/// a decoration.
+pub fn check_decorations(c: rules.plants.DecorCatalog, animals: rules.plants.AnimalCatalog) -> Option<str> {
+    let ids: Set<str> = Set.new()
+    let last: i64 = 0
+    for d in c.decorations {
+        if d.id == "" || !ids.insert(d.id.clone()) { return .Some("decoration id \"${d.id}\" empty or repeated") }
+        if d.hours <= last { return .Some("${d.id} at ${d.hours} hours, after $last") }
+        last = d.hours
+    }
+    let mark: i64 = 10
+    while mark <= 250 {
+        let here: i64 = 0
+        for a in animals.animals { if a.hours == mark { here = here + 1 } }
+        for d in c.decorations { if d.hours == mark { here = here + 1 } }
+        if here != 1 { return .Some("$here things at $mark hours") }
+        mark = mark + 10
+    }
+    .None
+}
+
+// ---- the roll ----
+
+/// A session's draws: `h` from its id, `u1` for the rarity, `u2` for the species.
+@derive(Copy, Eq, Show)
+pub struct Draws { h: u32, u1: u32, u2: u32 }
+
+pub fn draws(session_id: str) -> rules.plants.Draws {
+    let h = base.fnv1a(session_id)
+    rules.plants.Draws { h, u1: base.hash32(h, 1), u2: base.hash32(h, 2) }
+}
+
+/// The odds row for a longest run: the last whose `min_run_s` is at most `longest_run_s`.
+pub fn odds_row(c: rules.plants.SpeciesCatalog, longest_run_s: i64) -> rules.plants.OddsRow {
+    let at: u64 = 0
+    for i in 0..c.odds.len() { if c.odds[i].min_run_s <= longest_run_s { at = i } }
+    c.odds[at].clone()
+}
+
+/// The luck a roll has: what the visitor here multiplies its chances by, and the species planted before (which makes no difference when `times` is 1).
+pub struct Luck { times: u32 = 1, found: Set<str> }
+
+/// No visitor is here.
+pub fn Luck.none() -> rules.plants.Luck { rules.plants.Luck { times: 1, found: Set.new() } }
+
+/// A row's percents as weights under `luck`: rare and epic count that many times.
+pub fn lucky_weights(c: rules.plants.SpeciesCatalog, row: rules.plants.OddsRow, luck: u32) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..c.odds_order.len() {
+        let times: i64 = match c.odds_order[i] {
+            .Rare | .Epic => luck.to_i64(),
+            _ => 1,
+        }
+        let percent: i64 = if i < row.percent.len() { row.percent[i] } else { 0 }
+        out.push(percent * times)
+    }
+    out
+}
+
+/// The rarity `u1` lands on: the first whose cumulative weight `c` has `u1 * W < c * 2^32`, `W` being the weights' total (100 with no luck).
+pub fn rarity_of(c: rules.plants.SpeciesCatalog, u1: u32, row: rules.plants.OddsRow, luck: u32) -> rules.Rarity {
+    let weights = lucky_weights(c, row, luck)
+    let total: u64 = 0
+    for w in weights { total = total + w.to_u64() }
+    let cum: u64 = 0
+    for i in 0..weights.len() {
+        cum = cum + weights[i].to_u64()
+        if u1.to_u64() * total < cum * TWO_32 { return c.odds_order[i] }
+    }
+    // Not reached while the percents add to 100 (`check_species`).
+    if c.odds_order.len() == 0 { return .Common }
+    c.odds_order[c.odds_order.len() - 1]
+}
+
+/// An epic becomes a rare when `epics_this_week` live epics are already planted in its week and that reaches the cap. Other rarities stay.
+pub fn cap_epic(c: rules.plants.SpeciesCatalog, rarity: rules.Rarity, epics_this_week: i64) -> rules.Rarity {
+    if rarity == .Epic && epics_this_week >= c.epic_per_week { .Rare } else { rarity }
+}
+
+priv fn weigh_species(s: rules.plants.Species, luck: rules.plants.Luck) -> u64 {
+    let times: u64 = if luck.found.contains_str(s.id) { 1 } else { luck.times.to_u64() }
+    s.weight.to_u64() * times
+}
+
+/// The species `u2` lands on among a rarity's species in catalogue order: the first whose cumulative weight `c` has `u2 * W < c * 2^32`. Under luck, one never
+/// planted weighs that many times as much. "" when the catalogue holds none of the rarity, which `check_species` rules out.
+pub fn species_of(c: rules.plants.SpeciesCatalog, rarity: rules.Rarity, u2: u32, luck: rules.plants.Luck) -> str {
+    let total: u64 = 0
+    for s in c.species { if s.rarity == rarity { total = total + weigh_species(s, luck) } }
+    let cum: u64 = 0
+    let last: u64 = c.species.len()
+    for i in 0..c.species.len() {
+        if c.species[i].rarity != rarity { continue }
+        cum = cum + weigh_species(c.species[i], luck)
+        if u2.to_u64() * total < cum * TWO_32 { return c.species[i].id.clone() }
+        last = i
+    }
+    if last < c.species.len() { c.species[last].id.clone() } else { "" }
+}
+
+/// What a planted session plants, before its slot is set.
+@derive(Eq, Show)
+pub struct Choice { species: str, rarity: rules.Rarity }
+
+/// A session's roll with the epic cap, no legendaries.
+pub fn roll(c: rules.plants.SpeciesCatalog, session_id: str, longest_run_s: i64, epics_this_week: i64, luck: rules.plants.Luck) -> rules.plants.Choice {
+    let d = draws(session_id)
+    let rarity = cap_epic(c, rarity_of(c, d.u1, odds_row(c, longest_run_s), luck.times), epics_this_week)
+    rules.plants.Choice { species: species_of(c, rarity, d.u2, luck), rarity }
+}
+
+/// The legendaries owed, in milestone order: each milestone reached (a streak one by the best streak, an hours one by the total counted seconds) whose species has
+/// never been planted (`planted` holds every species ever planted, deleted plants too).
+pub fn owed_legendaries(c: rules.plants.SpeciesCatalog, best_streak: i64, total_s: i64, planted: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in c.milestones {
+        let reached = match m.kind {
+            .Streak => best_streak >= m.at,
+            .Hours => total_s >= m.at * HOUR_S,
+        }
+        if reached && !planted.contains_str(m.species) { out.push(m.species.clone()) }
+    }
+    out
+}
+
+/// The plant for a session: the first legendary owed (`owed`, from `owed_legendaries`; empty for the backfill), else its roll with the epic cap and the luck
+/// there is.
+pub fn choose(c: rules.plants.SpeciesCatalog, session_id: str, longest_run_s: i64, epics_this_week: i64, owed: [str], luck: rules.plants.Luck) -> rules.plants.Choice {
+    if owed.len() > 0 { return rules.plants.Choice { species: owed[0].clone(), rarity: .Legendary } }
+    roll(c, session_id, longest_run_s, epics_this_week, luck)
+}
+
+// ---- planting ----
+
+/// A plant already in the garden, as the rules read it.
+@derive(Eq, Show)
+pub struct PlantLike {
+    species: str
+    rarity: rules.Rarity
+    planted_at: i64
+    /// None: live.
+    deleted_at: Option<i64> = .None
+}
+
+/// Live epic plants already planted in the local week (Monday to Sunday) of `planted_at`, by the local date of each one's `planted_at`.
+pub fn epics_in_week(plants: [rules.plants.PlantLike], planted_at: i64, zone: base.zone.Zone) -> i64 {
+    let week = week_start(zone.day_number(planted_at))
+    let n: i64 = 0
+    for p in plants {
+        if p.deleted_at is .None && p.rarity == .Epic && week_start(zone.day_number(p.planted_at)) == week { n = n + 1 }
+    }
+    n
+}
+
+// The Monday of a day's week, as a day number. 1970-01-01 was a Thursday.
+priv fn week_start(day: i64) -> i64 { day - std.i64.rem_floor(day + 3, 7) }
+
+/// What planting a session needs to know about it and the garden.
+pub struct PlantInput {
+    session_id: str
+    /// Its longest unbroken run in seconds.
+    longest_run_s: i64
+    /// Its `ended_at`.
+    planted_at: i64
+    /// Every plant the garden has ever had, deleted ones included.
+    plants: Vec<rules.plants.PlantLike>
+    /// Whether milestones can owe a legendary: false for the backfill.
+    legendaries: bool
+    /// The best streak and the total counted seconds (the sum of the days' focused seconds), for the milestones.
+    best_streak: i64
+    total_s: i64
+    /// The luck of the visitor here; 1 when none is.
+    luck: u32 = 1
+}
+
+/// What planting a session writes.
+@derive(Eq, Show)
+pub struct Chosen { species: str, rarity: rules.Rarity, slot: i64 }
+
+/// The plant a planted session plants: the first legendary owed, else its roll with the epic cap and the luck there is. Its slot is the plants ever had.
+pub fn choose_plant(c: rules.plants.SpeciesCatalog, input: rules.plants.PlantInput, zone: base.zone.Zone) -> rules.plants.Chosen {
+    let slot = input.plants.len().to_i64()
+    let found: Set<str> = Set.new()
+    for p in input.plants { found.insert(p.species.clone()) }
+    let owed: Vec<str> = []
+    if input.legendaries { owed = owed_legendaries(c, input.best_streak, input.total_s, found) }
+    let epics = epics_in_week(input.plants, input.planted_at, zone)
+    let luck = rules.plants.Luck { times: input.luck, found }
+    let pick = choose(c, input.session_id, input.longest_run_s, epics, owed, luck)
+    rules.plants.Chosen { species: pick.species.clone(), rarity: pick.rarity, slot }
+}
+
+/// A session awaiting its plant in the backfill.
+@derive(Eq, Show)
+pub struct Backfill { id: str, ended_at: i64 }
+
+/// Puts sessions in the order the backfill plants them: by `ended_at`, ties by id.
+pub fn backfill_order(mut sessions: Vec<rules.plants.Backfill>) {
+    sessions.sort_by({ a, b => a.ended_at.cmp(b.ended_at).then(a.id.cmp(b.id)) })
+}
+
+// ---- animals and decorations ----
+
+/// The animals whose mark `total_s` counted seconds reach, in catalogue order.
+pub fn animals_reached(c: rules.plants.AnimalCatalog, total_s: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in c.animals { if total_s >= a.hours * HOUR_S { out.push(a.id.clone()) } }
+    out
+}
+
+/// The decorations whose mark `total_s` counted seconds reach, in the order they are earned.
+pub fn decor_reached(c: rules.plants.DecorCatalog, total_s: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in c.decorations { if total_s >= d.hours * HOUR_S { out.push(d.id.clone()) } }
+    out
+}
+
+/// Where a decoration stands in the order they are earned; one not in the catalogue is last.
+pub fn decor_rank(c: rules.plants.DecorCatalog, id: str) -> u64 {
+    for i in 0..c.decorations.len() { if c.decorations[i].id == id { return i } }
+    c.decorations.len()
+}
+
+/// An `animals.max` value: ASCII digits only (no sign, no space; leading zeros allowed), whose value is 0 to the catalogue's limit (5). It is kept as plain digits
+/// ("05" is 5).
+pub fn parse_animals_max(c: rules.plants.AnimalCatalog, value: str) -> Option<i64> {
+    let bytes: [u8] = value
+    if bytes.len() == 0 { return .None }
+    let n: i64 = 0
+    for b in bytes {
+        if b < 48u8 || b > 57u8 { return .None }
+        // Held just past the limit, so any run of digits stays a small number.
+        n = std.num.min(c.max_limit + 1, n * 10 + (b - 48u8).to_i64())
+    }
+    if n <= c.max_limit { .Some(n) } else { .None }
+}
+
+/// The animal cap a stored setting gives: the value when it reads, else the default (3).
+pub fn animals_max_from(c: rules.plants.AnimalCatalog, value: Option<str>) -> i64 {
+    match value {
+        .Some(v) => parse_animals_max(c, v) ?? c.max_default,
+        .None => c.max_default,
+    }
+}
+
+/// Puts unlocks in the order the garden lists them: by `at`, then `ref_id` (then kind, which never decides between the catalogues' distinct ids).
+pub fn sort_unlocks(mut unlocks: Vec<rules.Unlock>) {
+    unlocks.sort_by({ a, b => a.at.cmp(b.at).then(a.ref_id.cmp(b.ref_id)).then(a.kind.word().cmp(b.kind.word())) })
+}

@@ -1,0 +1,523 @@
+namespace rules.widget
+
+@derive(std.Json)
+priv struct WantLimb { subject: i64, depth: i64, len: f64, nodes: Vec<f64> }
+@derive(std.Json)
+priv struct WantAsk { subject: Option<i64>, focus: Vec<f64>, frames: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct WantTree { points: Vec<i64>, count: i64, height: f64, top: f64, trunk: Vec<f64>, limbs: Vec<WantLimb>, asks: Vec<WantAsk> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantOpen {
+    id: str
+    subject_id: Option<str>
+    focused_s: i64
+    source: str
+    idle_s: i64
+    distracted_s: i64
+    state: Option<str>
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantGarden {
+    subjects: Vec<str>
+    total_points: i64
+    start: Option<str>
+    open: Option<WantOpen>
+    on: bool
+    available: bool
+    focused_s: i64
+    goal_s: i64
+    streak_day: bool
+}
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantFace {
+    garden: u64
+    secs: f64
+    mode: str
+    name: str
+    color: Option<str>
+    time: str
+    aside: str
+    small: bool
+    held: bool
+    spoken: str
+    button: str
+    start: Option<str>
+    press: str
+    bar: str
+    picture: str
+    narrow: str
+    watched: Option<str>
+    start_of: Option<str>
+    swaying: bool
+    paused: bool
+}
+@derive(std.Json)
+priv struct WantRead { message: str, fails: i64, shut: bool, retry: Option<i64> }
+@derive(std.Json)
+priv struct WantGlide { ms: f64, goal: Vec<f64>, steps: Vec<Vec<f64>> }
+@derive(std.Json)
+priv struct WantPart { key: str, points: i64, leaf: f64, color: str }
+@derive(std.Json)
+priv struct WantKey { seed: u32, total: i64, subjects: Vec<WantPart>, key: str }
+@derive(std.Json)
+priv struct Want {
+    shares: Vec<Vec<f64>>
+    trees: Vec<WantTree>
+    specs: Vec<WantGarden>
+    faces: Vec<WantFace>
+    reads: Vec<WantRead>
+    waits: Vec<Vec<f64>>
+    stands: Vec<str>
+    glides: Vec<WantGlide>
+    keys: Vec<WantKey>
+}
+
+priv fn subject(id: str, name: str, points: i64, archived: bool, last: Option<i64>) -> rules.Subject {
+    rules.Subject {
+        id: id.clone(), section_id: .None, name: name.clone(), color: "#A0${id.len()}B2C", sort: 0, archived, points, minutes7d: 0,
+        last_studied_at: last, week: [],
+    }
+}
+
+priv fn pooled(id: str) -> rules.Subject {
+    if id == "a" { return subject("a", "S a", 40, false, .None) }
+    if id == "b" { return subject("b", "S b", 31, false, .None) }
+    if id == "c" { return subject("c", "S c", 0, false, .None) }
+    subject("old", "S old", 50, true, .None)
+}
+
+priv fn state_of(word: Option<str>) -> Option<rules.SampleState> {
+    let .Some(w) = word else { return .None }
+    .Some(match w { "study" => .Study, "neutral" => .Neutral, "idle" => .Idle, _ => .Distract })
+}
+
+priv fn garden_of(move subjects: Vec<rules.Subject>, total: i64, move start: Option<str>, move open: Option<rules.Session>, on: bool, available: bool, move today: rules.Today) -> rules.Garden {
+    rules.Garden {
+        seed: 7, total_points: total, sections: [], subjects, open_session: open, start_subject_id: start, settings: Map.new(), today,
+        streak: rules.Streak { current: 0, best: 0, freeze_left: 1 }, goals: [120, 120, 120, 120, 120, 60, 60], plants: [], unlocks: [], animals_max: 3,
+        visit: .None, stretch_s: 0, inbox_count: 0, tracker: rules.Tracker { on, available, titles: .On },
+    }
+}
+
+priv fn today_of(focused_s: i64, goal_s: i64, streak_day: bool) -> rules.Today {
+    rules.Today { date: "2026-12-23", focused_s, goal_s, streak_day }
+}
+
+priv fn built(spec: WantGarden) -> rules.Garden {
+    let subjects: Vec<rules.Subject> = []
+    for id in spec.subjects { subjects.push(pooled(id)) }
+    let open: Option<rules.Session> = .None
+    if spec.open is .Some(o) {
+        open = .Some(rules.Session {
+            id: o.id.clone(), subject_id: o.subject_id.clone(), started_at: 0, focused_s: o.focused_s, points: 0,
+            source: rules.parse_source(o.source) ?? .Manual, idle_s: o.idle_s, distracted_s: o.distracted_s, state: state_of(o.state.clone()),
+        })
+    }
+    let today = today_of(spec.focused_s, spec.goal_s, spec.streak_day)
+    garden_of(subjects, spec.total_points, spec.start.clone(), open, spec.on, spec.available, today)
+}
+
+priv fn nodes_of(flat: [f64]) -> Vec<TreeNode> {
+    let out: Vec<TreeNode> = []
+    let i: u64 = 0
+    while i + 3 < flat.len() {
+        out.push(TreeNode { p: base.V3 { x: flat[i], y: flat[i + 1], z: flat[i + 2] }, s: flat[i + 3] })
+        i += 4
+    }
+    out
+}
+
+priv fn tree_of(t: WantTree) -> TreeLines {
+    let limbs: Vec<TreeLimb> = []
+    for l in t.limbs { limbs.push(TreeLimb { subject: l.subject, depth: l.depth, len: l.len, nodes: nodes_of(l.nodes) }) }
+    TreeLines { height: t.height, top: t.top, trunk: nodes_of(t.trunk), limbs }
+}
+
+priv fn share_of(table: [(i64, i64, f64)], order: i64, count: i64) -> f64 {
+    for row in table {
+        let (o, c, share) = row
+        if o == order && c == count { return share }
+    }
+    -1000.0
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() <= 0.000000001 }
+
+priv fn bar_said(b: Bar) -> str {
+    let kind = match b.kind { .Focus => "focus", .Goal => "goal" }
+    let cells: Vec<str> = []
+    for c in b.cells { cells.push("$c") }
+    "$kind ${std.text.join(cells, ",")} ${b.label}"
+}
+
+priv fn word_of(o: Option<str>) -> str { match o { .Some(s) => s.clone(), .None => "-" } }
+
+priv fn id_at(g: rules.Garden, i: Option<u64>) -> str {
+    match i { .Some(k) => g.subjects[k].id.clone(), .None => "-" }
+}
+
+priv fn face_said(f: Face) -> str {
+    "${f.mode.word()}|${f.name}|${word_of(f.color.clone())}|${f.time}|${f.aside}|${f.small}|${f.held}|${f.spoken}|${f.button.word()}|${word_of(f.start.clone())}|${f.press}|${bar_said(f.bar)}|${f.picture}"
+}
+
+priv fn want_said(w: WantFace) -> str {
+    "${w.mode}|${w.name}|${word_of(w.color.clone())}|${w.time}|${w.aside}|${w.small}|${w.held}|${w.spoken}|${w.button}|${word_of(w.start.clone())}|${w.press}|${w.bar}|${w.picture}"
+}
+
+test "the widget's words, button and bar, and what it watches, are as the page has them" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/widget.json")?)?
+        assert want.faces.len() > 100
+        for row in want.faces {
+            let g = built(want.specs[row.garden])
+            let what = "${row.garden} ${row.secs}"
+            assert "$what ${face_said(face_of(g, row.secs, BAR_CELLS))}" == "$what ${want_said(row)}"
+            assert "$what ${bar_said(face_of(g, row.secs, 10).bar)}" == "$what ${row.narrow}"
+            assert "$what ${id_at(g, watched(g))}" == "$what ${word_of(row.watched.clone())}"
+            assert "$what ${id_at(g, start_of(g))}" == "$what ${word_of(row.start_of.clone())}"
+            assert "$what ${swaying(g, false)} ${swaying(g, true)}" == "$what ${row.swaying} ${row.paused}"
+        }
+        for r in want.reads {
+            let got = read_failed(r.message, r.fails)
+            let retry = match got.retry_ms { .Some(x) => "$x", .None => "none" }
+            let wanted = match r.retry { .Some(x) => "$x", .None => "none" }
+            assert "${r.fails} ${got.shut} $retry" == "${r.fails} ${r.shut} $wanted"
+        }
+        for w in want.waits { assert frame_wait(w[0], w[1]) == w[2] }
+        let n: u64 = 0
+        for s in 0..4 {
+            for i in 0..3 {
+                let flags: [bool; 2] = [false, true]
+                for b in flags {
+                    let subject = s.to_i64() - 1
+                    let index = i.to_i64() - 1
+                    assert "$subject $index $b ${stands_back(subject, index, b)}" == want.stands[n]
+                    n += 1
+                }
+            }
+        }
+        for g in want.glides {
+            let at: [f64; 4] = [0.0, 0.0, 0.0, 2.0]
+            let speed: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            let goal: [f64; 4] = [g.goal[0], g.goal[1], g.goal[2], g.goal[3]]
+            for step in g.steps {
+                let next = glide_step(at, speed, goal, g.ms)
+                at = next.at
+                speed = next.speed
+                for k in 0..4 { assert near(at[k], step[k]) && near(speed[k], step[4 + k]) }
+                assert next.rest == (step[8] == 1.0)
+            }
+        }
+        for k in want.keys {
+            let parts: Vec<KeyPart> = []
+            for p in k.subjects { parts.push(KeyPart { key: p.key.clone(), points: p.points, leaf: p.leaf, color: p.color.clone() }) }
+            let got = tree_key(k.seed, k.total, parts)
+            // Numbers are written a little differently: 1.0 where the page writes 1.
+            assert got == k.key.clone() || got.replace(".0:", ":") == k.key
+        }
+    }
+}
+
+test "the widget looks at the same place of a tree and frames it the same way" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/widget.json")?)?
+        let table: Vec<(i64, i64, f64)> = []
+        for row in want.shares { table.push((row[0].to_i64(), row[1].to_i64(), row[2])) }
+        let aspect: f64 = 240.0 / 144.0
+        for t in want.trees {
+            let shape = tree_of(t)
+            for ask in t.asks {
+                let focus = focus_of(shape, ask.subject, t.count, { o, c => share_of(table, o, c) })
+                assert near(focus.x, ask.focus[0]) && near(focus.y, ask.focus[1]) && near(focus.z, ask.focus[2])
+                for row in ask.frames {
+                    let f = frame_of(shape, focus, row[0])
+                    assert near(f.at.x, row[1]) && near(f.at.y, row[2]) && near(f.at.z, row[3]) && near(f.tall, row[4])
+                }
+            }
+            // A young tree shows whole; a grown one's newest growth is inside the picture and the frame stays on the tree.
+            let x0 = shape.trunk[0].p.x
+            let x1 = x0
+            let y0 = shape.trunk[0].p.y
+            for i in 0..shape.limbs.len() {
+                for node in shape.limbs[i].nodes {
+                    x0 = x0.min(node.p.x)
+                    x1 = x1.max(node.p.x)
+                    y0 = y0.min(node.p.y)
+                }
+            }
+            for node in shape.trunk {
+                x0 = x0.min(node.p.x)
+                x1 = x1.max(node.p.x)
+                y0 = y0.min(node.p.y)
+            }
+            for k in 0..t.points.len() {
+                let focus = focus_of(shape, .Some(k.to_i64()), t.count, { o, c => share_of(table, o, c) })
+                let f = frame_of(shape, focus, aspect)
+                let half_w = (f.tall * aspect) / 2.0
+                let half_h = f.tall / 2.0
+                assert f.tall >= VIEW_MIN && f.tall <= VIEW_MAX
+                let tall_tree = shape.top + TOP_ROOM - (y0 - FOOT_ROOM)
+                let whole = tall_tree <= f.tall + 0.000000001 && x1 - x0 + 2.0 * LEAF_ROOM <= f.tall * aspect + 0.000000001
+                if whole {
+                    assert f.at.y + half_h >= shape.top + TOP_ROOM - 0.000000001 && f.at.y - half_h <= y0 - FOOT_ROOM + 0.000000001
+                    assert f.at.x - half_w <= x0 - LEAF_ROOM + 0.000000001 && f.at.x + half_w >= x1 + LEAF_ROOM - 0.000000001
+                } else {
+                    assert f.at.y + half_h <= shape.top + TOP_ROOM + 0.000000001 || f.tall > tall_tree
+                    assert f.at.y - half_h >= y0 - FOOT_ROOM - 0.000000001 || f.tall > tall_tree
+                }
+                if t.points[k] > 0 {
+                    assert (focus.x - f.at.x).abs() <= half_w - 0.5 && (focus.y - f.at.y).abs() <= half_h - 0.3
+                }
+                assert f.at.z == focus.z
+            }
+        }
+        // A new garden's sprout fills the picture, from the ground to over its tuft.
+        let sprout = tree_of(want.trees[0])
+        let first = frame_of(sprout, focus_of(sprout, .Some(0), 1, { o, c => share_of(table, o, c) }), aspect)
+        assert first.tall >= VIEW_MIN && first.tall < 2.2 && first.at.x.abs() < 0.05
+        assert first.at.y + first.tall / 2.0 >= sprout.top + TOP_ROOM - 0.000000001 && first.at.y - first.tall / 2.0 <= 0.0
+        // A grown bough: a little back from its tip, along the branch. A subject with no branch yet is on the trunk, no subject at its tip.
+        let grown = tree_of(want.trees[2])
+        let tip = bough_tip(grown, 0)
+        let focus = focus_of(grown, .Some(0), 3, { o, c => share_of(table, o, c) })
+        let back = focus.sub(tip).len()
+        assert back <= TIP_BACK + 0.000000001 && back > TIP_BACK * 0.8
+        let bare = focus_of(grown, .Some(2), 3, { o, c => share_of(table, o, c) })
+        assert bare.x.abs() < 0.6 && bare.z.abs() < 0.6 && bare.y > 0.0 && bare.y < grown.height
+        let top = grown.trunk[grown.trunk.len() - 1].p
+        assert focus_of(grown, .None, 3, { o, c => share_of(table, o, c) }) == top
+        assert focus_of(grown, .Some(9), 3, { o, c => share_of(table, o, c) }) == top
+        // A short branch: its middle, so the first minutes do not start beyond it.
+        let young = tree_of(want.trees[1])
+        let mid = focus_of(young, .Some(0), 1, { o, c => share_of(table, o, c) })
+        for i in 0..young.limbs.len() {
+            if young.limbs[i].subject == 0 && young.limbs[i].depth == 0 {
+                let a = young.limbs[i].nodes[0].p
+                let b = young.limbs[i].nodes[young.limbs[i].nodes.len() - 1].p
+                assert mid.sub(a).len() <= young.limbs[i].len / 2.0 + 0.000000001 && mid.sub(b).len() <= young.limbs[i].len / 2.0 + 0.000000001
+            }
+        }
+        // The biggest trees show as much as the picture ever does.
+        assert frame_of(tree_of(want.trees[8]), base.V3 { x: 0.0, y: 5.0, z: 0.0 }, aspect).tall == VIEW_MAX
+    }
+}
+
+priv fn bough_tip(shape: TreeLines, subject: i64) -> base.V3 {
+    for i in 0..shape.limbs.len() {
+        if shape.limbs[i].subject == subject && shape.limbs[i].depth == 0 { return shape.limbs[i].nodes[shape.limbs[i].nodes.len() - 1].p }
+    }
+    base.V3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+// ---- the faces the spec asks for ----
+
+priv fn sub(name: str, points: i64, archived: bool, last: Option<i64>) -> rules.Subject { subject(name, name, points, archived, last) }
+
+const NOW: i64 = 1798038000000
+
+priv fn people() -> Vec<rules.Subject> {
+    [
+        sub("Economics", 900, false, .Some(NOW - 3 * 3600000)),
+        sub("Physics", 450, false, .Some(NOW - 3600000)),
+        sub("Latin", 50, true, .Some(NOW - 60000)),
+        sub("History", 0, false, .None),
+    ]
+}
+
+priv fn session(move subject_id: Option<str>, source: rules.Source, focused_s: i64, idle_s: i64, distracted_s: i64, state: Option<rules.SampleState>) -> rules.Session {
+    rules.Session { id: "x1", subject_id, started_at: NOW, focused_s, points: 0, source, idle_s, distracted_s, state }
+}
+
+priv fn home(move subjects: Vec<rules.Subject>, move start: Option<str>, move open: Option<rules.Session>) -> rules.Garden {
+    garden_of(subjects, 1350, start, open, true, true, today_of(72 * 60, 7200, false))
+}
+
+priv fn face(g: rules.Garden, secs: f64) -> Face { face_of(g, secs, BAR_CELLS) }
+
+priv fn fits(f: Face) -> bool {
+    // The figure and its words share the line beside the button: 150 px, at 10.2 px a figure and 6.6 px a letter (6 px in the smaller note) with 6 px between.
+    let words = if f.aside == "" { 0.0 } else { 6.0 + f.aside.len().to_f64() * (if f.small { 6.0 } else { 6.6 }) }
+    f.time.len().to_f64() * 10.2 + words <= 150.0
+}
+
+test "the widget at rest, in a session, followed by the tracker, and with the garden shut" {
+    let rest = face(home(people(), .Some("Physics"), .None), 0.0)
+    assert rest.mode == .Rest && rest.name == "Physics" && rest.time == "1:12" && rest.aside == "of 2:00 today" && rest.button == .Start
+    assert rest.spoken == "1h 12m of 2h 00m today" && rest.picture == "The tree's newest growth in Physics"
+    assert rest.start == .Some("Physics") && rest.press == "Start Physics"
+    assert bar_said(rest.bar) == "goal 21,15 "
+    let met = face(garden_of(people(), 1350, .Some("Physics"), .None, true, true, today_of(7300, 7200, true)), 0.0)
+    assert met.time == "2:01" && met.aside == "Goal met" && bar_said(met.bar) == "goal 36,0 " && met.spoken == "2h 01m today. Goal met."
+    let off = face(garden_of(people(), 1350, .Some("Physics"), .None, true, true, today_of(45 * 60, 0, false)), 0.0)
+    assert off.time == "0:45" && off.aside == "today" && bar_said(off.bar) == "goal 0,36 " && off.spoken == "45m today. Rest day."
+    let long = face(garden_of(people(), 1350, .Some("Physics"), .None, true, true, today_of(10 * 3600, 12 * 3600, false)), 0.0)
+    assert long.time == "10:00" && long.aside == "of 12:00"
+    assert face(home([], .None, .None), 0.0).name == EMPTY_TEXT
+    assert face(home([sub("Latin", 50, true, .None)], .None, .None), 0.0).name == EMPTY_TEXT
+    let never: Vec<rules.Subject> = [sub("History", 0, false, .None)]
+    assert face(garden_of(never.clone(), 0, .None, .None, true, true, today_of(0, 7200, false)), 0.0).name == UNSTUDIED_TEXT
+    let picked = face(garden_of(never.clone(), 32, .None, .None, true, true, today_of(0, 7200, false)), 0.0)
+    assert picked.name == UNPICKED_TEXT && picked.picture == "The tree"
+
+    let early = face(garden_of(people(), 1350, .None, .Some(session(.Some("Economics"), .Manual, 120, 0, 0, .None)), false, false, today_of(0, 7200, false)), 125.0)
+    assert early.mode == .Session && early.name == "Economics" && early.time == "2:05" && early.aside == "Counts from 10:00" && !early.held
+    assert early.button == .Stop && early.spoken == "Time focused, 2 min. Counts from 10:00." && early.small
+    assert bar_said(early.bar) == "focus 36,0,0 2 min focused \u{b7} 0 idle \u{b7} 0 distracted"
+    let counted = face(home(people(), .None, .Some(session(.Some("Economics"), .Manual, 4200, 720, 660, .Some(.Study)))), 4200.0)
+    assert counted.time == "1:10:00" && counted.aside == "" && !counted.held && bar_said(counted.bar).starts_with("focus 27,5,4 ")
+    let idle = face(home(people(), .None, .Some(session(.Some("Economics"), .Manual, 840, 300, 0, .Some(.Idle)))), 840.0)
+    assert idle.time == "14:00" && idle.aside == "Idle" && idle.held && idle.spoken == "Time focused, 14 min. Idle."
+    let away = face(home(people(), .None, .Some(session(.Some("Economics"), .Manual, 840, 0, 300, .Some(.Distract)))), 840.0)
+    assert away.aside == "Distracted" && away.held
+    let clocked_open = session(.Some("Economics"), .Manual, 840, 0, 0, .Some(.Idle))
+    let clocked = face(garden_of(people(), 1350, .None, .Some(clocked_open), false, true, today_of(0, 7200, false)), 840.0)
+    assert clocked.aside == "" && !clocked.held
+    assert face(home(people(), .None, .Some(session(.Some("gone"), .Manual, 0, 0, 0, .None))), 0.0).name == "Your subject"
+    let auto = face(home(people(), .Some("Physics"), .Some(session(.None, .Auto, 1060, 0, 0, .None))), 1060.0)
+    assert auto.mode == .Tracking && auto.name == "Unsorted" && auto.color is .None && auto.time == "17 min" && auto.aside == "tracked"
+    assert auto.button == .Start && auto.spoken == "17 min tracked" && auto.start is .None && auto.press == "Start"
+    assert face(home(people(), .None, .Some(session(.Some("Physics"), .Auto, 0, 0, 0, .None))), 0.0).name == "Physics"
+    let shut = shut_face(BAR_CELLS, SHUT_TEXT)
+    assert shut.mode == .Shut && shut.name == "The garden is not open." && shut.time == "" && shut.button == .Open && shut.press == "Open garden"
+    assert shut.start is .None
+    let unread = shut_face(BAR_CELLS, UNREAD_TEXT)
+    assert unread.mode == .Shut && unread.name == "Cannot read the garden." && unread.button == .Open
+}
+
+test "the widget's time line fits beside its button, and Start starts the subject named over it" {
+    let days: [(i64, i64); 6] = [(0, 120), (72, 120), (599, 600), (600, 720), (1439, 1440), (1439, 5)]
+    for row in days {
+        let (done, goal) = row
+        let f = face(garden_of(people(), 1350, .Some("Physics"), .None, true, true, today_of(done * 60, goal * 60, false)), 0.0)
+        assert fits(f)
+    }
+    let lengths: [i64; 4] = [0, 599, 600, 35999]
+    let states: [rules.SampleState; 3] = [.Study, .Idle, .Distract]
+    for s in lengths {
+        for state in states {
+            let f = face(home(people(), .None, .Some(session(.Some("Economics"), .Manual, s, 0, 0, .Some(state)))), s.to_f64())
+            assert fits(f)
+            assert f.small == (state == .Study && s < 600)
+        }
+    }
+    let tracked = face(home(people(), .Some("Physics"), .Some(session(.Some("History"), .Auto, 660, 0, 0, .None))), 660.0)
+    assert tracked.name == "History" && tracked.button == .Start && tracked.start == .Some("History") && tracked.press == "Start History"
+    let shelved = face(home(people(), .Some("Physics"), .Some(session(.Some("Latin"), .Auto, 0, 0, 0, .None))), 0.0)
+    assert shelved.name == "Latin" && shelved.start is .None && shelved.press == "Start"
+    let running = face(home(people(), .Some("Physics"), .Some(session(.Some("Economics"), .Manual, 0, 0, 0, .None))), 0.0)
+    assert running.button == .Stop && running.start is .None && running.press == "Stop"
+    let gardens = [
+        home(people(), .Some("Physics"), .None),
+        home([sub("Physics", 1, false, .None)], .Some("Physics"), .None),
+        home(people(), .None, .Some(session(.Some("Economics"), .Auto, 0, 0, 0, .None))),
+        home(people(), .None, .Some(session(.None, .Auto, 0, 0, 0, .None))),
+        home([sub("Latin", 50, true, .None)], .Some("Latin"), .None),
+    ]
+    for i in 0..gardens.len() {
+        let f = face(gardens[i], 0.0)
+        match f.start {
+            .None => assert f.press == f.button.word(),
+            .Some(_) => assert f.press == "Start ${f.name}",
+        }
+    }
+    let bare = face(home(people(), .None, .Some(session(.Some("History"), .Manual, 0, 0, 0, .None))), 0.0)
+    assert bare.picture == "The tree"
+    assert face(home(people(), .None, .Some(session(.Some("Economics"), .Manual, 0, 0, 0, .None))), 0.0).picture == "The tree's newest growth in Economics"
+    assert stands_back(0, 1, true) && !stands_back(1, 1, true) && stands_back(2, 1, true)
+    assert !stands_back(0, 1, false) && !stands_back(1, 1, false) && !stands_back(0, -1, false) && !stands_back(0, -1, true)
+}
+
+test "leaves sway only while study goes on, frames come 10 a second at most, and a failed read is tried again" {
+    let none = home(people(), .Some("Physics"), .None)
+    assert !swaying(none, false)
+    let studying: [Option<rules.SampleState>; 5] = [.Some(.Study), .Some(.Neutral), .None, .Some(.Idle), .Some(.Distract)]
+    let moves: [bool; 5] = [true, true, true, false, false]
+    for i in 0..5 {
+        let g = home(people(), .None, .Some(session(.Some("Economics"), .Manual, 0, 0, 0, studying[i])))
+        assert swaying(g, false) == moves[i]
+        assert !swaying(g, true)
+    }
+    let clock = garden_of(people(), 1350, .None, .Some(session(.Some("Economics"), .Manual, 0, 0, 0, .Some(.Idle))), false, true, today_of(0, 7200, false))
+    assert swaying(clock, false)
+    assert swaying(home(people(), .None, .Some(session(.Some("Economics"), .Auto, 0, 0, 0, .Some(.Study)))), false)
+
+    assert frame_wait(-1.0 / 0.0, 5000.0) == 0.0
+    assert frame_wait(1000.0, 1000.0) == 100.0 && frame_wait(1000.0, 1040.0) == 60.0 && frame_wait(1000.0, 1100.0) == 0.0
+    assert frame_wait(1000.0, 9000.0) == 0.0 && frame_wait(1000.0, 900.0) == 100.0
+    // Frames asked for as fast as a 60 Hz display allows, for a minute: none follows another by under a tenth of a second.
+    let last: f64 = -1.0 / 0.0
+    let drawn: u64 = 0
+    let t: f64 = 0.0
+    while t < 60000.0 {
+        if frame_wait(last, t) <= 0.0 {
+            assert t - last >= FRAME_MS
+            last = t
+            drawn += 1
+        }
+        t += 1000.0 / 60.0
+    }
+    assert drawn <= 600 && drawn >= 500
+
+    assert read_failed(SHUT_TEXT, 1) == ReadFail { shut: true, retry_ms: .None }
+    let busy = "Another program is using the garden's file."
+    let tries: [i64; 7] = [1, 2, 3, 4, 5, 6, 40]
+    let waits: [i64; 7] = [2000, 4000, 8000, 16000, 30000, 30000, 30000]
+    for i in 0..7 { assert read_failed(busy, tries[i]).retry_ms == .Some(waits[i]) }
+    assert !read_failed(busy, 1).shut && !read_failed(busy, 2).shut && read_failed(busy, 3).shut && read_failed(busy, 4).shut
+    assert read_failed(busy, 0).retry_ms == .Some(2000)
+}
+
+test "the widget's frame glides to a new place in under 2 s, never past it, at any frame length" {
+    let lengths: [f64; 4] = [16.0, 100.0, 250.0, 1000.0]
+    for ms in lengths {
+        let at: [f64; 4] = [0.0, 0.0, 0.0, 2.0]
+        let speed: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        let goal: [f64; 4] = [3.0, -2.0, 0.5, 4.2]
+        let arrived = false
+        let time: f64 = 0.0
+        let gap: f64 = 1000000.0
+        while !arrived && time < 5000.0 {
+            let next = glide_step(at, speed, goal, ms)
+            at = next.at
+            speed = next.speed
+            arrived = next.rest
+            time += ms
+            let sum: f64 = 0.0
+            for k in 0..4 { sum += (at[k] - goal[k]) * (at[k] - goal[k]) }
+            let now = sum.sqrt()
+            assert now <= gap + 0.000000000001
+            assert at[0] <= 3.0 + 0.000000001 && at[1] >= -2.0 - 0.000000001 && at[3] <= 4.2 + 0.000000001
+            gap = now
+        }
+        assert arrived && time <= 2000.0
+        for k in 0..4 { assert at[k] == goal[k] && speed[k] == 0.0 }
+    }
+    assert glide_step([1.0, 1.0, 1.0, 3.0], [0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 3.0], 100.0).rest
+    let still = glide_step([0.0, 0.0, 0.0, 2.0], [0.0, 0.0, 0.0, 0.0], [3.0, 3.0, 3.0, 4.0], 0.0)
+    assert still.at[0] == 0.0 && still.at[3] == 2.0
+}
+
+test "the tree is rebuilt only when the seed, the points, a colour, the leaves or the order changed" {
+    let a = KeyPart { key: "a", points: 10, leaf: 1.0, color: "#D9604C" }
+    let b = KeyPart { key: "b", points: 0, leaf: 0.4, color: "#4C7BD9" }
+    let key = tree_key(7, 10, [part(a), part(b)])
+    assert tree_key(7, 10, [part(a), part(b)]) == key
+    let others = [
+        tree_key(8, 10, [part(a), part(b)]),
+        tree_key(7, 11, [part(a), part(b)]),
+        tree_key(7, 10, [KeyPart { key: "a", points: 11, leaf: 1.0, color: "#D9604C" }, part(b)]),
+        tree_key(7, 10, [KeyPart { key: "a", points: 10, leaf: 1.0, color: "#000000" }, part(b)]),
+        tree_key(7, 10, [part(a), KeyPart { key: "b", points: 0, leaf: 0.7, color: "#4C7BD9" }]),
+        tree_key(7, 10, [part(b), part(a)]),
+        tree_key(7, 10, [part(a)]),
+    ]
+    for i in 0..others.len() {
+        assert others[i] != key
+        for j in 0..i { assert others[i] != others[j] }
+    }
+}
+
+priv fn part(k: KeyPart) -> KeyPart { KeyPart { key: k.key.clone(), points: k.points, leaf: k.leaf, color: k.color.clone() } }

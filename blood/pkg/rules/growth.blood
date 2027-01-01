@@ -1,0 +1,121 @@
+/// How focused time becomes growth points (spec 2.5). Nothing here reads a clock or a disk.
+///
+/// - 1 growth point is 1 focused minute.
+/// - A session counts only from 10 focused minutes. Nothing is credited before minute 10; at minute 10 the first 10 minutes are credited at once, then 1 a minute.
+///   Credit only ever grows, so points are never taken back.
+/// - Each credited minute is weighed in thousandths of a point: 1250 when its unbroken run has passed 25 minutes, else 1000; times 1.1 when the goal of its day
+///   was already met before it. So 1000, 1100, 1250 or 1375, never above 1500.
+/// - A session keeps a running sum of thousandths. Its points are the whole part of the sum, so nothing rounds twice.
+/// - A credited minute belongs to the local day of the tick that credits it.
+namespace rules.growth
+
+/// Focused seconds before a session counts.
+pub const MIN_SESSION_S: i64 = 600
+/// Focused seconds per growth point.
+pub const POINT_S: i64 = 60
+/// How often the open session is ticked, in seconds.
+pub const TICK_S: i64 = 60
+/// The most one gap between ticks may add. It matches the 2 minute idle threshold.
+pub const MAX_GAP_S: i64 = 120
+/// The credited minute from which the run bonus applies (an unbroken run of 25 minutes or more).
+pub const RUN_BONUS_FROM: i64 = 26
+/// Thousandths of a point for a plain minute.
+pub const PLAIN_MILLI: i64 = 1000
+/// Thousandths of a point for a minute of an unbroken run of 25 minutes or more (x1.25).
+pub const RUN_MILLI: i64 = 1250
+/// The most one minute can weigh (x1.5).
+pub const MAX_MILLI: i64 = 1500
+
+/// Whether a session with this much focused time counts.
+pub fn counted(focused_s: i64) -> bool { focused_s >= MIN_SESSION_S }
+
+/// Whole focused minutes.
+pub fn minutes(focused_s: i64) -> i64 { std.num.max(0, focused_s) / POINT_S }
+
+/// Minutes of a session that have been credited (and weighed) with this much focused time: none under 10 minutes, then every whole minute.
+pub fn credited_minutes(focused_s: i64) -> i64 { if counted(focused_s) { minutes(focused_s) } else { 0 } }
+
+/// A session's counted seconds: all of them from minute 10, none before. What its days' focused time holds of it.
+pub fn counted_seconds(focused_s: i64) -> i64 { if counted(focused_s) { focused_s } else { 0 } }
+
+/// Points a session has earned before the multipliers: its credited minutes. It never falls as the seconds rise.
+pub fn points_for(focused_s: i64) -> i64 { credited_minutes(focused_s) }
+
+/// Points to credit, before the multipliers, when a session's focused seconds go from `before` to `after`. Never negative.
+pub fn credit_for(before: i64, after: i64) -> i64 { std.num.max(0, points_for(after) - points_for(before)) }
+
+/// Whether a day's goal is already met with `before_s` counted seconds. A goal of 0 is a rest day and is never met.
+pub fn goal_met(before_s: i64, goal_s: i64) -> bool { goal_s > 0 && before_s >= goal_s }
+
+/// The weight of credited minute `m` (1, 2 and on) of a session that is one unbroken run, in thousandths of a point.
+pub fn minute_weight(m: i64, met: bool) -> i64 { weight(m >= RUN_BONUS_FROM, met) }
+
+/// The weight of a credited minute in thousandths of a point: 1250 when its run has passed 25 minutes at its end, else 1000; times 1.1 when the goal was met
+/// before it; at most 1500.
+pub fn weight(in_long_run: bool, met: bool) -> i64 {
+    let run = if in_long_run { RUN_MILLI } else { PLAIN_MILLI }
+    let w = if met { run * 11 / 10 } else { run }
+    std.num.min(w, MAX_MILLI)
+}
+
+/// Whole points in a sum of thousandths.
+pub fn points_of(milli: i64) -> i64 { std.num.max(0, milli) / 1000 }
+
+/// Points to credit now, given the session's sum of thousandths and the points it was already given. Never negative: credit is never taken back.
+pub fn credit_delta(milli: i64, already_credited: i64) -> i64 { std.num.max(0, points_of(milli) - already_credited) }
+
+/// What one open session has put on one local day.
+@derive(Copy, Eq, Show)
+pub struct DayShare {
+    /// The day's counted seconds from other sessions: the day's focused seconds just before this session first added to it.
+    other_s: i64 = 0
+    /// This session's minutes credited on the day so far.
+    minutes: i64 = 0
+}
+
+/// What weighing one tick gives.
+@derive(Copy, Eq, Show)
+pub struct Weighed {
+    /// The session's sum of thousandths after the tick.
+    milli: i64
+    /// The session's share of the tick's day after the tick.
+    share: rules.growth.DayShare
+    /// Counted seconds the tick adds to its day: nothing before the session counts, all of its focused seconds at the tick that makes it count, then each tick's
+    /// own seconds.
+    day_add_s: i64
+}
+
+/// Weighs one tick of a session that goes from `prev_s` to `next_s` focused seconds, on a day whose goal is `goal_s`. The session is one unbroken run.
+pub fn weigh(prev_s: i64, next_s: i64, milli: i64, share: rules.growth.DayShare, goal_s: i64) -> rules.growth.Weighed {
+    weigh_by(prev_s, next_s, milli, share, goal_s, { m => m >= RUN_BONUS_FROM })
+}
+
+/// `weigh`, with the run bonus of each credited minute `m` (1 and on) told by `run_bonus`. Each newly credited minute gets the goal bonus when the day's counted
+/// seconds before it (other sessions, and this session's minutes already credited on that day, the ones of this tick before `m` included) reach the goal.
+pub fn weigh_by(prev_s: i64, next_s: i64, milli: i64, share: rules.growth.DayShare, goal_s: i64, run_bonus: i64 -> bool) -> rules.growth.Weighed {
+    let sum = milli
+    let mine = share
+    for m in credited_minutes(prev_s) + 1..=credited_minutes(next_s) {
+        let before = mine.other_s + mine.minutes * POINT_S
+        sum = sum + weight(run_bonus(m), goal_met(before, goal_s))
+        mine.minutes = mine.minutes + 1
+    }
+    let day_add_s = if counted(next_s) { std.num.max(0, next_s - counted_seconds(prev_s)) } else { 0 }
+    rules.growth.Weighed { milli: sum, share: mine, day_add_s }
+}
+
+/// The seconds of a gap that count, and the milliseconds left over.
+@derive(Copy, Eq, Show)
+pub struct Gap { s: i64, left_ms: i64 }
+
+/// Seconds of the gap since the clock's last mark that count as focused, and the milliseconds left over, which stay behind the new mark so they count next time
+/// and nothing is lost to rounding. The caller moves its marks to `now - left_ms` on both clocks.
+///
+/// The gap is measured twice, on the wall clock and on a monotonic clock, and the smaller one counts: a wall clock set forward (or a monotonic clock that kept
+/// running through a suspend) then adds nothing extra. A gap that runs backwards counts nothing; a long one (sleep) counts at most `MAX_GAP_S`.
+pub fn take_gap(wall_gap_ms: i64, mono_gap_ms: i64) -> rules.growth.Gap {
+    if wall_gap_ms < 0 || mono_gap_ms < 0 { return rules.growth.Gap { s: 0, left_ms: 0 } }
+    let gap = std.num.min(wall_gap_ms, mono_gap_ms)
+    if gap > MAX_GAP_S * 1000 { return rules.growth.Gap { s: MAX_GAP_S, left_ms: 0 } }
+    rules.growth.Gap { s: gap / 1000, left_ms: gap % 1000 }
+}

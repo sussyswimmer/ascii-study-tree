@@ -1,0 +1,283 @@
+namespace rules.streak
+
+// 2026-12-21 is a Monday.
+const MON: str = "2026-12-21"
+
+priv fn row(date: str, focused: i64, goal: i64, freeze: bool) -> Day {
+    Day { date: date.clone(), focused_s: focused * 60, goal_s: goal * 60, streak_day: is_streak_day(focused * 60, goal * 60), freeze_used: freeze }
+}
+
+priv fn streak(current: i64, best: i64, freeze_left: i64) -> rules.Streak { rules.Streak { current, best, freeze_left } }
+
+priv fn flat(goals: Vec<i64>) -> str {
+    let parts: Vec<str> = []
+    for g in goals { parts.push("$g") }
+    std.text.join(parts, " ")
+}
+
+test "goal settings parse" {
+    assert goal_weekday("goal.1") == .Some(0)
+    assert goal_weekday("goal.7") == .Some(6)
+    for bad in ["goal.0", "goal.8", "goal.", "goal.01", "Goal.1", "goal.1 ", "goals.1", "goal.10", "goal"] { assert goal_weekday(bad) is .None }
+    assert goal_key(0) == "goal.1"
+    assert goal_key(6) == "goal.7"
+    for good in ["0", "120", "1440", "060", "0000", "00001440", "0120"] { assert parse_goal(good) is .Some(_) }
+    assert parse_goal("060") == .Some(60)
+    assert parse_goal("00001440") == .Some(1440)
+    for bad in ["", "1441", "-1", "+5", " 60", "60 ", "1.5", "1e3", "abc", "９", "99999999999999999999"] { assert parse_goal(bad) is .None }
+    let set: Map<str, str> = Map.new()
+    set.insert("goal.6", "0")
+    set.insert("goal.2", "45")
+    set.insert("goal.3", "lots")
+    assert flat(goals_from(set)) == "120 45 120 120 120 0 60"
+    assert flat(goals_from(Map.new())) == "120 120 120 120 120 60 60"
+    assert BAD_GOAL == "A goal is 0 to 1440 minutes."
+}
+
+test "dates and weekdays" {
+    assert weekday(MON) == 0
+    assert weekday("2026-12-27") == 6
+    assert goal_seconds_on("2026-12-26", default_goals()) == 3600
+}
+
+test "a new garden has no streak and a freeze" {
+    let none: Vec<Day> = []
+    let w = walk(none, default_goals(), MON)
+    assert w.streak == streak(0, 0, 1)
+    assert w.freezes.is_empty()
+    // Days before the first counted day never break: one streak day today is 1.
+    assert walk([row(MON, 120, 120, false)], default_goals(), MON).streak.current == 1
+    assert walk([row("2027-01-19", 60, 60, false)], [60, 60, 60, 60, 60, 0, 0], "2027-01-20").streak == streak(1, 1, 1)
+}
+
+test "today not yet neither adds nor breaks" {
+    let h = [row("2026-12-18", 120, 120, false), row("2026-12-19", 60, 60, false), row("2026-12-20", 60, 60, false), row(MON, 30, 120, false)]
+    let w = walk(h, default_goals(), MON)
+    assert w.streak.current == 3 && w.streak.best == 3
+    assert w.freezes.is_empty()
+    assert walk([row("2026-12-20", 60, 60, false)], default_goals(), MON).streak.current == 1
+}
+
+test "past days without rows are listed from the first counted day" {
+    let none: Vec<Day> = []
+    assert unrowed(none, MON).is_empty()
+    let h = [row("2026-12-10", 0, 120, true), row("2026-12-14", 30, 120, false), row("2026-12-16", 0, 120, true), row("2026-12-19", 60, 60, false), row("2026-12-23", 60, 60, false)]
+    // Not before the 14th (a freeze row with no time does not start it), not today.
+    assert std.text.join(unrowed(h, MON), " ") == "2026-12-15 2026-12-17 2026-12-18 2026-12-20"
+}
+
+test "rest days are skipped" {
+    let goals: Vec<i64> = [120, 120, 120, 120, 120, 0, 0]
+    let h = [row("2026-12-17", 120, 120, false), row("2026-12-18", 120, 120, false), row(MON, 120, 120, false)]
+    let w = walk(h, goals, MON)
+    assert w.streak.current == 3 && w.freezes.is_empty()
+    // A rest day row (goal 0 when it was written) with time on it is skipped too.
+    let r = [row("2026-12-18", 120, 120, false), row("2026-12-19", 500, 0, false), row(MON, 120, 120, false)]
+    assert walk(r, [120, 120, 120, 120, 120, 60, 0], MON).streak.current == 2
+    // With the weekend's default goals the two empty days are missed: Saturday takes the week's freeze, Sunday breaks the streak.
+    let two = [row("2026-12-17", 120, 120, false), row("2026-12-18", 120, 120, false)]
+    let b = walk(two, default_goals(), MON)
+    assert std.text.join(b.freezes.clone(), " ") == "2026-12-19"
+    assert b.streak.current == 0 && b.streak.best == 2
+}
+
+test "a freeze keeps the streak without adding" {
+    let h = [
+        row("2026-12-14", 120, 120, false),
+        row("2026-12-15", 120, 120, false),
+        row("2026-12-16", 120, 120, false),
+        row("2026-12-17", 10, 120, false),
+        row("2026-12-18", 120, 120, false),
+        row("2026-12-19", 60, 60, false),
+        row("2026-12-20", 60, 60, false),
+    ]
+    let w = walk(h, default_goals(), MON)
+    assert std.text.join(w.freezes.clone(), " ") == "2026-12-17"
+    // Today is a new week: its freeze is still there.
+    assert w.streak == streak(6, 6, 1)
+    // Once written, the same history reads the same and places nothing new.
+    h[3].freeze_used = true
+    let again = walk(h, default_goals(), MON)
+    assert again.freezes.is_empty() && again.streak == w.streak
+    // On Saturday of that week, the week's freeze is gone.
+    let sat = walk(h, default_goals(), "2026-12-19")
+    assert sat.streak.current == 5 && sat.streak.freeze_left == 0
+}
+
+test "two misses in one week break it" {
+    let h = [row("2026-12-14", 120, 120, false), row("2026-12-15", 120, 120, false), row("2026-12-17", 120, 120, false), row("2026-12-19", 60, 60, false)]
+    let w = walk(h, default_goals(), "2026-12-20")
+    assert std.text.join(w.freezes.clone(), " ") == "2026-12-16"
+    assert w.streak.current == 1 && w.streak.best == 3
+    let n = [
+        row("2026-12-17", 120, 120, false),
+        row("2026-12-18", 120, 120, false),
+        row("2026-12-19", 60, 60, false),
+        row("2026-12-20", 60, 60, false),
+        row("2026-12-22", 120, 120, false),
+    ]
+    let next = walk(n, default_goals(), "2026-12-23")
+    assert std.text.join(next.freezes.clone(), " ") == MON
+    assert next.streak.current == 5 && next.streak.freeze_left == 0
+}
+
+test "a freeze is not used with nothing to save" {
+    let h = [row("2026-12-14", 30, 120, false), row("2026-12-16", 120, 120, false)]
+    let w = walk(h, default_goals(), "2026-12-17")
+    assert w.freezes.is_empty() && w.streak.current == 1 && w.streak.freeze_left == 1
+    // After a break the run is 0, so the next miss in a fresh week keeps its freeze.
+    let b = walk([row("2026-12-10", 120, 120, false), row("2026-12-14", 30, 120, false)], default_goals(), "2026-12-16")
+    assert std.text.join(b.freezes.clone(), " ") == "2026-12-11"
+    assert b.streak.current == 0 && b.streak.freeze_left == 1
+    // Today itself is never frozen.
+    assert walk([row("2026-12-20", 60, 60, false)], default_goals(), MON).freezes.is_empty()
+}
+
+test "the best streak is the longest run" {
+    let h: Vec<Day> = []
+    // Five streak days, a break (two misses in one week), then two.
+    for day in ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"] { h.push(row(day, 120, 120, false)) }
+    h.push(row("2026-12-05", 60, 60, false))
+    h.push(row("2026-12-06", 60, 60, false))
+    h.push(row("2026-12-09", 120, 120, false))
+    h.push(row("2026-12-10", 120, 120, false))
+    let w = walk(h, default_goals(), "2026-12-11")
+    assert std.text.join(w.freezes.clone(), " ") == "2026-12-07"
+    assert w.streak.current == 2 && w.streak.best == 7
+    // Today counts toward the best once it is a streak day.
+    h.push(row("2026-12-11", 120, 120, false))
+    let t = walk(h, default_goals(), "2026-12-11")
+    assert t.streak.current == 3 && t.streak.best == 7
+}
+
+test "rows after today are ignored" {
+    let w = walk([row("2026-12-25", 120, 120, false)], default_goals(), MON)
+    assert w.streak.current == 0 && w.freezes.is_empty()
+}
+
+test "day rows take a goal once and keep it" {
+    let fresh = add_to_day(.None, MON, 600, 900)
+    assert fresh.row == Day { date: MON.clone(), focused_s: 600, goal_s: 900, streak_day: false, freeze_used: false }
+    assert !fresh.reached
+    let full = add_to_day(.Some(fresh.row), MON, 300, 1)
+    assert full.reached && full.row.focused_s == 900 && full.row.goal_s == 900 && full.row.streak_day
+    let more = add_to_day(.Some(full.row), MON, 60, 900)
+    assert !more.reached
+    assert !add_to_day(.None, MON, 9999, 0).row.streak_day
+    // A day a freeze covered that becomes a streak day gives the freeze back.
+    let covered = row(MON, 10, 15, true)
+    let back = add_to_day(.Some(covered), MON, 600, 900)
+    assert back.reached && !back.row.freeze_used
+    let lowered = regoal(row(MON, 10, 15, false), 600)
+    assert lowered.goal_s == 600 && lowered.streak_day
+    let raised = regoal(lowered, 3600)
+    assert raised.goal_s == 3600 && !raised.streak_day
+}
+
+test "spans split at local midnights" {
+    let day: i64 = 86400000
+    // A zone two hours ahead of UTC. 20808 days after 1970-01-01 is 2026-12-21.
+    let z = base.zone.Zone.fixed(7200)
+    let midnight = 20808 * day - 7200000
+    assert z.day(midnight) == MON
+    assert z.day(midnight - 1) == "2026-12-20"
+    let two = split_by_day(midnight - 1500000, midnight + 900000, z)
+    assert two == [Piece { date: "2026-12-20", ms: 1500000 }, Piece { date: MON.clone(), ms: 900000 }]
+    assert split_by_day(midnight, midnight + 60000, z) == [Piece { date: MON.clone(), ms: 60000 }]
+    assert split_by_day(midnight, midnight, z).is_empty()
+    assert split_by_day(midnight - 1000, midnight + day + 1000, z) == [Piece { date: "2026-12-20", ms: 1000 }, Piece { date: MON.clone(), ms: day }, Piece { date: "2026-12-22", ms: 1000 }]
+}
+
+test "a week is today first, in whole minutes" {
+    let m: Map<str, i64> = Map.new()
+    m.insert("2026-12-21", 119999)
+    m.insert("2026-12-20", 3600000)
+    m.insert("2026-12-15", 600000)
+    m.insert("2026-12-14", 6000000)
+    assert flat(week_of(m, MON)) == "1 60 0 0 0 0 10"
+}
+
+// ---- against the TypeScript rules ----
+
+@derive(std.Json)
+priv struct WantDay { date: str, focused_s: i64, goal_s: i64, streak_day: bool, freeze_used: bool }
+@derive(std.Json)
+priv struct WantWalk { today: str, goals: Vec<i64>, rows: Vec<WantDay>, streak: Vec<i64>, freezes: Vec<str>, unrowed: Vec<str> }
+@derive(std.Json)
+priv struct WantText { value: str, minutes: i64 }
+@derive(std.Json)
+priv struct WantSettings { map: Map<str, str>, goals: Vec<i64> }
+@derive(std.Json)
+priv struct WantAdd { date: str, row: Option<Vec<i64>>, add: i64, goal: i64, want: Vec<i64>, reached: bool, again: i64, regoal: Vec<i64> }
+@derive(std.Json)
+priv struct WantPiece { date: str, ms: i64 }
+@derive(std.Json)
+priv struct WantSplit { zone: u64, from: i64, to: i64, pieces: Vec<WantPiece> }
+@derive(std.Json)
+priv struct WantWeek { today: str, ms: Vec<WantPiece>, week: Vec<i64> }
+@derive(std.Json)
+priv struct Want {
+    walks: Vec<WantWalk>
+    goalTexts: Vec<WantText>
+    settings: Vec<WantSettings>
+    weighs: Vec<Vec<i64>>
+    days: Vec<WantAdd>
+    zones: Vec<Vec<Vec<i64>>>
+    splits: Vec<WantSplit>
+    weeks: Vec<WantWeek>
+}
+
+priv fn day_of(date: str, v: Vec<i64>) -> Day {
+    Day { date: date.clone(), focused_s: v[0], goal_s: v[1], streak_day: v[2] == 1, freeze_used: v[3] == 1 }
+}
+
+test "the walk, the goals, the weights and the days match the TypeScript" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/streak.json")?)?
+        assert want.walks.len() == 100
+        for i in 0..want.walks.len() {
+            let w = want.walks[i].clone()
+            let rows: Vec<Day> = []
+            for r in w.rows { rows.push(Day { date: r.date.clone(), focused_s: r.focused_s, goal_s: r.goal_s, streak_day: r.streak_day, freeze_used: r.freeze_used }) }
+            let got = walk(rows, w.goals, w.today)
+            let note = "walk $i"
+            assert "$note ${got.streak.current} ${got.streak.best} ${got.streak.freeze_left}" == "$note ${w.streak[0]} ${w.streak[1]} ${w.streak[2]}"
+            assert "$note ${std.text.join(got.freezes.clone(), " ")}" == "$note ${std.text.join(w.freezes.clone(), " ")}"
+            assert "$note ${std.text.join(unrowed(rows, w.today), " ")}" == "$note ${std.text.join(w.unrowed.clone(), " ")}"
+        }
+        for t in want.goalTexts {
+            let got = parse_goal(t.value) ?? -1
+            assert "${t.value}: $got" == "${t.value}: ${t.minutes}"
+        }
+        for s in want.settings { assert flat(goals_from(s.map)) == flat(s.goals.clone()) }
+        for i in 0..want.weighs.len() {
+            let v = want.weighs[i].clone()
+            let got = rules.growth.weigh(v[0], v[1], v[2], rules.growth.DayShare { other_s: v[3], minutes: v[4] }, v[5])
+            assert "weigh $i ${got.milli} ${got.share.minutes} ${got.day_add_s}" == "weigh $i ${v[6]} ${v[7]} ${v[8]}"
+        }
+        for d in want.days {
+            let before: Option<Day> = .None
+            if d.row is .Some(v) { before = .Some(day_of(d.date, v.clone())) }
+            let got = add_to_day(move before, d.date, d.add, d.goal)
+            assert got.row == day_of(d.date, d.want.clone())
+            assert got.reached == d.reached
+            assert regoal(got.row.clone(), d.again) == day_of(d.date, d.regoal.clone())
+        }
+        for i in 0..want.splits.len() {
+            let s = want.splits[i].clone()
+            let spans: Vec<base.zone.Span> = []
+            for p in want.zones[s.zone] { spans.push(base.zone.Span { from_ms: p[0], offset_s: p[1] }) }
+            let got = split_by_day(s.from, s.to, base.zone.Zone.of(move spans))
+            let a = ""
+            for p in got { a.push("${p.date}=${p.ms} ") }
+            let b = ""
+            for p in s.pieces { b.push("${p.date}=${p.ms} ") }
+            assert "split $i $a" == "split $i $b"
+        }
+        for w in want.weeks {
+            let m: Map<str, i64> = Map.new()
+            for p in w.ms { m.insert(p.date.clone(), p.ms) }
+            assert flat(week_of(m, w.today)) == flat(w.week.clone())
+        }
+    } catch { _ => assert false }
+}

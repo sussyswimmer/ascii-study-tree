@@ -1,0 +1,663 @@
+namespace rules.engine
+
+/// Any time will do.
+priv const T: i64 = 1800000000000
+
+priv fn hit(state: rules.SampleState, subject: Option<str>) -> rules.classify.Class {
+    let out = rules.classify.Class.of(state)
+    out.subject_id = subject.clone()
+    out
+}
+priv fn manual() -> Live { Live.new(.Manual, T) }
+
+// The same class every 5 s, `n` times, from 5 s after `at`. Gives the last time.
+priv fn feed(mut live: Live, state: rules.SampleState, at: i64, n: i64) -> i64 {
+    for i in 1..=n { let _ = live.apply(rules.classify.Class.of(state), at + i * SAMPLE_MS) }
+    at + n * SAMPLE_MS
+}
+
+// Each run as its start past T, its place on the focus axis, its length and what ended it.
+priv fn runs_text(live: Live, from: u64) -> str {
+    let parts: Vec<str> = []
+    for i in from..live.runs.len() {
+        let r = live.runs[i]
+        let end = if r.ended_by is .Some(e) { e.word() } else { "-" }
+        parts.push("${r.started_at - T} ${r.axis_ms} ${r.focus_ms} $end")
+    }
+    std.text.join(parts, ",")
+}
+priv fn text(c: Change) -> str { match c { .Started(i) => "s$i", .Ended(i) => "e$i" } }
+priv fn changes_text(changes: Vec<Change>) -> str {
+    let parts: Vec<str> = []
+    for c in changes { parts.push(text(c)) }
+    std.text.join(parts, " ")
+}
+
+test "a session's first sample stands for no time, and neither does the one after a gap" {
+    let live = manual()
+    for at in [4700i64, 9700, 14700, 20300, 25300, 30300, 60301] { let _ = live.apply(rules.classify.Class.of(.Study), T + at) }
+    assert live.focus_ms == 25600
+    assert live.focus_s() == 25
+    assert live.runs[0].ended_by == .Some(.Sleep)
+    let quiet = manual()
+    assert quiet.cover(T + 15000) == Covered { ms: 0, slept: false }
+}
+
+test "a sample stands for ten seconds at most, and a gap over thirty is a sleep" {
+    let live = manual()
+    let said: Vec<str> = []
+    for at in [0i64, 5000, 15000, 45000, 75001, 70000, 72500] {
+        let c = live.cover(T + at)
+        said.push("${c.ms}${if c.slept { "z" } else { "" }}")
+    }
+    assert std.text.join(said, " ") == "0 5000 10000 10000 0z 0 2500"
+}
+
+test "a manual session counts neutral time as focused, and idle and distracted time end its run" {
+    let live = manual()
+    assert live.apply(rules.classify.Class.of(.Study), T) == [.Started(0)]
+    assert live.focus_ms == 0
+    let at = feed(mut live, .Study, T, 12)
+    at = feed(mut live, .Neutral, at, 2)
+    assert (live.focus_ms, live.runs.len()) == (70000, 1u64)
+    at = feed(mut live, .Idle, at, 3)
+    at = feed(mut live, .Distract, at, 4)
+    assert (live.idle_ms, live.distract_ms) == (15000, 20000)
+    assert live.runs[0].ended_by == .Some(.Idle)
+    let _ = feed(mut live, .Study, at, 2)
+    assert live.runs.len() == 2
+    assert live.runs[1].started_at == at
+    assert (live.runs[1].axis_ms, live.runs[1].focus_ms) == (70000, 10000)
+    assert live.focus_s() == 80
+    assert live.state == .Some(.Study)
+}
+
+test "runs start and end as they happen" {
+    let live = manual()
+    let at = feed(mut live, .Study, T, 3)
+    assert live.apply(rules.classify.Class.of(.Distract), at + 5000) == [.Ended(0)]
+    assert live.runs[0].ended_by == .Some(.Distract)
+    assert live.apply(rules.classify.Class.of(.Study), at + 10000) == [.Started(1)]
+    assert live.apply(rules.classify.Class.of(.Study), at + 50000) == [.Ended(1), .Started(2)]
+    assert live.runs[1].ended_by == .Some(.Sleep)
+    assert (live.runs[2].started_at, live.runs[2].focus_ms) == (at + 50000, 0)
+}
+
+test "a sleep with no run open leaves marks of its start and of the lost time after it" {
+    let live = manual()
+    let _ = live.apply(rules.classify.Class.of(.Study), T)
+    let at = feed(mut live, .Study, T, 2)
+    at = feed(mut live, .Idle, at, 2)
+    assert live.apply(rules.classify.Class.of(.Study), at + 60000) == [.Started(1), .Started(2)]
+    assert runs_text(live, 0) == "0 0 10000 idle,20000 10000 0 sleep,80000 10000 0 -"
+    assert live.apply(rules.classify.Class.of(.Idle), at + 120000) == [.Ended(2), .Started(3)]
+    assert runs_text(live, 2) == "80000 10000 0 sleep,140000 10000 0 idle"
+    assert live.apply(rules.classify.Class.of(.Distract), at + 200000) == [.Ended(3), .Started(4)]
+    assert runs_text(live, 3) == "140000 10000 0 sleep,220000 10000 0 distract"
+    assert (live.focus_ms, live.idle_ms, live.distract_ms) == (10000, 10000, 0)
+    assert live.longest_run_ms() == 10000
+    assert !live.run_bonus(1)
+    let auto = Live.new(.Auto, T)
+    let _ = auto.apply(rules.classify.Class.of(.Study), T)
+    let _ = auto.apply(rules.classify.Class.of(.Neutral), T + 5000)
+    let _ = auto.apply(rules.classify.Class.of(.Neutral), T + 65000)
+    assert runs_text(auto, 0) == "0 0 0 neutral,5000 0 0 sleep,65000 0 0 neutral"
+}
+
+test "neutral time counts nothing in a detected session and ends its run" {
+    let live = Live.new(.Auto, T)
+    let _ = live.apply(hit(.Study, .Some("econ")), T)
+    let at = feed(mut live, .Study, T, 4)
+    assert live.apply(rules.classify.Class.of(.Neutral), at + 5000) == [.Ended(0)]
+    assert live.runs[0].ended_by == .Some(.Neutral)
+    assert (live.focus_ms, live.idle_ms, live.distract_ms) == (20000, 0, 0)
+    assert live.last_study_at == .Some(at)
+}
+
+test "a detected session keeps the time lost up to its last study" {
+    let live = Live.new(.Auto, T)
+    let _ = live.apply(rules.classify.Class.of(.Study), T)
+    let at = feed(mut live, .Idle, T, 2)
+    at = feed(mut live, .Study, at, 1)
+    let _ = feed(mut live, .Distract, at, 3)
+    assert (live.idle_ms, live.distract_ms) == (10000, 15000)
+    assert (live.kept_idle_ms(), live.kept_distract_ms()) == (10000, 0)
+}
+
+test "a detected session belongs to the subject studied most, the first seen of two alike" {
+    let live = Live.new(.Auto, T)
+    let steps: Vec<(i64, rules.SampleState, Option<str>, str)> = [
+        (0, .Study, .Some("a"), "a"), (5000, .Study, .Some("b"), "b"), (10000, .Study, .Some("a"), "a"), (15000, .Study, .None, "a"), (20000, .Distract, .Some("b"), "a"),
+    ]
+    for (at, state, subject, want) in steps {
+        let _ = live.apply(hit(state, subject), T + at)
+        assert live.subject() == .Some(want.clone())
+    }
+    assert Live.new(.Auto, T).subject() is .None
+}
+
+test "a detected session is over five minutes after its last study" {
+    let live = Live.new(.Auto, T)
+    let _ = live.apply(rules.classify.Class.of(.Study), T)
+    let _ = live.apply(rules.classify.Class.of(.Neutral), T + 5000)
+    assert !live.due_to_close(T + 299999)
+    assert live.due_to_close(T + 300000)
+    let own = manual()
+    let _ = own.apply(rules.classify.Class.of(.Study), T)
+    assert !own.due_to_close(T + 10000000)
+}
+
+test "the run bonus starts past minute 25 of a run" {
+    let whole = Live.resume_manual(T, 3600, 0, 0)
+    let clocked = manual()
+    let _ = clocked.add_clock(3600000, T + 3600000)
+    for live in [whole, clocked] { assert !live.run_bonus(25) && live.run_bonus(26) }
+
+    let two = manual()
+    let _ = two.add_clock(20 * MINUTE_MS, T + 20 * MINUTE_MS)
+    let _ = two.end_run(.Idle)
+    let _ = two.add_clock(40 * MINUTE_MS, T + 70 * MINUTE_MS)
+    assert !two.run_bonus(26) && !two.run_bonus(45) && two.run_bonus(46)
+
+    // Minute 26 ends in the second run.
+    let cut = manual()
+    let _ = cut.add_clock(1530000, T)
+    let _ = cut.end_run(.Idle)
+    let _ = cut.add_clock(MINUTE_MS, T)
+    assert !cut.run_bonus(25) && !cut.run_bonus(26)
+    assert cut.longest_run_ms() == 1530000
+}
+
+test "a session's first clocked run starts at its start" {
+    let live = manual()
+    assert live.add_clock(0, T + 1000).len() == 0
+    assert live.add_clock(120000, T + 120000) == [.Started(0)]
+    assert live.runs[0].started_at == T
+    assert live.add_clock(MINUTE_MS, T + 180000).len() == 0
+    assert live.runs[0].ended_at() == T + 180000
+}
+
+test "a sleep the clock shows ends the run, and the next starts after it" {
+    let m = MINUTE_MS
+    let live = manual()
+    let _ = live.add_clock(70 * m, T + 70 * m)
+    let woke = T + 550 * m
+    assert live.add_clock(2 * m, woke) == [.Ended(0)]
+    assert live.runs[0].ended_by == .Some(.Sleep)
+    assert live.runs[0].ended_at() == T + 72 * m
+    assert live.add_clock(m, woke + m) == [.Started(1)]
+    let _ = live.add_clock(49 * m, woke + 50 * m)
+    assert live.runs[1].started_at == woke
+    assert live.focus_ms == 122 * m
+    assert live.longest_run_ms() == 72 * m
+    // A tick that is a little late is no sleep.
+    assert live.add_clock(2 * m, woke + 52 * m + 999).len() == 0
+    // One that comes first is both.
+    let late = manual()
+    assert late.add_clock(2 * m, T + 60 * m) == [.Started(0), .Ended(0)]
+}
+
+test "resuming a row with less than nothing in it starts from nothing" {
+    let live = Live.resume_manual(T, -5, -1, -2)
+    assert (live.focus_ms, live.idle_ms, live.distract_ms, live.runs.len()) == (0, 0, 0, 0u64)
+    assert Live.resume_manual(T, 60, 7, 3).runs == [LiveRun { started_at: T, axis_ms: 0, focus_ms: 60000, ended_by: .None }]
+}
+
+test "an inbox session's minutes lie along its runs" {
+    let m = minutes_along([rules.Run { started_at: T, ended_at: T + 90000 }, rules.Run { started_at: T + 600000, ended_at: T + 2220000 }], 1710, 0)
+    assert m.len() == 28
+    assert m[0].at == T + 60000
+    assert m[1].at == T + 630000
+    assert !m[25].run_bonus && m[26].run_bonus
+    let short = minutes_along([rules.Run { started_at: T, ended_at: T + 60000 }], 180, 0)
+    let end = Minute { at: T + 60000, run_bonus: false }
+    assert short == [end, end, end]
+    let bare = Minute { at: T + 5, run_bonus: false }
+    assert minutes_along([], 120, T + 5) == [bare, bare]
+}
+
+test "an inbox session's seconds are cut at midnight and add up" {
+    let midnight: i64 = 1800057600000
+    let zone = base.zone.Zone.utc()
+    let (before, day) = (zone.day(midnight - 1), zone.day(midnight))
+    let runs = [rules.Run { started_at: midnight - 300500, ended_at: midnight + 200250 }, rules.Run { started_at: midnight + 400000, ended_at: midnight + 401000 }]
+    assert seconds_by_day(runs, 501, 0, zone) == [DaySeconds { date: before.clone(), s: 300 }, DaySeconds { date: day, s: 201 }]
+    let past = [rules.Run { started_at: midnight - 10000, ended_at: midnight - 5000 }]
+    assert seconds_by_day(past, 30, 0, zone) == [DaySeconds { date: before, s: 30 }]
+}
+
+test "shares add up" {
+    assert share(100, 1, 3) == (33, 67)
+    assert share(7, 0, 10) == (0, 7)
+    assert share(7, 10, 10) == (7, 0)
+    assert share(7, 5, 0) == (0, 7)
+    assert share(7, 15, 10) == (7, 0)
+}
+
+test "runs stand in the order they started, ids decide" {
+    let list: Vec<StoredRun> = [StoredRun { id: "5", started_at: 5, ended_at: 6 }, StoredRun { id: "b", started_at: 1, ended_at: 2 }, StoredRun { id: "a", started_at: 1, ended_at: 2 }]
+    run_order(mut list)
+    assert "${list[0].id} ${list[1].id} ${list[2].id}" == "a b 5"
+}
+
+test "every way a run ends has its word" {
+    for end in [RunEnd.Idle, .Distract, .Neutral, .Sleep, .Stop, .Restart, .Close, .Manual, .Split] { assert parse_run_end(end.word()) == .Some(end) }
+    assert parse_run_end("") is .None
+}
+
+test "a session is split at a time inside it" {
+    let s = Whole { started_at: 0, ended_at: 3000000, focused_s: 1500, idle_s: 7, distracted_s: 3 }
+    let halves = split_session(s, [StoredRun { id: "r", started_at: 0, ended_at: 1500000 }], 1000500)?
+    let (a, b) = (halves.first.clone(), halves.second.clone())
+    assert (a.focused_s, b.focused_s) == (1000, 500)
+    assert (a.idle_s, b.idle_s) == (2, 5)
+    assert (a.distracted_s, b.distracted_s) == (1, 2)
+    assert (a.status, b.status) == (.Inbox, .Discarded)
+    assert (a.longest_run_s, b.longest_run_s) == (1000, 499)
+    assert a.runs == [StoredRun { id: "r", started_at: 0, ended_at: 1000500, ended_by: .Some(.Split) }]
+    assert b.runs == [StoredRun { id: "", started_at: 1000500, ended_at: 1500000, ended_by: .None }]
+}
+
+test "a session split between its runs, then through one" {
+    let second = T + 1015000
+    let end = second + 900000
+    let whole = Whole { started_at: T, ended_at: end, focused_s: 1795, idle_s: 120, distracted_s: 0 }
+    let runs: Vec<StoredRun> = [StoredRun { id: "a", started_at: T, ended_at: T + 895000, ended_by: .Some(.Idle) }, StoredRun { id: "b", started_at: second, ended_at: end, ended_by: .Some(.Neutral) }]
+    let gap = T + 1000000
+    let halves = split_session(whole, runs.clone(), gap)?
+    assert (halves.first.focused_s, halves.second.focused_s) == (895, 900)
+    assert halves.first.idle_s == 120 * (gap - T) / (end - T)
+    assert halves.first.idle_s + halves.second.idle_s == 120
+    let rest = halves.second.clone()
+    let left = Whole { started_at: rest.started_at, ended_at: rest.ended_at, focused_s: rest.focused_s, idle_s: rest.idle_s, distracted_s: rest.distracted_s }
+    let cut = split_session(left, rest.runs.clone(), second + 400000)?
+    assert (cut.first.focused_s, cut.second.focused_s) == (400, 500)
+    assert (cut.first.status, cut.second.status) == (.Discarded, .Discarded)
+    assert cut.first.runs[0].ended_by == .Some(.Split)
+    assert cut.second.runs[0].ended_by == .Some(.Neutral)
+    for at in [T, end, T - 1, end + 1] { assert words(try split_session(whole, runs.clone(), at)) == BAD_SPLIT }
+}
+
+// What a check refuses a value with, or "" when it lets it through.
+priv fn words<V>(move got: Result<V, rules.names.Refused>) -> str { match got { .Ok(_) => "", .Err(e) => e.message.clone() } }
+
+priv fn distract(rule: str) -> rules.classify.Class {
+    let c = rules.classify.Class.of(.Distract)
+    c.rule_id = .Some(rule.clone())
+    c
+}
+priv fn over(id: str) -> Option<Showing> { .Some(Showing { block_id: id.clone(), rule_id: "a" }) }
+
+test "only distracting samples bring the overlay, and each rule is quiet after an answer" {
+    let (idle, study) = (rules.classify.Class.of(.Idle), rules.classify.Class.of(.Study))
+    let l = Lockin.new()
+    assert l.on_sample(distract("a"), 0, true) == .Show("a")
+    l.shown("b1", "a")
+    assert l.on_sample(distract("b"), 5000, true) == .Nothing
+    assert l.respond(.Back, 6000) == over("b1")
+    assert l.on_sample(distract("a"), 15999, true) == .Nothing
+    assert l.on_sample(distract("a"), 16000, true) == .Show("a")
+    assert l.on_sample(distract("a"), 16000, false) == .Nothing
+    l.shown("b2", "a")
+    assert l.on_sample(study, 17000, true) == .Hide(Showing { block_id: "b2", rule_id: "a" })
+    assert l.respond(.Back, 17500) is .None
+    assert l.on_sample(idle, 18000, true) == .Nothing
+    assert l.on_sample(distract("a"), 18500, true) == .Show("a")
+    // Idle in front of a blocked app is still in front of it.
+    assert l.on_sample(idle, 19000, true) == .Show("a")
+    l.shown("b2b", "a")
+    assert l.on_sample(idle, 19500, true) == .Nothing
+    assert l.on_sample(idle, 19600, false) == .Hide(Showing { block_id: "b2b", rule_id: "a" })
+    l.shown("b3", "a")
+    assert l.respond(.Allow5, 20000) == over("b3")
+    assert l.on_sample(distract("a"), 319999, true) == .Nothing
+    assert l.on_sample(distract("a"), 320000, true) == .Show("a")
+    let new = Lockin.new()
+    assert new.respond(.Back, 0) is .None
+    assert goal_left_s(600, 900) == 0
+    assert goal_left_s(900, 600) == 300
+}
+
+test "letting go of the overlay keeps the quiet times" {
+    let l = Lockin.new()
+    let c = distract("a")
+    let _ = l.on_sample(c, 0, true)
+    l.shown("b1", "a")
+    let _ = l.respond(.Allow5, 0)
+    l.let_go()
+    assert l.on_sample(rules.classify.Class.of(.Idle), 5000, true) == .Nothing
+    assert l.on_sample(c, 299999, true) == .Nothing
+    assert l.on_sample(c, 300000, true) == .Show("a")
+}
+
+test "the overlay has two answers" {
+    assert parse_answer("back")? == .Back
+    assert parse_answer("allow5")? == .Allow5
+    for word in ["ignored", "", "Back"] { assert words(try parse_answer(word)) == BAD_ANSWER }
+}
+
+test "the run bonus weighs minutes as the unbroken run does" {
+    for (prev, next, goal) in [(0i64, 600i64, 0i64), (540, 2700, 0), (600, 3600, 1800), (1500, 1620, 600)] {
+        let day = rules.growth.DayShare { }
+        assert rules.growth.weigh_by(prev, next, 0, day, goal, { m => m >= 26 }) == rules.growth.weigh(prev, next, 0, day, goal)
+    }
+    assert rules.growth.weigh_by(540, 2700, 0, rules.growth.DayShare { }, 0, { m => m >= 40 }).milli == 39 * 1000 + 6 * 1250
+    assert rules.growth.weight(false, false) == 1000
+    assert rules.growth.weight(true, false) == 1250
+    assert rules.growth.weight(false, true) == 1100
+    assert rules.growth.weight(true, true) == 1375
+}
+
+priv fn on(date: str, run_bonus: bool) -> DayMinute { DayMinute { date: date.clone(), run_bonus } }
+
+test "an inbox session's minutes get the goal bonus once their own day's goal is met" {
+    let minutes = [on("2027-01-14", false), on("2027-01-14", true), on("2027-01-15", false), on("2027-01-15", true)]
+    // The first day meets its goal with the session's first minute. The second already has.
+    let (near, met) = (DayBase { focused_s: 540, goal_s: 600 }, DayBase { focused_s: 900, goal_s: 900 })
+    assert weigh_inbox(minutes, { date => if date == "2027-01-14" { near } else { met } }) == 1000 + 1375 + 1100 + 1375
+    assert weigh_inbox(minutes, { _ => DayBase { focused_s: 9000, goal_s: 0 } }) == 1000 + 1250 + 1000 + 1250
+}
+
+test "titles are on, never given, or lost" {
+    assert titles_of(.None, false) == .On
+    assert titles_of(.None, true) == .On
+    assert titles_of(.Some(true), false) == .On
+    assert titles_of(.Some(false), false) == .Off
+    assert titles_of(.Some(false), true) == .Lost
+}
+
+test "the tracker's settings" {
+    let today = "2027-01-04"
+    for key in [rules.settings.TRACKER_KEY, rules.settings.LOCKIN_KEY] {
+        for v in ["1", "0"] { assert rules.settings.clean_setting(key, v, today)? == v }
+        for v in ["", "2", "true", " 1", "01", "on"] { assert words(try rules.settings.clean_setting(key, v, today)) == rules.settings.BAD_SWITCH }
+    }
+    for (v, kept) in [("30", "30"), ("1800", "1800"), ("0120", "120"), ("0045", "45"), ("000000120", "120")] { assert rules.settings.clean_setting(rules.settings.IDLE_KEY, v, today)? == kept }
+    for v in ["29", "1801", "-5", "60.5", " 60", "", "abc", "0000018000"] { assert words(try rules.settings.clean_setting(rules.settings.IDLE_KEY, v, today)) == rules.settings.BAD_IDLE }
+    for v in ["2027-01-04", "2026-09-01", "2024-02-29", ""] { assert rules.settings.clean_setting(rules.settings.TERM_KEY, v, today)? == v }
+    for v in ["2027-01-05", "2026-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-9-1", "2026/09/01", " 2026-09-01", "2026-09-01 ", "+2026-09-01", "today", "0"] {
+        assert words(try rules.settings.clean_setting(rules.settings.TERM_KEY, v, today)) == rules.settings.BAD_TERM
+    }
+    let none: Map<str, str> = Map.new()
+    assert idle_limit_from(none) == 120
+    assert switch_on(none, rules.settings.TRACKER_KEY)
+    for (v, limit) in [("45", 45i64), ("9999", 120i64)] {
+        let set: Map<str, str> = Map.new()
+        set.insert("idle.s", v.clone())
+        assert idle_limit_from(set) == limit
+    }
+    let off: Map<str, str> = Map.new()
+    off.insert("tracker.on", "0")
+    assert !switch_on(off, rules.settings.TRACKER_KEY)
+}
+
+priv fn checked(kind: str, match_on: str, flag: Option<str>, pattern: str, label: str, subject: Option<str>) -> rules.RuleInput fails { rules.names.Refused } {
+    let live: Set<str> = Set.new()
+    live.insert("econ")
+    let rule = rule_of(kind, match_on, flag, pattern, label)?
+    rule.subject_id = subject.clone()
+    clean_rule(rule, live)?
+}
+
+test "a rule that is not one is refused in the order the checks stand" {
+    let long = std.text.repeat("x", 81)
+    let cases: Vec<(str, str, Option<str>, str, str, Option<str>, str)> = [
+        ("map", "title", .None, "macro", "  ", .Some("econ"), NEED_TEXT),
+        ("map", "title", .None, "", "Econ", .Some("econ"), NEED_TEXT),
+        ("nope", "title", .None, "", "", .None, BAD_RULE),
+        ("block", "title", .Some("manual"), "", "", .None, BAD_RULE),
+        ("allow", "title", .None, long, "Long", .None, NEED_TEXT),
+        ("allow", "title", .None, "a\u{7}b", "Bell", .None, NEED_TEXT),
+        ("nope", "title", .None, "x", "X", .None, BAD_RULE),
+        ("allow", "url", .None, "x", "X", .None, BAD_RULE),
+        ("allow", "title", .Some("mapped"), "x", "X", .None, BAD_RULE),
+        ("block", "title", .Some("manual"), "x", "X", .None, BAD_RULE),
+        ("map", "title", .Some("manual"), "x", "X", .Some("econ"), BAD_RULE),
+        ("map", "title", .None, "x", "X", .None, NEED_SUBJECT),
+        ("map", "title", .None, "x", "X", .Some("nobody"), NEED_SUBJECT),
+    ]
+    for (kind, on, flag, pattern, label, subject, want) in cases { assert words(try checked(kind, on, flag, pattern, label, subject)) == want }
+}
+
+test "a rule is trimmed, holds 80 characters, and keeps a subject only to map" {
+    let wide = checked("allow", "title", .None, std.text.repeat("x", 80), std.text.repeat("\u{1F600}", 80), .None)?
+    assert wide.label.len() == 320
+    let map = checked("map", "title", .None, "  Mandarin|HSK ", " Chinese ", .Some("econ"))?
+    assert map.pattern == "Mandarin|HSK"
+    assert map.label == "Chinese"
+    assert map.subject_id == .Some("econ")
+    let allow = checked("allow", "app", .None, "word", "Word", .Some("econ"))?
+    assert allow.subject_id is .None
+    assert is_rule(map) && is_rule(allow)
+    let loose = map.clone()
+    loose.pattern = " Mandarin"
+    assert !is_rule(loose)
+    // Its subject is somebody else's to check.
+    let lost = map.clone()
+    lost.subject_id = .None
+    assert is_rule(lost)
+    lost.flag = .Some(.Manual)
+    assert !is_rule(lost)
+}
+
+@derive(std.Json)
+priv struct RawSeed {
+    label: str
+    @std.Json(rename: "match") match_on: str
+    pattern: str
+    flag: Option<str> = .None
+}
+@derive(std.Json)
+priv struct RawSeeds { allowlist: Vec<RawSeed>, blocklist: Vec<RawSeed> }
+
+test "a new garden's rules are the seeds, as they stand in their file" {
+    provide { std.sys.Host } {
+        let file = std.json.decode<RawSeeds>(std.sys.Fs.read_text("../assets/seeds.json")?)?
+        let want: Vec<str> = []
+        for s in file.allowlist { want.push("allow ${s.match_on} ${s.pattern} ${s.label} ${s.flag ?? "-"}") }
+        for s in file.blocklist { want.push("block ${s.match_on} ${s.pattern} ${s.label} ${s.flag ?? "-"}") }
+        let got: Vec<str> = []
+        for r in seed_rules()? {
+            let flag = if r.flag is .Some(f) { f.word() } else { "-" }
+            got.push("${r.kind.word()} ${r.match_on.word()} ${r.pattern} ${r.label} $flag")
+            assert r.enabled && r.subject_id is .None
+        }
+        assert got == want
+        assert got.len() == 13
+    }
+    assert seeding_of(.None) == .All
+    assert seeding_of(.Some("1")) == .Second
+    for v in [SEEDED, "", "0", "3"] { assert seeding_of(.Some(v.clone())) == .Nothing }
+}
+
+// A garden seeded before the two: Reddit by its name alone, and no website of Discord.
+priv fn older() -> Vec<KeptRule> fails { rules.names.Refused } {
+    let out: Vec<KeptRule> = []
+    for r in seed_rules()? {
+        if r.label == "Discord website" { continue }
+        let rule = r.clone()
+        if rule.label == "Reddit" { rule.pattern = "reddit" }
+        out.push(KeptRule { rule })
+    }
+    out
+}
+// How many rules take Reddit's new words, and whether the website comes.
+priv fn given(kept: Vec<KeptRule>) -> (u64, bool) fails { rules.names.Refused } {
+    let got = second_seeding(kept, seed_rules()?)
+    (got.repatterned.len(), got.added.is_some())
+}
+priv fn place(kept: Vec<KeptRule>, label: str) -> u64 {
+    for i in 0..kept.len() { if kept[i].rule.label == label { return i } }
+    kept.len()
+}
+
+test "a garden seeded earlier gets the two rules it lacks" {
+    let plain = older()?
+    let (reddit, discord) = (place(plain, "Reddit"), place(plain, "Discord"))
+    let got = second_seeding(plain, seed_rules()?)
+    assert got.repatterned == [reddit]
+    assert got.pattern == "reddit|: r/"
+    assert got.added.is_some()
+    if got.added is .Some(web) {
+        assert (web.label, web.pattern) == ("Discord website", "- Discord|\u{2022} Discord")
+        assert web.kind == .Block && web.match_on == .Title && web.enabled
+    }
+
+    let edited = older()?
+    edited[reddit].rule.pattern = "reddit|imgur"
+    assert given(edited)? == (0u64, true)
+    let off = older()?
+    off[reddit].rule.enabled = false
+    assert given(off)? == (0u64, true)
+    let named = older()?
+    named[reddit].rule.label = "Time sink"
+    assert given(named)? == (0u64, true)
+    let gone = older()?
+    gone[reddit].deleted = true
+    assert given(gone)? == (0u64, true)
+
+    let no_app = older()?
+    no_app[discord].rule.enabled = false
+    assert given(no_app)? == (1u64, false)
+    let app_gone = older()?
+    app_gone[discord].deleted = true
+    assert given(app_gone)? == (1u64, false)
+    let app_edited = older()?
+    app_edited[discord].rule.pattern = "discord|slack"
+    assert given(app_edited)? == (1u64, true)
+
+    for (enabled, deleted) in [(true, false), (false, false), (true, true)] {
+        let own = older()?
+        let rule = rule_of("block", "title", .None, "discord", "Mine")?
+        rule.enabled = enabled
+        own.push(KeptRule { rule, deleted })
+        assert given(own)? == (1u64, false)
+    }
+}
+
+/// What src/state/engine-rules.ts gives.
+@derive(std.Json)
+priv struct WantSession { source: str, steps: Vec<Vec<i64>>, changes: str, runs: str, totals: Vec<i64>, subject: Option<str>, bonus: Vec<i64>, due: Vec<bool> }
+@derive(std.Json)
+priv struct WantRun { id: str, from: i64, to: i64, by: str }
+@derive(std.Json)
+priv struct WantCut { at: i64, halves: str }
+@derive(std.Json)
+priv struct WantInbox {
+    offset: i64, start: i64, end: i64, focused: i64, idle: i64, lost: i64, bases: Vec<Vec<i64>>, milli: i64, cuts: Vec<WantCut>, runs: Vec<WantRun>, minutes: str, days: str
+}
+@derive(std.Json)
+priv struct WantShare { total: i64, part: i64, whole: i64, first: i64 }
+@derive(std.Json)
+priv struct WantLockin { steps: Vec<(i64, i64, i64, bool)>, said: str }
+@derive(std.Json)
+priv struct Want { sessions: Vec<WantSession>, inbox: Vec<WantInbox>, shares: Vec<WantShare>, lockin: Vec<WantLockin> }
+
+priv fn want() -> Want needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/engine.json")?)? }
+
+priv fn state_of(kind: i64) -> rules.SampleState { match kind { 0 => .Study, 1 => .Neutral, 2 => .Idle, _ => .Distract } }
+
+test "made-up sessions run as src/state/engine-rules.ts runs them" {
+    provide { std.sys.Host } {
+        for s in want()?.sessions {
+            let live = Live.new(if s.source == "auto" { .Auto } else { .Manual }, T)
+            let changes: Vec<str> = []
+            let last: i64 = 0
+            for step in s.steps {
+                let (kind, at, n) = (step[0], step[1], step[2])
+                for k in 0..step[3] {
+                    last = at + k * 10000
+                    let done = match kind {
+                        4 => changes_text(live.add_clock(n, T + at)),
+                        5 => if live.end_run(.Stop) is .Some(c) { text(c) } else { "" },
+                        _ => changes_text(live.apply(hit(state_of(kind), if n < 0 { .None } else { .Some("s$n") }), T + last)),
+                    }
+                    if done != "" { changes.push(done) }
+                }
+            }
+            assert std.text.join(changes, ",") == s.changes
+            assert runs_text(live, 0) == s.runs
+            assert [live.focus_s(), live.focus_ms, live.idle_ms, live.distract_ms, live.kept_idle_ms(), live.kept_distract_ms(), live.longest_run_ms()] == s.totals
+            assert live.subject() == s.subject
+            let bonus: Vec<i64> = []
+            for m in 1..=200i64 { if live.run_bonus(m) { bonus.push(m) } }
+            assert bonus == s.bonus
+            let due: Vec<bool> = []
+            for d in [0i64, 200000, 299999, 300000, 400000] { due.push(live.due_to_close(T + last + d)) }
+            assert due == s.due
+        }
+    }
+}
+
+priv fn half_text(h: Half) -> str {
+    let runs: Vec<str> = []
+    for r in h.runs { runs.push("${r.id} ${r.started_at - T} ${r.ended_at - T} ${if r.ended_by is .Some(e) { e.word() } else { "-" }}") }
+    "${h.started_at - T} ${h.ended_at - T} ${h.focused_s} ${h.idle_s} ${h.distracted_s} ${h.longest_run_s} ${h.status.word()}: ${std.text.join(runs, ", ")}"
+}
+
+test "made-up inbox sessions are counted, weighed and split as src/state/engine-rules.ts does" {
+    provide { std.sys.Host } {
+        for s in want()?.inbox {
+            let zone = base.zone.Zone.fixed(s.offset * 60)
+            let stored: Vec<StoredRun> = []
+            let runs: Vec<rules.Run> = []
+            for r in s.runs {
+                stored.push(StoredRun { id: r.id.clone(), started_at: T + r.from, ended_at: T + r.to, ended_by: parse_run_end(r.by) })
+                runs.push(rules.Run { started_at: T + r.from, ended_at: T + r.to })
+            }
+            let minutes = minutes_along(runs, s.focused, T + s.end)
+            let parts: Vec<str> = []
+            let dated: Vec<DayMinute> = []
+            for m in minutes {
+                parts.push("${m.at - T}${if m.run_bonus { "+" } else { "" }}")
+                dated.push(DayMinute { date: zone.day(m.at), run_bonus: m.run_bonus })
+            }
+            assert std.text.join(parts, " ") == s.minutes
+            let days: Vec<str> = []
+            for d in seconds_by_day(runs, s.focused, T + s.end, zone) { days.push("${d.date} ${d.s}") }
+            assert std.text.join(days, ", ") == s.days
+            let first = zone.day(T + s.start)
+            let on_first = DayBase { focused_s: s.bases[0][0], goal_s: s.bases[0][1] }
+            let later = DayBase { focused_s: s.bases[1][0], goal_s: s.bases[1][1] }
+            assert weigh_inbox(dated, { day => if day == first { on_first } else { later } }) == s.milli
+            let whole = Whole { started_at: T + s.start, ended_at: T + s.end, focused_s: s.focused, idle_s: s.idle, distracted_s: s.lost }
+            for cut in s.cuts {
+                let said = try {
+                    let h = split_session(whole, stored.clone(), T + cut.at)?
+                    "${half_text(h.first)} | ${half_text(h.second)}"
+                } catch { rules.names.Refused { message } => message.clone() }
+                assert said == cut.halves
+            }
+        }
+    }
+}
+
+test "shares and lock-in agree with src/state/engine-rules.ts" {
+    provide { std.sys.Host } {
+        let all = want()?
+        for s in all.shares { assert share(s.total, s.part, s.whole) == (s.first, s.total - s.first) }
+        for s in all.lockin {
+            let l = Lockin.new()
+            let said: Vec<str> = []
+            for i in 0..s.steps.len() {
+                let (kind, at, rule, active) = s.steps[i]
+                if kind > 3 {
+                    let over = l.respond(if kind == 4 { .Back } else { .Allow5 }, at)
+                    said.push(if over is .Some(o) { "over ${o.block_id} ${o.rule_id}" } else { "none" })
+                    continue
+                }
+                let c = rules.classify.Class.of(state_of(kind))
+                if kind == 3 || kind == 0 { c.rule_id = .Some("r$rule") }
+                match l.on_sample(c, at, active) {
+                    .Nothing => said.push(""),
+                    .Show(id) => {
+                        said.push("show $id")
+                        l.shown("b$i", id.clone())
+                    },
+                    .Hide(o) => said.push("hide ${o.block_id} ${o.rule_id}"),
+                }
+            }
+            assert std.text.join(said, ",") == s.said
+        }
+    }
+}

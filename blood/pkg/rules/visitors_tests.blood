@@ -1,0 +1,236 @@
+namespace rules.visitors
+
+const MIN: i64 = 60000
+
+priv fn run(from: i64, to: i64, by: str, adds: bool) -> StretchRun {
+    let end: End = if by == "" { .Going } else { End.of(by) }
+    StretchRun { started_at: from * MIN, ended_at: to * MIN, end, adds }
+}
+
+priv fn told(c: VisitorCatalog, w: Walked) -> str {
+    let s = "${w.focus_ms / MIN}:"
+    for a in w.arrivals { s.push(" ${a.visitor}@${a.at / MIN}") }
+    s
+}
+
+priv fn seen(v: Option<rules.Visit>) -> str {
+    match v {
+        .Some(x) => "${x.visitor} ${x.arrived_at} ${x.leaves_at} ${x.plants_left} ${x.luck}",
+        .None => "",
+    }
+}
+
+test "the catalogue is valid and a broken one is caught" {
+    let c = visitor_catalog()
+    assert check_visitors(c) is .None
+    let rows = ""
+    for v in c.visitors { rows.push("${v.id}:${v.after_minutes},${v.luck},${v.plants},${v.hours} ") }
+    assert rows == "gold-hare:120,2,3,24 silver-fox:180,3,3,24 white-stag:240,4,3,24 "
+    assert c.break_minutes == 10 && c.slip_minutes == 1
+    assert look_back_ms(c) == 48 * 3600000
+    let animals = rules.plants.animal_catalog()
+    for v in c.visitors { for a in animals.animals { assert v.id != a.id } }
+    let bad = c.clone()
+    bad.visitors[1].id = "gold-hare"
+    assert check_visitors(bad) == .Some("visitor id \"gold-hare\" empty or repeated")
+    bad = c.clone()
+    bad.visitors[1].luck = 2
+    assert check_visitors(bad) == .Some("silver-fox must need longer and bring more than the one before")
+    bad = c.clone()
+    bad.visitors[2].after_minutes = 180
+    assert check_visitors(bad) == .Some("white-stag must need longer and bring more than the one before")
+    bad = c.clone()
+    bad.visitors[0].luck = 1
+    assert check_visitors(bad) == .Some("gold-hare must need longer and bring more than the one before")
+    bad = c.clone()
+    bad.visitors[0].plants = 0
+    assert check_visitors(bad) == .Some("gold-hare brings nothing")
+    bad = c.clone()
+    bad.slip_minutes = 11
+    assert check_visitors(bad) == .Some("breakMinutes must be slipMinutes or more, and both above 0")
+}
+
+test "the next visitor, and the words a coming is told in" {
+    let c = visitor_catalog()
+    let got = ""
+    for s in [0i64, 7199, 7200, 10799, 10800, 14399, 14400] {
+        match next_visitor(c, s) {
+            .Some(i) => got.push("${c.visitors[i].id} "),
+            .None => got.push("none "),
+        }
+    }
+    assert got == "gold-hare gold-hare silver-fox silver-fox white-stag white-stag none "
+    let hare = rules.Visit { visitor: "gold-hare", arrived_at: 0, leaves_at: 1, plants_left: 3, luck: 2 }
+    assert arrival_text(c, hare) == .Some("A gold hare has come. Luck x2 for 3 plants.")
+    let dodo = rules.Visit { visitor: "dodo", arrived_at: 0, leaves_at: 1, plants_left: 3, luck: 2 }
+    assert arrival_text(c, dodo) is .None
+}
+
+test "a discarded session adds nothing and is no pause" {
+    let c = visitor_catalog()
+    assert told(c, walk(c, [run(0, 115, "stop", true), run(117, 126, "stop", false), run(127, 132, "stop", true)])) == "120: gold-hare@132"
+    assert told(c, walk(c, [run(0, 115, "stop", true), run(117, 126, "stop", false)])) == "115:"
+    assert told(c, walk(c, [run(0, 115, "stop", true), run(126, 135, "stop", false), run(136, 140, "stop", true)])) == "4:"
+}
+
+// ---- the shared vectors ----
+
+@derive(std.Json)
+priv struct WantWalk { name: str, runs: Vec<std.json.Value>, arrivals: Vec<std.json.Value>, stretch: Vec<Vec<i64>> }
+@derive(std.Json)
+priv struct WantVisit { name: str, runs: Vec<std.json.Value>, plants: Vec<std.json.Value>, at: i64, visit: std.json.Value }
+@derive(std.Json)
+priv struct WantShared { walks: Vec<WantWalk>, visits: Vec<WantVisit> }
+
+priv fn int_at(v: std.json.Value, i: u64) -> i64 {
+    if v.at_view(i) is .Some(x) {
+        if x.as_i64() is .Some(n) { return n }
+    }
+    assert false
+    0
+}
+
+priv fn str_at(v: std.json.Value, i: u64) -> str {
+    if v.at_view(i) is .Some(x) { return x.as_str() ?? "" }
+    ""
+}
+
+priv fn shared_runs(rows: Vec<std.json.Value>) -> Vec<StretchRun> {
+    let out: Vec<StretchRun> = []
+    for r in rows { out.push(run(int_at(r, 0), int_at(r, 1), str_at(r, 2), true)) }
+    out
+}
+
+test "stretches and visits match the shared vectors" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<WantShared>(std.sys.Fs.read_text("../scripts/fixtures/visitor-vectors.json")?)?
+        assert v.walks.len() > 10 && v.visits.len() > 10
+        let c = visitor_catalog()
+        for w in v.walks {
+            let walked = walk(c, shared_runs(w.runs.clone()))
+            let got = "${w.name}:"
+            for a in walked.arrivals { got.push(" ${a.visitor}@${a.at}") }
+            let want = "${w.name}:"
+            for a in w.arrivals { want.push(" ${str_at(a, 0)}@${int_at(a, 1) * MIN}") }
+            assert got == want
+            for pair in w.stretch { assert "${w.name} ${pair[0]} ${stretch_ms(c, walked, pair[0] * MIN)}" == "${w.name} ${pair[0]} ${pair[1] * MIN}" }
+        }
+        for x in v.visits {
+            let walked = walk(c, shared_runs(x.runs.clone()))
+            let plants: Vec<PlantedAt> = []
+            for p in x.plants { plants.push(PlantedAt { rarity: rules.parse_rarity(str_at(p, 0)) ?? .Common, planted_at: int_at(p, 1) * MIN }) }
+            let got = seen(visit_at(c, walked.arrivals, plants, x.at * MIN))
+            let want = ""
+            if x.visit.is_array() {
+                want = "${str_at(x.visit, 0)} ${int_at(x.visit, 1) * MIN} ${int_at(x.visit, 2) * MIN} ${int_at(x.visit, 3)} ${int_at(x.visit, 4)}"
+            }
+            assert "${x.name}: $got" == "${x.name}: $want"
+        }
+    } catch { _ => assert false }
+}
+
+// ---- against the TypeScript rules ----
+
+@derive(std.Json)
+priv struct WantRun { started_at: i64, ended_at: i64, by: Option<str>, adds: bool }
+@derive(std.Json)
+priv struct WantArrival { visitor: str, at: i64 }
+@derive(std.Json)
+priv struct WantPlant { rarity: str, planted_at: i64 }
+@derive(std.Json)
+priv struct WantMoment { at: i64, stretch: i64, visit: str }
+@derive(std.Json)
+priv struct WantHistory { runs: Vec<WantRun>, arrivals: Vec<WantArrival>, focus: i64, plants: Vec<WantPlant>, moments: Vec<WantMoment> }
+@derive(std.Json)
+priv struct Want { histories: Vec<WantHistory> }
+
+test "seeded histories match the TypeScript" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/visitors.json")?)?
+        assert want.histories.len() == 100
+        let c = visitor_catalog()
+        for i in 0..want.histories.len() {
+            let h = want.histories[i].clone()
+            let runs: Vec<StretchRun> = []
+            for r in h.runs {
+                let end: End = .Going
+                if r.by is .Some(by) { end = End.of(by) }
+                runs.push(StretchRun { started_at: r.started_at, ended_at: r.ended_at, end, adds: r.adds })
+            }
+            let walked = walk(c, runs)
+            let got = "$i ${walked.focus_ms}:"
+            for a in walked.arrivals { got.push(" ${a.visitor}@${a.at}") }
+            let exp = "$i ${h.focus}:"
+            for a in h.arrivals { exp.push(" ${a.visitor}@${a.at}") }
+            assert got == exp
+            let plants: Vec<PlantedAt> = []
+            for p in h.plants { plants.push(PlantedAt { rarity: rules.parse_rarity(p.rarity) ?? .Common, planted_at: p.planted_at }) }
+            for m in h.moments {
+                assert "$i ${m.at} ${stretch_ms(c, walked, m.at)} ${seen(visit_at(c, walked.arrivals, plants, m.at))}" == "$i ${m.at} ${m.stretch} ${m.visit}"
+            }
+        }
+    } catch { _ => assert false }
+}
+
+// ---- what luck may do ----
+
+test "luck only keeps or betters a rarity, and with none a roll is the plain one" {
+    let c = rules.plants.species_catalog()
+    for row in c.odds {
+        for k in 0..5000u64 {
+            let d = rules.plants.draws("luck-$k")
+            let last = rules.plants.rarity_of(c, d.u1, row, 1u32)
+            for luck in [2u32, 3, 4] {
+                let got = rules.plants.rarity_of(c, d.u1, row, luck)
+                assert got >= last && got < .Legendary
+                last = got
+            }
+        }
+    }
+    let found: Set<str> = Set.new()
+    for s in ["daisy", "fern", "moonflower"] { found.insert(s.clone()) }
+    for k in 0..3000u64 {
+        let id = "plain-$k"
+        let run_s = (k % 6000).to_i64()
+        let epics = (k % 3).to_i64()
+        let lucky = rules.plants.roll(c, id, run_s, epics, rules.plants.Luck { times: 1, found: found.clone() })
+        assert lucky == rules.plants.roll(c, id, run_s, epics, rules.plants.Luck.none())
+    }
+}
+
+test "the best row's rare and epic share grows with luck, and the limits hold" {
+    let c = rules.plants.species_catalog()
+    let best = rules.plants.odds_row(c, 100000)
+    let shares = ""
+    for luck in [1u32, 2, 3, 4] {
+        let w = rules.plants.lucky_weights(c, best, luck)
+        let total = w[0] + w[1] + w[2] + w[3]
+        // Percent, rounded to the nearest.
+        shares.push("${((w[2] + w[3]) * 200 + total) / (2 * total)} ")
+    }
+    assert shares == "30 46 56 63 "
+    // A legendary owed is planted whatever the luck.
+    let owed = rules.plants.owed_legendaries(c, 30, 0, Set.new())
+    assert rules.plants.choose(c, "x", 5400, 0, owed, rules.plants.Luck { times: 4, found: Set.new() }).rarity == .Legendary
+    // Luck never lifts the limit of two epics a week, and never brings a legendary.
+    for k in 0..3000u64 {
+        let got = rules.plants.roll(c, "cap-$k", 5400, 2, rules.plants.Luck { times: 4, found: Set.new() })
+        assert got.rarity < .Epic
+    }
+}
+
+test "species not found yet come more often with luck" {
+    let c = rules.plants.species_catalog()
+    let found: Set<str> = Set.new()
+    for i in 0..c.species.len() { if i % 2 == 0 { found.insert(c.species[i].id.clone()) } }
+    let news: Vec<i64> = []
+    for luck in [1u32, 2, 4] {
+        let n: i64 = 0
+        for k in 0..4000u64 {
+            let got = rules.plants.roll(c, "new-$k", 0, 0, rules.plants.Luck { times: luck, found: found.clone() })
+            if !found.contains_str(got.species) { n = n + 1 }
+        }
+        news.push(n)
+    }
+    assert news[0] < news[1] && news[1] < news[2]
+}

@@ -1,0 +1,533 @@
+/// The words and moves of detection (2.7): the Rules panel's rules, their order and Try a title, the idle limit, the focus bar, and the Review inbox.
+namespace rules.shell_detect
+
+// ---- rules: words, chips and order ----
+
+/// What a rule matches, in a word: the app's name or the window's title.
+pub fn match_text(m: rules.MatchOn) -> str { match m { .App => "App", .Title => "Title" } }
+
+/// A rule's flag in words. `Manual` belongs to allow rules, `Mapped` to block rules.
+pub fn flag_words(f: rules.RuleFlag) -> str {
+    match f {
+        .Manual => "Only in sessions you start",
+        .Mapped => "Study when the title matches a subject",
+    }
+}
+
+/// The flag a kind of rule may carry, or none (map rules carry none).
+pub fn flag_of(kind: rules.RuleKind) -> Option<rules.RuleFlag> {
+    match kind { .Allow => .Some(.Manual), .Block => .Some(.Mapped), .Map => .None }
+}
+
+/// A rule's flag in words, or "" when it has none or one that does not belong to its kind.
+pub fn flag_text(kind: rules.RuleKind, flag: Option<rules.RuleFlag>) -> str {
+    let .Some(f) = flag else { return "" }
+    if rules.shell_detect.flag_of(kind) == .Some(f) { rules.shell_detect.flag_words(f) } else { "" }
+}
+
+/// A pattern's alternatives as chips: split on `|`, trimmed, empty ones dropped; their case is kept, as the user typed it.
+pub fn pattern_words(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in pattern.split("|") {
+        let word = rules.classify.trim(part)
+        if word != "" { out.push(word) }
+    }
+    out
+}
+
+/// Typed words parted at bars, commas and new lines.
+priv fn typed_parts(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let part: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u == '|' || u == ',' || u == '\r' || u == '\n' {
+            parts.push(part.clone())
+            part = ""
+        } else {
+            part.push_char(c)
+        }
+    }
+    parts.push(move part)
+    parts
+}
+
+/// Words typed for a subject's keyword rule, as a pattern: split on `|`, commas and new lines, trimmed, empty ones dropped, and a word already there in any
+/// case dropped, as are the words the subject's rules already hold (`known`). "" when nothing is left (the store then refuses it).
+pub fn keyword_pattern(text: str, known: [str]) -> str {
+    let seen: Set<str> = []
+    for w in known { seen.insert(rules.classify.lower(rules.classify.trim(w))) }
+    let out: str = ""
+    for raw in typed_parts(text) {
+        let w = rules.classify.trim(raw)
+        if w == "" { continue }
+        if !seen.insert(rules.classify.lower(w)) { continue }
+        if out != "" { out.push("|") }
+        out.push(w)
+    }
+    out
+}
+
+/// Why typed words that a subject's rules already hold add nothing, and, when a rule holding one is turned off, what to do about it.
+pub fn known_text(text: str, all: [rules.Rule]) -> str {
+    let typed = rules.shell_detect.pattern_words(rules.shell_detect.keyword_pattern(text, []))
+    let live: Set<str> = []
+    for r in all {
+        if !r.enabled { continue }
+        for w in rules.shell_detect.pattern_words(r.pattern) { live.insert(rules.classify.lower(w)) }
+    }
+    let one = typed.len() == 1
+    let said = if one { "That word is already here." } else { "Those words are already here." }
+    let every = true
+    for w in typed {
+        if !live.contains(rules.classify.lower(w)) { every = false }
+    }
+    if every { return said }
+    let advice = if one { "Turn its rule on to use it." } else { "Turn their rules on to use them all." }
+    "$said $advice"
+}
+
+/// A keyword pattern as the user edits it: its words, comma separated.
+pub fn keyword_text(pattern: str) -> str { std.text.join(rules.shell_detect.pattern_words(pattern), ", ") }
+
+/// How a row of the trash reads.
+@derive(Eq, Show)
+pub struct TrashText {
+    /// What follows the row's name: " section", " rule" or nothing.
+    kind: str
+    words: str
+    /// The Restore button's accessible name.
+    restore: str
+}
+
+/// How a row of the trash reads (Settings, "Recently removed"), so two deleted keyword rules of one subject, or a rule and a subject of one name, can be
+/// told apart: "Economics rule: macro, micro" (a map rule, with its words), "YouTube rule", "IB section", "Economics".
+pub fn trash_text(kind: rules.Kind, name: str, rule_kind: Option<rules.RuleKind>, pattern: Option<str>) -> rules.shell_detect.TrashText {
+    match kind {
+        .Sections => rules.shell_detect.TrashText { kind: " section", words: "", restore: "Restore section $name" },
+        .Subjects => rules.shell_detect.TrashText { kind: "", words: "", restore: "Restore subject $name" },
+        .Rules => {
+            let listed: str = ""
+            if rule_kind == .Some(.Map) && pattern is .Some(p) { listed = rules.shell_detect.keyword_text(p) }
+            let words: str = if listed == "" { "" } else { ": $listed" }
+            rules.shell_detect.TrashText { kind: " rule", words: words.clone(), restore: "Restore $name rule$words" }
+        }
+    }
+}
+
+/// The places of every rule in rule order (sort, then id).
+priv fn in_order(all: [rules.Rule]) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for i in 0..all.len() { places.push(i) }
+    places.sort_by({ a, b => rules.classify.rule_order(all[a].sort, all[a].id, all[b].sort, all[b].id).then(a.cmp(b)) })
+    places
+}
+
+/// The places of one kind's rules in rule order (sort, then id).
+pub fn rules_of(all: [rules.Rule], kind: rules.RuleKind) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in in_order(all) {
+        if all[i].kind == kind { out.push(i) }
+    }
+    out
+}
+
+priv fn ids_of(all: [rules.Rule], kind: rules.RuleKind) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in rules.shell_detect.rules_of(all, kind) { out.push(all[i].id.clone()) }
+    out
+}
+
+/// Every rule's id in rule order, with one kind's rules put in the order `ids` gives, in the places that kind already holds. This whole list is what goes to
+/// the store's reorder of rules, so moving an allow rule never moves a block or map rule. None when `ids` is not exactly that kind's rules.
+pub fn with_kind_order(all: [rules.Rule], kind: rules.RuleKind, ids: [str]) -> Option<Vec<str>> {
+    let mine: Set<str> = []
+    for id in ids_of(all, kind) { mine.insert(id.clone()) }
+    if ids.len() != mine.len() { return .None }
+    let given: Set<str> = []
+    for id in ids {
+        if !given.insert(id.clone()) || !mine.contains(id) { return .None }
+    }
+    let out: Vec<str> = []
+    let k: u64 = 0
+    for i in in_order(all) {
+        if all[i].kind == kind {
+            out.push(ids[k].clone())
+            k += 1
+        } else {
+            out.push(all[i].id.clone())
+        }
+    }
+    .Some(out)
+}
+
+priv fn kind_of(all: [rules.Rule], id: str) -> Option<rules.RuleKind> {
+    for r in all {
+        if r.id == id { return .Some(r.kind) }
+    }
+    .None
+}
+
+priv fn place_of(ids: [str], id: str) -> i64 {
+    for i in 0..ids.len() {
+        if ids[i] == id { return i.to_i64() }
+    }
+    -1
+}
+
+/// Alt+ArrowUp or Alt+ArrowDown on a rule: one place up (`delta` -1) or down (1) among its kind. The ids for the store, or none at either end.
+pub fn step_rule(all: [rules.Rule], id: str, delta: i64) -> Option<Vec<str>> {
+    let .Some(kind) = kind_of(all, id) else { return .None }
+    let mine = ids_of(all, kind)
+    let to = place_of(mine, id) + delta
+    if to < 0 || to >= mine.len().to_i64() { return .None }
+    rules.shell_detect.with_kind_order(all, kind, rules.shell.place_at(mine, id, to))
+}
+
+/// A dragged rule let go at `index` among the rest of its kind (`drop_index`): the ids for the store, or none when nothing moves.
+pub fn drop_rule(all: [rules.Rule], id: str, index: i64) -> Option<Vec<str>> {
+    let .Some(kind) = kind_of(all, id) else { return .None }
+    let mine = ids_of(all, kind)
+    let next = rules.shell.place_at(mine, id, index)
+    if next == mine { return .None }
+    rules.shell_detect.with_kind_order(all, kind, next)
+}
+
+// ---- Try a title ----
+
+/// What "Try a title" shows: the class, one word for it, and a short line saying why.
+@derive(Eq, Show)
+pub struct Tried {
+    state: rules.SampleState
+    verdict: str
+    detail: str
+    /// Whether a rule stands behind it: a keyword rule may sort a Neutral to a subject.
+    ruled: bool
+}
+
+priv fn subject_name(subjects: [rules.Subject], id: Option<str>) -> Option<str> {
+    let .Some(id) = id else { return .None }
+    for s in subjects {
+        if s.id == id { return .Some(s.name.clone()) }
+    }
+    .None
+}
+
+priv fn rule_named(all: [rules.Rule], id: Option<str>) -> Option<(rules.RuleKind, str)> {
+    let .Some(id) = id else { return .None }
+    for r in all {
+        if r.id == id { return .Some((r.kind, r.label.clone())) }
+    }
+    .None
+}
+
+/// "Try a title" (Rules panel): classes typed text as a window title, or as an app name, with the rules in force (map rules of archived or deleted
+/// subjects left out) and no idle time. The text is used for this answer only and kept nowhere. None for blank text. `no_rule` is what to say when
+/// nothing matches, where the caller can say more than the plain words (an app is named by the app rules).
+pub fn try_text(text: str, match_on: rules.MatchOn, all: [rules.Rule], subjects: [rules.Subject], manual: bool, no_rule: Option<str>) -> Option<rules.shell_detect.Tried> {
+    if rules.classify.trim(text) == "" { return .None }
+    let live: Set<str> = []
+    for s in subjects {
+        if !s.archived { live.insert(s.id.clone()) }
+    }
+    let rows: Vec<rules.classify.RuleRow> = []
+    for r in all {
+        rows.push(rules.classify.RuleRow {
+            id: r.id.clone(), kind: r.kind, match_on: r.match_on, pattern: r.pattern.clone(),
+            subject_id: r.subject_id.clone(), enabled: r.enabled, flag: r.flag, sort: r.sort,
+        })
+    }
+    let sample = match match_on {
+        .Title => rules.classify.Sample { app: "", title: text.clone(), idle_s: 0 },
+        .App => rules.classify.Sample { app: text.clone(), title: "", idle_s: 0 },
+    }
+    let c = rules.classify.classify(sample, rules.classify.usable(rows, live), std.i64.MAX, manual)
+    let rule = rule_named(all, c.rule_id.clone())
+    let subject = subject_name(subjects, c.subject_id.clone())
+    let sorted: str = ""
+    if subject is .Some(name) { sorted = " Sorted to $name." }
+    if c.state == .Distract {
+        let label: str = "a rule"
+        if rule is .Some((_, l)) { label = l.clone() }
+        return .Some(rules.shell_detect.Tried { state: c.state, verdict: "Distracting", detail: "Blocked by $label.$sorted", ruled: true })
+    }
+    if c.state == .Study {
+        let by: str = "a rule"
+        if rule is .Some((kind, label)) {
+            if kind == .Map {
+                let name: str = "a subject"
+                if subject is .Some(n) { name = n.clone() }
+                by = "the keywords for $name"
+            } else {
+                by = label.clone()
+            }
+        }
+        return .Some(rules.shell_detect.Tried { state: c.state, verdict: "Study", detail: "Counted by $by.$sorted", ruled: true })
+    }
+    let why: str = if subject.is_some() {
+        "No allow or block rule matches.$sorted"
+    } else if no_rule is .Some(words) {
+        words.clone()
+    } else if match_on == .Title {
+        "No rule matches this title."
+    } else {
+        "No rule matches."
+    }
+    let after = if manual { "In a session you start it counts as focused." } else { "It starts nothing on its own." }
+    .Some(rules.shell_detect.Tried { state: c.state, verdict: "Neutral", detail: "$why $after", ruled: c.subject_id.is_some() })
+}
+
+/// Said while window titles cannot be read: what "Try a title" answers is what the rules say, and none of them gets a title to go by.
+pub const TITLES_UNREAD: str = "macOS does not let Tilth read window titles, so rules on titles match nothing for now."
+
+/// The line under the verdict on a title: `TITLES_UNREAD` where a rule matched that matches nothing just now, else "".
+pub fn title_caveat(tried: Option<rules.shell_detect.Tried>, titles: rules.Titles) -> str {
+    let ruled = match tried {
+        .Some(t) => t.ruled,
+        .None => false,
+    }
+    if ruled && titles != .On { rules.shell_detect.TITLES_UNREAD } else { "" }
+}
+
+// ---- the idle limit ----
+
+/// The idle limit's steppers move it this many seconds.
+pub const IDLE_STEP_S: i64 = 30
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Seconds as the idle limit reads: "30 s", "2 min", "2 min 30 s".
+pub fn idle_text(seconds: i64) -> str {
+    let s = std.num.max(0, seconds)
+    let m = s / 60
+    let r = s % 60
+    if m == 0 { return "$r s" }
+    if r == 0 { "$m min" } else { "$m min $r s" }
+}
+
+/// The idle limit in its field: m:ss.
+pub fn idle_field(seconds: i64) -> str {
+    let s = std.num.max(0, seconds)
+    "${s / 60}:${two(s % 60)}"
+}
+
+pub const IDLE_TYPED_ERROR: str = "Type m:ss, from 0:30 to 30:00."
+
+/// The seconds a typed idle limit says, whether or not they are in range.
+priv fn typed_seconds(t: str) -> Option<i64> {
+    let b: [u8] = t
+    let n = b.len()
+    let a: u64 = 0
+    let value: i64 = 0
+    while a < n && b[a] >= '0' && b[a] <= '9' {
+        if a < 4 { value = value * 10 + (b[a] - '0').to_i64() }
+        a += 1
+    }
+    if a == 0 || a > 4 { return .None }
+    // "2:30"
+    if a <= 2 && a + 3 == n && b[a] == ':' && b[a + 1] >= '0' && b[a + 1] <= '5' && b[a + 2] >= '0' && b[a + 2] <= '9' {
+        return .Some(value * 60 + (b[a + 1] - '0').to_i64() * 10 + (b[a + 2] - '0').to_i64())
+    }
+    let unit = after_space(t[a..n].clone())
+    // "2", "3 min"
+    if a <= 2 && ((unit == "" && a == n) || unit == "m" || unit == "min" || unit == "mins" || unit == "minute" || unit == "minutes") { return .Some(value * 60) }
+    // "45s"
+    if unit == "s" || unit == "sec" || unit == "secs" || unit == "second" || unit == "seconds" { return .Some(value) }
+    .None
+}
+
+/// A text without the white space before it.
+priv fn after_space(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        if !std.text.is_whitespace(d.c) { break }
+        at += d.len
+    }
+    text[at..text.len()].clone()
+}
+
+/// A typed idle limit: "2:30" (m:ss), "2" (minutes), "45s" or "45 s" (seconds), "3 min". 30 s to 30 min, else `IDLE_TYPED_ERROR`.
+pub fn parse_idle(typed: str) -> Result<i64, str> {
+    let .Some(s) = typed_seconds(rules.classify.lower(rules.classify.trim(typed))) else { return .Err(rules.shell_detect.IDLE_TYPED_ERROR) }
+    if s < rules.settings.IDLE_MIN_S || s > rules.settings.IDLE_MAX_S { return .Err(rules.shell_detect.IDLE_TYPED_ERROR) }
+    .Ok(s)
+}
+
+/// A stepper press on the idle limit: to the next multiple of 30 s up (`delta` 1) or down (-1), kept within 30 s to 30 min. None at either end.
+pub fn step_idle(seconds: i64, delta: i64) -> Option<i64> {
+    let low = rules.settings.IDLE_MIN_S
+    let high = rules.settings.IDLE_MAX_S
+    let step = rules.shell_detect.IDLE_STEP_S
+    let s = std.num.min(high, std.num.max(low, seconds))
+    let next = if delta > 0 { s / step * step + step } else { (s + step - 1) / step * step - step }
+    let clamped = std.num.min(high, std.num.max(low, next))
+    if clamped == s { .None } else { .Some(clamped) }
+}
+
+// ---- the focus bar ----
+
+/// The state a manual session's samples put it in, as one word; none before the first sample (and always on the clock).
+pub fn state_word(state: Option<rules.SampleState>) -> Option<str> {
+    let .Some(s) = state else { return .None }
+    .Some(match s { .Idle => "Idle", .Distract => "Distracted", _ => "Focused" })
+}
+
+/// The focused, idle and distracted cells of a bar `cells` long, in proportion to their seconds (largest remainder). Every part above 0 gets a cell when
+/// there are cells enough, taken from the largest part. All focused when nothing is known yet.
+pub fn bar_cells(focused_s: i64, idle_s: i64, distracted_s: i64, cells: i64) -> [i64; 3] {
+    let parts: [i64; 3] = [std.num.max(0, focused_s), std.num.max(0, idle_s), std.num.max(0, distracted_s)]
+    let total = parts[0] + parts[1] + parts[2]
+    let n = std.num.max(0, cells)
+    let out: [i64; 3] = [n, 0, 0]
+    if total <= 0 { return out }
+    let rest: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 {
+        let exact = parts[i].to_f64() / total.to_f64() * n.to_f64()
+        out[i] = exact.floor().to_i64()
+        rest[i] = exact - out[i].to_f64()
+    }
+    let left = n - out[0] - out[1] - out[2]
+    let order: Vec<u64> = [0, 1, 2]
+    order.sort_by({ a, b => if rest[a] > rest[b] { Ordering.Less } else if rest[a] < rest[b] { Ordering.Greater } else { a.cmp(b) } })
+    let at: u64 = 0
+    while left > 0 {
+        out[order[at]] += 1
+        at = (at + 1) % 3
+        left -= 1
+    }
+    for i in 0..3 {
+        if parts[i] > 0 && out[i] == 0 {
+            let big: u64 = 0
+            if out[1] > out[big] { big = 1 }
+            if out[2] > out[big] { big = 2 }
+            if out[big] > 1 {
+                out[big] -= 1
+                out[i] += 1
+            }
+        }
+    }
+    out
+}
+
+/// How many cells a bar has in `room` px of width when a cell is `cell` px wide: as many as fit, never under `least` (the bar's room is never made
+/// narrower than that) nor over `most`. An unmeasured room or cell gives `most`.
+pub fn fit_cells(room: f64, cell: f64, least: i64, most: i64) -> i64 {
+    if !(room > 0.0) || !(cell > 0.0) { return most }
+    std.num.max(least, std.num.min(most, (room / cell + 0.01).floor().to_i64()))
+}
+
+priv fn whole_minutes(s: i64) -> i64 { std.num.max(0, s) / 60 }
+
+/// The bar's legend: "42 min focused · 3 idle · 1 distracted", whole minutes.
+pub fn bar_legend(focused_s: i64, idle_s: i64, distracted_s: i64) -> str {
+    "${whole_minutes(focused_s)} min focused \u{b7} ${whole_minutes(idle_s)} idle \u{b7} ${whole_minutes(distracted_s)} distracted"
+}
+
+/// The bar's short legend beside the timer (which shows the focused time): "4m idle · 1m distracted".
+pub fn bar_aside(idle_s: i64, distracted_s: i64) -> str { "${whole_minutes(idle_s)}m idle \u{b7} ${whole_minutes(distracted_s)}m distracted" }
+
+/// The seconds a sample-driven timer shows: the focused seconds the store last gave, plus, while focused, the time since they were seen, at most one
+/// sample's worth. Idle or distracted, it stands still.
+pub fn tracked_seconds(focused_s: i64, seen_at: i64, now: i64, focused: bool) -> i64 {
+    if !focused { return focused_s }
+    focused_s + std.num.min(rules.engine.SAMPLE_CAP_MS / 1000, std.num.max(0, std.i64.div_floor(now - seen_at, 1000)))
+}
+
+/// The composer's quiet line during an auto session: "Tracking Econ  12 min", or "Tracking Unsorted  3 min".
+pub fn tracking_text(name: Option<str>, focused_s: i64) -> str {
+    let who: str = "Unsorted"
+    if name is .Some(n) { who = n.clone() }
+    "Tracking $who  ${whole_minutes(focused_s)} min"
+}
+
+// ---- the Review inbox ----
+
+/// The rail's count: "" for none, then the number, "9+" past 9.
+pub fn inbox_badge(n: i64) -> str { if n <= 0 { "" } else if n > 9 { "9+" } else { "$n" } }
+
+/// A time of day by the local clock, 24 hours: "09:05".
+pub fn time_text(ms: i64, zone: base.zone.Zone) -> str { zone.clock_text(ms) }
+
+/// When an inbox session ran: "Today 14:05 to 15:10", "Yesterday 09:00 to 09:40", "Mon 14 Dec 14:05 to 15:10".
+pub fn inbox_when(started_at: i64, ended_at: i64, now: i64, zone: base.zone.Zone) -> str {
+    let days = zone.days_apart(started_at, now)
+    let day: str = if days == 0 {
+        "Today"
+    } else if days == 1 {
+        "Yesterday"
+    } else {
+        // The day and month as the Collection writes them, without the year.
+        let words = rules.shell_collection.day_text(zone.day(started_at)).split(" ")
+        "${rules.shell_onboard.WEEKDAYS_SHORT[(zone.weekday(started_at) - 1).to_u64()]} ${words[0]} ${words[1]}"
+    }
+    "$day ${zone.clock_text(started_at)} to ${zone.clock_text(ended_at)}"
+}
+
+/// Whole focused minutes: "42 min".
+pub fn min_text(seconds: i64) -> str { "${whole_minutes(seconds)} min" }
+
+/// An inbox session's idle and distracted time, each only when it is a minute or more: "4 min idle", "4 min idle, 2 min distracted", or "" for none.
+pub fn inbox_aside(idle_s: i64, distracted_s: i64) -> str {
+    let parts: Vec<str> = []
+    if idle_s >= 60 { parts.push("${rules.shell_detect.min_text(idle_s)} idle") }
+    if distracted_s >= 60 { parts.push("${rules.shell_detect.min_text(distracted_s)} distracted") }
+    std.text.join(parts, ", ")
+}
+
+/// A session's parts under this many focused minutes are discarded when it is split (2.7).
+pub const SPLIT_KEEP_MIN: i64 = rules.growth.MIN_SESSION_S / 60
+
+/// Where Split may cut.
+@derive(Copy, Eq, Show)
+pub struct SplitRange { min: i64, max: i64, step: i64 }
+
+/// Where Split may cut: whole minutes strictly inside the session. None when the session is too short to hold one.
+pub fn split_range(started_at: i64, ended_at: i64) -> Option<rules.shell_detect.SplitRange> {
+    let step: i64 = 60000
+    let min = std.i64.div_floor(started_at, step) * step + step
+    let max = std.i64.div_floor(ended_at + step - 1, step) * step - step
+    if min <= max { .Some(rules.shell_detect.SplitRange { min, max, step }) } else { .None }
+}
+
+/// Split's starting place: the whole minute nearest the middle, inside the range.
+pub fn split_middle(started_at: i64, ended_at: i64) -> Option<i64> {
+    let .Some(r) = rules.shell_detect.split_range(started_at, ended_at) else { return .None }
+    let mid = std.i64.div_floor(started_at + ended_at + r.step, 2 * r.step) * r.step
+    .Some(std.num.min(r.max, std.num.max(r.min, mid)))
+}
+
+/// The cut in force: `at` kept inside what the session can be cut at now. A split gives its first part the session's own id and the cut as its new end, so
+/// the time picked before it is no longer inside. None when nothing can be cut.
+pub fn split_cut(started_at: i64, ended_at: i64, at: i64) -> Option<i64> {
+    let .Some(r) = rules.shell_detect.split_range(started_at, ended_at) else { return .None }
+    .Some(std.num.min(r.max, std.num.max(r.min, at)))
+}
+
+/// Both parts' focused minutes if a session were split, and whether each reaches 10 minutes; the other is discarded.
+@derive(Copy, Eq, Show)
+pub struct SplitPreview { first: i64, second: i64, first_kept: bool, second_kept: bool }
+
+/// What Split will do at `at`, by the store's own rule: both parts' focused minutes, and which of them are kept. None when `at` is not strictly inside
+/// the session.
+pub fn split_preview(s: rules.InboxSession, at: i64) -> Option<rules.shell_detect.SplitPreview> {
+    let runs: Vec<rules.engine.StoredRun> = []
+    for r in s.runs { runs.push(rules.engine.StoredRun { id: "", started_at: r.started_at, ended_at: r.ended_at }) }
+    let whole = rules.engine.Whole { started_at: s.started_at, ended_at: s.ended_at, focused_s: s.focused_s, idle_s: 0, distracted_s: 0 }
+    try {
+        let parts = rules.engine.split_session(whole, move runs, at)?
+        .Some(rules.shell_detect.SplitPreview {
+            first: parts.first.focused_s / 60,
+            second: parts.second.focused_s / 60,
+            first_kept: parts.first.status == .Inbox,
+            second_kept: parts.second.status == .Inbox,
+        })
+    } catch { rules.names.Refused { .. } => .None }
+}
+
+/// Split's preview in words: "Before: 20 min. After: 8 min, discarded."
+pub fn split_text(p: rules.shell_detect.SplitPreview) -> str {
+    let before = if p.first_kept { "" } else { ", discarded" }
+    let after = if p.second_kept { "" } else { ", discarded" }
+    "Before: ${p.first} min$before. After: ${p.second} min$after."
+}

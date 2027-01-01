@@ -1,0 +1,403 @@
+/// The apps on this computer in the Rules panel (spec 2.7): finding one as it is typed, small slips forgiven, what "Try a title" says of an app, and an
+/// app's key as a word of a rule. The key is what the tracker reads for the app ("chrome" on Windows, "google chrome" on a Mac), so a rule made of one
+/// matches it.
+namespace rules.apps
+
+// ---- finding an app ----
+
+/// Text as names are compared: any case, compatibility forms and accents folded.
+priv fn fold(text: str) -> str {
+    let out: str = ""
+    for c in rules.shell_fold.nfkc(text).chars() { bare_marks(c, mut out) }
+    rules.classify.lower(out)
+}
+
+/// A character taken apart, its marks left out.
+priv fn bare_marks(c: std.text.Char, mut into: str) {
+    match std.text.decompose(c) {
+        .Some(.Single(a)) => bare_marks(a, mut into),
+        .Some(.Pair(a, b)) => {
+            bare_marks(a, mut into)
+            bare_marks(b, mut into)
+        }
+        .None => {
+            if !rules.shell_fold.is_mark(c) { into.push_char(c) }
+        }
+    }
+}
+
+/// The same with nothing but letters and digits: "Google Chrome" and "google-chrome" are one.
+priv fn bare(text: str) -> str {
+    let out: str = ""
+    for c in fold(text).chars() {
+        if rules.shell_fold.is_letter_or_number(c) { out.push_char(c) }
+    }
+    out
+}
+
+/// The words of a folded text: its runs of letters and digits.
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word: str = ""
+    for c in text.chars() {
+        if rules.shell_fold.is_letter_or_number(c) {
+            word.push_char(c)
+        } else if word != "" {
+            out.push(word.clone())
+            word = ""
+        }
+    }
+    if word != "" { out.push(word) }
+    out
+}
+
+priv fn scalars(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in text.chars() { out.push(c) }
+    out
+}
+
+/// A text's length as UTF-16 counts it.
+priv fn units(text: str) -> i64 {
+    let n: i64 = 0
+    for c: u32 in text.chars() { n += if c > 0xffff { 2 } else { 1 } }
+    n
+}
+
+/// How many slips are forgiven in what has been typed: none while it is short, when anything would match.
+pub fn slips_allowed(typed: i64) -> i64 { if typed < 4 { 0 } else if typed < 8 { 1 } else if typed < 12 { 2 } else { 3 } }
+
+const NEVER: i64 = 1000000000
+
+/// The fewest slips that turn `typed` into the start of `whole`: a letter too many, one missing, one wrong, or two next to each other the wrong way round
+/// (optimal string alignment). The start, so that a name is found before it is typed to its end.
+pub fn slips_to(typed: str, whole: str) -> i64 {
+    let a = scalars(typed)
+    let b = scalars(whole)
+    let before: Vec<i64> = []
+    let last: Vec<i64> = []
+    for j in 0..b.len() + 1 { last.push(j.to_i64()) }
+    for i in 1..a.len() + 1 {
+        let row: Vec<i64> = [i.to_i64()]
+        for j in 1..b.len() + 1 {
+            let swapped = if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] { before[j - 2] + 1 } else { NEVER }
+            let change: i64 = if a[i - 1] == b[j - 1] { 0 } else { 1 }
+            row.push(std.num.min(std.num.min(last[j] + 1, row[j - 1] + 1), std.num.min(last[j - 1] + change, swapped)))
+        }
+        before = last
+        last = row
+    }
+    let least = NEVER
+    for v in last { least = std.num.min(least, v) }
+    least
+}
+
+/// How well an app matches with nothing misspelt, lower is better (`match_rank`'s scale); -1: it does not.
+priv fn plain_rank(app: rules.App, query: str) -> i64 {
+    let q = fold(query)
+    let ranks: Vec<i64> = [rules.shell.match_rank(fold(app.name), q), rules.shell.match_rank(fold(app.key), q)]
+    let typed = bare(query)
+    let name = bare(app.name)
+    if typed != "" { ranks.push(if name == typed { 0 } else if name.starts_with(typed) { 1 } else if name.contains(typed) { 3 } else { -1 }) }
+    let best: i64 = -1
+    for r in ranks {
+        if r >= 0 && (best < 0 || r < best) { best = r }
+    }
+    best
+}
+
+@derive(Copy)
+priv struct Found { at: u64, rank: i64, longer: i64 }
+
+/// The slips between what is typed and an app's name (from any of its words on) or key, with how much longer that is; None past what is forgiven.
+priv fn slip_rank(app: rules.App, at: u64, typed: str) -> Option<Found> {
+    let words = words_of(fold(app.name))
+    let wholes: Vec<str> = []
+    for i in 0..words.len() {
+        let whole: str = ""
+        for j in i..words.len() { whole.push(words[j]) }
+        wholes.push(whole)
+    }
+    wholes.push(bare(app.key))
+    let allowed = slips_allowed(scalars(typed).len().to_i64())
+    let typed_units = units(typed)
+    let best: Option<Found> = .None
+    for whole in wholes {
+        let slips = rules.apps.slips_to(typed, whole)
+        let longer = (units(whole) - typed_units).abs()
+        let better = match best {
+            .Some(b) => slips < b.rank || (slips == b.rank && longer < b.longer),
+            .None => true,
+        }
+        if slips <= allowed && better { best = .Some(Found { at, rank: slips, longer }) }
+    }
+    best
+}
+
+priv fn picked_out(apps: [rules.App], mut found: Vec<Found>) -> Vec<rules.App> {
+    found.sort_by({ a, b => a.rank.cmp(b.rank).then(a.longer.cmp(b.longer)).then(a.at.cmp(b.at)) })
+    let out: Vec<rules.App> = []
+    for f in found { out.push(apps[f.at].clone()) }
+    out
+}
+
+/// The apps that match what is typed, best first: the whole name, its start, a later word's start, then anywhere in it, in any case, with or without
+/// spaces. The key counts as the name does. Only when none does, those a slip or two away ("googl ehcorme" finds Google Chrome). Ties keep the list's
+/// order, where apps now running come first. Nothing typed gives them all.
+pub fn find_apps(apps: [rules.App], query: str) -> Vec<rules.App> {
+    if rules.classify.trim(query) == "" {
+        let all: Vec<rules.App> = []
+        for a in apps { all.push(a.clone()) }
+        return all
+    }
+    let found: Vec<Found> = []
+    for i in 0..apps.len() {
+        let rank = plain_rank(apps[i], query)
+        if rank >= 0 { found.push(Found { at: i, rank, longer: 0 }) }
+    }
+    if found.len() > 0 { return picked_out(apps, mut found) }
+    let typed = bare(query)
+    if typed == "" { return [] }
+    for i in 0..apps.len() {
+        if slip_rank(apps[i], i, typed) is .Some(f) { found.push(f) }
+    }
+    picked_out(apps, mut found)
+}
+
+/// The app typed in full: by its name, or by its key or program ("chrome", "Chrome.exe").
+pub fn exact_app(apps: [rules.App], text: str) -> Option<rules.App> {
+    let typed = rules.classify.trim(text)
+    if typed == "" { return .None }
+    let named = fold(typed)
+    for a in apps {
+        if fold(a.name) == named { return .Some(a.clone()) }
+    }
+    let key = rules.classify.normalize_app(typed)
+    for a in apps {
+        if a.key == key { return .Some(a.clone()) }
+    }
+    .None
+}
+
+/// The app that a text typed as a window title may be the name of, once it is long enough to say: "googl ehcorme" is no title anyone looks for.
+pub fn app_meant(apps: [rules.App], text: str) -> Option<rules.App> {
+    if scalars(bare(text)).len() < 4 { return .None }
+    first_found(apps, text)
+}
+
+priv fn first_found(apps: [rules.App], query: str) -> Option<rules.App> {
+    let found = rules.apps.find_apps(apps, query)
+    if found.len() == 0 { .None } else { .Some(found[0].clone()) }
+}
+
+// ---- "Try a title" on an app ----
+
+/// Said of a browser, whose sites no rule on apps can tell apart.
+pub const BROWSER_NOTE: str = "Sites are told apart by their window titles. To try one, choose Title."
+
+/// What "Try a title" says of an app.
+pub struct TriedApp {
+    state: rules.SampleState
+    verdict: str
+    detail: str
+    ruled: bool
+    /// The app that may have been meant, when the one typed is not on the list.
+    meant: Option<rules.App> = .None
+    /// One more line, for a browser.
+    more: Option<str> = .None
+}
+
+/// Why no rule on apps counts for this key: the first that names it, turned off or for other sessions, or none.
+priv fn no_rule(key: str, name: str, all: [rules.Rule]) -> str {
+    let order: Vec<u64> = []
+    for i in 0..all.len() { order.push(i) }
+    order.sort_by({ a, b => rules.classify.rule_order(all[a].sort, all[a].id, all[b].sort, all[b].id) })
+    for i in order {
+        if all[i].kind == .Map || all[i].match_on != .App { continue }
+        if !rules.classify.matches(rules.classify.alternatives(all[i].pattern), key) { continue }
+        return if all[i].enabled {
+            "The rule ${all[i].label} counts only in a session you start."
+        } else {
+            "The rule ${all[i].label} is turned off."
+        }
+    }
+    "No rule names $name."
+}
+
+/// What "Try a title" says of an app: `try_text` on its key, and in words what stands behind a Neutral. `picked` is the app chosen from the list; typed
+/// text that is an app's whole name counts as that app, and any other is tried as it is. `apps` is empty while the list is not known: then nothing is said
+/// of it. A browser is pointed to titles, or told that none can be read (`titles`).
+pub fn try_app(
+    text: str,
+    picked: Option<rules.App>,
+    apps: [rules.App],
+    browsers: [str],
+    all: [rules.Rule],
+    subjects: [rules.Subject],
+    manual: bool,
+    titles: rules.Titles,
+) -> Option<rules.apps.TriedApp> {
+    let typed = rules.classify.trim(text)
+    let app: Option<rules.App> = match picked {
+        .Some(a) => .Some(a.clone()),
+        .None => rules.apps.exact_app(apps, typed),
+    }
+    let (key, name, sent) = match app {
+        .Some(a) => (a.key.clone(), a.name.clone(), a.key.clone()),
+        .None => (rules.classify.normalize_app(typed), "\"$typed\"", typed.clone()),
+    }
+    let unknown = app.is_none() && apps.len() > 0
+    let why = no_rule(key, name, all)
+    let .Some(tried) = rules.shell_detect.try_text(sent, .App, all, subjects, manual, .Some(why)) else { return .None }
+    let out = rules.apps.TriedApp { state: tried.state, verdict: tried.verdict.clone(), detail: tried.detail.clone(), ruled: tried.ruled }
+    if unknown {
+        let none = "No app called \"$typed\" was found here."
+        out.detail = if tried.state == .Neutral { none } else { "${tried.detail} $none" }
+        out.meant = first_found(apps, typed)
+        return .Some(out)
+    }
+    let browser = false
+    for b in browsers {
+        if b == key { browser = true }
+    }
+    if tried.state == .Neutral && browser {
+        out.more = .Some(if titles == .On { rules.apps.BROWSER_NOTE.clone() } else { rules.shell_detect.TITLES_UNREAD.clone() })
+    }
+    .Some(out)
+}
+
+// ---- an app as a word of a rule ----
+
+/// The word being typed: what follows the last `|`.
+pub fn last_word(pattern: str) -> str {
+    let b: [u8] = pattern
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '|' { from = i + 1 }
+    }
+    rules.classify.trim(pattern[from..pattern.len()])
+}
+
+/// The words once each, in the order they first came.
+priv fn once(words: [str]) -> Vec<str> {
+    let seen: Set<str> = []
+    let out: Vec<str> = []
+    for w in words {
+        if seen.insert(w.clone()) { out.push(w.clone()) }
+    }
+    out
+}
+
+/// The pattern with its last word (`last_word`) made `key`, a word already there left out. None when it would grow past what a rule holds.
+pub fn put_word(pattern: str, key: str) -> Option<str> {
+    let b: [u8] = pattern
+    let cut: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '|' { cut = i }
+    }
+    let kept: Vec<str> = []
+    for w in rules.shell_detect.pattern_words(pattern[0..cut]) {
+        if rules.classify.lower(w) != key { kept.push(w.clone()) }
+    }
+    kept.push(key.clone())
+    let next = std.text.join(kept, "|")
+    if scalars(next).len() <= rules.engine.RULE_TEXT_MAX { .Some(next) } else { .None }
+}
+
+/// The pattern with one of its words made `key`.
+pub fn swap_word(pattern: str, word: str, key: str) -> str {
+    let words: Vec<str> = []
+    for w in rules.shell_detect.pattern_words(pattern) {
+        words.push(if w == word { key.clone() } else { w.clone() })
+    }
+    std.text.join(once(words), "|")
+}
+
+priv struct Word { word: str, key: str, name: str }
+
+/// The other apps here that a rule's words catch as well, in the list's order. A word that stands for an app (`exact_app`: picked, or typed in full)
+/// matches any part of a key, as every word does: "dia" is Dia's, and is in "obsidian" too. An app that another of the words stands for is meant, as is
+/// one of the same name (two programs may share one), and a word that is no app's was typed as part of a name, so nothing is said of any of them.
+pub fn also_matched(pattern: str, apps: [rules.App]) -> Vec<rules.App> {
+    let words: Vec<Word> = []
+    let none: Vec<str> = []
+    for word in rules.shell_detect.pattern_words(rules.apps.settle_words(pattern, apps, none).pattern) {
+        if rules.apps.exact_app(apps, word) is .Some(app) { words.push(Word { word: word.clone(), key: app.key.clone(), name: app.name.clone() }) }
+    }
+    let out: Vec<rules.App> = []
+    for a in apps {
+        let caught = false
+        let meant = false
+        for w in words {
+            if rules.classify.matches(rules.classify.alternatives(w.word), a.key) { caught = true }
+            if w.key == a.key || w.name == a.name { meant = true }
+        }
+        if caught && !meant { out.push(a.clone()) }
+    }
+    out
+}
+
+/// How many of them are named.
+const ALSO_NAMED: u64 = 3
+
+/// Them in one line under the words: "Also matches Obsidian.", with the rest counted when they are many. "" when the words match no other app.
+pub fn also_text(others: [rules.App]) -> str {
+    if others.len() == 0 { return "" }
+    let all: Vec<str> = []
+    for a in others { all.push(a.name.clone()) }
+    let names = once(all)
+    if names.len() > ALSO_NAMED + 1 {
+        let rest = names.len() - ALSO_NAMED
+        let named: Vec<str> = []
+        for i in 0..ALSO_NAMED { named.push(names[i].clone()) }
+        named.push("$rest more")
+        names = named
+    }
+    if names.len() == 1 { return "Also matches ${names[0]}." }
+    let head: Vec<str> = []
+    for i in 0..names.len() - 1 { head.push(names[i].clone()) }
+    "Also matches ${std.text.join(head, ", ")} and ${names[names.len() - 1]}."
+}
+
+/// The word of a rule that no app here has in its key, and the app that may have been meant.
+pub struct Unknown { word: str, meant: Option<rules.App> }
+
+/// A rule's words as they are to be saved.
+pub struct Settled {
+    pattern: str
+    unknown: Option<rules.apps.Unknown> = .None
+}
+
+priv fn in_a_key(apps: [rules.App], low: str) -> bool {
+    for a in apps {
+        if a.key.contains(low) { return true }
+    }
+    false
+}
+
+/// An app rule's words before it is saved. A word that is an app's whole name becomes that app's key ("Google Chrome" on Windows is "chrome", and would
+/// never match as typed). The first word that is in no app's key is `unknown`, with the app that may have been meant: a rule on it would match nothing
+/// here. Words the rule had before (`had`) are left as they are, and with no list to go by, all of them.
+pub fn settle_words(pattern: str, apps: [rules.App], had: [str]) -> rules.apps.Settled {
+    if apps.len() == 0 { return rules.apps.Settled { pattern: pattern.clone() } }
+    let before: Set<str> = []
+    for w in had { before.insert(rules.classify.lower(w)) }
+    let unknown: Option<rules.apps.Unknown> = .None
+    let changed = false
+    let words: Vec<str> = []
+    for word in rules.shell_detect.pattern_words(pattern) {
+        let low = rules.classify.lower(word)
+        if before.contains(low) || in_a_key(apps, low) {
+            words.push(word.clone())
+            continue
+        }
+        if rules.apps.exact_app(apps, word) is .Some(app) {
+            changed = true
+            words.push(app.key.clone())
+            continue
+        }
+        if unknown.is_none() { unknown = .Some(rules.apps.Unknown { word: word.clone(), meant: first_found(apps, word) }) }
+        words.push(word.clone())
+    }
+    rules.apps.Settled { pattern: if changed { std.text.join(once(words), "|") } else { pattern.clone() }, unknown }
+}

@@ -1,0 +1,343 @@
+/// Onboarding's rows and its apps, the starter templates (2.6), the daily goal's words, typed values and steppers (2.5), and the day turning over.
+namespace rules.shell_onboard
+
+// ---- onboarding's draft ----
+
+@derive(Eq, Show, std.Json)
+pub struct TemplateSection { name: str, subjects: Vec<str> }
+
+/// A starter set of sections and subjects.
+@derive(Eq, Show, std.Json)
+pub struct Template { id: str, name: str, sections: Vec<rules.shell_onboard.TemplateSection> }
+
+@derive(std.Json)
+priv struct TemplateFile { version: i64, templates: Vec<rules.shell_onboard.Template> }
+
+/// The starter templates of the catalogue. None when the file cannot be read, which the tests rule out.
+pub fn templates() -> Vec<rules.shell_onboard.Template> {
+    try {
+        let file = std.json.decode<TemplateFile>(assets.TEMPLATES)?
+        file.templates
+    } catch { std.json.Bad { .. } => [] }
+}
+
+@derive(Eq, Show)
+pub struct DraftSection { key: i64, name: str }
+
+@derive(Eq, Show)
+pub struct DraftSubject {
+    key: i64
+    name: str
+    /// The draft section's key, or none for no section.
+    section: Option<i64>
+}
+
+/// Onboarding's rows before Done: nothing is in the store until then. Keys number the rows; `next` is the next key.
+@derive(Eq, Show)
+pub struct Draft {
+    sections: Vec<rules.shell_onboard.DraftSection>
+    subjects: Vec<rules.shell_onboard.DraftSubject>
+    next: i64
+}
+
+pub fn Draft.empty() -> rules.shell_onboard.Draft { rules.shell_onboard.Draft { sections: [], subjects: [], next: 1 } }
+
+/// Names typed or pasted, one a line: trimmed, blank lines dropped.
+pub fn split_rows(text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let row: str = ""
+    for c in text.chars() {
+        let u: u32 = c
+        if u == '\n' || u == '\r' || u == 0x2028 || u == 0x2029 {
+            keep(mut rows, row)
+            row = ""
+        } else {
+            row.push_char(c)
+        }
+    }
+    keep(mut rows, row)
+    rows
+}
+
+priv fn keep(mut rows: Vec<str>, row: str) {
+    let line = rules.classify.trim(row)
+    if line != "" { rows.push(line) }
+}
+
+/// A name as two rows are compared: trimmed, in any case.
+priv fn folded(name: str) -> str { rules.shell_fold.fold(rules.classify.trim(name)) }
+
+/// Adds subjects to a draft section (none: no section), skipping any name the draft already has, in any case.
+pub fn add_draft_subjects(move draft: rules.shell_onboard.Draft, names: [str], section: Option<i64>) -> rules.shell_onboard.Draft {
+    let seen: Set<str> = []
+    for s in draft.subjects { seen.insert(folded(s.name)) }
+    for raw in names {
+        let name = rules.classify.trim(raw)
+        if name == "" { continue }
+        if !seen.insert(rules.shell_fold.fold(name)) { continue }
+        draft.subjects.push(rules.shell_onboard.DraftSubject { key: draft.next, name, section })
+        draft.next += 1
+    }
+    draft
+}
+
+/// Adds a section to the draft, or finds the one it already has by that name in any case. The draft and the section's key.
+pub fn add_draft_section(move draft: rules.shell_onboard.Draft, raw: str) -> (rules.shell_onboard.Draft, i64) {
+    let name = rules.classify.trim(raw)
+    let wanted = rules.shell_fold.fold(name)
+    let found: Option<i64> = .None
+    for s in draft.sections {
+        if found.is_none() && folded(s.name) == wanted { found = .Some(s.key) }
+    }
+    if found is .Some(key) { return (draft, key) }
+    let key = draft.next
+    draft.sections.push(rules.shell_onboard.DraftSection { key, name })
+    draft.next = key + 1
+    (draft, key)
+}
+
+/// A starter template's sections and subjects added as draft rows: a section the draft has already is reused, and names it has already are skipped.
+pub fn apply_template(move draft: rules.shell_onboard.Draft, template: rules.shell_onboard.Template) -> rules.shell_onboard.Draft {
+    let out = draft
+    for section in template.sections {
+        let (made, key) = rules.shell_onboard.add_draft_section(move out, section.name)
+        out = rules.shell_onboard.add_draft_subjects(move made, section.subjects, .Some(key))
+    }
+    out
+}
+
+/// Takes a section out of the draft. Its subjects stay, in no section.
+pub fn remove_draft_section(move draft: rules.shell_onboard.Draft, key: i64) -> rules.shell_onboard.Draft {
+    let sections: Vec<rules.shell_onboard.DraftSection> = []
+    for s in draft.sections {
+        if s.key != key { sections.push(rules.shell_onboard.DraftSection { key: s.key, name: s.name.clone() }) }
+    }
+    draft.sections = sections
+    for s in mut draft.subjects {
+        if s.section == .Some(key) { s.section = .None }
+    }
+    draft
+}
+
+/// The draft's subjects in the order Done creates them: each section's in section order, then those in no section. Their places in `draft.subjects`.
+pub fn draft_order(draft: rules.shell_onboard.Draft) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let known: Set<i64> = []
+    for section in draft.sections {
+        known.insert(section.key)
+        for i in 0..draft.subjects.len() {
+            if draft.subjects[i].section == .Some(section.key) { out.push(i) }
+        }
+    }
+    for i in 0..draft.subjects.len() {
+        let loose = match draft.subjects[i].section {
+            .Some(key) => !known.contains(key),
+            .None => true,
+        }
+        if loose { out.push(i) }
+    }
+    out
+}
+
+/// What is wrong with one list's rows that the store would refuse, by key.
+priv fn check_rows(keys: [i64], names: [str], mut problems: Map<i64, str>) {
+    let seen: Set<str> = []
+    for i in 0..keys.len() {
+        try {
+            let clean = rules.shell_fold.fold(rules.names.clean_name(names[i])?)
+            if !seen.insert(clean) { problems.insert(keys[i], "This name is already in the list.") }
+        } catch { rules.names.Refused { message } => { problems.insert(keys[i], message.clone()) } }
+    }
+}
+
+/// What is wrong with each draft row that the store would refuse, by key: the store's own rule for names, and a name used twice. Empty when Done may go.
+pub fn draft_problems(draft: rules.shell_onboard.Draft) -> Map<i64, str> {
+    let problems: Map<i64, str> = []
+    let keys: Vec<i64> = []
+    let names: Vec<str> = []
+    for s in draft.sections {
+        keys.push(s.key)
+        names.push(s.name.clone())
+    }
+    check_rows(keys, names, mut problems)
+    keys.clear()
+    names.clear()
+    for s in draft.subjects {
+        keys.push(s.key)
+        names.push(s.name.clone())
+    }
+    check_rows(keys, names, mut problems)
+    problems
+}
+
+// ---- the daily goal (P3, spec 2.5) ----
+
+/// The weekdays as Settings lists them, Monday first: index i is goal.(i + 1).
+pub const WEEKDAYS_SHORT: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+pub const WEEKDAYS_LONG: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+/// A stepper moves a goal by this many minutes.
+pub const GOAL_STEP: i64 = 15
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Whole minutes as h:mm: 0:45, 2:00, 24:00.
+pub fn hm_text(minutes: i64) -> str {
+    let m = std.num.max(0, minutes)
+    "${m / 60}:${two(m % 60)}"
+}
+
+/// A goal as Settings shows it: h:mm, or "Rest day" for 0.
+pub fn goal_text(minutes: i64) -> str { if minutes <= 0 { "Rest day" } else { rules.shell_onboard.hm_text(minutes) } }
+
+/// What a typed goal could not be read as.
+pub const GOAL_TYPED_ERROR: str = "Type minutes or h:mm, like 1:30."
+
+/// Where the digits that start at `at` end.
+priv fn digits_end(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    i
+}
+
+priv fn number(b: [u8]) -> i64 {
+    let n: i64 = 0
+    for d in b { n = n * 10 + (d - '0').to_i64() }
+    n
+}
+
+/// Hours and minutes as they were typed, either of them possibly left out.
+priv fn goal_of(h: [u8], m: [u8]) -> Result<i64, str> {
+    if h.len() > 4 || m.len() > 5 || (h.len() > 0 && number(m) >= 60) { return .Err(rules.shell_onboard.GOAL_TYPED_ERROR) }
+    .Ok(number(h) * 60 + number(m))
+}
+
+/// In small letters, trimmed, every run of white space one space.
+priv fn squeezed(typed: str) -> str {
+    let out: str = ""
+    let gap = false
+    for c in rules.classify.lower(rules.classify.trim(typed)).chars() {
+        if std.text.is_whitespace(c) {
+            gap = true
+        } else {
+            if gap { out.push(" ") }
+            gap = false
+            out.push_char(c)
+        }
+    }
+    out
+}
+
+/// A goal typed in Settings, as whole minutes: "1:30" (h:mm), "90" (minutes), "1h30", "2h", "45m", or "rest" (0). Any case, spaces around ignored. A value
+/// past 1440 is still read, so the store's own error says what a goal may be; text it cannot read at all gives `GOAL_TYPED_ERROR`.
+pub fn parse_goal(typed: str) -> Result<i64, str> {
+    let t = squeezed(typed)
+    if t == "rest" || t == "rest day" || t == "off" { return .Ok(0) }
+    let b: [u8] = t
+    let n = b.len()
+    let a = digits_end(b, 0)
+    if a == 0 { return .Err(rules.shell_onboard.GOAL_TYPED_ERROR) }
+    // "1:30"
+    if a + 3 == n && b[a] == ':' && b[a + 1] >= '0' && b[a + 1] <= '5' && digits_end(b, a + 1) == n { return goal_of(b[0..a], b[a + 1..n]) }
+    // "90", "45 min"
+    let i = a
+    if i < n && b[i] == ' ' { i += 1 }
+    let unit: view str = t[i..n]
+    let bare = unit == "" && i == a
+    if bare || unit == "m" || unit == "min" || unit == "mins" || unit == "minutes" { return goal_of(b[0..0], b[0..a]) }
+    // "2h", "1h30", "1 h 30 m"
+    if i < n && b[i] == 'h' {
+        let j = i + 1
+        if j == n { return goal_of(b[0..a], b[0..0]) }
+        if b[j] == ' ' { j += 1 }
+        let end = digits_end(b, j)
+        if end > j {
+            let k = end
+            if k < n && b[k] == ' ' { k += 1 }
+            if k < n && b[k] == 'm' { k += 1 }
+            if k == n { return goal_of(b[0..a], b[j..end]) }
+        }
+    }
+    .Err(rules.shell_onboard.GOAL_TYPED_ERROR)
+}
+
+/// One stepper press: to the next whole step up (`delta` 1) or down (-1), an off-step goal landing on a step, kept from 0 to 1440.
+pub fn step_goal(minutes: i64, delta: i64) -> i64 {
+    let top = rules.streak.GOAL_MAX_MIN
+    let step = rules.shell_onboard.GOAL_STEP
+    let m = std.num.min(top, std.num.max(0, minutes))
+    let next = if delta > 0 { m / step * step + step } else { std.i64.div_floor(m + step - 1, step) * step - step }
+    std.num.min(top, std.num.max(0, next))
+}
+
+/// Whether a stepper can move a goal that way: not below 0, not past 1440.
+pub fn can_step(minutes: i64, delta: i64) -> bool { if delta < 0 { minutes > 0 } else { minutes < rules.streak.GOAL_MAX_MIN } }
+
+/// What a stepper press does: the goal it sends, or none at a limit, where the press does nothing. A stepper at its limit is shown as off but keeps the
+/// keyboard, so a press there must do nothing.
+pub fn step_press(minutes: i64, delta: i64) -> Option<i64> {
+    if rules.shell_onboard.can_step(minutes, delta) { .Some(rules.shell_onboard.step_goal(minutes, delta)) } else { .None }
+}
+
+/// The quiet top line (2.12): the streak, and today against its goal.
+@derive(Eq, Show)
+pub struct TopLine { streak: str, best: str, day: str }
+
+/// The streak, and today against its goal, "goal met" once it is, or "rest day" when today's goal is 0.
+pub fn top_line(today: rules.Today, streak: rules.Streak) -> rules.shell_onboard.TopLine {
+    let day = if today.goal_s <= 0 {
+        "rest day"
+    } else if today.streak_day {
+        "goal met"
+    } else {
+        "${rules.shell_onboard.hm_text(today.focused_s / 60)} / ${rules.shell_onboard.hm_text(today.goal_s / 60)}"
+    }
+    rules.shell_onboard.TopLine { streak: "streak ${streak.current}", best: "Best streak ${streak.best}", day }
+}
+
+/// The line under the goals in Settings.
+pub fn freeze_text(left: i64) -> str { "One streak freeze a week. ${std.num.max(0, left)} left this week." }
+
+/// The short note when today's goal is reached.
+pub const GOAL_MET_TEXT: str = "Goal met for today."
+
+// ---- the day turning over ----
+
+/// The local day last seen. The app checks it every minute and when a window comes back, and reads the store again when the day has turned over with the
+/// window open (today's time, its goal, the streak, each week).
+@derive(Eq, Show)
+pub struct DayWatch { seen: str }
+
+pub fn DayWatch.new(day: str) -> rules.shell_onboard.DayWatch { rules.shell_onboard.DayWatch { seen: day.clone() } }
+
+/// True once each time the day differs from the last one seen, and false otherwise.
+pub fn DayWatch.turned(mut w: rules.shell_onboard.DayWatch, day: str) -> bool {
+    if w.seen == day { return false }
+    w.seen = day.clone()
+    true
+}
+
+// ---- onboarding's apps (P5) ----
+
+/// The places of the allow and block rules, each in rule order, for "Which apps count as study?" and "Which ones pull you away?".
+@derive(Eq, Show)
+pub struct AppChoices { allow: Vec<u64>, block: Vec<u64> }
+
+/// The seeded (and any other) allow and block rules as onboarding's two lists.
+pub fn app_choices(all: [rules.Rule]) -> rules.shell_onboard.AppChoices {
+    rules.shell_onboard.AppChoices { allow: rules.shell_detect.rules_of(all, .Allow), block: rules.shell_detect.rules_of(all, .Block) }
+}
+
+/// A rule and the enabled it should take.
+@derive(Eq, Show)
+pub struct Choice { id: str, enabled: bool }
+
+/// The rules whose box differs from how they stand. A rule left out of `checked` stays as it is.
+pub fn choice_changes(all: [rules.Rule], checked: Map<str, bool>) -> Vec<rules.shell_onboard.Choice> {
+    let out: Vec<rules.shell_onboard.Choice> = []
+    for r in all {
+        let .Some(want) = checked.lookup(r.id) else { continue }
+        if want != r.enabled { out.push(rules.shell_onboard.Choice { id: r.id.clone(), enabled: want }) }
+    }
+    out
+}

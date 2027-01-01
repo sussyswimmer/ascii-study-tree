@@ -1,0 +1,381 @@
+namespace rules.shell
+
+const MIN: i64 = 60000
+
+priv fn subject(n: i64, name: str) -> rules.Subject {
+    rules.Subject { id: "s$n", section_id: .None, name: name.clone(), color: "#3A6EA5", sort: n, archived: false, points: 0, minutes7d: 0, last_studied_at: .None, week: [0, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn studied(n: i64, name: str, at: i64) -> rules.Subject { rules.Subject { last_studied_at: .Some(at), ..subject(n, name) } }
+
+priv fn placed(n: i64, name: str, section: str, sort: i64, archived: bool) -> rules.Subject {
+    let s = subject(n, name)
+    if section != "" { s.section_id = .Some(section.clone()) }
+    s.sort = sort
+    s.archived = archived
+    s
+}
+
+priv fn names(all: [rules.Subject], places: [u64]) -> str {
+    let out: Vec<str> = []
+    for i in places { out.push(all[i].name.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn at_name(all: [rules.Subject], place: Option<u64>) -> str {
+    match place {
+        .Some(i) => all[i].name.clone(),
+        .None => "-",
+    }
+}
+
+priv fn joined(ids: Vec<str>) -> str { std.text.join(ids, " ") }
+
+priv fn moved(m: Option<Move>) -> str {
+    let .Some(x) = m else { return "-" }
+    let section: str = "null"
+    if x.section_id is .Some(s) { section = s.clone() }
+    "$section: ${joined(x.ids)}"
+}
+
+test "finding a subject" {
+    assert match_rank("Math", "math") == 0
+    assert match_rank("Mathematics", "MAT") == 1
+    assert match_rank("Further Maths", "math") == 2
+    assert match_rank("Aftermath", "math") == 3
+    assert match_rank("Biology", "math") == -1
+    assert match_rank("Reading and Writing", "  writ ") == 2
+    assert match_rank("\u{ff2d}ath", "math") == 0
+    assert match_rank("Physics", "") == 3
+    let t: i64 = 1700000000000
+    let history = studied(6, "Math history", t)
+    history.archived = true
+    let all: Vec<rules.Subject> = [
+        subject(1, "Aftermath"),
+        studied(2, "Further Maths", t - 5 * MIN),
+        studied(3, "Mathematics", t - 60 * MIN),
+        studied(4, "Math tutoring", t - MIN),
+        subject(5, "Math"),
+        history,
+        studied(7, "Biology", t - 2 * MIN),
+    ]
+    assert names(all, find_subjects(all, "math")) == "Math,Math tutoring,Mathematics,Further Maths,Aftermath"
+    assert find_subjects(all, "history").len() == 0
+    assert names(all, find_subjects(all, "")) == "Math tutoring,Biology,Further Maths,Mathematics,Aftermath,Math"
+    assert find_subjects(all, "zzz").len() == 0
+    assert addable(all, "  Chemistry ") == .Some("Chemistry")
+    assert addable(all, "MATH") is .None
+    assert addable(all, "math HISTORY") is .None
+    assert addable(all, "   ") is .None
+    assert at_name(all, exact_subject(all, " mathematics ")) == "Mathematics"
+    assert exact_subject(all, "Math history") is .None
+    assert exact_subject(all, "") is .None
+    assert at_name(all, archived_named(all, " MATH history")) == "Math history"
+    assert archived_named(all, "Math") is .None
+    assert archived_named(all, "history") is .None
+    assert archived_named(all, "") is .None
+    let second = subject(2, "B")
+    second.archived = true
+    let two: Vec<rules.Subject> = [subject(1, "A"), second]
+    assert at_name(two, start_subject(two, .Some("s1"))) == "A"
+    assert start_subject(two, .Some("s2")) is .None
+    assert start_subject(two, .None) is .None
+    assert start_subject(two, .Some("gone")) is .None
+}
+
+test "the sidebar's lists" {
+    let sections: Vec<rules.Section> = [rules.Section { id: "b", name: "SAT", sort: 2 }, rules.Section { id: "a", name: "IB", sort: 1 }, rules.Section { id: "c", name: "Empty", sort: 3 }]
+    let all: Vec<rules.Subject> = [
+        placed(1, "Loose two", "", 2, false),
+        placed(2, "Econ", "a", 2, false),
+        placed(3, "Chinese", "a", 1, false),
+        placed(4, "Reading", "b", 1, false),
+        placed(5, "Old", "a", 3, true),
+        placed(6, "Loose one", "", 1, false),
+        placed(7, "Orphan", "gone", 3, false),
+    ]
+    let l = lists(sections, all)
+    let said: Vec<str> = []
+    for g in l.groups {
+        let who: str = "null"
+        if g.section is .Some(s) { who = sections[s].name.clone() }
+        said.push("$who=${names(all, g.subjects)}")
+    }
+    assert std.text.join(said, ";") == "IB=Chinese,Econ;SAT=Reading;Empty=;null=Loose one,Loose two,Orphan"
+    assert names(all, l.archived) == "Old"
+    assert l.live.len() == 6
+    for i in l.live { assert !all[i].archived }
+    let none: Vec<rules.Section> = []
+    let solo: Vec<rules.Subject> = [subject(1, "Solo")]
+    let bare = lists(none, solo)
+    assert bare.groups.len() == 1
+    assert bare.groups[0].section is .None
+    let nothing: Vec<rules.Subject> = []
+    let empty = lists(none, nothing)
+    assert empty.groups.len() == 1 && empty.groups[0].section is .None && empty.groups[0].subjects.len() == 0
+}
+
+test "drag and keyboard sorting" {
+    let spans: Vec<RowSpan> = [RowSpan { id: "a", top: 0.0, bottom: 20.0 }, RowSpan { id: "b", top: 20.0, bottom: 40.0 }, RowSpan { id: "c", top: 40.0, bottom: 60.0 }]
+    assert drop_index(spans, -50.0) == 0
+    assert drop_index(spans, 9.0) == 0
+    assert drop_index(spans, 11.0) == 1
+    assert drop_index(spans, 55.0) == 3
+    let none: Vec<RowSpan> = []
+    assert drop_index(none, 10.0) == 0
+    let groups: Vec<Band> = [Band { top: 0.0, bottom: 100.0 }, Band { top: 120.0, bottom: 200.0 }]
+    assert group_at(groups, 50.0) == 0
+    assert group_at(groups, 150.0) == 1
+    assert group_at(groups, 109.0) == 0
+    assert group_at(groups, 112.0) == 1
+    assert group_at(groups, 999.0) == 1
+    let no_bands: Vec<Band> = []
+    assert group_at(no_bands, 5.0) == -1
+    let four: Vec<str> = ["a", "b", "c", "d"]
+    let three: Vec<str> = ["a", "b", "c"]
+    let two: Vec<str> = ["a", "b"]
+    assert joined(place_at(four, "a", 2)) == "b c a d"
+    assert joined(place_at(three, "c", 0)) == "c a b"
+    assert joined(place_at(two, "x", 1)) == "a x b"
+    assert joined(place_at(two, "a", 99)) == "b a"
+    assert joined(place_at(two, "b", -3)) == "b a"
+    let nobody: Vec<str> = []
+    assert joined(place_at(nobody, "a", 0)) == "a"
+    for id in three {
+        for i in 0..4 {
+            let seen: Set<str> = []
+            let out = place_at(three, id, i.to_i64())
+            for x in out { seen.insert(x.clone()) }
+            assert out.len() == 3 && seen.len() == 3
+        }
+    }
+    let g: Vec<Rows> = [Rows { section_id: .Some("x"), ids: ["a", "b"] }, Rows { section_id: .Some("y"), ids: [] }, Rows { section_id: .None, ids: ["c"] }]
+    assert moved(step_subject(g, "b", -1)) == "x: b a"
+    assert moved(step_subject(g, "a", 1)) == "x: b a"
+    assert moved(step_subject(g, "b", 1)) == "y: b"
+    assert moved(step_subject(g, "c", -1)) == "y: c"
+    let short: Vec<Rows> = [Rows { section_id: .Some("x"), ids: ["a"] }, Rows { section_id: .None, ids: ["c"] }]
+    assert moved(step_subject(short, "a", 1)) == "null: a c"
+    assert step_subject(g, "a", -1) is .None
+    assert step_subject(g, "c", 1) is .None
+    assert step_subject(g, "zz", 1) is .None
+    assert step_section(three, "b", -1) == .Some(["b", "a", "c"])
+    assert step_section(three, "b", 1) == .Some(["a", "c", "b"])
+    assert step_section(two, "a", -1) is .None
+    assert step_section(two, "b", 1) is .None
+    let one: Vec<str> = ["a"]
+    assert step_section(one, "q", 1) is .None
+}
+
+priv fn run(s: Intent, events: Vec<IntentEvent>) -> Intent {
+    let at = s
+    for e in events { at = intent_step(at, e) }
+    at
+}
+
+test "hover intent" {
+    let s = run(closed(), [.Enter { t: 1000, x: 2.0, y: 300.0 }, .Move { t: 1010, x: 30.0, y: 300.0 }, .Leave(1030)])
+    assert s.phase == .Closed
+    assert intent_due(s) is .None
+    s = run(s, [.Time { t: 2000, held: false }])
+    assert !intent_open(s)
+
+    s = run(closed(), [.Enter { t: 0, x: 10.0, y: 100.0 }, .Move { t: 10, x: 10.0, y: 140.0 }])
+    assert s.phase == .Arming
+    assert s.since == 10
+    assert intent_due(s) == .Some(10 + OPEN_AFTER_MS)
+    s = run(s, [.Time { t: 10 + OPEN_AFTER_MS - 1, held: false }])
+    assert !intent_open(s)
+    s = run(s, [.Move { t: 60, x: 12.0, y: 141.0 }])
+    assert s.since == 10
+    s = run(s, [.Time { t: 10 + OPEN_AFTER_MS, held: false }])
+    assert s.phase == .Open
+    assert intent_due(s) is .None
+
+    s = run(s, [.Leave(500)])
+    assert s.phase == .Closing
+    assert intent_open(s)
+    assert intent_due(s) == .Some(500 + CLOSE_AFTER_MS)
+    s = run(s, [.Time { t: 700, held: false }, .Enter { t: 750, x: 100.0, y: 100.0 }])
+    assert s.phase == .Open
+    s = run(s, [.Leave(800), .Time { t: 800 + CLOSE_AFTER_MS - 1, held: false }])
+    assert s.phase == .Closing
+    s = run(s, [.Time { t: 800 + CLOSE_AFTER_MS, held: false }])
+    assert s.phase == .Closed
+
+    s = run(closed(), [.Open(0), .Leave(10), .Time { t: 5000, held: true }])
+    assert s.phase == .Open
+    s = run(s, [.Time { t: 9000, held: true }])
+    assert s.phase == .Open
+    s = run(s, [.Release(9000)])
+    assert s.phase == .Closing
+    assert intent_due(s) == .Some(9000 + CLOSE_AFTER_MS)
+    s = run(s, [.Time { t: 9000 + CLOSE_AFTER_MS, held: false }])
+    assert s.phase == .Closed
+    s = run(closed(), [.Open(0), .Enter { t: 5, x: 50.0, y: 50.0 }, .Release(10)])
+    assert s.phase == .Open
+
+    s = run(closed(), [.Open(0)])
+    assert s.phase == .Open
+    s = run(s, [.Enter { t: 5, x: 50.0, y: 50.0 }, .Close(6)])
+    assert s.phase == .Closed
+    s = run(s, [.Leave(7), .Enter { t: 8, x: 50.0, y: 50.0 }, .Move { t: 9, x: 51.0, y: 50.0 }, .Time { t: 9000, held: false }])
+    assert s.phase == .Closed
+    s = run(s, [.Move { t: 9010, x: 50.0 + THROUGH_PX + 1.0, y: 50.0 }])
+    assert s.phase == .Arming
+    s = run(closed(), [.Open(0), .Close(6), .Enter { t: 7, x: 0.0, y: 0.0 }])
+    assert s.phase == .Arming
+    s = run(closed(), [.Enter { t: 0, x: 5.0, y: 5.0 }, .Close(6), .Open(7), .Close(8), .Open(9)])
+    assert s.phase == .Open
+
+    s = run(closed(), [.Enter { t: 0, x: 26.0, y: 180.0 }, .Press(100), .Move { t: 110, x: 27.0, y: 180.0 }])
+    assert intent_due(s) is .None
+    s = run(s, [.Time { t: 5000, held: false }, .Lift(5001), .Move { t: 5002, x: 27.0, y: 181.0 }, .Time { t: 9000, held: false }])
+    assert s.phase == .Closed
+    assert run(s, [.Move { t: 9010, x: 27.0, y: 181.0 + THROUGH_PX + 1.0 }]).phase == .Arming
+    s = run(closed(), [.Enter { t: 0, x: 2.0, y: 300.0 }, .Press(20), .Open(90)])
+    assert s.phase == .Open
+    assert run(s, [.Lift(95)]).phase == .Open
+    s = run(closed(), [.Enter { t: 0, x: 2.0, y: 300.0 }, .Press(20), .Leave(40), .Lift(60), .Enter { t: 90, x: 2.0, y: 300.0 }])
+    assert s.phase == .Arming
+    assert run(closed(), [.Open(0), .Press(5)]).phase == .Open
+    assert run(closed(), [.Lift(5)]) == closed()
+
+    let opened = Touch { x: 26.0, y: 180.0, t: 1000 }
+    assert click_through(.Some(opened), Touch { x: 26.0, y: 180.0, t: 1080 })
+    assert click_through(.Some(opened), Touch { x: 29.0, y: 183.0, t: 1000 + THROUGH_MS })
+    assert !click_through(.Some(opened), Touch { x: 26.0, y: 180.0, t: 1001 + THROUGH_MS })
+    assert !click_through(.Some(opened), Touch { x: 26.0 + THROUGH_PX + 1.0, y: 180.0, t: 1100 })
+    assert !click_through(.None, Touch { x: 26.0, y: 180.0, t: 1100 })
+}
+
+priv fn on(zone: base.zone.Zone, d: str, h: i64, m: i64) -> i64 { zone.day_start(d) + h * 3600000 + m * MIN }
+
+test "time and minutes as text" {
+    assert clock_text(0) == "0:00"
+    assert clock_text(9) == "0:09"
+    assert clock_text(600) == "10:00"
+    assert clock_text(3599) == "59:59"
+    assert clock_text(3600) == "1:00:00"
+    assert clock_text(3661) == "1:01:01"
+    assert clock_text(-5) == "0:00"
+    assert minutes_text(0) == "0m"
+    assert minutes_text(48) == "48m"
+    assert minutes_text(65) == "1h 05m"
+    assert minutes_text(600) == "10h 00m"
+
+    let z = base.zone.Zone.utc()
+    let now = on(z, "2026-12-21", 15, 0)
+    assert ago_text(.None, now, z) == "Not yet"
+    assert ago_text(.Some(now - 20000), now, z) == "Just now"
+    assert ago_text(.Some(now - 5 * MIN), now, z) == "5m ago"
+    assert ago_text(.Some(on(z, "2026-12-21", 12, 0)), now, z) == "3h ago"
+    assert ago_text(.Some(on(z, "2026-12-20", 23, 30)), now, z) == "Yesterday"
+    assert ago_text(.Some(on(z, "2026-12-21", 0, 30)), on(z, "2026-12-21", 0, 50), z) == "20m ago"
+    assert ago_text(.Some(on(z, "2026-12-20", 23, 50)), on(z, "2026-12-21", 0, 10), z) == "20m ago"
+    assert ago_text(.Some(on(z, "2026-12-17", 9, 0)), now, z) == "4 days ago"
+    assert ago_text(.Some(on(z, "2026-12-01", 9, 0)), now, z) == "2 weeks ago"
+
+    let started: i64 = 1000000
+    assert live_seconds(0, started, started) == 0
+    assert live_seconds(0, started, started + 42500) == 42
+    assert live_seconds(120, started + 120000, started + 150000) == 150
+    assert live_seconds(120, started + 120000, started + 3600000) == 120 + RUN_ON_S
+    assert live_seconds(120, started + 120000, started + 60000) == 120
+    let reached = started + 210000
+    assert last_tick_at(started, 120, 60, 30, reached + 20000) == reached
+    assert live_seconds(120, last_tick_at(started, 120, 60, 30, reached + 20000), reached + 20000) == 140
+    let woke = reached + 3600000
+    assert last_tick_at(started, 120, 60, 30, woke) == woke
+    let ons: Vec<i64> = [0, 1000, 45000, 60000, 600000]
+    let shown: Vec<str> = []
+    for d in ons { shown.push("${live_seconds(120, last_tick_at(started, 120, 60, 30, woke), woke + d)}") }
+    assert joined(shown) == "120 121 165 180 180"
+    assert last_tick_at(started, 120, 60, 30, reached - 5000) == reached - 5000
+
+    assert COUNTS_FROM_S == 600
+    assert stop_text("Econ", 12 * 60 + 40, true) == "Econ: 12 min. Counted."
+    assert stop_text("Econ", 180, false) == "Under 10 minutes, so this one does not count."
+}
+
+priv fn pigments_and_dark() -> Vec<str> { ["#000000", "#0000ff", "#00007f", "#0010ff", "#3000ff", "#2b0057"] }
+
+priv fn hex_of(c: base.V3) -> str {
+    let out: str = "#"
+    let digits = "0123456789abcdef"
+    for v in [c.x, c.y, c.z] {
+        let n = base.round_up(v * 255.0).to_u64()
+        out.push(digits[n / 16..n / 16 + 1])
+        out.push(digits[n % 16..n % 16 + 1])
+    }
+    out
+}
+
+test "a subject's colour in the shell" {
+    assert ui_color("#3a6ea5") == ui_color("#3A6EA5")
+    assert ui_color("#3A6EA5").starts_with("rgb(")
+    assert ui_color("blue") == "rgb(142 149 140)"
+    assert ui_color("#12345") == "rgb(142 149 140)"
+    assert ui_color("#A63A2B") == "rgb(255 106 85)"
+    for c in rules.names.pigments() { assert contrast(hex_of(ui_rgb(c)), GROUND) >= 4.5 }
+    for dark in pigments_and_dark() {
+        let shown = contrast(hex_of(ui_rgb(dark)), GROUND)
+        assert shown >= 3.0 && shown < 4.0
+    }
+    let off = contrast("#000000", "#ffffff") - 21.0
+    assert off.abs() < 0.000000001
+    assert contrast("#777777", "#777777") == 1.0
+
+    assert BADGE_LEAST == 4.5
+    for c in rules.names.pigments() {
+        assert badge_ink(c) == BADGE_INKS[0]
+        assert badge_contrast(c, badge_ink(c)) >= BADGE_LEAST
+    }
+    for bad in ["blue", "#12345"] { assert badge_contrast(bad, badge_ink(bad)) >= BADGE_LEAST }
+}
+
+test "the darkest colour of 5832 shows and every disc reads" {
+    let dimmest: f64 = 21.0
+    let least: f64 = 21.0
+    let r: i64 = 0
+    while r < 256 {
+        let g: i64 = 0
+        while g < 256 {
+            let b: i64 = 0
+            while b < 256 {
+                let c = hex_of(base.v3(r.to_f64() / 255.0, g.to_f64() / 255.0, b.to_f64() / 255.0))
+                dimmest = dimmest.min(contrast(hex_of(ui_rgb(c)), GROUND))
+                let ink = badge_ink(c)
+                assert ink == "#0e0d0b" || ink == "#ffffff" || ink == "#000000"
+                least = least.min(badge_contrast(c, ink))
+                b += 15
+            }
+            g += 15
+        }
+        r += 15
+    }
+    assert dimmest >= 3.0
+    assert least >= BADGE_LEAST
+}
+
+test "short names and the goal meter" {
+    let cases: Vec<(str, str)> = [
+        ("Economics", "EC"),
+        ("Math AA", "MA"),
+        ("Theory of Knowledge", "TK"),
+        ("\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{52c9}\u{5f37}", "\u{65e5}"),
+        ("Math 2", "M2"),
+        ("\u{e9}conomie", "\u{c9}C"),
+        ("!!!", "!"),
+    ]
+    for (name, short) in cases { assert short_name(name) == short }
+
+    let meter: Vec<str> = []
+    for s in [0i64, 60, 3600, 7100, 7200] { meter.push("${meter_cells(day(s, 7200, false), 5)}") }
+    assert joined(meter) == "0 1 2 4 5"
+    assert meter_cells(day(600, 0, false), 5) == 0
+    assert meter_cells(day(600, 7200, true), 5) == 5
+    assert meter_cells(day(600, 7200, false), 0) == 0
+}
+
+priv fn day(focused_s: i64, goal_s: i64, streak_day: bool) -> rules.Today { rules.Today { date: "2026-12-21", focused_s, goal_s, streak_day } }

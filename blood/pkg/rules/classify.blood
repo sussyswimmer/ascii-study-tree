@@ -1,0 +1,433 @@
+/// How one foreground sample is classed, and the words a rule is matched by. Pure: nothing here keeps, logs or returns a title or an app's name.
+///
+/// A sample is classed in this order:
+/// 1. Idle for the limit or longer is idle, with no subject and no rule.
+/// 2. The first map rule that matches names the subject, for every state below.
+/// 3. The first block rule that matches makes it distracting, unless the rule is `Mapped` and a map rule matched: then it is study by the map rule.
+/// 4. Else the first allow rule that matches makes it study. A `Manual` one counts only in a manual session, and is passed over outside one.
+/// 5. Anything else is neutral.
+/// Rule order is `sort`, then id.
+///
+/// A pattern is alternatives parted by `|`, each trimmed of Unicode white space, lowercased and looked for as a plain substring. No regular expressions.
+///
+/// Two kinds of alternative mean more in a rule on titles:
+/// - One that begins with a dash and a space names a site ("- YouTube"). Hyphens, en dashes and em dashes before a space are then alike. It also matches the
+///   site's own home page: the title's first part, up to the next spaced dash or bar, without a leading counter ("(3) ") or Edge's " and 3 more pages", is
+///   exactly the name, and no other site's name comes next ("youtube - google search" is Google's page). Behind a Safari profile's name and its em dash the
+///   part after it may be the name too, when it begins with a counter.
+/// - One that begins with a slash and a space ("/ X") matches only where the page's title ends. After it may come only what a browser adds: its name, its
+///   words for a tab, Edge's other tabs in any language, and one profile's name.
+namespace rules.classify
+
+/// One foreground sample. The title lives only here and in the code that reads it.
+pub struct Sample {
+    /// The program in front: its name or its path.
+    app: str
+    title: str
+    /// Seconds since the last key or mouse input.
+    idle_s: i64
+}
+
+/// What a sample came to.
+@derive(Eq, Show)
+pub struct Class {
+    state: rules.SampleState
+    /// The first matching map rule's subject; none when idle.
+    subject_id: Option<str>
+    /// The rule that decided; none when idle or neutral.
+    rule_id: Option<str>
+}
+
+/// A class with no subject and no rule.
+pub fn Class.of(state: rules.SampleState) -> Class { Class { state, subject_id: .None, rule_id: .None } }
+
+/// A rule as classifying reads it.
+@derive(Eq, Show)
+pub struct ClassRule {
+    id: str
+    kind: rules.RuleKind
+    match_on: rules.MatchOn
+    /// Trimmed, lowercased and not empty.
+    alternatives: Vec<str>
+    subject_id: Option<str>
+    flag: Option<rules.RuleFlag>
+}
+
+/// A rule's fields that decide whether it takes part, and in what place.
+@derive(Eq, Show)
+pub struct RuleRow {
+    id: str
+    kind: rules.RuleKind
+    match_on: rules.MatchOn
+    pattern: str
+    subject_id: Option<str> = .None
+    enabled: bool = true
+    flag: Option<rules.RuleFlag> = .None
+    sort: i64 = 0
+    deleted: bool = false
+}
+
+/// The rules, the idle limit and the kind of session a sample is classed against.
+pub struct Classifier { rules: Vec<ClassRule>, idle_limit_s: i64, manual_open: bool }
+
+pub fn Classifier.classify(c: Classifier, sample: Sample) -> Class { classify(sample, c.rules, c.idle_limit_s, c.manual_open) }
+
+/// Rule order between two rules: by `sort`, then by id, byte by byte.
+pub fn rule_order(sort_a: i64, id_a: str, sort_b: i64, id_b: str) -> Ordering {
+    if sort_a < sort_b { return .Less }
+    if sort_a > sort_b { return .Greater }
+    std.text.cmp(id_a, id_b)
+}
+
+/// The rules that take part, in rule order: enabled and not deleted, and a map rule only while its subject is in `live_subjects` (not deleted, not archived).
+pub fn usable(rows: Vec<RuleRow>, live_subjects: Set<str>) -> Vec<ClassRule> {
+    let order: Vec<u64> = []
+    for i in 0..rows.len() {
+        let r: view RuleRow = rows[i]
+        if !r.enabled || r.deleted { continue }
+        if r.kind is .Map {
+            let live = if r.subject_id is .Some(s) { live_subjects.contains_str(s) } else { false }
+            if !live { continue }
+        }
+        order.push(i)
+    }
+    order.sort_by({ a, b => rule_order(rows[a].sort, rows[a].id, rows[b].sort, rows[b].id) })
+    let out: Vec<ClassRule> = []
+    for i in order {
+        let r: view RuleRow = rows[i]
+        out.push(ClassRule {
+            id: r.id.clone(),
+            kind: r.kind,
+            match_on: r.match_on,
+            alternatives: alternatives(r.pattern),
+            subject_id: if r.kind is .Map { r.subject_id.clone() } else { .None },
+            flag: r.flag,
+        })
+    }
+    out
+}
+
+// ---- text ----
+
+/// `s` without the Unicode white space at either end.
+pub fn trim(s: str) -> str {
+    let (from, to) = inner(s)
+    s[from..to].clone()
+}
+
+/// `s` without the Unicode white space at its end.
+priv fn trim_end(s: str) -> str {
+    let (from, to) = inner(s)
+    if from == to { return "" }
+    s[0..to].clone()
+}
+
+/// Where the part of `s` between its outer white space begins and ends. Both 0 when there is nothing else.
+priv fn inner(s: str) -> (u64, u64) {
+    let from: u64 = 0
+    let to: u64 = 0
+    let seen = false
+    let at: u64 = 0
+    while at < s.len {
+        let d = std.text.decode_char(s, at)
+        if !std.text.is_whitespace(d.c) {
+            if !seen { from = at }
+            seen = true
+            to = at + d.len
+        }
+        at += d.len
+    }
+    (from, to)
+}
+
+/// `s` in lower case by Unicode's full mapping, as a browser and the rest of the system do it: a capital sigma that ends a word becomes the final one, and a
+/// capital I with a dot keeps its dot.
+pub fn lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len)
+    let at: u64 = 0
+    while at < s.len {
+        let d = std.text.decode_char(s, at)
+        let c: u32 = d.c
+        if c == 0x3a3 {
+            out.push_scalar(if ends_word(s, at, at + d.len) { 0x3c2 } else { 0x3c3 })
+        } else if c == 0x130 {
+            out.push("i\u{307}")
+        } else {
+            out.push_char(std.text.lower_char(d.c))
+        }
+        at += d.len
+    }
+    out
+}
+
+/// Whether the letter at `from..to` ends a word: a cased letter stands before it and none after it, whatever marks come between.
+priv fn ends_word(s: str, from: u64, to: u64) -> bool {
+    let cased = runs_of(CASED)
+    let between = runs_of(IGNORABLE)
+    let before = false
+    let at: u64 = 0
+    while at < from {
+        let d = std.text.decode_char(s, at)
+        if !holds(between, d.c) { before = holds(cased, d.c) }
+        at += d.len
+    }
+    if !before { return false }
+    at = to
+    while at < s.len {
+        let d = std.text.decode_char(s, at)
+        if !holds(between, d.c) { return !holds(cased, d.c) }
+        at += d.len
+    }
+    true
+}
+
+/// A run of characters: its first, and the first after it.
+@derive(Copy)
+priv struct Chars { from: u32, to: u32 }
+
+/// Unicode's cased letters, and the characters that count for nothing between letters (Case_Ignorable), as runs in base 36: the gap since the last run, and after a dot the run's length when it is not 1.
+priv const CASED: str = "1t.q 6.q 1b a 4 5.n 1.v 1.5f 1.4 4.5s 2.q 5c.4 2.2 3.3 1 6 1.3 1 1.k 1.2b 1.3v 8.4m 1.12 9.15 26v.12 1 5 2.17 2.3 io.2e 2.6 1oi.b 5.17 2.3 1s.18 1r.d 1.y 2t.7q 2.6 2.12 2.6 2.8 1 1 1 1.v 2.1h 1.7 1 3.3 1.7 3.4 2.6 4.d 5.3 1.7 79 4 2.a 1 3.5 6 1 1 1.4 1.6 4 2.4 5.5 4 h.w 3.2 mp.1g 1ee.3g 2.2v 6.4 3.2 c.12 1 5 nwy.1a i.s 3q.26 1.n 3.4 1.26 4 i.2 3 mt.17 5.9 3.2 2.28 fnk.7 c.5 sp.q 6.q x1.28 2o.10 4.10 38.b 1.f 1.7 1.2 1.b 1.f 1.7 1.2 1c3.1f d.1f 2l.m a.m 26y.1s gv4.1s w.p 2.p jzg.2d 1.1z 1.2 2 2.2 2.4 1.c 1 1.7 1.1t 1.4 2.8 1.7 1.s 1.4 1.5 1 3.7 1.9h 1.p 1.p 1.v 1.p 1.v 1.p 1.v 1.p 1.v 1.p 1.8 1f8.a 1.39 g.7 1ux.1w 1kc.q 6.q 6.q"
+priv const IGNORABLE: str = "13 6 b z 1 1z 4 1 4 2.2 dz.5c 4.2 4 9.2 1 6z.7 5q.2 5 17.2 4.19 1 1.2 1.2 1.3 16 b.6 a.b 1 z a.l g 2t.8 1.a 1.4 x 1 u.r 2j.b 1m.b 4 2 o.o 17.3 18 7.2 5.9 15.1m 1j 1 4.8 4 3.7 a.2 d f 1m 4.4 8 k.2 q 2.2 1l 4.2 4.2 2.3 3 u.2 3 b.2 1l 4.5 1.2 4 k.2 m.6 1 1m 2 1.4 8 5.4 b.2 u 1p c 1e 3 1j 1.3 5.3 1.4 7.2 b.2 t 1m 2 6 5.2 k.2 s.2 1l.2 4.4 8 k.2 t 20 7.3 1 2i 2.7 b.9 2q 2.9 9 1.7 21.2 r 1 1 1j.e 1.5 1.2 5.b 1.10 9 2u.4 1.6 1.2 2.2 p.2 4.3 g.4 d 2.2 6 f 2m gw.3 qa.3 t.2 u.2 u.2 1s.2 1.7 8 2.b 3 5 19.5 1f 1t.2 y 3a.3 4.2 9 6.3 63.2 2 1m 1.7 1 1 2.8 6.a 2 13 8.1t f.4 1c 1.5 1 5 14.9 c.2 w.4 2.2 1.3 1k 1.2 3 1.3 1m.8 2.2 1s.6 2a.3 1.d 1.7 4 6 3.2 1e.1r d y.2t cd 1.3 b.3 d.3 d.3 d.2 c.5 8.2 a 2 2.5 1d.5 1.a 1 d f.h 1c.x 2a3.2 35.3 3h f 2o.w 1b d1 10.4 3.5 5 2l.6 2l.3 lxy yq.6 7i 2q.4 1.a 1 s.4 28.2 e.y 26 n.3 2u.4 3.2 8 3 4 p.2 5 47.2 q.i d 12.8 p.b 1a.3 1c 2.4 2.2 h l.2 1u.6 2.2 2.2 c 8 z b 1f 1.3 2.2 5.2 1 r e.2 5.2 1 2s.5 9.3 3d 2 4 fn4 43.h fx.g 3 c.g y 2 4p 7 6 b z 1 1b 19.2 1v l.3 e9 6a 45.5 sl.6 1.16 1.e g1.3 1.2 5.4 14.3 4 4l.2 fx.4 12 q.5 1 8r.2 o 3.7 w.g 1y.b 1d.4 3f 1i.f 15 2.2 a.3 1d.4 2.2 2 4 a 1e.3 10.5 1.8 1q c.2 1g.9 a.4 2 2n.3 2 1.2 6 2 4d 3.8 l.2 1l.2 3 11.7 3.5 1y.6 d 1 1 e.2 2d.8 2.3 1 n 2c.6 1 4.2 1.2 6m.4 6.2 1.2 r.2 2d.8 2 1.2 2y 1 2.6 1 2t 1 2.4 1.5 77.9 1.2 74.2 1 4 40.4 2.2 4 w.a 14.6 2.4 8 9.6 2.3 1a.d 1.2 5i 1.3 1 5l.7 1.6 1 2a.m 2.7 1.2 1.2 3e.6 3 1.2 1.7 1 20.2 3 1 1t m 76.2 b.2 1g.5 5 1 n 445.h 6.f 8ug.c 3.3 1xc.5 1n.7 9.4 e4.3 14.2 de 1r.h 1s.2 1.2 d.2 cn0.4 1.7 1.2 2hq.2 1.4 3mk.1a 2.n dc.2 1q.3 9.g 2.7 u.4 44.3 m.2 1ib.1j 4.1e 8 e m.5 1.f 10d.1m 1.h 2.7 1.2 1.5 5.1q x 4g.e a8 1p.4 e3.5 72.2 6r 2 7.2 5 9 cw.7 31.8 23z.5 gx6p u.2o 3k.6o"
+
+priv fn runs_of(table: str) -> Vec<Chars> {
+    let out: Vec<Chars> = []
+    let b: [u8] = table
+    let last: u32 = 0
+    let n: u32 = 0
+    let from: u32 = 0
+    let dotted = false
+    for i in 0..b.len + 1 {
+        let c = if i < b.len { b[i] } else { ' ' }
+        if c == '.' {
+            from = last + n
+            n = 0
+            dotted = true
+        } else if c == ' ' {
+            if !dotted {
+                from = last + n
+                n = 1
+            }
+            last = from + n
+            out.push(Chars { from, to: last })
+            n = 0
+            dotted = false
+        } else {
+            let digit = if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+            n = n * 36 + digit.to_u32()
+        }
+    }
+    out
+}
+
+priv fn holds(runs: Vec<Chars>, c: u32) -> bool {
+    let lo: u64 = 0
+    let hi = runs.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if runs[mid].to <= c { lo = mid + 1 } else { hi = mid }
+    }
+    lo < runs.len() && runs[lo].from <= c
+}
+
+/// Where `needle` stands first in `s`.
+priv fn place_of(s: str, needle: str) -> Option<u64> { std.text.find_sub_in(s, 0, s.len, needle) }
+
+priv fn last_place_of(s: str, needle: str) -> Option<u64> { try { .Some(std.text.rfind(s, needle)?) } catch { _ => .None } }
+
+/// A pattern's alternatives as they are matched: parted at `|`, trimmed, lowercased, empty ones left out.
+pub fn alternatives(pattern: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in pattern.split("|") {
+        let word = lower(trim(part))
+        if word.len > 0 { out.push(word) }
+    }
+    out
+}
+
+/// The name of an app that rules are matched against: what stands after the last `/` or `\`, lowercased, without a final ".exe" or ".app".
+pub fn normalize_app(app: str) -> str {
+    let b: [u8] = app
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '/' || b[i] == '\\' { from = i + 1 } }
+    let name = lower(app[from..app.len])
+    if name.ends_with(".exe") || name.ends_with(".app") { return name[0..name.len - 4].clone() }
+    name
+}
+
+/// Whether any alternative is in `text`, which is already lowercased: an app's name. A title goes through `title_matches`.
+pub fn matches(alternatives: Vec<str>, text: str) -> bool {
+    for a in alternatives { if text.contains(a) { return true } }
+    false
+}
+
+// ---- titles ----
+
+/// En and em dashes that stand before a space, as hyphens.
+priv fn plain_dashes(text: str) -> str { text.replace("\u{2013} ", "- ").replace("\u{2014} ", "- ") }
+
+/// `text` without a leading "(3)" or "(99+)".
+priv fn without_counter(text: str) -> str {
+    let b: [u8] = text
+    let at: u64 = 1
+    while at < b.len && std.text.is_ascii_digit(b[at]) { at += 1 }
+    if b.len < 3 || b[0] != '(' || at == 1 { return text.clone() }
+    if at < b.len && b[at] == '+' { at += 1 }
+    if at < b.len && b[at] == ')' { return text[at + 1..text.len].clone() }
+    text.clone()
+}
+
+/// `text` without Edge's trailing " and 3 more pages".
+priv fn without_pages(text: str) -> str {
+    let end = if text.ends_with(" more pages") { text.len - 11 } else if text.ends_with(" more page") { text.len - 10 } else { return text.clone() }
+    let b: [u8] = text
+    let at = end
+    while at > 0 && std.text.is_ascii_digit(b[at - 1]) { at -= 1 }
+    if at == end || at < 5 || !text.matches_at(at - 5, " and ") { return text.clone() }
+    text[0..at - 5].clone()
+}
+
+/// The first part of a lowercased title with plain dashes, where a home page has its site's name. Empty when another site's name comes next.
+priv fn first_part(title: str) -> str {
+    let rest = trim(without_counter(trim(title)))
+    let dash = place_of(rest, " - ")
+    let cut = dash ?? rest.len
+    let bar = place_of(rest, " | ") ?? rest.len
+    if bar < cut { cut = bar } else if dash is .Some(at) { if is_other_site(rest[at + 3..rest.len]) { return "" } }
+    trim(without_pages(trim(rest[0..cut])))
+}
+
+/// Whether what follows a name in a lowercased title begins with another site.
+priv fn is_other_site(after: str) -> bool {
+    is_named(after, "search") || is_named(after, "brave search") || is_named(after, "wikipedia") || (after.starts_with("google ") && !is_named(after, "google chrome"))
+}
+
+/// Whether a lowercased title is of the site's own page.
+priv fn is_page_of(title: str, name: str) -> bool {
+    if first_part(plain_dashes(title)) == name { return true }
+    let .Some(dash) = place_of(title, " \u{2014} ") else { return false }
+    let page = plain_dashes(trim(title[dash + 5..title.len]))
+    without_counter(page) != page && first_part(page) == name
+}
+
+/// Browsers' own names, as they end a lowercased title.
+priv const BROWSERS: [str; 18] = [
+    "google chrome", "chromium", "brave", "microsoft edge", "opera", "vivaldi", "yandex browser", "comet", "whale", "c\u{1ed1}c c\u{1ed1}c", "mozilla firefox",
+    "firefox", "librewolf", "waterfox", "zen browser", "tor browser", "pale moon", "seamonkey",
+]
+
+/// What a browser says of a tab or a window after the page's title: Chromium's words for screen readers, which a Mac gives as the title, and Firefox's private
+/// window. English only.
+priv const LABELS: [str; 17] = [
+    "left view", "right view", "top view", "bottom view", "part of unnamed group", "part of group", "pinned", "permission requested,", "audio playing",
+    "audio muted", "video playing in picture-in-picture mode", "camera and microphone recording", "microphone recording", "camera recording",
+    "tab content shared", "high memory usage", "private browsing",
+]
+
+/// Whether `part` is `name`, alone or with more words after it ("google chrome (incognito)").
+priv fn is_named(part: str, name: str) -> bool { part.starts_with(name) && (part.len == name.len || part.byte(name.len) == ' ') }
+
+/// Whether `part` is a browser's name. "Brave Search" is a site.
+priv fn is_browser(part: str) -> bool {
+    if is_named(part, "brave search") { return false }
+    for name in BROWSERS { if is_named(part, name) { return true } }
+    false
+}
+
+priv fn is_label(part: str) -> bool {
+    for name in LABELS { if is_named(part, name) { return true } }
+    false
+}
+
+/// Whether `text` is what Edge says of a window's other tabs, in any language: words with one number among them (" und 3 weitere seiten").
+priv fn is_other_tabs(text: str) -> bool {
+    if !text.starts_with(" ") { return false }
+    let numbers: u64 = 0
+    let in_number = false
+    for c in text.chars() {
+        let digit = c >= '0' && c <= '9'
+        if digit && !in_number { numbers += 1 }
+        in_number = digit
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if c > ' ' && c < 127 && !digit && !letter && c != '\'' { return false }
+    }
+    numbers == 1
+}
+
+/// Whether what follows a page's title in a lowercased window title is a browser's alone.
+priv fn only_browser(after: str) -> bool {
+    // Edge writes a zero-width space in its name, and in Spanish a colon before it.
+    let text = after.replace("\u{200b}", "").replace(": microsoft edge", " - microsoft edge").replace(" \u{2013} ", " - ")
+    let parts: Vec<str> = []
+    let behind_em_dash: Vec<bool> = []
+    let first_group = true
+    for group in text.split(" \u{2014} ") {
+        let first = true
+        for part in group.split(" - ") {
+            parts.push(part.clone())
+            behind_em_dash.push(first && !first_group)
+            first = false
+        }
+        first_group = false
+    }
+    let in_edge = false
+    for part in parts { if is_named(part, "microsoft edge") { in_edge = true } }
+    if parts[0].len > 0 && !(in_edge && is_other_tabs(parts[0])) { return false }
+    let profile = false
+    for i in 1..parts.len() {
+        let part: view str = parts[i]
+        let before: view str = parts[i - 1]
+        // The amount of memory is a part of its own.
+        if is_browser(part) || is_label(part) || before == "high memory usage" { continue }
+        let before_edge = i + 1 < parts.len() && is_named(parts[i + 1], "microsoft edge")
+        let site = part.starts_with("google ") || is_named(part, "search") || is_named(part, "brave search")
+        if profile || !(behind_em_dash[i] || is_browser(before) || (before_edge && !site)) { return false }
+        profile = true
+    }
+    true
+}
+
+/// Whether any alternative matches a window title that is already lowercased: as a substring, as a site's name, or at the end of the page's title.
+pub fn title_matches(alternatives: Vec<str>, title: str) -> bool {
+    let whole = trim_end(title)
+    let plain = plain_dashes(title)
+    for a in alternatives {
+        if a.starts_with("/ ") {
+            if last_place_of(whole, a) is .Some(at) { if only_browser(whole[at + a.len..whole.len]) { return true } }
+            continue
+        }
+        if whole.contains(a) { return true }
+        let site = plain_dashes(a)
+        if site.starts_with("- ") && (plain.contains(site) || is_page_of(title, trim(site[2..site.len]))) { return true }
+    }
+    false
+}
+
+// ---- classing ----
+
+/// Classes a sample. `rules` are `usable` rules, in rule order.
+pub fn classify(sample: Sample, rules: Vec<ClassRule>, idle_limit_s: i64, manual_open: bool) -> Class {
+    if sample.idle_s >= idle_limit_s { return Class.of(.Idle) }
+    let app = normalize_app(sample.app)
+    let title = lower(sample.title)
+    let map = first_hit(rules, .Map, manual_open, app, title)
+    let subject_id: Option<str> = if map is .Some(i) { rules[i].subject_id.clone() } else { .None }
+    if first_hit(rules, .Block, manual_open, app, title) is .Some(b) {
+        if rules[b].flag is .Some(.Mapped) {
+            if map is .Some(i) { return Class { state: .Study, subject_id, rule_id: .Some(rules[i].id.clone()) } }
+        }
+        return Class { state: .Distract, subject_id, rule_id: .Some(rules[b].id.clone()) }
+    }
+    if first_hit(rules, .Allow, manual_open, app, title) is .Some(a) { return Class { state: .Study, subject_id, rule_id: .Some(rules[a].id.clone()) } }
+    Class { state: .Neutral, subject_id, rule_id: .None }
+}
+
+/// The first rule of a kind that matches and counts.
+priv fn first_hit(rules: Vec<ClassRule>, kind: rules.RuleKind, manual_open: bool, app: str, title: str) -> Option<u64> {
+    for i in 0..rules.len() {
+        let r: view ClassRule = rules[i]
+        if r.kind != kind { continue }
+        if kind is .Allow && !manual_open && r.flag is .Some(.Manual) { continue }
+        if (if r.match_on is .App { matches(r.alternatives, app) } else { title_matches(r.alternatives, title) }) { return .Some(i) }
+    }
+    .None
+}

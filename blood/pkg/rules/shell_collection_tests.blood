@@ -1,0 +1,351 @@
+namespace rules.shell_collection
+
+const DAY_MS: i64 = 86400000
+const T0: i64 = 1797249600000
+
+priv fn strs(all: Vec<str>) -> str { std.text.join(all, " | ") }
+
+priv fn plant(species: str, at: i64) -> rules.Plant { rules.Plant { id: "p", session_id: "s", species: species.clone(), rarity: .Common, slot: 0, planted_at: at } }
+
+priv fn unlock(kind: rules.UnlockKind, ref_id: str, at: i64) -> rules.Unlock { rules.Unlock { kind, ref_id: ref_id.clone(), at } }
+
+priv fn groups_said(c: Collection) -> str {
+    let out: Vec<str> = []
+    for g in c.groups { out.push("${g.rarity.word()} ${g.title} ${g.total} ${g.found}") }
+    strs(out)
+}
+
+priv fn row(c: Collection, id: str) -> CollectionRow {
+    for g in c.groups {
+        for r in g.rows {
+            if r.id == id { return r.clone() }
+        }
+    }
+    CollectionRow { id: "", name: "", rarity: .Common, found: false, planted: -1, found_at: .None }
+}
+
+test "the Collection" {
+    let cat = rules.plants.species_catalog()
+    let no_plants: Vec<rules.Plant> = []
+    let no_unlocks: Vec<rules.Unlock> = []
+    let empty = collection(no_plants, no_unlocks, cat)
+    assert empty.total == 24
+    assert empty.found == 0
+    assert groups_said(empty) == "common Common 6 0 | uncommon Uncommon 6 0 | rare Rare 5 0 | epic Epic 4 0 | legendary Legendary 3 0"
+    let listed: Vec<str> = []
+    let wanted: Vec<str> = []
+    for g in empty.groups {
+        for r in g.rows {
+            listed.push(r.id.clone())
+            assert !r.found && r.found_at is .None && r.planted == 0
+            if r.rarity != .Legendary { assert r.hint is .None }
+        }
+    }
+    for s in cat.species {
+        if s.rarity != .Legendary { wanted.push(s.id.clone()) }
+    }
+    for s in cat.species {
+        if s.rarity == .Legendary { wanted.push(s.id.clone()) }
+    }
+    assert strs(listed) == strs(wanted)
+    assert row(empty, "phoenix-lily").hint == .Some("A 30-day streak")
+    assert row(empty, "glasswing-sapling").hint == .Some("100 hours")
+    assert row(empty, "comet-vine").hint == .Some("250 hours")
+    assert milestone_text(.Streak, 30) == "A 30-day streak"
+    assert milestone_text(.Hours, 100) == "100 hours"
+
+    let plants: Vec<rules.Plant> = [
+        plant("clover", T0), plant("daisy", T0 + DAY_MS), plant("clover", T0 + 2 * DAY_MS), plant("moonflower", T0 + 3 * DAY_MS),
+        plant("phoenix-lily", T0 + 4 * DAY_MS), plant("fern", T0 + 5 * DAY_MS),
+    ]
+    let unlocks: Vec<rules.Unlock> = [
+        unlock(.Species, "clover", T0), unlock(.Species, "daisy", T0 + DAY_MS), unlock(.Animal, "snail", T0 + DAY_MS),
+        unlock(.Species, "moonflower", T0 + 3 * DAY_MS), unlock(.Species, "phoenix-lily", T0 + 4 * DAY_MS),
+    ]
+    let c = collection(plants, unlocks, cat)
+    assert c.found == 5 && c.total == 24
+    let found: Vec<str> = []
+    let total: i64 = 0
+    for g in c.groups {
+        found.push("${g.found}")
+        total += g.total
+    }
+    assert strs(found) == "2 | 1 | 1 | 0 | 1"
+    assert total == c.total
+    let clover = row(c, "clover")
+    assert clover.name == "Clover" && clover.rarity == .Common && clover.found && clover.planted == 2 && clover.found_at == .Some(T0) && clover.hint is .None
+    assert row(c, "daisy").planted == 1
+    assert row(c, "fern").found_at == .Some(T0 + 5 * DAY_MS)
+    assert row(c, "phoenix-lily").hint is .None
+    assert row(c, "glasswing-sapling").hint == .Some("100 hours")
+    assert !row(c, "tulip").found
+    let one: Vec<rules.Plant> = [plant("daisy", T0 + DAY_MS)]
+    let early: Vec<rules.Unlock> = [unlock(.Species, "daisy", T0)]
+    assert collection(one, early, cat).groups[0].rows[0].found_at == .Some(T0)
+    let other: Vec<rules.Unlock> = [unlock(.Animal, "daisy", T0)]
+    assert collection(no_plants, other, cat).found == 0
+    let small = cat.clone()
+    small.species = [rules.plants.Species { id: "a", name: "A", rarity: .Rare, weight: 1 }]
+    small.milestones = []
+    let tiny = collection(no_plants, no_unlocks, small)
+    assert tiny.groups.len() == 1 && tiny.groups[0].rarity == .Rare
+
+    assert day_text("2026-12-21") == "21 Dec 2026"
+    assert day_text("2027-01-05") == "5 Jan 2027"
+    assert day_text("nope") == "nope"
+    assert day_text("2026-13-01") == "2026-13-01"
+    assert planted_text(1) == "1 planted"
+    assert planted_text(3) == "3 planted"
+    assert rarity_title(.Uncommon) == "Uncommon"
+    assert UNFOUND_TEXT == "???"
+    assert UNFOUND_LABEL == "Not found yet"
+}
+
+priv fn plain(text: str) -> bool {
+    for c in text.chars() {
+        let u: u32 = c
+        if u == 0x2014 || u == 0x2013 || u >= 0x2e80 { return false }
+    }
+    true
+}
+
+priv fn texts(q: Vec<Note>) -> str {
+    let out: Vec<str> = []
+    for x in q { out.push(x.text.clone()) }
+    strs(out)
+}
+
+priv fn numbers(q: Vec<Note>) -> str {
+    let out: Vec<str> = []
+    for x in q { out.push("${x.n}") }
+    strs(out)
+}
+
+priv fn note(q: Vec<Note>, text: str, n: i64) -> Vec<Note> { queue_note(q, text, n, NoteKind.plain()) }
+
+priv fn plant_first(q: Vec<Note>, text: str, n: i64) -> Vec<Note> { queue_note(q, text, n, NoteKind { first: true }) }
+
+priv fn animals(q: Vec<Note>, id: str, n: i64) -> Vec<Note> {
+    let ids: Vec<str> = [id.clone()]
+    queue_animals(q, ids, n, rules.plants.animal_catalog())
+}
+
+priv fn decor(q: Vec<Note>, id: str, n: i64) -> Vec<Note> {
+    let ids: Vec<str> = [id.clone()]
+    queue_decor(q, ids, n, rules.plants.decor_catalog())
+}
+
+priv fn kept(news: Vec<str>) -> str { strs(news) }
+
+test "notes for plants and animals" {
+    let species = rules.plants.species_catalog()
+    let beasts = rules.plants.animal_catalog()
+    assert article("clover") == "a"
+    assert article("ember rose") == "an"
+    assert article("Owl") == "an"
+    assert species_name("fire-lily", species) == "Fire lily"
+    assert species_name("not-in-catalogue", species) == "Not in catalogue"
+    assert plant_note("clover", .Common, false, species) == "Planted a clover."
+    assert plant_note("aurora-orchid", .Epic, false, species) == "Planted an aurora orchid."
+    assert plant_note("grass-tuft", .Common, false, species) == "Planted a grass tuft."
+    assert plant_note("moonflower", .Rare, true, species) == "New species: Moonflower. Rare."
+    assert plant_note("phoenix-lily", .Legendary, true, species) == "New species: Phoenix lily. Legendary."
+    assert animal_note("snail", beasts) == "A snail has come to the garden."
+    assert animal_note("owl", beasts) == "An owl has come to the garden."
+
+    let all: Vec<str> = []
+    for s in species.species {
+        all.push(plant_note(s.id, s.rarity, false, species))
+        all.push(plant_note(s.id, s.rarity, true, species))
+    }
+    let every: Vec<str> = []
+    for a in beasts.animals {
+        let one = animal_note(a.id, beasts)
+        assert one.ends_with(" has come to the garden.") && (one.starts_with("A ") || one.starts_with("An "))
+        all.push(one)
+        every.push(a.id.clone())
+        for b in beasts.animals {
+            if b.id != a.id {
+                let two: Vec<str> = [a.id.clone(), b.id.clone()]
+                all.push(animals_note(two, beasts))
+            }
+        }
+    }
+    all.push(animals_note(every, beasts))
+    for text in all { assert plain(text) && text.len() <= NOTE_MAX }
+
+    let snail = unlock(.Animal, "snail", 1)
+    let daisy = unlock(.Species, "daisy", 1)
+    let butterfly = unlock(.Animal, "butterfly", 2)
+    let rabbit = unlock(.Animal, "rabbit", 3)
+    let both: Vec<rules.Unlock> = [snail.clone(), butterfly.clone()]
+    let just: Vec<rules.Unlock> = [snail.clone()]
+    assert kept(new_animals(.None, both)) == ""
+    assert kept(new_animals(.Some([]), just)) == "snail"
+    let four: Vec<rules.Unlock> = [snail.clone(), daisy.clone(), butterfly.clone(), rabbit.clone()]
+    assert kept(new_animals(.Some([snail.clone(), daisy.clone()]), four)) == "butterfly | rabbit"
+    let with_species: Vec<rules.Unlock> = [snail.clone(), unlock(.Species, "clover", 4)]
+    assert kept(new_animals(.Some([snail.clone()]), with_species)) == ""
+    let turned: Vec<rules.Unlock> = [butterfly.clone(), snail.clone()]
+    assert kept(new_animals(.Some([snail.clone(), butterfly.clone()]), turned)) == ""
+    let twice: Vec<rules.Unlock> = [snail.clone(), butterfly.clone(), butterfly.clone()]
+    assert kept(new_animals(.Some([snail.clone()]), twice)) == "butterfly"
+    assert kept(new_animals(.Some([unlock(.Species, "snail", 0)]), just)) == "snail"
+
+    let none: Vec<Note> = []
+    let q = note(note(none, "Planted a clover.", 1), "A snail has come to the garden.", 2)
+    assert texts(q) == "Planted a clover. | A snail has come to the garden." && numbers(q) == "1 | 2"
+
+    let one_id: Vec<str> = ["snail"]
+    assert animals_note(one_id, beasts) == animal_note("snail", beasts)
+    assert animals_note(["snail", "owl"], beasts) == "A snail and an owl have come to the garden."
+    assert animals_note(["snail", "butterfly", "rabbit"], beasts) == "3 animals have come to the garden."
+    assert animals_note(["butterfly", "rabbit"], beasts) == "2 animals have come to the garden."
+
+    let goal = rules.shell_onboard.GOAL_MET_TEXT
+    let burst = note(none, goal, 1)
+    let n: i64 = 1
+    for a in beasts.animals {
+        n += 1
+        burst = animals(burst, a.id, n)
+        n += 1
+        burst = note(burst, goal, n)
+    }
+    assert texts(burst) == "$goal | ${beasts.animals.len()} animals have come to the garden."
+    n += 1
+    burst = animals(burst, "late-1", n)
+    let tail: Vec<Note> = []
+    for i in 1..burst.len() { tail.push(burst[i].clone()) }
+    n += 1
+    burst = note(tail, goal, n)
+    n += 1
+    burst = plant_first(burst, "Planted a clover.", n)
+    assert texts(burst) == "${beasts.animals.len() + 1} animals have come to the garden. | Planted a clover. | $goal"
+    assert burst.len() - 1 <= NOTES_WAITING
+
+    let head = note(none, "Planted a clover.", 1)
+    assert texts(plant_first(head, "Planted a daisy.", 2)) == "Planted a clover. | Planted a daisy."
+    let order = note(head, "goal", 2)
+    order = animals(order, "snail", 3)
+    order = plant_first(order, "Planted a daisy.", 4)
+    order = plant_first(order, "Planted a tulip.", 5)
+    assert texts(order) == "Planted a clover. | Planted a daisy. | Planted a tulip. | ${animal_note("snail", beasts)}"
+    let full = note(head, "g1", 2)
+    for i in [3i64, 4, 5, 6, 7, 8] {
+        let word = "g${i - 1}"
+        full = note(full, word, i)
+    }
+    assert texts(full) == "Planted a clover. | g5 | g6 | g7"
+    assert texts(note(head, "Planted a clover.", 2)) == "Planted a clover."
+    let showing = animals(none, "snail", 1)
+    assert texts(animals(showing, "owl", 2)) == "${animal_note("snail", beasts)} | ${animal_note("owl", beasts)}"
+    let joined = animals(animals(showing, "owl", 2), "bird", 3)
+    assert numbers(joined) == "1 | 2"
+    assert joined[1].text == "An owl and a bird have come to the garden."
+}
+
+priv fn dnote(ids: Vec<str>) -> str { decor_note(ids, rules.plants.decor_catalog()) }
+
+test "notes for decorations" {
+    let cat = rules.plants.decor_catalog()
+    assert dnote(["bench"]) == "New in the garden: a bench."
+    assert dnote(["lantern-7"]) == "New in the garden: a lantern."
+    assert dnote(["bench", "lantern"]) == "New in the garden: a bench and a lantern."
+    assert dnote(["fence", "lantern"]) == "New in the garden: a lantern and a fence."
+    assert dnote(["lantern-2", "lantern-3"]) == "New in the garden: 2 lanterns."
+    assert dnote(["lantern", "lantern-2", "lantern-3"]) == "New in the garden: 3 lanterns."
+    assert dnote(["bench", "lantern", "fence", "pond"]) == "New in the garden: 4 decorations."
+    assert dnote(["beehive", "lantern-2", "lantern-3"]) == "New in the garden: 3 decorations."
+    assert dnote(["not-known"]) == "New in the garden: a not known."
+    let long = cat.clone()
+    long.decorations = [rules.plants.Decor { id: "a", name: "Urn of ivy", hours: 1 }, rules.plants.Decor { id: "b", name: "Weathervane post", hours: 2 }]
+    let two: Vec<str> = ["a", "b"]
+    let lone: Vec<str> = ["a"]
+    assert decor_note(two, long) == "New in the garden: 2 decorations."
+    assert decor_note(lone, long) == "New in the garden: an urn of ivy."
+
+    let notes: Vec<str> = []
+    let all: Vec<str> = []
+    for d in cat.decorations {
+        all.push(d.id.clone())
+        notes.push(decor_note([d.id.clone()], cat))
+        for e in cat.decorations {
+            if e.id != d.id { notes.push(decor_note([d.id.clone(), e.id.clone()], cat)) }
+        }
+    }
+    notes.push(decor_note(all, cat))
+    for text in notes {
+        assert text.starts_with("New in the garden: ") && text.ends_with(".") && text.len() <= NOTE_MAX
+        let b: [u8] = text
+        for i in 19..b.len() - 1 { assert (b[i] >= 'a' && b[i] <= 'z') || (b[i] >= '0' && b[i] <= '9') || b[i] == ' ' }
+    }
+
+    let bench = unlock(.Decor, "bench", 1)
+    let lantern = unlock(.Decor, "lantern", 2)
+    let cat_u = unlock(.Animal, "cat", 2)
+    let pair: Vec<rules.Unlock> = [bench.clone(), lantern.clone()]
+    let three: Vec<rules.Unlock> = [bench.clone(), cat_u.clone(), lantern.clone()]
+    let turned: Vec<rules.Unlock> = [lantern.clone(), bench.clone()]
+    assert kept(new_decor(.None, pair)) == ""
+    assert kept(new_decor(.Some([bench.clone()]), three)) == "lantern"
+    assert kept(new_animals(.Some([bench.clone()]), three)) == "cat"
+    assert kept(new_decor(.Some([bench.clone(), lantern.clone()]), turned)) == ""
+
+    let none: Vec<Note> = []
+    let head = note(none, "Planted a clover.", 1)
+    let q = decor(head, "lantern", 2)
+    q = animals(q, "cat", 3)
+    q = decor(q, "fence", 4)
+    q = animals(q, "owl", 5)
+    assert texts(q) == "Planted a clover. | New in the garden: a lantern and a fence. | A cat and an owl have come to the garden."
+    assert numbers(q) == "1 | 2 | 3"
+    let nothing: Vec<str> = []
+    let same = queue_decor(q, nothing, 6, cat)
+    assert texts(same) == texts(q) && numbers(same) == numbers(q)
+    assert q[1].decor == .Some(["lantern", "fence"])
+    assert texts(decor(decor(none, "bench", 1), "lantern", 2)) == "${dnote(["bench"])} | ${dnote(["lantern"])}"
+    assert texts(decor(decor(none, "lantern", 1), "lantern-2", 2)) == "${dnote(["lantern"])} | ${dnote(["lantern-2"])}"
+    assert decor(decor(none, "lantern", 1), "lantern", 2).len() == 1
+
+    let goal_first = plant_first(plant_first(decor(note(head, "goal", 2), "bench", 3), "Planted a daisy.", 4), "Planted a tulip.", 5)
+    assert texts(goal_first) == "Planted a clover. | Planted a daisy. | Planted a tulip. | ${dnote(["bench"])}"
+    let first_way = animals(decor(head, "bench", 2), "cat", 3)
+    let other_way = decor(animals(head, "cat", 2), "bench", 3)
+    let after_first = plant_first(plant_first(first_way, "Planted a daisy.", 4), "Planted a tulip.", 5)
+    let after_other = plant_first(plant_first(other_way, "Planted a daisy.", 4), "Planted a tulip.", 5)
+    assert after_first.len() == 4 && after_first[3].text == animal_note("cat", rules.plants.animal_catalog())
+    assert after_other.len() == 4 && after_other[3].text == dnote(["bench"])
+
+    assert decor_group_text(0, 1, .Some(30)) == "at 30h"
+    assert decor_group_text(1, 1, .None) == "here"
+    assert decor_group_text(0, 16, .Some(50)) == "at 50h"
+    assert decor_group_text(3, 16, .Some(130)) == "3 of 16, next at 130h"
+    assert decor_group_text(16, 16, .None) == "all 16 here"
+}
+
+test "a visitor's note takes the place of a waiting one" {
+    let none: Vec<Note> = []
+    let visit = NoteKind { visit: true }
+    let q = queue_note(none, "A gold hare has come. Luck x2 for 3 plants.", 1, visit)
+    q = queue_note(q, "The gold hare has gone.", 2, visit)
+    assert texts(q) == "A gold hare has come. Luck x2 for 3 plants. | The gold hare has gone."
+    q = queue_note(q, "A silver fox has come. Luck x3 for 3 plants.", 3, visit)
+    assert texts(q) == "A gold hare has come. Luck x2 for 3 plants. | A silver fox has come. Luck x3 for 3 plants."
+}
+
+test "the animal limit" {
+    assert animals_limit() == 5
+    assert !can_step_animals(0, -1, 5)
+    assert can_step_animals(0, 1, 5)
+    assert !can_step_animals(5, 1, 5)
+    assert can_step_animals(5, -1, 5)
+    assert step_animals(0, -1, 5) is .None
+    assert step_animals(5, 1, 5) is .None
+    assert step_animals(3, 1, 5) == .Some(4)
+    assert step_animals(3, -1, 5) == .Some(2)
+    for n in [0i64, 1, 2, 3, 4, 5] {
+        for d in [-1i64, 1] {
+            if step_animals(n, d, 5) is .Some(next) { assert next >= 0 && next <= 5 }
+        }
+    }
+}

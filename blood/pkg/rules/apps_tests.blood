@@ -1,0 +1,184 @@
+namespace rules.apps
+
+@derive(std.Json)
+priv struct WantApp { name: str, key: str }
+@derive(std.Json)
+priv struct WantLists { win: Vec<WantApp>, mac: Vec<WantApp>, odd: Vec<WantApp>, none: Vec<WantApp> }
+@derive(std.Json)
+priv struct WantFound { text: str, found: Vec<str>, exact: Option<str>, meant: Option<str> }
+@derive(std.Json)
+priv struct WantTyped { list: str, cases: Vec<WantFound> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct WantRule { id: str, kind: str, match_on: str, pattern: str, label: str, subject_id: Option<str>, enabled: bool, flag: Option<str>, sort: i64 }
+@derive(std.Json)
+priv struct WantSets { plain: Vec<WantRule>, off: Vec<WantRule>, manual: Vec<WantRule>, order: Vec<WantRule>, allow: Vec<WantRule> }
+@derive(std.Json)
+priv struct WantSubject { id: str, name: str, archived: bool }
+@derive(std.Json)
+priv struct WantTried { list: str, set: str, text: str, manual: bool, titles: str, picked: Option<WantApp>, said: str }
+@derive(std.Json)
+priv struct WantList { list: str, settled: str, unknown: str, had: str, also: Vec<str>, said: str }
+@derive(std.Json)
+priv struct WantPattern { text: str, last: str, put: Option<str>, swap: str, lists: Vec<WantList> }
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Want {
+    lists: WantLists
+    typed: Vec<WantTyped>
+    words: Vec<str>
+    slips: Vec<i64>
+    allowed: Vec<i64>
+    browser_note: str
+    sets: WantSets
+    subjects: Vec<WantSubject>
+    browsers: Vec<str>
+    tried: Vec<WantTried>
+    pattern: Vec<WantPattern>
+    named: Vec<str>
+    many: Vec<WantApp>
+}
+
+priv fn apps_of(list: [WantApp]) -> Vec<rules.App> {
+    let out: Vec<rules.App> = []
+    for a in list { out.push(rules.App { name: a.name.clone(), key: a.key.clone() }) }
+    out
+}
+
+priv fn list_named(l: WantLists, name: str) -> Vec<rules.App> {
+    match name { "win" => apps_of(l.win), "mac" => apps_of(l.mac), "odd" => apps_of(l.odd), _ => apps_of(l.none) }
+}
+
+priv fn rules_of(list: [WantRule]) -> Vec<rules.Rule> {
+    let out: Vec<rules.Rule> = []
+    for r in list {
+        let flag: Option<rules.RuleFlag> = match r.flag {
+            .Some(f) => rules.parse_rule_flag(f),
+            .None => .None,
+        }
+        out.push(rules.Rule {
+            id: r.id.clone(), kind: rules.parse_rule_kind(r.kind) ?? .Allow, match_on: rules.parse_match_on(r.match_on) ?? .App,
+            pattern: r.pattern.clone(), label: r.label.clone(), subject_id: r.subject_id.clone(), enabled: r.enabled, flag, sort: r.sort,
+        })
+    }
+    out
+}
+
+priv fn subjects_of(list: [WantSubject]) -> Vec<rules.Subject> {
+    let out: Vec<rules.Subject> = []
+    for s in list {
+        out.push(rules.Subject {
+            id: s.id.clone(), section_id: .None, name: s.name.clone(), color: "#3A6EA5", sort: 0, archived: s.archived, points: 0,
+            minutes7d: 0, last_studied_at: .None, week: [0, 0, 0, 0, 0, 0, 0],
+        })
+    }
+    out
+}
+
+priv fn keys(list: [rules.App]) -> str {
+    let out: Vec<str> = []
+    for a in list { out.push(a.key.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn key_or(a: Option<rules.App>) -> str {
+    match a { .Some(x) => x.key.clone(), .None => "-" }
+}
+
+priv fn said(t: Option<rules.apps.TriedApp>) -> str {
+    let .Some(x) = t else { return "" }
+    let meant = match x.meant { .Some(a) => a.key.clone(), .None => "" }
+    "${x.state.word()}|${x.verdict}|${x.detail}|${x.ruled}|$meant|${x.more.clone() ?? ""}"
+}
+
+test "apps are found, tried and put into rules as the page does" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/apps.json")?)?
+        assert want.typed.len() == 4 && want.tried.len() > 300 && want.pattern.len() > 20
+
+        for t in want.typed {
+            let apps = list_named(want.lists, t.list)
+            for c in t.cases {
+                let got = "${t.list} [${c.text}] ${keys(rules.apps.find_apps(apps, c.text))} exact ${key_or(rules.apps.exact_app(apps, c.text))} meant ${key_or(rules.apps.app_meant(apps, c.text))}"
+                let they = "${t.list} [${c.text}] ${std.text.join(c.found, ",")} exact ${c.exact.clone() ?? "-"} meant ${c.meant.clone() ?? "-"}"
+                assert got == they
+            }
+        }
+
+        let i: u64 = 0
+        for typed in want.words {
+            for whole in want.words {
+                assert "$typed>$whole ${rules.apps.slips_to(typed, whole)}" == "$typed>$whole ${want.slips[i]}"
+                i += 1
+            }
+        }
+        for n in 0..want.allowed.len() { assert rules.apps.slips_allowed(n.to_i64()) == want.allowed[n] }
+        assert rules.apps.BROWSER_NOTE == want.browser_note
+
+        let subjects = subjects_of(want.subjects)
+        for t in want.tried {
+            let apps = list_named(want.lists, t.list)
+            let set = match t.set {
+                "plain" => rules_of(want.sets.plain),
+                "off" => rules_of(want.sets.off),
+                "manual" => rules_of(want.sets.manual),
+                "order" => rules_of(want.sets.order),
+                _ => rules_of(want.sets.allow),
+            }
+            let picked: Option<rules.App> = match t.picked {
+                .Some(a) => .Some(rules.App { name: a.name.clone(), key: a.key.clone() }),
+                .None => .None,
+            }
+            let titles: rules.Titles = rules.parse_titles(t.titles) ?? .On
+            let got = rules.apps.try_app(t.text, picked, apps, want.browsers, set, subjects, t.manual, titles)
+            assert "${t.list} ${t.set} [${t.text}] ${t.manual} ${said(got)}" == "${t.list} ${t.set} [${t.text}] ${t.manual} ${t.said}"
+        }
+
+        for p in want.pattern {
+            assert "[${p.text}] last ${rules.apps.last_word(p.text)}" == "[${p.text}] last ${p.last}"
+            assert "[${p.text}] put ${rules.apps.put_word(p.text, "discord") ?? "-"}" == "[${p.text}] put ${p.put.clone() ?? "-"}"
+            assert "[${p.text}] swap ${rules.apps.swap_word(p.text, "discrod", "discord")}" == "[${p.text}] swap ${p.swap}"
+            for l in p.lists {
+                let apps = list_named(want.lists, l.list)
+                let none: Vec<str> = []
+                let s = rules.apps.settle_words(p.text, apps, none)
+                let unknown = match s.unknown {
+                    .Some(u) => "${u.word}>${match u.meant { .Some(a) => a.key.clone(), .None => "" }}",
+                    .None => "",
+                }
+                let had = rules.apps.settle_words(p.text, apps, ["Steam", "SteamWebHelper"])
+                let had_word = match had.unknown { .Some(u) => u.word.clone(), .None => "" }
+                let also = rules.apps.also_matched(p.text, apps)
+                let got = "${l.list} [${p.text}] ${s.pattern} ? $unknown had ${had.pattern}>$had_word also ${keys(also)} : ${rules.apps.also_text(also)}"
+                let they = "${l.list} [${p.text}] ${l.settled} ? ${l.unknown} had ${l.had} also ${std.text.join(l.also, ",")} : ${l.said}"
+                assert got == they
+            }
+        }
+
+        let many = apps_of(want.many)
+        for n in 0..want.named.len() {
+            let some: Vec<rules.App> = []
+            for k in 0..n { some.push(many[k].clone()) }
+            assert rules.apps.also_text(some) == want.named[n]
+        }
+        let twice: Vec<rules.App> = [many[0].clone(), many[0].clone()]
+        assert rules.apps.also_text(twice) == "Also matches Word."
+    }
+}
+
+test "a rule made by picking an app matches that app, on either system" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/apps.json")?)?
+        let all = apps_of(want.lists.win)
+        for a in apps_of(want.lists.mac) { all.push(a.clone()) }
+        for app in all {
+            let pattern = rules.apps.put_word("", app.key) ?? ""
+            let row = rules.classify.RuleRow {
+                id: "r", kind: .Block, match_on: .App, pattern, subject_id: .None, enabled: true, flag: .None, sort: 0,
+            }
+            let usable = rules.classify.usable([row], [])
+            let sample = rules.classify.Sample { app: app.key.clone(), title: "", idle_s: 0 }
+            assert rules.classify.classify(sample, usable, 120, true).state == .Distract
+        }
+    }
+}

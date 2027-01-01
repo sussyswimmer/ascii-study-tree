@@ -1,0 +1,665 @@
+/// The shapes that the store, the rules and the screens hand one another. Times are Unix ms in UTC (`i64`), lengths of time are whole seconds, goals are whole
+/// minutes, and dates are local, "YYYY-MM-DD". Every id is a text. Where the database or a file keeps a word, its enum has `word` and a `parse_` function.
+namespace rules
+
+// ---- words ----
+
+/// Who opened a session: the user with Start, or the tracker on a study sample.
+@derive(Copy, Eq, Show)
+pub enum Source { Manual, Auto }
+
+pub fn Source.word(s: rules.Source) -> str { match s { .Manual => "manual", .Auto => "auto" } }
+pub fn parse_source(text: str) -> Option<rules.Source> {
+    match text { "manual" => .Some(.Manual), "auto" => .Some(.Auto), _ => .None }
+}
+
+/// What a tracker sample counts as.
+@derive(Copy, Eq, Show)
+pub enum SampleState { Study, Neutral, Idle, Distract }
+
+pub fn SampleState.word(s: rules.SampleState) -> str {
+    match s { .Study => "study", .Neutral => "neutral", .Idle => "idle", .Distract => "distract" }
+}
+pub fn parse_sample_state(text: str) -> Option<rules.SampleState> {
+    match text { "study" => .Some(.Study), "neutral" => .Some(.Neutral), "idle" => .Some(.Idle), "distract" => .Some(.Distract), _ => .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RuleKind { Allow, Block, Map }
+
+pub fn RuleKind.word(k: rules.RuleKind) -> str { match k { .Allow => "allow", .Block => "block", .Map => "map" } }
+pub fn parse_rule_kind(text: str) -> Option<rules.RuleKind> {
+    match text { "allow" => .Some(.Allow), "block" => .Some(.Block), "map" => .Some(.Map), _ => .None }
+}
+
+/// What a rule's words are looked for in: the app's name or the window's title.
+@derive(Copy, Eq, Show)
+pub enum MatchOn { App, Title }
+
+pub fn MatchOn.word(m: rules.MatchOn) -> str { match m { .App => "app", .Title => "title" } }
+pub fn parse_match_on(text: str) -> Option<rules.MatchOn> {
+    match text { "app" => .Some(.App), "title" => .Some(.Title), _ => .None }
+}
+
+/// `Manual` belongs to allow rules (counts only in a manual session), `Mapped` to block rules (study when a map rule matches too).
+@derive(Copy, Eq, Show)
+pub enum RuleFlag { Manual, Mapped }
+
+pub fn RuleFlag.word(f: rules.RuleFlag) -> str { match f { .Manual => "manual", .Mapped => "mapped" } }
+pub fn parse_rule_flag(text: str) -> Option<rules.RuleFlag> {
+    match text { "manual" => .Some(.Manual), "mapped" => .Some(.Mapped), _ => .None }
+}
+
+/// Whether macOS lets Tilth read other apps' window titles: `Off` it was never seen to, `Lost` it did before and does not now. Always `On` elsewhere.
+@derive(Copy, Eq, Show)
+pub enum Titles { On, Off, Lost }
+
+pub fn Titles.word(t: rules.Titles) -> str { match t { .On => "on", .Off => "off", .Lost => "lost" } }
+pub fn parse_titles(text: str) -> Option<rules.Titles> {
+    match text { "on" => .Some(.On), "off" => .Some(.Off), "lost" => .Some(.Lost), _ => .None }
+}
+
+/// What the user does with a session in the Review inbox.
+@derive(Copy, Eq, Show)
+pub enum InboxAction { Plant, Reassign, Split, Discard }
+
+pub fn InboxAction.word(a: rules.InboxAction) -> str {
+    match a { .Plant => "plant", .Reassign => "reassign", .Split => "split", .Discard => "discard" }
+}
+pub fn parse_inbox_action(text: str) -> Option<rules.InboxAction> {
+    match text { "plant" => .Some(.Plant), "reassign" => .Some(.Reassign), "split" => .Some(.Split), "discard" => .Some(.Discard), _ => .None }
+}
+
+/// Where a session locked to a link stands: `Off` with none, `Waiting` until the link shows, `On`, or `Unlocked` by the hotkey.
+@derive(Copy, Eq, Show)
+pub enum LinkPhase { Off, Waiting, On, Unlocked }
+
+pub fn LinkPhase.word(p: rules.LinkPhase) -> str {
+    match p { .Off => "off", .Waiting => "waiting", .On => "on", .Unlocked => "unlocked" }
+}
+pub fn parse_link_phase(text: str) -> Option<rules.LinkPhase> {
+    match text { "off" => .Some(.Off), "waiting" => .Some(.Waiting), "on" => .Some(.On), "unlocked" => .Some(.Unlocked), _ => .None }
+}
+
+/// `Relock` after an unlock, `Back` goes to the link, `Here` makes the page in front in the browser the link while it waits. Unlocking is the hotkey's alone.
+@derive(Copy, Eq, Show)
+pub enum LinkAction { Relock, Back, Here }
+
+pub fn LinkAction.word(a: rules.LinkAction) -> str { match a { .Relock => "relock", .Back => "back", .Here => "here" } }
+pub fn parse_link_action(text: str) -> Option<rules.LinkAction> {
+    match text { "relock" => .Some(.Relock), "back" => .Some(.Back), "here" => .Some(.Here), _ => .None }
+}
+
+/// How rare a species is, the most common first.
+@derive(Copy, Eq, Ord, Show)
+pub enum Rarity { Common, Uncommon, Rare, Epic, Legendary }
+
+pub fn Rarity.word(r: rules.Rarity) -> str {
+    match r { .Common => "common", .Uncommon => "uncommon", .Rare => "rare", .Epic => "epic", .Legendary => "legendary" }
+}
+pub fn parse_rarity(text: str) -> Option<rules.Rarity> {
+    match text {
+        "common" => .Some(.Common),
+        "uncommon" => .Some(.Uncommon),
+        "rare" => .Some(.Rare),
+        "epic" => .Some(.Epic),
+        "legendary" => .Some(.Legendary),
+        _ => .None,
+    }
+}
+
+/// What was found or earned.
+@derive(Copy, Eq, Show)
+pub enum UnlockKind { Species, Animal, Decor }
+
+pub fn UnlockKind.word(k: rules.UnlockKind) -> str { match k { .Species => "species", .Animal => "animal", .Decor => "decor" } }
+pub fn parse_unlock_kind(text: str) -> Option<rules.UnlockKind> {
+    match text { "species" => .Some(.Species), "animal" => .Some(.Animal), "decor" => .Some(.Decor), _ => .None }
+}
+
+/// The lists that can be sorted and whose rows go to the trash.
+@derive(Copy, Eq, Show)
+pub enum Kind { Sections, Subjects, Rules }
+
+pub fn Kind.word(k: rules.Kind) -> str { match k { .Sections => "sections", .Subjects => "subjects", .Rules => "rules" } }
+pub fn parse_kind(text: str) -> Option<rules.Kind> {
+    match text { "sections" => .Some(.Sections), "subjects" => .Some(.Subjects), "rules" => .Some(.Rules), _ => .None }
+}
+
+/// How a blocked attempt ended: Back to work, Allow 5 min, or no button pressed. The overlay's two buttons are `Back` and `Allow5`.
+@derive(Copy, Eq, Show)
+pub enum BlockResponse { Back, Allow5, Ignored }
+
+pub fn BlockResponse.word(r: rules.BlockResponse) -> str { match r { .Back => "back", .Allow5 => "allow5", .Ignored => "ignored" } }
+pub fn parse_block_response(text: str) -> Option<rules.BlockResponse> {
+    match text { "back" => .Some(.Back), "allow5" => .Some(.Allow5), "ignored" => .Some(.Ignored), _ => .None }
+}
+
+/// What a global hotkey does, in the order Settings lists them.
+@derive(Copy, Eq, Show)
+pub enum HotkeyAction { Toggle, Open, Widget, Link }
+
+pub fn HotkeyAction.word(a: rules.HotkeyAction) -> str {
+    match a { .Toggle => "toggle", .Open => "open", .Widget => "widget", .Link => "link" }
+}
+pub fn parse_hotkey_action(text: str) -> Option<rules.HotkeyAction> {
+    match text { "toggle" => .Some(.Toggle), "open" => .Some(.Open), "widget" => .Some(.Widget), "link" => .Some(.Link), _ => .None }
+}
+
+/// The name this macOS gives the list with the window titles' permission: Accessibility up to macOS 26, Device Control and Data Access from 27.0, System & App
+/// Protection Override from 27.3.
+@derive(Copy, Eq, Show)
+pub enum TitlesList { Accessibility, Control, Override }
+
+pub fn TitlesList.word(t: rules.TitlesList) -> str {
+    match t { .Accessibility => "accessibility", .Control => "control", .Override => "override" }
+}
+pub fn parse_titles_list(text: str) -> Option<rules.TitlesList> {
+    match text { "accessibility" => .Some(.Accessibility), "control" => .Some(.Control), "override" => .Some(.Override), _ => .None }
+}
+
+/// Why the garden could not be opened. `Damaged`: the file is damaged, missing or empty. `Busy`: the file is not at fault (another program holds it, the disk is
+/// full, Tilth may not write there), so it stays where it is and only trying again helps. `Newer`: a newer Tilth made it, so it is left alone.
+@derive(Copy, Eq, Show)
+pub enum RecoveryKind { Damaged, Busy, Newer }
+
+pub fn RecoveryKind.word(k: rules.RecoveryKind) -> str { match k { .Damaged => "damaged", .Busy => "busy", .Newer => "newer" } }
+pub fn parse_recovery_kind(text: str) -> Option<rules.RecoveryKind> {
+    match text { "damaged" => .Some(.Damaged), "busy" => .Some(.Busy), "newer" => .Some(.Newer), _ => .None }
+}
+
+/// What to do about a garden that would not open: restore the newest backup that opens, start a new garden, or only try the file that is there again.
+@derive(Copy, Eq, Show)
+pub enum Recover { Restore, New, Again }
+
+pub fn Recover.word(r: rules.Recover) -> str { match r { .Restore => "restore", .New => "new", .Again => "again" } }
+pub fn parse_recover(text: str) -> Option<rules.Recover> {
+    match text { "restore" => .Some(.Restore), "new" => .Some(.New), "again" => .Some(.Again), _ => .None }
+}
+
+// ---- the garden ----
+
+@derive(Eq, Show)
+pub struct Section { id: str, name: str, sort: i64 }
+
+@derive(Eq, Show)
+pub struct Subject {
+    id: str
+    /// None: in no section.
+    section_id: Option<str>
+    name: str
+    /// "#rrggbb".
+    color: str
+    sort: i64
+    /// An archived subject keeps its branch and cannot start a session.
+    archived: bool
+    points: i64
+    /// Focused minutes in the last 7 local days, today included: the sum of `week`. From planted sessions, and from the open manual one only once it has 10
+    /// focused minutes (it is then sure to be planted). An open session under 10 minutes adds nothing, nor do discarded ones, nor a detected one until the user
+    /// plants it.
+    minutes7d: i64
+    /// When it was last studied: the end of its latest planted session, or how far the open manual one has reached once it has 10 focused minutes. None: never.
+    last_studied_at: Option<i64>
+    /// Focused minutes on each of the last 7 local days, today first, from the same sessions as `minutes7d`: each day's seconds over 60, rounded down. Leaf density
+    /// comes from this.
+    week: Vec<i64>
+}
+
+/// The open session, or one that Stop has just closed.
+@derive(Eq, Show)
+pub struct Session {
+    id: str
+    /// The subject chosen at Start. An auto session's is its mapped subject with the most study seconds so far, or none ("Unsorted").
+    subject_id: Option<str>
+    started_at: i64
+    /// Focused seconds as of the last tick, or of the last sample in a session that samples drive.
+    focused_s: i64
+    /// Points earned so far: none before 10 focused minutes, then the whole part of its weighed minutes' sum. An auto session earns none until planted.
+    points: i64
+    source: rules.Source
+    /// Idle and distracted seconds, by the samples (0 without the tracker).
+    idle_s: i64
+    distracted_s: i64
+    /// The last sample's class, or none before the first (and always without the tracker).
+    state: Option<rules.SampleState>
+}
+
+/// Everything about the garden that is on screen.
+@derive(Eq, Show)
+pub struct Garden {
+    seed: u32
+    total_points: i64
+    /// Not deleted, in no particular order: sort by `sort`.
+    sections: Vec<rules.Section>
+    /// Not deleted, archived ones included, in no particular order: sort by section, then `sort`.
+    subjects: Vec<rules.Subject>
+    open_session: Option<rules.Session>
+    /// The subject Start starts when none is picked, the same from the composer, the tray, the hotkey and the widget: that of the tracked session under way, else
+    /// that of the last session the user started (a short one too), else the one studied last. Only a live subject counts.
+    start_subject_id: Option<str>
+    settings: Map<str, str>
+    /// Today, by the local calendar.
+    today: rules.Today
+    streak: rules.Streak
+    /// Each weekday's goal in minutes as set now, Monday first. 0 is a rest day.
+    goals: Vec<i64>
+    /// The live plants around the tree, in slot order.
+    plants: Vec<rules.Plant>
+    /// Species found, animals unlocked and decorations earned, by `at` then `ref_id`.
+    unlocks: Vec<rules.Unlock>
+    /// How many animals may be on screen at once, 0 to 5: the setting animals.max, 3 when unset.
+    animals_max: i64
+    /// The lucky visitor here now.
+    visit: Option<rules.Visit>
+    /// The focused seconds of the stretch going on: the open manual session's and those before it with only short pauses between. It has the same seconds of the
+    /// open session in it as `open_session.focused_s`. 0 once a pause has been too long.
+    stretch_s: i64
+    /// Auto sessions waiting in the Review inbox.
+    inbox_count: i64
+    tracker: rules.Tracker
+}
+
+/// Whether the tracker is switched on (setting tracker.on, default on), whether this system gives it a window to read, and whether it may read titles.
+@derive(Copy, Eq, Show)
+pub struct Tracker { on: bool, available: bool, titles: rules.Titles }
+
+/// A lucky visitor that is here.
+@derive(Eq, Show)
+pub struct Visit {
+    /// Its id in the visitors' catalogue.
+    visitor: str
+    arrived_at: i64
+    /// When it goes if its plants are not planted first.
+    leaves_at: i64
+    /// How many more plants it brings luck to: 1 or more.
+    plants_left: i64
+    /// What it multiplies the chances by.
+    luck: i64
+}
+
+/// A base plant: one per planted session.
+@derive(Eq, Show)
+pub struct Plant {
+    id: str
+    session_id: str
+    /// A species id from the catalogue.
+    species: str
+    rarity: rules.Rarity
+    /// The plants the garden had before it (0, 1, 2 and on), never reused. The garden turns it into a place.
+    slot: i64
+    /// When its session ended.
+    planted_at: i64
+}
+
+/// A plant as it is announced: a `Plant` with what was special about it.
+@derive(Eq, Show)
+pub struct Planted {
+    id: str
+    session_id: str
+    species: str
+    rarity: rules.Rarity
+    slot: i64
+    planted_at: i64
+    /// The first plant of its species: it was just found, and can be announced.
+    is_new: bool
+    /// What a lucky visitor multiplied its chances by: 1 when none was here, and for a legendary.
+    luck: i64
+}
+
+/// The plant alone, as the garden keeps it.
+pub fn Planted.plant(p: rules.Planted) -> rules.Plant {
+    rules.Plant { id: p.id.clone(), session_id: p.session_id.clone(), species: p.species.clone(), rarity: p.rarity, slot: p.slot, planted_at: p.planted_at }
+}
+
+/// Something found or unlocked: a species (its first plant, at its `planted_at`), an animal or a decoration (when the total hours reached its mark).
+@derive(Eq, Show)
+pub struct Unlock {
+    kind: rules.UnlockKind
+    /// A species, animal or decoration id from the catalogues.
+    ref_id: str
+    at: i64
+}
+
+/// Today's counted focus against its goal.
+@derive(Eq, Show)
+pub struct Today {
+    date: str
+    /// Counted focused seconds today: from sessions that reached 10 minutes (an open one only from its 10th minute), each tick on the day it came.
+    focused_s: i64
+    /// Today's goal in seconds: its daily row's, or the goal set now for its weekday.
+    goal_s: i64
+    /// Whether today's goal (above 0) is reached.
+    streak_day: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct Streak {
+    /// Streak days back from today. Today counts once it is a streak day; rest days and days a freeze covers neither count nor break it.
+    current: i64
+    /// The longest streak in the history.
+    best: i64
+    /// 1 while this week (Monday to Sunday) still has its freeze, else 0.
+    freeze_left: i64
+}
+
+// ---- rules on apps and titles ----
+
+/// An app on this computer, for a rule to name.
+@derive(Eq, Show)
+pub struct App {
+    /// What the user knows it by: "Google Chrome".
+    name: str
+    /// What a rule on apps is matched against, as the tracker reads it: "google chrome" on a Mac, "chrome" on Windows.
+    key: str
+}
+
+/// An allow, block or map rule. Patterns are `|`-separated substrings, upper and lower case alike; no regular expressions.
+@derive(Eq, Show)
+pub struct Rule {
+    id: str
+    kind: rules.RuleKind
+    match_on: rules.MatchOn
+    pattern: str
+    /// The user's own name for it ("YouTube").
+    label: str
+    /// A map rule's subject; none for allow and block rules.
+    subject_id: Option<str>
+    enabled: bool
+    flag: Option<rules.RuleFlag>
+    /// Its place in rule order (then id): the first map rule that matches names the subject.
+    sort: i64
+}
+
+/// What a new rule is made from.
+@derive(Eq, Show)
+pub struct RuleInput {
+    kind: rules.RuleKind
+    match_on: rules.MatchOn
+    pattern: str
+    label: str
+    subject_id: Option<str> = .None
+    enabled: bool = true
+    flag: Option<rules.RuleFlag> = .None
+}
+
+/// The fields of a rule to change; one left out stays. For `subject_id` and `flag`, `.Some(.None)` clears it.
+@derive(Eq, Show)
+pub struct RulePatch {
+    kind: Option<rules.RuleKind> = .None
+    match_on: Option<rules.MatchOn> = .None
+    pattern: Option<str> = .None
+    label: Option<str> = .None
+    subject_id: Option<Option<str>> = .None
+    enabled: Option<bool> = .None
+    flag: Option<Option<rules.RuleFlag>> = .None
+}
+
+/// The fields of a subject to change; one left out stays. `.Some(.None)` for `section_id` moves it out of every section.
+@derive(Eq, Show)
+pub struct SubjectPatch {
+    name: Option<str> = .None
+    color: Option<str> = .None
+    section_id: Option<Option<str>> = .None
+}
+
+// ---- sessions as they go ----
+
+/// An unbroken run of focus, from its start to its end.
+@derive(Copy, Eq, Show)
+pub struct Run { started_at: i64, ended_at: i64 }
+
+/// An auto session waiting in the Review inbox.
+@derive(Eq, Show)
+pub struct InboxSession {
+    id: str
+    /// Its mapped subject, or none ("Unsorted").
+    subject_id: Option<str>
+    started_at: i64
+    ended_at: i64
+    focused_s: i64
+    idle_s: i64
+    distracted_s: i64
+    longest_run_s: i64
+    /// Its runs that hold time, in order: Split cuts them, and its preview does the same.
+    runs: Vec<rules.Run>
+}
+
+/// The inbox after an action on one of its sessions.
+@derive(Eq, Show)
+pub struct Resolved {
+    /// The plant that Plant planted; none for the other actions.
+    planted: Option<rules.Planted>
+    /// What is left, oldest first.
+    sessions: Vec<rules.InboxSession>
+}
+
+/// A session that Stop closed.
+@derive(Eq, Show)
+pub struct Stopped {
+    session: rules.Session
+    /// Whether it reached 10 focused minutes, so it is planted and not discarded.
+    counted: bool
+    /// The plant it planted, or none when it did not count.
+    planted: Option<rules.Planted>
+}
+
+/// What one sample came to, told on each sample while a session is open, or when one opens. Never a title or an app name.
+@derive(Eq, Show)
+pub struct SampleEvent {
+    state: rules.SampleState
+    subject_id: Option<str>
+    rule_id: Option<str>
+    source: rules.Source
+}
+
+/// The lock-in overlay shows (a new appearance, its blocks row `block_id`) or hides.
+@derive(Eq, Show)
+pub struct LockinEvent {
+    show: bool
+    block_id: str
+    /// The blocking rule's label.
+    label: str
+    /// What is left of today's goal: its goal less its counted focused time, never below 0.
+    goal_left_s: i64
+}
+
+/// The inbox's size, told when it changes.
+@derive(Copy, Eq, Show)
+pub struct InboxEvent { count: i64 }
+
+/// Told once when a tick (the last one of a stop included) makes today a streak day.
+@derive(Eq, Show)
+pub struct Goal { date: str, focused_s: i64, goal_s: i64 }
+
+/// Told every 60 s while a session is open, and once more on Stop.
+@derive(Eq, Show)
+pub struct Tick {
+    /// Empty for an auto session with no subject (Stop on an auto session tells of one tick, crediting nothing; its 60 s saves tell of none).
+    subject_id: str
+    /// Points credited by this tick: the 10 minutes at once at minute 10, then a minute at a time, each weighed by the multipliers.
+    points_delta: i64
+    total_points: i64
+    /// The open session's focused seconds.
+    focused_s: i64
+}
+
+/// The link lock as far as a screen may know of it. The link itself is never in it.
+@derive(Eq, Show)
+pub struct LinkState {
+    phase: rules.LinkPhase
+    /// The browser whose extension answers, by name ("Google Chrome"); none when none does, and then no session can be locked.
+    browser: Option<str>
+    /// The overlay covers the app the user is away in.
+    away: bool
+    /// Waiting, because the link kept leading somewhere else.
+    stuck: bool
+    /// Waiting for the browser to come back.
+    lost: bool
+    /// Times the user was brought back this session.
+    returns: i64
+    /// The hotkey that unlocks and locks again, as saved; "" with no locked session.
+    keys: str
+}
+
+// ---- recently removed ----
+
+/// A removed row and when it was removed.
+@derive(Eq, Show)
+pub struct Deleted<T> { row: T, deleted_at: i64 }
+
+@derive(Eq, Show)
+pub struct Trash {
+    sections: Vec<rules.Deleted<rules.Section>>
+    subjects: Vec<rules.Deleted<rules.Subject>>
+    /// Deleted rules (a deleted seed never comes back on its own).
+    rules: Vec<rules.Deleted<rules.Rule>>
+}
+
+// ---- stats ----
+
+/// The rows the Stats screen counts, nothing worked out. All the counting is in the stats rules.
+@derive(Eq, Show)
+pub struct StatsData {
+    now: i64
+    today: str
+    /// Deleted ones too.
+    sections: Vec<rules.StatsSection>
+    /// Deleted ones too.
+    subjects: Vec<rules.StatsSubject>
+    /// Block rules only, deleted ones too.
+    rules: Vec<rules.StatsRule>
+    /// Counted sessions only: planted and not deleted, and the open manual one once it has 600 focused seconds. By `started_at`, then id.
+    sessions: Vec<rules.StatsSession>
+    /// By date. Today is included even without a row, its goal as the garden's today gives it.
+    daily: Vec<rules.StatsDaily>
+}
+
+@derive(Eq, Show)
+pub struct StatsSection { id: str, name: str, sort: i64, deleted: bool }
+
+@derive(Eq, Show)
+pub struct StatsSubject { id: str, section_id: Option<str>, name: str, color: str, sort: i64, archived: bool, deleted: bool, points: i64 }
+
+@derive(Eq, Show)
+pub struct StatsRule { id: str, label: str, deleted: bool }
+
+@derive(Eq, Show)
+pub struct StatsDaily { date: str, focused_s: i64, goal_s: i64, streak_day: bool, freeze_used: bool }
+
+@derive(Eq, Show)
+pub struct StatsSession {
+    id: str
+    subject_id: str
+    source: rules.Source
+    open: bool
+    started_at: i64
+    /// The open one: its last credited or sampled moment.
+    ended_at: i64
+    focused_s: i64
+    idle_s: i64
+    distracted_s: i64
+    /// Its counted focused seconds on each local day, by day: its own rows, or the way a subject's week lays it out when it has none.
+    days: Vec<rules.StatsDay>
+    /// By `started_at`.
+    runs: Vec<rules.StatsRun>
+    /// By `at`.
+    blocks: Vec<rules.StatsBlock>
+}
+
+@derive(Eq, Show)
+pub struct StatsDay { date: str, focused_s: i64 }
+
+/// A run and what ended it ("idle", "distract", "sleep" and so on), if that is known.
+@derive(Eq, Show)
+pub struct StatsRun { started_at: i64, ended_at: i64, ended_by: Option<str> }
+
+/// A blocked attempt. `responded_at` is none for an ignored one, for one still showing, and for an answer from before its time was kept.
+@derive(Eq, Show)
+pub struct StatsBlock { rule_id: str, at: i64, response: Option<rules.BlockResponse>, responded_at: Option<i64> }
+
+// ---- the desktop ----
+
+@derive(Eq, Show)
+pub struct Hotkey {
+    action: rules.HotkeyAction
+    /// As saved ("Ctrl+Alt+G"); "" when unset.
+    keys: str
+    /// Why the saved keys do not work, in words for its row; none when they do, or are unset.
+    problem: Option<str>
+}
+
+/// How Tilth sits on this desktop.
+@derive(Eq, Show)
+pub struct Desktop {
+    /// Whether there is a tray icon. Without one, closing the window quits.
+    tray: bool
+    autostart: rules.Autostart
+    /// Toggle, open, widget, link, in that order.
+    hotkeys: Vec<rules.Hotkey>
+    widget_on: bool
+    close_to_tray: bool
+    notify: rules.Notify
+    /// Whether this is a Mac: "menu bar" for "tray", Cmd and Opt for Win and Alt, and the window titles step.
+    mac: bool
+    /// On a Mac, the list in System Settings that holds the window titles' permission, by the name this macOS gives it.
+    titles_list: Option<rules.TitlesList> = .None
+}
+
+/// Launch at login. `move_first`: on a Mac, not available until Tilth is moved to Applications.
+@derive(Copy, Eq, Show)
+pub struct Autostart { on: bool, available: bool, move_first: bool = false }
+
+/// Which notifications are on, and the quiet hours: "HH:MM-HH:MM", or "" for none.
+@derive(Eq, Show)
+pub struct Notify { plant: bool, goal: bool, streak: bool, quiet: str }
+
+// ---- coming back ----
+
+/// What changed while the garden was out of sight.
+@derive(Eq, Show)
+pub struct WhatsNew {
+    /// When the main window was last visible.
+    since: i64
+    /// Plants planted since: new species first, then in the order they were planted.
+    plants: Vec<rules.NewPlant>
+    /// Branches that grew, in points, most grown first.
+    branches: Vec<rules.GrownBranch>
+    /// Ids of the animals that came, in order.
+    animals: Vec<str>
+    /// Ids of the decorations earned, in order.
+    decor: Vec<str>
+    freezes_used: i64
+    /// How long the streak that ended was, in streak days (the longest, if more than one did); none when none did.
+    streak_ended: Option<i64>
+    /// Sessions waiting in the inbox now, whether or not any of them is new.
+    inbox: i64
+}
+
+@derive(Eq, Show)
+pub struct NewPlant { species: str, rarity: rules.Rarity, is_new: bool }
+
+/// A subject's branch that grew, and its points before and now.
+@derive(Eq, Show)
+pub struct GrownBranch { subject_id: str, name: str, color: str, from: i64, to: i64 }
+
+/// What is in an export.
+@derive(Eq, Show)
+pub struct ImportSummary {
+    /// The local date it was exported.
+    exported_on: str
+    /// Subjects not removed, archived ones included.
+    subjects: i64
+    /// Planted sessions.
+    sessions: i64
+    /// All counted focused time, in seconds.
+    focused_s: i64
+}
+
+@derive(Eq, Show)
+pub struct Recovery {
+    kind: rules.RecoveryKind
+    /// One plain sentence.
+    reason: str
+    /// The local date of the newest backup that opens; none when there is none, and always unless `kind` is `Damaged`.
+    backup: Option<str>
+}

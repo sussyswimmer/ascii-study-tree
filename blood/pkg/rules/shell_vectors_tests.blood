@@ -1,0 +1,260 @@
+namespace rules.shell_vectors
+
+// What src/ui/shell-rules.ts gives for seeded inputs (tools/vectors/shell.ts), held against the port.
+
+@derive(std.Json)
+struct Named { name: str, short: str }
+
+@derive(std.Json)
+struct Ranked { name: str, query: str, rank: i64 }
+
+@derive(std.Json)
+struct Timed { s: i64, clock: str, minutes: str, hm: str, idle: str }
+
+@derive(std.Json)
+struct Typed { text: str, goal: str, idle: str }
+
+@derive(std.Json)
+struct Stepped { m: i64, up: i64, down: i64, idleUp: i64, idleDown: i64 }
+
+@derive(std.Json)
+struct Colour { hex: str, ui: str, ink: str, badge: f64, ground: f64 }
+
+@derive(std.Json)
+struct Span { from: str, to: str, span: str, words: str, day: str }
+
+@derive(std.Json)
+struct Ticks { unit: str, first: str, n: i64, out: str }
+
+@derive(std.Json)
+struct Words { text: str, known: str, pattern: str, split: Vec<str> }
+
+@derive(std.Json)
+struct Bar { f: i64, i: i64, d: i64, n: i64, cells: Vec<i64> }
+
+@derive(std.Json)
+struct Fit { room: f64, cell: f64, out: i64 }
+
+@derive(std.Json)
+struct Meter { f: i64, g: i64, met: bool, n: i64, out: i64 }
+
+@derive(std.Json)
+struct Mark { layout: str, picked: i64, n: i64, key: str, out: i64 }
+
+@derive(std.Json)
+struct Intents { events: Vec<Vec<i64>>, states: Vec<str> }
+
+@derive(std.Json)
+struct NoteOp { kind: i64, text: str, ids: Vec<str>, shift: i64 }
+
+@derive(std.Json)
+struct Notes { ops: Vec<NoteOp>, states: Vec<str> }
+
+@derive(std.Json)
+struct Vectors {
+    names: Vec<Named>,
+    ranks: Vec<Ranked>,
+    times: Vec<Timed>,
+    typed: Vec<Typed>,
+    steps: Vec<Stepped>,
+    colours: Vec<Colour>,
+    spans: Vec<Span>,
+    ticks: Vec<Ticks>,
+    words: Vec<Words>,
+    bars: Vec<Bar>,
+    fits: Vec<Fit>,
+    meters: Vec<Meter>,
+    marks: Vec<Mark>,
+    intents: Vec<Intents>,
+    notes: Vec<Notes>,
+}
+
+priv fn load() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/rules/vectors/shell.json")?)? }
+
+priv fn words(all: Vec<str>) -> str { std.text.join(all, "\u{1}") }
+
+priv fn near(a: f64, b: f64) -> bool {
+    let d = a - b
+    d.abs() < 0.000000001
+}
+
+// One line per value that differs, so a failure says which input it was.
+priv fn differs(mut bad: Vec<str>, what: str, got: str, want: str) {
+    if got != want && bad.len() < 8 { bad.push("$what: got $got, want $want") }
+}
+
+priv fn numbers(c: Vec<i64>) -> str {
+    let out: Vec<str> = []
+    for x in c { out.push("$x") }
+    std.text.join(out, " ")
+}
+
+priv fn goal_said(text: str) -> str {
+    match rules.shell_onboard.parse_goal(text) {
+        .Ok(m) => "$m",
+        .Err(e) => e.clone(),
+    }
+}
+
+priv fn idle_said(text: str) -> str {
+    match rules.shell_detect.parse_idle(text) {
+        .Ok(s) => "$s",
+        .Err(e) => e.clone(),
+    }
+}
+
+priv fn check_text(v: Vectors, mut bad: Vec<str>) {
+    for c in v.names { differs(mut bad, "short ${c.name}", rules.shell.short_name(c.name), c.short) }
+    for c in v.ranks { differs(mut bad, "rank ${c.name} / ${c.query}", "${rules.shell.match_rank(c.name, c.query)}", "${c.rank}") }
+    for c in v.times {
+        differs(mut bad, "clock ${c.s}", rules.shell.clock_text(c.s), c.clock)
+        differs(mut bad, "minutes ${c.s}", rules.shell.minutes_text(c.s), c.minutes)
+        differs(mut bad, "hm ${c.s}", rules.shell_onboard.hm_text(c.s), c.hm)
+        differs(mut bad, "idle ${c.s}", "${rules.shell_detect.idle_text(c.s)}|${rules.shell_detect.idle_field(c.s)}", c.idle)
+    }
+    for c in v.typed {
+        differs(mut bad, "goal [${c.text}]", goal_said(c.text), c.goal)
+        differs(mut bad, "idle [${c.text}]", idle_said(c.text), c.idle)
+    }
+    for c in v.words {
+        let known: Vec<str> = []
+        if c.known != "" {
+            for k in std.text.split(c.known, "\u{1}") { known.push(k.clone()) }
+        }
+        differs(mut bad, "pattern [${c.text}]", rules.shell_detect.keyword_pattern(c.text, known), c.pattern)
+        differs(mut bad, "words [${c.text}]", words(rules.shell_detect.pattern_words(c.text)), words(c.split.clone()))
+    }
+    for c in v.spans {
+        differs(mut bad, "span ${c.from} ${c.to}", rules.shell_stats.span_text(c.from, c.to), c.span)
+        differs(mut bad, "words ${c.from}", rules.shell_stats.day_words(c.from), c.words)
+        differs(mut bad, "day ${c.to}", rules.shell_collection.day_text(c.to), c.day)
+    }
+    for c in v.ticks {
+        let points: Vec<rules.shell_stats.DateSpan> = []
+        let step: i64 = if c.unit == "day" { 1 } else { 7 }
+        for i in 0..c.n { points.push(rules.shell_stats.DateSpan { from: base.zone.add_days(c.first, step * i), to: base.zone.add_days(c.first, step * i + step - 1) }) }
+        let unit: rules.shell_stats.Unit = if c.unit == "day" { .Day } else { .Week }
+        let out: Vec<str> = []
+        for t in rules.shell_stats.time_ticks(points, unit) {
+            let x: str = ""
+            if t is .Some(s) { x = s.clone() }
+            out.push(x)
+        }
+        differs(mut bad, "ticks ${c.unit} ${c.first} ${c.n}", std.text.join(out, ","), c.out)
+    }
+}
+
+priv fn layout_of(name: str) -> rules.shell_stats.MarkLayout { if name == "row" { .Row } else if name == "weeks" { .Weeks } else { .Hours } }
+
+priv fn check_numbers(v: Vectors, mut bad: Vec<str>) {
+    for c in v.steps {
+        differs(mut bad, "goal up ${c.m}", "${rules.shell_onboard.step_goal(c.m, 1)}", "${c.up}")
+        differs(mut bad, "goal down ${c.m}", "${rules.shell_onboard.step_goal(c.m, -1)}", "${c.down}")
+        differs(mut bad, "idle up ${c.m}", "${rules.shell_detect.step_idle(c.m, 1) ?? -1}", "${c.idleUp}")
+        differs(mut bad, "idle down ${c.m}", "${rules.shell_detect.step_idle(c.m, -1) ?? -1}", "${c.idleDown}")
+    }
+    for c in v.colours {
+        differs(mut bad, "ui ${c.hex}", rules.shell.ui_color(c.hex), c.ui)
+        differs(mut bad, "ink ${c.hex}", rules.shell.badge_ink(c.hex), c.ink)
+        if !near(rules.shell.badge_contrast(c.hex, c.ink), c.badge) { differs(mut bad, "badge ${c.hex}", "${rules.shell.badge_contrast(c.hex, c.ink)}", "${c.badge}") }
+        if c.ground >= 0.0 && !near(rules.shell.contrast(c.hex, rules.shell.GROUND), c.ground) { differs(mut bad, "ground ${c.hex}", "${rules.shell.contrast(c.hex, rules.shell.GROUND)}", "${c.ground}") }
+    }
+    for c in v.bars {
+        let got = rules.shell_detect.bar_cells(c.f, c.i, c.d, c.n)
+        differs(mut bad, "bar ${c.f} ${c.i} ${c.d} ${c.n}", "${got[0]} ${got[1]} ${got[2]}", numbers(c.cells.clone()))
+    }
+    for c in v.fits { differs(mut bad, "fit ${c.room} ${c.cell}", "${rules.shell_detect.fit_cells(c.room, c.cell, 8, 20)}", "${c.out}") }
+    for c in v.meters {
+        let today = rules.Today { date: "2026-12-21", focused_s: c.f, goal_s: c.g, streak_day: c.met }
+        differs(mut bad, "meter ${c.f} ${c.g} ${c.n}", "${rules.shell.meter_cells(today, c.n)}", "${c.out}")
+    }
+    for c in v.marks {
+        let picked: Option<i64> = .None
+        if c.picked >= 0 { picked = .Some(c.picked) }
+        differs(mut bad, "mark ${c.layout} ${c.picked} ${c.n} ${c.key}", "${rules.shell_stats.step_mark(layout_of(c.layout), picked, c.n, c.key) ?? -99}", "${c.out}")
+    }
+}
+
+priv fn event_of(e: Vec<i64>) -> rules.shell.IntentEvent {
+    let t = e[1]
+    let x = e[2].to_f64()
+    let y = e[3].to_f64()
+    if e[0] == 0 { return .Enter { t, x, y } }
+    if e[0] == 1 { return .Move { t, x, y } }
+    if e[0] == 2 { return .Leave(t) }
+    if e[0] == 3 { return .Press(t) }
+    if e[0] == 4 { return .Lift(t) }
+    if e[0] == 5 { return .Open(t) }
+    if e[0] == 6 { return .Close(t) }
+    if e[0] == 7 { return .Release(t) }
+    .Time { t, held: e[2] == 1 }
+}
+
+priv fn state_of(s: rules.shell.Intent) -> str {
+    let phase: i64 = match s.phase { .Closed => 0, .Arming => 1, .Open => 2, .Closing => 3 }
+    let inside: i64 = if s.inside { 1 } else { 0 }
+    let still: i64 = if s.still { 1 } else { 0 }
+    let pressed: i64 = if s.pressed { 1 } else { 0 }
+    "$phase ${s.since} $inside ${s.x} ${s.y} ${s.at} $still $pressed"
+}
+
+// The vectors write whole coordinates without a point, as JavaScript does.
+priv fn plain(text: str) -> str { std.text.replace(text, ".0 ", " ") }
+
+priv fn queued(q: Vec<rules.shell_collection.Note>) -> str {
+    let out: Vec<str> = []
+    for x in q { out.push("${x.n} ${x.text}") }
+    std.text.join(out, "\n")
+}
+
+priv fn check_histories(v: Vectors, mut bad: Vec<str>) {
+    for h in 0..v.intents.len() {
+        let c = v.intents[h].clone()
+        let s = rules.shell.closed()
+        for i in 0..c.events.len() {
+            s = rules.shell.intent_step(s, event_of(c.events[i].clone()))
+            differs(mut bad, "intent $h $i", plain(state_of(s)), c.states[i])
+        }
+    }
+    let animals = rules.plants.animal_catalog()
+    let decor = rules.plants.decor_catalog()
+    for h in 0..v.notes.len() {
+        let c = v.notes[h].clone()
+        let q: Vec<rules.shell_collection.Note> = []
+        let n: i64 = 0
+        for i in 0..c.ops.len() {
+            let op = c.ops[i].clone()
+            if op.shift == 1 {
+                let rest: Vec<rules.shell_collection.Note> = []
+                for j in 1..q.len() { rest.push(q[j].clone()) }
+                q = rest
+            }
+            n += 1
+            q = if op.kind == 0 {
+                rules.shell_collection.queue_note(q, op.text, n, rules.shell_collection.NoteKind.plain())
+            } else if op.kind == 1 {
+                rules.shell_collection.queue_note(q, op.text, n, rules.shell_collection.NoteKind { first: true })
+            } else if op.kind == 2 {
+                rules.shell_collection.queue_note(q, op.text, n, rules.shell_collection.NoteKind { visit: true })
+            } else if op.kind == 3 {
+                rules.shell_collection.queue_animals(q, op.ids, n, animals)
+            } else {
+                rules.shell_collection.queue_decor(q, op.ids, n, decor)
+            }
+            differs(mut bad, "notes $h $i", queued(q), c.states[i])
+        }
+    }
+}
+
+test "the shell's rules give what shell-rules.ts gives" {
+    provide { std.sys.Host } {
+        let v = load()?
+        assert v.names.len() > 100 && v.intents.len() >= 20 && v.notes.len() >= 20
+        let bad: Vec<str> = []
+        check_text(v, mut bad)
+        check_numbers(v, mut bad)
+        check_histories(v, mut bad)
+        // A failure shows the values that differ.
+        assert std.text.join(bad, "\n") == ""
+    }
+}

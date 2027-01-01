@@ -1,0 +1,206 @@
+namespace rules.classify
+
+@derive(std.Json)
+priv struct FixtureRule {
+    @std.Json(rename_all: "camelCase") id: str
+    kind: str
+    match_on: str
+    pattern: str
+    subject_id: Option<str>
+    enabled: bool
+    flag: Option<str>
+    sort: i64
+}
+@derive(std.Json)
+priv struct FixtureSample { @std.Json(rename_all: "camelCase") app: str, title: str, idle_s: i64 }
+@derive(std.Json)
+priv struct FixtureClass { @std.Json(rename_all: "camelCase") state: str, subject_id: Option<str>, rule_id: Option<str> }
+@derive(std.Json)
+priv struct FixtureCase {
+    @std.Json(rename_all: "camelCase") name: str
+    rules: str
+    sample: FixtureSample
+    idle_limit_s: i64
+    manual_open: bool
+    expect: FixtureClass
+}
+@derive(std.Json)
+priv struct Fixture { @std.Json(rename_all: "camelCase") rule_sets: Map<str, Vec<FixtureRule>>, cases: Vec<FixtureCase>, app_keys: Vec<Vec<str>> }
+
+/// What src/state/classify.ts gives.
+@derive(std.Json)
+priv struct Want {
+    lowered: Vec<Vec<str>>
+    alternatives: Vec<Vec<str>>
+    apps: Vec<Vec<str>>
+    order: Vec<str>
+    plain: Vec<Vec<str>>
+    titles: Vec<Vec<str>>
+    rules: Vec<Vec<str>>
+    samples: Vec<Vec<str>>
+}
+
+priv fn fixture() -> Fixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Fixture>(std.sys.Fs.read_text("../scripts/fixtures/p5-classify.json")?)? }
+priv fn want() -> Want needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/classify.json")?)? }
+
+/// A fixture's rules as usable ones, in the order given or backwards. Every subject they name is live.
+priv fn set_of(list: Vec<FixtureRule>, backwards: bool) -> Vec<ClassRule> {
+    let rows: Vec<RuleRow> = []
+    let live: Set<str> = Set.new()
+    for i in 0..list.len() {
+        let r: view FixtureRule = list[if backwards { list.len() - 1 - i } else { i }]
+        if r.subject_id is .Some(s) { live.insert(s.clone()) }
+        rows.push(RuleRow {
+            id: r.id.clone(),
+            kind: rules.parse_rule_kind(r.kind) ?? .Allow,
+            match_on: rules.parse_match_on(r.match_on) ?? .App,
+            pattern: r.pattern.clone(),
+            subject_id: r.subject_id.clone(),
+            enabled: r.enabled,
+            flag: if r.flag is .Some(f) { rules.parse_rule_flag(f) } else { .None },
+            sort: r.sort,
+        })
+    }
+    usable(rows, live)
+}
+
+priv fn sample(app: str, title: str, idle_s: i64) -> Sample { Sample { app: app.clone(), title: title.clone(), idle_s } }
+priv fn said(c: Class) -> str { "${c.state.word()} ${c.subject_id ?? ""} ${c.rule_id ?? ""}" }
+priv fn live(ids: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for id in ids { out.insert(id.clone()) }
+    out
+}
+
+test "the shared cases, in any order of the rules" {
+    provide { std.sys.Host } {
+        let f = fixture()?
+        assert f.cases.len() >= 40
+        let seen = live([])
+        for c in f.cases {
+            let .Some(list) = f.rule_sets.get_view_str(c.rules) else { assert false; return }
+            let s = sample(c.sample.app, c.sample.title, c.sample.idle_s)
+            let want = "${c.name}: ${c.expect.state} ${c.expect.subject_id ?? ""} ${c.expect.rule_id ?? ""}"
+            assert "${c.name}: ${said(classify(s, set_of(list, false), c.idle_limit_s, c.manual_open))}" == want
+            assert "${c.name}: ${said(classify(s, set_of(list, true), c.idle_limit_s, c.manual_open))}" == want
+            seen.insert(c.expect.state.clone())
+        }
+        assert seen.len() == 4
+        for pair in f.app_keys { assert normalize_app(pair[0]) == pair[1] }
+    }
+}
+
+test "text, patterns and titles read as the page reads them" {
+    provide { std.sys.Host } {
+        let w = want()?
+        for pair in w.lowered { assert "${pair[0]} ${lower(pair[0])}" == "${pair[0]} ${pair[1]}" }
+        for row in w.alternatives {
+            let all: Vec<str> = [row[0].clone()]
+            for a in alternatives(row[0]) { all.push(a.clone()) }
+            assert all == row
+        }
+        for pair in w.apps { assert "${pair[0]}: ${normalize_app(pair[0])}" == "${pair[0]}: ${pair[1]}" }
+        for row in w.plain { assert matches(alternatives(row[0]), row[1]) == (row[2] == "1") }
+        for row in w.titles { assert "${row[0]} in ${row[1]}: ${title_matches(alternatives(row[0]), row[1])}" == "${row[0]} in ${row[1]}: ${row[2] == "1"}" }
+        for i in 1..w.order.len() { assert rule_order(0, w.order[i - 1], 0, w.order[i]) is .Less }
+    }
+}
+
+test "every character lowers as the app lowers it" {
+    provide { std.sys.Host } {
+        let pages = std.json.decode<Vec<u32>>(std.sys.Fs.read_text("pkg/rules/vectors/lower.json")?)?
+        assert pages.len() == 0x110
+        for page in 0..pages.len() {
+            let h: u32 = 0x811c9dc5
+            for i in 0u32..4096 {
+                let c = page.to_u32() * 4096 + i
+                if c >= 0xd800 && c <= 0xdfff { continue }
+                for s: u32 in lower(std.text.from_scalar(c)).chars() { h = (h ^ s).wrapping_mul(0x01000193) }
+            }
+            assert "$page $h" == "$page ${pages[page]}"
+        }
+    }
+}
+
+test "thousands of titles put together from a browser's parts" {
+    provide { std.sys.Host } {
+        let w = want()?
+        let rows: Vec<RuleRow> = []
+        let subjects = live([])
+        for r in w.rules {
+            if r[4].len > 0 { subjects.insert(r[4].clone()) }
+            rows.push(RuleRow {
+                id: r[0].clone(),
+                kind: rules.parse_rule_kind(r[1]) ?? .Allow,
+                match_on: rules.parse_match_on(r[2]) ?? .App,
+                pattern: r[3].clone(),
+                subject_id: if r[4].len > 0 { .Some(r[4].clone()) } else { .None },
+                flag: rules.parse_rule_flag(r[5]),
+                sort: std.text.parse_i64(r[6])?,
+            })
+        }
+        let c = Classifier { rules: usable(rows, subjects), idle_limit_s: 120, manual_open: false }
+        assert w.samples.len() > 2000
+        for s in w.samples {
+            c.manual_open = s[1] == "1"
+            assert "${s[0]}: ${said(c.classify(sample("chrome.exe", s[0], 0)))}" == "${s[0]}: ${s[2]} ${s[3]} ${s[4]}"
+        }
+    }
+}
+
+test "idle comes first at the limit" {
+    let list = usable([RuleRow { id: "b", kind: .Block, match_on: .App, pattern: "steam" }], live([]))
+    assert classify(sample("steam.exe", "", 120), list, 120, true) == Class.of(.Idle)
+    assert classify(sample("steam.exe", "", 119), list, 120, true).state is .Distract
+}
+
+test "rule order is sort then id" {
+    let docs = row("b-rule", .Allow, "docs", 0)
+    let other = row("a-rule", .Allow, "docs", 1)
+    assert classify(sample("x", "Docs", 0), usable([other.again(), docs.again()], live([])), 120, true).rule_id == .Some("b-rule")
+    other.sort = 0
+    assert classify(sample("x", "Docs", 0), usable([docs.again(), other.again()], live([])), 120, true).rule_id == .Some("a-rule")
+}
+
+priv fn row(id: str, kind: rules.RuleKind, pattern: str, sort: i64) -> RuleRow { RuleRow { id: id.clone(), kind, match_on: .Title, pattern: pattern.clone(), sort } }
+priv fn RuleRow.again(r: RuleRow) -> RuleRow {
+    RuleRow { id: r.id.clone(), kind: r.kind, match_on: r.match_on, pattern: r.pattern.clone(), subject_id: r.subject_id.clone(), enabled: r.enabled, flag: r.flag, sort: r.sort, deleted: r.deleted }
+}
+
+test "disabled, deleted and orphaned rules take no part" {
+    let off = row("off", .Block, "x", 0)
+    off.enabled = false
+    let gone = row("gone", .Block, "x", 0)
+    gone.deleted = true
+    let map = row("map", .Map, "x", 0)
+    map.subject_id = .Some("archived")
+    assert usable([off, gone, map, row("none", .Map, "x", 0)], live([])).is_empty()
+    // A subject on a rule of another kind is not looked at, and a live one keeps its map rule.
+    let block = row("b", .Block, "x", 0)
+    block.subject_id = .Some("gone")
+    let kept = row("m1", .Map, "x", 0)
+    kept.subject_id = .Some("live")
+    let list = usable([row("a", .Allow, "x", 0), block, kept], live(["live"]))
+    assert list.len() == 3
+    assert list[1].id == "b" && list[1].subject_id is .None
+    assert list[2].subject_id == .Some("live")
+}
+
+test "patterns are plain substrings" {
+    assert alternatives(" a | |B  ") == ["a", "b"]
+    assert alternatives("|| ").is_empty()
+    assert !matches(alternatives("||"), "anything")
+    assert matches(alternatives("a.b*"), "xa.b*y")
+    assert !matches(alternatives("a.b*"), "axb")
+}
+
+test "titles in any script match without regard to case" {
+    let map = row("m", .Map, "ΣΟΦΊΑ|İstanbul|STRASSE", 0)
+    map.subject_id = .Some("s")
+    let list = usable([map, row("a", .Allow, "Документ", 0)], live(["s"]))
+    assert said(classify(sample("x", "σοφία ДОКУМЕНТ", 0), list, 120, false)) == "study s a"
+    // İ lowers to i and a dot over it, so it matches itself only.
+    assert classify(sample("x", "İSTANBUL", 0), list, 120, false).subject_id == .Some("s")
+    assert classify(sample("x", "istanbul", 0), list, 120, false).subject_id is .None
+    assert classify(sample("x", "Straße", 0), list, 120, false).subject_id is .None
+}

@@ -1,0 +1,47 @@
+namespace rules.settings
+
+@derive(std.Json)
+priv struct WantValue { value: str, kept: Option<str>, why: Option<str> }
+@derive(std.Json)
+priv struct WantKey { key: str, values: Vec<WantValue> }
+@derive(std.Json)
+priv struct Want { today: str, cases: Vec<WantKey> }
+
+/// What is kept of a value, or what is said of it.
+priv fn said(key: str, value: str) -> str {
+    try { "kept ${clean_setting(key, value, "2026-12-22")?}" } catch { rules.names.Refused { message } => message }
+}
+
+test "every setting keeps and refuses as the page does" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/rules/vectors/settings.json")?)?
+        assert want.cases.len() == 20 && want.today == "2026-12-22"
+        for c in want.cases {
+            for v in c.values {
+                let they = if v.kept is .Some(k) { "kept $k" } else { v.why.clone() ?? "" }
+                assert "${c.key} [${v.value}] ${said(c.key, v.value)}" == "${c.key} [${v.value}] $they"
+            }
+        }
+    }
+}
+
+test "numbers are kept as plain digits" {
+    assert said("goal.5", "060") == "kept 60"
+    assert said("goal.5", "1441") == "A goal is 0 to 1440 minutes."
+    assert said(ANIMALS_MAX_KEY, "05") == "kept 5"
+    for bad in ["", "6", "-1", "1.5", " 1", "99999999999999999999"] { assert said(ANIMALS_MAX_KEY, bad) == BAD_ANIMALS_MAX }
+    assert said("animals.maximum", "9") == "kept 9"
+    assert said(IDLE_KEY, "000000120") == "kept 120" && said(IDLE_KEY, "0300") == "kept 300"
+    for bad in ["", "29", "1801", "2m", "+60"] { assert said(IDLE_KEY, bad) == BAD_IDLE }
+}
+
+test "switches, the term and the quiet hours are kept as given" {
+    for key in [TRACKER_KEY, LOCKIN_KEY, TOUR_KEY, rules.desktop.CLOSE_KEY, rules.desktop.PLANT_KEY, rules.desktop.GOAL_KEY, rules.desktop.STREAK_KEY] {
+        assert said(key, "0") == "kept 0" && said(key, "1") == "kept 1"
+        for bad in ["", "2", "true", " 1"] { assert said(key, bad) == BAD_SWITCH }
+    }
+    assert said(TERM_KEY, "") == "kept " && said(TERM_KEY, "2026-12-22") == "kept 2026-12-22"
+    for bad in ["2026-12-23", "2026-02-30", "+2026-01-01", "2026-9-01", "today"] { assert said(TERM_KEY, bad) == BAD_TERM }
+    for good in ["23:30-07:15", "", "00:00-23:59"] { assert said(rules.desktop.QUIET_KEY, good) == "kept $good" }
+    for bad in ["22:00", "22:00-22:00", "24:00-08:00", "9:00-17:00"] { assert said(rules.desktop.QUIET_KEY, bad) == rules.desktop.BAD_QUIET }
+}

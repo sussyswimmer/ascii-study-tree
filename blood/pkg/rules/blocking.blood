@@ -1,0 +1,182 @@
+/// Whether blocking can work as things stand, and if not why, in one short sentence (spec 2.7 "Lock-in"). A blocked app or site brings up lock-in only in a
+/// session the user started, with Tracking on and able to read a window, Lock-in on, and a blocklist rule that is on and can match. On a Mac that does not
+/// let Tilth read window titles, rules on titles match nothing, so no site is ever blocked, only apps by name. Each of these leaves the feature silently
+/// doing nothing, which reads as broken: the Rules panel says which it is at the head of the Blocklist, and the composer says the one that nobody chose (the
+/// titles) where a session is started.
+namespace rules.blocking
+
+/// Why nothing, or not everything, is blocked.
+@derive(Copy, Eq, Show)
+pub enum BlockingWhy {
+    /// Tracking is switched off: nothing is read.
+    TrackerOff,
+    /// Tracking is on and this computer gives it no window to read.
+    Unavailable,
+    /// Lock-in is switched off: a blocked app pauses focus and nothing comes up over it.
+    LockinOff,
+    /// The blocklist has no rule.
+    Empty,
+    /// It has rules and every one is turned off.
+    AllOff,
+    /// Window titles cannot be read: rules on titles match nothing.
+    Titles,
+}
+
+pub fn BlockingWhy.word(w: rules.blocking.BlockingWhy) -> str {
+    match w {
+        .TrackerOff => "tracker-off",
+        .Unavailable => "unavailable",
+        .LockinOff => "lockin-off",
+        .Empty => "empty",
+        .AllOff => "all-off",
+        .Titles => "titles",
+    }
+}
+
+@derive(Eq, Show)
+pub struct Blocking {
+    /// Whether anything on the blocklist can bring up lock-in in a session the user starts.
+    works: bool
+    /// What stops it, or holds part of it back; None when all of it works.
+    why: Option<rules.blocking.BlockingWhy>
+    /// The status line at the head of the Blocklist.
+    text: str
+    /// Whether the "Window titles" row is the way out.
+    to_titles: bool = false
+    /// Whether the composer says so too: lock-in and tracking are on, and a rule that is on waits for titles nobody chose to withhold.
+    cue: bool = false
+}
+
+/// What the status needs of a rule.
+@derive(Copy, Eq, Show)
+pub struct BlockRule { kind: rules.RuleKind, match_on: rules.MatchOn, enabled: bool }
+
+pub struct BlockingInput {
+    /// Garden.tracker.on: the setting.
+    tracking: bool
+    /// Garden.tracker.available: whether this system gives the tracker a window and idle time.
+    available: bool
+    /// The setting lockin.on.
+    lockin: bool
+    /// Garden.tracker.titles.
+    titles: rules.Titles
+    /// Whether this macOS lets the user pick the apps Tilth reads (`rules.mac.apps_picked`): titles are on there with a browser left out.
+    picked: bool = false
+    /// Every live rule; only the blocklist's count.
+    rules: Vec<rules.blocking.BlockRule>
+}
+
+/// What the garden says of blocking.
+@derive(Copy, Eq, Show)
+pub struct BlockingState { tracking: bool, available: bool, lockin: bool, titles: rules.Titles }
+
+/// What the garden says of blocking; the rules are read apart from it.
+pub fn blocking_of(tracker: rules.Tracker, settings: Map<str, str>) -> rules.blocking.BlockingState {
+    rules.blocking.BlockingState {
+        tracking: tracker.on,
+        available: tracker.available,
+        lockin: rules.engine.switch_on(settings, rules.settings.LOCKIN_KEY),
+        titles: tracker.titles,
+    }
+}
+
+/// The status's view of some rules.
+pub fn block_rules(all: [rules.Rule]) -> Vec<rules.blocking.BlockRule> {
+    let out: Vec<rules.blocking.BlockRule> = []
+    for r in all { out.push(rules.blocking.BlockRule { kind: r.kind, match_on: r.match_on, enabled: r.enabled }) }
+    out
+}
+
+pub const BLOCKING_WORKS: str = "Blocking works in sessions you start."
+/// Titles can be read, of the apps the user picked in System Settings: Tilth is not told which, so it does not promise every browser.
+pub const BLOCKING_PICKED: str = "Blocking works in sessions you start. Sites are blocked only in browsers macOS lets Tilth read."
+pub const BLOCKING_TRACKER_OFF: str = "Nothing is blocked while Tracking is off."
+pub const BLOCKING_UNAVAILABLE: str = "Nothing is blocked: tracking is not available on this computer."
+pub const BLOCKING_LOCKIN_OFF: str = "Lock-in is off, so nothing comes up over these. They still pause focus."
+/// With no rule, or none turned on, nothing pauses focus either.
+pub const BLOCKING_LOCKIN_OFF_NO_RULE: str = "Lock-in is off, and no rule here is turned on."
+/// `BLOCKING_LOCKIN_OFF` where the user picks the apps.
+pub const BLOCKING_LOCKIN_OFF_PICKED: str = "Lock-in is off. These still pause focus, sites only in browsers macOS lets Tilth read."
+pub const BLOCKING_EMPTY: str = "Nothing is blocked until you add a rule."
+pub const BLOCKING_ALL_OFF: str = "Every rule here is turned off, so nothing is blocked."
+
+/// How macOS stands on window titles, as the end of a sentence about sites.
+priv fn titles_why(titles: rules.Titles) -> str {
+    if titles == .Lost { "which macOS no longer allows" } else { "which macOS has not allowed yet" }
+}
+
+/// With titles unreadable: every rule that is on names an app, so all of them block. Only a site added later would not.
+pub fn blocking_apps_fine(titles: rules.Titles) -> str { "Apps are blocked in sessions you start. Sites need window titles, ${titles_why(titles)}." }
+/// Some rules name apps and still block; the rules on titles do not.
+pub fn blocking_apps_only(titles: rules.Titles) -> str { "Only apps are blocked. Sites need window titles, ${titles_why(titles)}." }
+/// Every rule that is on is a rule on titles: none of them blocks.
+pub fn blocking_no_titles(titles: rules.Titles) -> str { "Nothing here is blocked. Sites need window titles, ${titles_why(titles)}." }
+/// Lock-in is off as well. What names an app still pauses focus; a rule on titles does not even that.
+pub fn lockin_off_apps_only(titles: rules.Titles) -> str { "Lock-in is off. Only apps pause focus: sites need window titles, ${titles_why(titles)}." }
+/// The same with rules on titles alone.
+pub fn lockin_off_no_titles(titles: rules.Titles) -> str { "Lock-in is off. These do not pause focus: sites need window titles, ${titles_why(titles)}." }
+
+priv fn none(why: rules.blocking.BlockingWhy, text: str) -> rules.blocking.Blocking {
+    rules.blocking.Blocking { works: false, why: .Some(why), text: text.clone() }
+}
+
+/// Whether blocking works and what to say of it. One reason at a time, the nearest first: a switch the user turned off themselves (Tracking, then Lock-in)
+/// comes before what the list holds, and that before the window titles, which only matter once the rest is in place. Lock-in being off does not hide
+/// that, though: its sentence says what still pauses focus, and rules on titles do not while no title can be read.
+pub fn blocking_status(input: rules.blocking.BlockingInput) -> rules.blocking.Blocking {
+    if !input.tracking { return none(.TrackerOff, BLOCKING_TRACKER_OFF) }
+    if !input.available { return none(.Unavailable, BLOCKING_UNAVAILABLE) }
+    let block: u64 = 0
+    let on: u64 = 0
+    let apps: u64 = 0
+    for r in input.rules {
+        if r.kind != .Block { continue }
+        block += 1
+        if !r.enabled { continue }
+        on += 1
+        if r.match_on == .App { apps += 1 }
+    }
+    let waiting = on - apps
+    if !input.lockin {
+        if on == 0 { return none(.LockinOff, BLOCKING_LOCKIN_OFF_NO_RULE) }
+        if waiting == 0 { return none(.LockinOff, BLOCKING_LOCKIN_OFF) }
+        if input.titles == .On { return none(.LockinOff, if input.picked { BLOCKING_LOCKIN_OFF_PICKED } else { BLOCKING_LOCKIN_OFF }) }
+        let text = if apps > 0 { lockin_off_apps_only(input.titles) } else { lockin_off_no_titles(input.titles) }
+        return rules.blocking.Blocking { works: false, why: .Some(.LockinOff), text, to_titles: true }
+    }
+    if block == 0 { return none(.Empty, BLOCKING_EMPTY) }
+    if on == 0 { return none(.AllOff, BLOCKING_ALL_OFF) }
+    if input.titles == .On {
+        let text: str = if input.picked && waiting > 0 { BLOCKING_PICKED } else { BLOCKING_WORKS }
+        return rules.blocking.Blocking { works: true, why: .None, text }
+    }
+    if waiting == 0 { return rules.blocking.Blocking { works: true, why: .Some(.Titles), text: blocking_apps_fine(input.titles), to_titles: true } }
+    let text = if apps > 0 { blocking_apps_only(input.titles) } else { blocking_no_titles(input.titles) }
+    rules.blocking.Blocking { works: apps > 0, why: .Some(.Titles), text, to_titles: true, cue: true }
+}
+
+// ---- the composer's line ----
+
+/// The one quiet line at the composer.
+pub fn cue_text(titles: rules.Titles) -> str { if titles == .Lost { "Sites are no longer blocked." } else { "Sites cannot be blocked yet." } }
+/// What is read out, once a launch, when the line first shows. A permission that was lost has its own note at each launch ("Rules has the way back."),
+/// read out then, so nothing more is said for it: the line's button still carries its words.
+pub fn cue_said(titles: rules.Titles) -> str { if titles == .Off { "${cue_text(titles)} Rules has the way." } else { "" } }
+/// Its button: where the way out is.
+pub const CUE_FIX: str = "Fix in Rules"
+/// Its other button, for screen readers and as a tooltip.
+pub const CUE_HIDE: str = "Hide until Tilth starts again"
+/// The status line's button in Rules, which goes to the row.
+pub const STATUS_FIX: str = "Go to Window titles"
+
+/// Whether the composer shows its line: blocking says so (`cue`), it has not been put away since Tilth started, and nothing else is speaking over the
+/// composer just then (the list of subjects, the "Tracking" line of a session the tracker began, how to begin in a new garden, a problem). Before the
+/// rules have been read (`status` None) nothing shows, so the line never comes and goes at a launch.
+pub fn cue_shown(status: Option<rules.blocking.Blocking>, hidden: bool, busy: bool) -> bool {
+    let .Some(s) = status else { return false }
+    s.cue && !hidden && !busy
+}
+
+/// Whether the rules are worth reading for the composer at all: only where titles cannot be read and nobody switched blocking off. Elsewhere (every Windows
+/// and Linux computer, and a Mac with the permission) the composer reads nothing and says nothing.
+pub fn cue_may_apply(state: rules.blocking.BlockingState) -> bool { state.tracking && state.available && state.lockin && state.titles != .On }

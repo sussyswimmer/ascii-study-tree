@@ -1,0 +1,150 @@
+/// A session locked to a link (spec 2.16): what the composer, the widget and the overlay say of it. Unlocking is the hotkey's alone, so no page offers a
+/// button for it: each says the keys. Stop is always there.
+namespace rules.link_ui
+
+/// The mark that stops a session from the widget's and the overlay's corner.
+pub const STOP_MARK: str = "\\|/"
+pub const STOP_FOCUS: str = "Stop focus"
+
+/// Whether a session is locked to a link, unlocked for now or not.
+pub fn is_locked(link: Option<rules.LinkState>) -> bool {
+    let .Some(l) = link else { return false }
+    l.phase != .Off
+}
+
+priv fn parsed(text: str) -> Option<std.url.Url> { (try std.url.parse(text)).ok() }
+
+/// The site of a link as it is named to the user: "docs.google.com". "" when it is no link.
+pub fn site_of(text: str) -> str {
+    let .Some(link) = rules.link.read_link(text) else { return "" }
+    let .Some(url) = parsed(link) else { return "" }
+    if url.host.starts_with("www.") { url.host[4..url.host.len()].clone() } else { url.host.clone() }
+}
+
+/// Whether "Whole site" changes nothing for this link, because it is a site's front page already.
+pub fn is_front(text: str) -> bool {
+    let .Some(link) = rules.link.read_link(text) else { return false }
+    let .Some(url) = parsed(link) else { return false }
+    let port: str = if url.port is .Some(p) { ":$p" } else { "" }
+    rules.link.on_link("${url.scheme}://${url.host}$port/", link, false)
+}
+
+// ---- the composer's slip before Start ----
+
+pub const LINK_LABEL: str = "Lock to a link"
+pub const LINK_FIELD: str = "Paste a link"
+pub const WHOLE_LABEL: str = "Whole site"
+pub const NOT_A_LINK: str = "That is not a link."
+/// Beside the set-up steps, while a link waits for a browser: the way to a session with no lock.
+pub const REMOVE_LINK: str = "Remove the link"
+/// Over the timer bar, when a hotkey, the tray or the widget started a session while a link waited at the composer.
+pub const NOT_LOCKED: str = "Not locked. Stop, then press Start here to lock it."
+
+/// The button beside the question, for screen readers and on hover.
+pub fn link_button(text: str) -> str {
+    let site = site_of(text)
+    if site == "" { return LINK_LABEL }
+    "Locked to $site when you start"
+}
+
+/// Under the field: what Start will do with it.
+pub fn link_note(text: str, whole: bool, keys: str) -> str {
+    if rules.classify.trim(text) != "" && rules.link.read_link(text) is .None { return NOT_A_LINK }
+    let site = site_of(text)
+    let what: str = if site == "" {
+        "Leave the page and Tilth brings you back"
+    } else if whole || is_front(text) {
+        "Any page of $site counts. Leave and Tilth brings you back"
+    } else {
+        "This page and those under it count. Leave and Tilth brings you back"
+    }
+    if keys == "" { return "$what, until you stop the session." }
+    "$what, until you press $keys or stop the session."
+}
+
+/// Setting the extension up, once. A browser's own names for what is on its page.
+pub const SET_UP_WHY: str = "This takes Tilth's small extension in Chrome, Edge or Brave. You add it once."
+pub const SET_UP_BUTTON: str = "Show the folder"
+pub const SET_UP_STEPS: [str; 3] = [
+    "Open the browser's extensions page: type chrome://extensions in its address bar.",
+    "Turn on Developer mode, at the top right of that page.",
+    "Drag the folder \"Tilth link lock\" onto the page.",
+]
+pub const SET_UP_WAITS: str = "This changes by itself once the browser answers."
+
+pub fn ready_said(browser: str) -> str { "$browser is ready." }
+
+// ---- while a locked session runs ----
+
+/// "held": locked; "open": not held now; "wait": something is in the way.
+@derive(Copy, Eq, Show)
+pub enum Tone { Held, Open, Wait }
+
+pub fn Tone.word(t: rules.link_ui.Tone) -> str { match t { .Held => "held", .Open => "open", .Wait => "wait" } }
+
+@derive(Eq, Show)
+pub struct LinkButton { text: str, short: str, action: rules.LinkAction }
+
+@derive(Eq, Show)
+pub struct LinkLine {
+    /// The state, in a few words.
+    text: str
+    /// The same, short enough for the widget.
+    short: str
+    /// What can be done about it, besides the keys and Stop.
+    button: Option<rules.link_ui.LinkButton> = .None
+    tone: rules.link_ui.Tone
+}
+
+priv fn times(n: i64) -> str { if n == 1 { "Brought back once." } else { "Brought back $n times." } }
+
+/// How the lock stands, for the slip over the composer and the widget.
+pub fn link_line(link: rules.LinkState) -> rules.link_ui.LinkLine {
+    if link.phase == .Unlocked {
+        let again: str = if link.keys == "" { "" } else { " ${link.keys} locks again." }
+        return rules.link_ui.LinkLine {
+            text: "Unlocked.$again",
+            short: "Unlocked",
+            button: .Some(rules.link_ui.LinkButton { text: "Lock again", short: "Lock again", action: .Relock }),
+            tone: .Open,
+        }
+    }
+    if link.lost {
+        return rules.link_ui.LinkLine { text: "The browser closed. The lock comes back with it.", short: "Browser closed", tone: .Wait }
+    }
+    if link.phase == .Waiting {
+        // The page in front in the browser, whatever it is, can be the link instead.
+        let here = rules.link_ui.LinkButton { text: "Lock this page", short: "Lock page", action: .Here }
+        if link.stuck {
+            return rules.link_ui.LinkLine {
+                text: "The link leads elsewhere. Sign in, or lock that page.",
+                short: "The link leads elsewhere",
+                button: .Some(here),
+                tone: .Wait,
+            }
+        }
+        return rules.link_ui.LinkLine { text: "Waiting for the link.", short: "Waiting for the link", button: .Some(here), tone: .Wait }
+    }
+    let unlocks: str = if link.keys == "" { "" } else { " ${link.keys} unlocks." }
+    let back: str = if link.returns > 0 { " ${times(link.returns)}" } else { "" }
+    let short: str = if link.keys == "" { "Locked to your link" } else { "${link.keys} unlocks" }
+    rules.link_ui.LinkLine { text: "Locked to your link.$unlocks$back", short, tone: .Held }
+}
+
+/// Read out when the lock changes, and not each time the user is brought back.
+pub fn link_said(link: rules.LinkState) -> str {
+    if link.phase == .Off { return "" }
+    let quiet = rules.LinkState {
+        phase: link.phase, browser: link.browser.clone(), away: link.away, stuck: link.stuck, lost: link.lost, returns: 0, keys: link.keys.clone(),
+    }
+    link_line(quiet).text
+}
+
+// ---- the overlay ----
+
+pub const BACK_TO_LINK: str = "Back to your link"
+pub const OVERLAY_RULE: str = "This session is locked to your link."
+pub fn overlay_keys(keys: str) -> str {
+    if keys == "" { return "" }
+    "$keys unlocks it."
+}

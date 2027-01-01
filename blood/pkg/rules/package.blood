@@ -1,0 +1,2 @@
+/// Every rule of the garden that needs no clock, disk or window: crediting, streaks, rolls, visitors, classing samples, stats and the shell's words.
+Package { name: "rules", version: "0.1.0", deps: [Dep { name: "base" }, Dep { name: "assets" }] }

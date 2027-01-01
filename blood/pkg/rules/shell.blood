@@ -1,0 +1,571 @@
+/// The app shell's rules (2.11) for the rail, the sidebar and the composer: finding a subject as you type, the short names and the day's meter, the sidebar's
+/// lists, where a dragged row lands and the ids that go to the store's reorder, the sidebar's hover intent, the timer and minutes as text, and a subject's
+/// colour on the shell's ground. No clock of its own: times come in as Unix ms, with a zone where days matter.
+///
+/// The rest of the shell's rules: rules.shell_onboard (onboarding, the daily goal), rules.shell_collection (the Collection, notes, the animal limit),
+/// rules.shell_detect (P5's rules panel, the focus bar, the Review inbox) and rules.shell_stats (the Stats panel).
+namespace rules.shell
+
+// ---- finding a subject ----
+
+/// How well a name matches, lower is better: the whole name, its start, the start of a later word, anywhere in it. -1: no match.
+pub fn match_rank(name: str, query: str) -> i64 {
+    let n = rules.shell_fold.fold(name)
+    let q = rules.shell_fold.fold(rules.classify.trim(query))
+    if q == "" { return 3 }
+    if n == q { return 0 }
+    if n.starts_with(q) { return 1 }
+    // A later word: the match follows a space or a mark that is not a letter or digit.
+    let from: u64 = 0
+    let found = false
+    while found_at(n, q, from) is .Some(i) {
+        found = true
+        if i > 0 {
+            let before = std.text.decode_char(n, std.text.char_start_before(n, i))
+            if !rules.shell_fold.is_letter_or_number(before.c) { return 2 }
+        }
+        from = i + std.text.decode_char(n, i).len
+    }
+    if found { 3 } else { -1 }
+}
+
+priv fn found_at(text: str, what: str, from: u64) -> Option<u64> {
+    if from >= text.len() { return .None }
+    try { .Some(text.find_from(what, from)?) } catch { std.NotFound {} => .None }
+}
+
+priv struct Match { rank: i64, studied: bool, at: i64, index: u64 }
+
+/// Live subjects (not archived) that match the query anywhere in their name, in any case, best match first: the whole name, then its start, then a later
+/// word's start, then anywhere. Ties go to the one studied most recently, then the order given. An empty query lists every live subject, newest first.
+/// The places of the matching subjects in `subjects`.
+pub fn find_subjects(subjects: [rules.Subject], query: str) -> Vec<u64> {
+    let found: Vec<Match> = []
+    for i in 0..subjects.len() {
+        if subjects[i].archived { continue }
+        let rank = rules.shell.match_rank(subjects[i].name, query)
+        if rank < 0 { continue }
+        let at = subjects[i].last_studied_at
+        found.push(Match { rank, studied: at.is_some(), at: at ?? 0, index: i })
+    }
+    // Newest first; never studied last.
+    found.sort_by({ a, b => a.rank.cmp(b.rank).then(b.studied.cmp(a.studied)).then(b.at.cmp(a.at)).then(a.index.cmp(b.index)) })
+    let out: Vec<u64> = []
+    for m in found { out.push(m.index) }
+    out
+}
+
+/// The name to offer as "Add <name>": the query trimmed, when no subject (archived ones included) already has that name in any case.
+pub fn addable(subjects: [rules.Subject], query: str) -> Option<str> {
+    let name = rules.classify.trim(query)
+    if name == "" { return .None }
+    let folded = rules.shell_fold.fold(name)
+    for s in subjects {
+        if rules.shell_fold.fold(s.name) == folded { return .None }
+    }
+    .Some(name)
+}
+
+/// The place of the live subject whose name is exactly the query, in any case.
+pub fn exact_subject(subjects: [rules.Subject], query: str) -> Option<u64> { named(subjects, query, false) }
+
+/// The place of the archived subject whose name is exactly the query, in any case: typed, it cannot start, and the composer says why.
+pub fn archived_named(subjects: [rules.Subject], query: str) -> Option<u64> { named(subjects, query, true) }
+
+priv fn named(subjects: [rules.Subject], query: str, archived: bool) -> Option<u64> {
+    let q = rules.shell_fold.fold(rules.classify.trim(query))
+    if q == "" { return .None }
+    for i in 0..subjects.len() {
+        if subjects[i].archived == archived && rules.shell_fold.fold(subjects[i].name) == q { return .Some(i) }
+    }
+    .None
+}
+
+/// What Start starts with nothing picked or typed: the store's `start_subject_id`, the same for the tray, the hotkey and the widget. None when nothing has
+/// been studied. Its place in `subjects`.
+pub fn start_subject(subjects: [rules.Subject], start_subject_id: Option<str>) -> Option<u64> {
+    let .Some(id) = start_subject_id else { return .None }
+    for i in 0..subjects.len() {
+        if subjects[i].id == id && !subjects[i].archived { return .Some(i) }
+    }
+    .None
+}
+
+// ---- the rail's short names and the day's meter ----
+
+/// A text's first grapheme: a letter with its marks, as a reader counts letters. It is what comes back of an empty text too.
+priv fn first_grapheme(text: str) -> str {
+    if text == "" { return "" }
+    text[0..std.text.next_grapheme(text, 0)].clone()
+}
+
+/// Whether a letter has an upper and a lower case: Latin, Greek, Cyrillic and the like. Scripts without case (CJK, Arabic, Devanagari) are told apart by it.
+priv fn cased(grapheme: str) -> bool {
+    for c in grapheme.chars() {
+        if rules.shell_fold.is_cased(c) { return true }
+    }
+    false
+}
+
+priv fn has_number(grapheme: str) -> bool {
+    for c in grapheme.chars() {
+        if rules.shell_fold.is_number(c) { return true }
+    }
+    false
+}
+
+/// A name's words: runs of letters, digits and marks that begin with a letter or a digit.
+priv fn words_of(name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word: str = ""
+    for c in name.chars() {
+        if rules.shell_fold.is_letter_or_number(c) || (word != "" && rules.shell_fold.is_mark(c)) {
+            word.push_char(c)
+        } else if word != "" {
+            words.push(word.clone())
+            word = ""
+        }
+    }
+    if word != "" { words.push(move word) }
+    words
+}
+
+/// A subject's short name on its disc on the rail, one or two letters: the first letters of its first and last words ("Math AA" gives MA, "Theory of
+/// Knowledge" TK), or the first two letters of a single word ("Economics" gives EC), in capitals. A script without case gives its first letter alone,
+/// since two letters cut out of a word there may join or read as another word, and a wide letter fills the room of two. Words are runs of letters and
+/// digits. A name with none gives its first character. The dot's colour and the full name (the button's name, and beside it on hover) tell two alike apart.
+pub fn short_name(name: str) -> str {
+    let words = words_of(rules.shell_fold.nfc(name))
+    if words.len() == 0 { return first_grapheme(rules.classify.trim(name)) }
+    let head: view str = words[0]
+    let first = first_grapheme(head)
+    if !cased(first) && !has_number(first) { return first }
+    let second = if words.len() == 1 { first_grapheme(head[first.len()..head.len()]) } else { first_grapheme(words[words.len() - 1]) }
+    let both = first.clone()
+    if cased(second) || has_number(second) { both.push(second) }
+    rules.shell_fold.upper(both)
+}
+
+/// How many of a goal meter's `cells` are lit: today's counted time against its goal. All of them only once the goal is met, at least one once any time
+/// is counted, and none on a rest day.
+pub fn meter_cells(today: rules.Today, cells: i64) -> i64 {
+    let n = std.num.max(0, cells)
+    if n == 0 || today.goal_s <= 0 { return 0 }
+    if today.streak_day || today.focused_s >= today.goal_s { return n }
+    if today.focused_s <= 0 { return 0 }
+    std.num.max(1, std.num.min(n - 1, (today.focused_s.to_f64() / today.goal_s.to_f64() * n.to_f64()).floor().to_i64()))
+}
+
+// ---- the sidebar's lists ----
+
+@derive(Eq, Show)
+pub struct Group {
+    /// The section's place in the sections given. None: the subjects in no section.
+    section: Option<u64>
+    /// Places in the subjects given.
+    subjects: Vec<u64>
+}
+
+@derive(Eq, Show)
+pub struct Lists {
+    /// Each section in order with its live subjects, then the live subjects in no section (always last, even when empty, so a row can be dropped there).
+    groups: Vec<rules.shell.Group>
+    archived: Vec<u64>
+    /// Every live subject in the tree's order: the rail's discs.
+    live: Vec<u64>
+}
+
+/// The sidebar's lists of the sections and subjects that are not deleted.
+pub fn lists(sections: [rules.Section], subjects: [rules.Subject]) -> rules.shell.Lists {
+    let ordered = rules.names.tree_order(sections, subjects)
+    let live: Vec<u64> = []
+    let archived: Vec<u64> = []
+    for i in ordered {
+        if subjects[i].archived { archived.push(i) } else { live.push(i) }
+    }
+    let by_sort: Vec<u64> = []
+    for i in 0..sections.len() { by_sort.push(i) }
+    by_sort.sort_by({ a, b => sections[a].sort.cmp(sections[b].sort).then(a.cmp(b)) })
+    let groups: Vec<rules.shell.Group> = []
+    for s in by_sort {
+        let mine: Vec<u64> = []
+        for i in live {
+            if subjects[i].section_id == .Some(sections[s].id.clone()) { mine.push(i) }
+        }
+        groups.push(rules.shell.Group { section: .Some(s), subjects: mine })
+    }
+    let loose: Vec<u64> = []
+    for i in live {
+        if !in_a_section(sections, subjects[i].section_id) { loose.push(i) }
+    }
+    groups.push(rules.shell.Group { section: .None, subjects: loose })
+    rules.shell.Lists { groups, archived, live }
+}
+
+priv fn in_a_section(sections: [rules.Section], id: Option<str>) -> bool {
+    let .Some(id) = id else { return false }
+    for s in sections {
+        if s.id == id { return true }
+    }
+    false
+}
+
+// ---- drag and keyboard sorting ----
+
+/// A row as drawn, top to bottom, in any unit.
+@derive(Eq, Show)
+pub struct RowSpan { id: str, top: f64, bottom: f64 }
+
+/// Where a group is drawn.
+@derive(Copy, Eq, Show)
+pub struct Band { top: f64, bottom: f64 }
+
+/// Where a pointer at `y` drops among rows (the dragged row left out): before the first row whose middle is below it, or after the last.
+pub fn drop_index(spans: [rules.shell.RowSpan], y: f64) -> u64 {
+    for i in 0..spans.len() {
+        if y < (spans[i].top + spans[i].bottom) / 2.0 { return i }
+    }
+    spans.len()
+}
+
+/// The group a pointer at `y` is over: the one whose span holds it, else the nearest. -1 when there are none.
+pub fn group_at(groups: [rules.shell.Band], y: f64) -> i64 {
+    let best: i64 = -1
+    let gap: f64 = 0.0
+    for i in 0..groups.len() {
+        let g = groups[i]
+        let d = if y < g.top { g.top - y } else if y > g.bottom { y - g.bottom } else { 0.0 }
+        if best < 0 || d < gap {
+            gap = d
+            best = i.to_i64()
+        }
+    }
+    best
+}
+
+/// The list with `id` taken out and put back at `index` of what is left. This whole list is what goes to the store's reorder.
+pub fn place_at(ids: [str], id: str, index: i64) -> Vec<str> {
+    let rest: Vec<str> = []
+    for x in ids {
+        if x != id { rest.push(x.clone()) }
+    }
+    let at = std.num.min(rest.len().to_i64(), std.num.max(0, index)).to_u64()
+    let out: Vec<str> = []
+    for i in 0..at { out.push(rest[i].clone()) }
+    out.push(id.clone())
+    for i in at..rest.len() { out.push(rest[i].clone()) }
+    out
+}
+
+/// One group's rows, for moving a subject by the keys.
+@derive(Eq, Show)
+pub struct Rows { section_id: Option<str>, ids: Vec<str> }
+
+/// Where a moved subject ends: its section (none: no section), and that list in its new order, the moved subject included.
+@derive(Eq, Show)
+pub struct Move { section_id: Option<str>, ids: Vec<str> }
+
+priv fn place_of(ids: [str], id: str) -> Option<u64> {
+    for i in 0..ids.len() {
+        if ids[i] == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Alt+ArrowUp or Alt+ArrowDown on a subject: one place up (`delta` -1) or down (1) in its list. From the top or bottom of a list it goes on into the
+/// neighbouring list (last in the one above, first in the one below). None at either end of everything.
+pub fn step_subject(groups: [rules.shell.Rows], id: str, delta: i64) -> Option<rules.shell.Move> {
+    for at in 0..groups.len() {
+        if place_of(groups[at].ids, id) is .Some(i) {
+            let to = i.to_i64() + delta
+            if to >= 0 && to < groups[at].ids.len().to_i64() {
+                return .Some(rules.shell.Move { section_id: groups[at].section_id.clone(), ids: rules.shell.place_at(groups[at].ids, id, to) })
+            }
+            let next = at.to_i64() + delta
+            if next < 0 || next >= groups.len().to_i64() { return .None }
+            let n = next.to_u64()
+            let ids: Vec<str> = []
+            if delta > 0 { ids.push(id.clone()) }
+            for x in groups[n].ids { ids.push(x.clone()) }
+            if delta < 0 { ids.push(id.clone()) }
+            return .Some(rules.shell.Move { section_id: groups[n].section_id.clone(), ids })
+        }
+    }
+    .None
+}
+
+/// Alt+ArrowUp or Alt+ArrowDown on a section: the sections' new order, or none at either end.
+pub fn step_section(ids: [str], id: str, delta: i64) -> Option<Vec<str>> {
+    let .Some(i) = place_of(ids, id) else { return .None }
+    let to = i.to_i64() + delta
+    if to < 0 || to >= ids.len().to_i64() { return .None }
+    .Some(rules.shell.place_at(ids, id, to))
+}
+
+// ---- the sidebar's hover intent ----
+
+/// The pointer must rest on the rail this long before the sidebar opens, so one that crosses it on the way somewhere leaves it shut.
+pub const OPEN_AFTER_MS: i64 = 120
+/// Off the sidebar this long, it slides back.
+pub const CLOSE_AFTER_MS: i64 = 300
+/// A pointer moving faster than this over the rail, in CSS px a ms, is passing through: the wait starts again.
+pub const PASSING_SPEED: f64 = 0.5
+/// A drag this far right from the window's left edge pulls the sidebar out at once.
+pub const PULL_PX: f64 = 16.0
+/// For this long after the sidebar slides out under a resting pointer, a click still means the rail button that was under it.
+pub const THROUGH_MS: i64 = 500
+/// A pointer that has moved this far, in CSS px, since the sidebar opened is aiming at the sidebar.
+pub const THROUGH_PX: f64 = 6.0
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Closed, Arming, Open, Closing }
+
+@derive(Copy, Eq, Show)
+pub struct Intent {
+    phase: rules.shell.Phase
+    /// When the current wait began (arming, closing).
+    since: i64
+    /// Whether the pointer is over the rail or the sidebar.
+    inside: bool
+    /// Where and when the pointer was last seen.
+    x: f64
+    y: f64
+    at: i64
+    /// Shut at once with the pointer on it: until the pointer moves away from that spot, it does not open again.
+    still: bool = false
+    /// A button went down on the rail and is not up yet: the sidebar waits, or it would slide in between and the click would be lost.
+    pressed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum IntentEvent {
+    Enter { t: i64, x: f64, y: f64 },
+    Move { t: i64, x: f64, y: f64 },
+    Leave { t: i64 },
+    /// A button went down on the rail.
+    Press { t: i64 },
+    /// It came up again, wherever that was.
+    Lift { t: i64 },
+    /// Opened at once: the keyboard, a pull from the edge.
+    Open { t: i64 },
+    /// Shut at once: Escape, the close button.
+    Close { t: i64 },
+    /// A menu, an input or a drag inside the sidebar was let go (or the pin taken out): with the pointer away, the grace starts now.
+    Release { t: i64 },
+    /// Time passed. `held`: a menu, an input or a drag inside is active, or the pin is in.
+    Time { t: i64, held: bool },
+}
+
+/// The shut sidebar, with no pointer seen.
+pub fn closed() -> rules.shell.Intent { rules.shell.Intent { phase: .Closed, since: 0, inside: false, x: 0.0, y: 0.0, at: 0 } }
+
+/// The pointer is on the rail or the sidebar at a place.
+priv fn seen(s: rules.shell.Intent, t: i64, x: f64, y: f64) -> rules.shell.Intent { rules.shell.Intent { inside: true, x, y, at: t, ..s } }
+
+priv fn entered(s: rules.shell.Intent, t: i64, x: f64, y: f64) -> rules.shell.Intent {
+    match s.phase {
+        .Closed => rules.shell.Intent { phase: .Arming, since: t, inside: true, x, y, at: t },
+        .Closing => rules.shell.Intent { phase: .Open, ..seen(s, t, x, y) },
+        _ => seen(s, t, x, y),
+    }
+}
+
+/// The next state of the sidebar's hover intent.
+pub fn intent_step(state: rules.shell.Intent, e: rules.shell.IntentEvent) -> rules.shell.Intent {
+    let s = state
+    let pointer: Option<(i64, f64, f64)> = match e {
+        .Enter { t, x, y } => .Some((t, x, y)),
+        .Move { t, x, y } => .Some((t, x, y)),
+        _ => .None,
+    }
+    if pointer is .Some((t, x, y)) {
+        // The press is for the rail's button, so nothing opens under it; a pull to the right still does (Open).
+        if s.pressed { return seen(s, t, x, y) }
+        // The rail comes back under a pointer that never moved, and the window says it entered: the user who pressed Escape has not asked for the sidebar.
+        if s.still {
+            if (x - s.x).hypot(y - s.y) <= rules.shell.THROUGH_PX { return rules.shell.Intent { inside: true, ..s } }
+            s = rules.shell.Intent { still: false, ..s }
+        }
+    }
+    match e {
+        .Enter { t, x, y } => entered(s, t, x, y),
+        .Move { t, x, y } => {
+            if s.phase != .Arming { return entered(s, t, x, y) }
+            let speed = (x - s.x).hypot(y - s.y) / std.num.max(1, t - s.at).to_f64()
+            rules.shell.Intent { since: if speed > rules.shell.PASSING_SPEED { t } else { s.since }, ..seen(s, t, x, y) }
+        }
+        .Leave(t) => match s.phase {
+            .Arming => rules.shell.Intent { phase: .Closed, inside: false, ..s },
+            .Open => rules.shell.Intent { phase: .Closing, since: t, inside: false, ..s },
+            _ => rules.shell.Intent { inside: false, ..s },
+        },
+        .Press(t) => if s.phase == .Closed || s.phase == .Arming { rules.shell.Intent { phase: .Closed, since: t, pressed: true, ..s } } else { s },
+        // What was pressed has opened: the sidebar stays in until the pointer moves on.
+        .Lift(_) => if s.pressed { rules.shell.Intent { pressed: false, still: s.inside, ..s } } else { s },
+        .Open(t) => rules.shell.Intent { phase: .Open, since: t, still: false, pressed: false, ..s },
+        .Close(t) => rules.shell.Intent { phase: .Closed, since: t, still: s.inside, ..s },
+        .Release(t) => if s.phase == .Open && !s.inside { rules.shell.Intent { phase: .Closing, since: t, ..s } } else { s },
+        .Time { t, held } => {
+            if s.phase == .Arming && t - s.since >= rules.shell.OPEN_AFTER_MS { return rules.shell.Intent { phase: .Open, since: t, ..s } }
+            if s.phase == .Closing {
+                if held { return rules.shell.Intent { phase: .Open, ..s } }
+                if t - s.since >= rules.shell.CLOSE_AFTER_MS { return rules.shell.Intent { phase: .Closed, since: t, ..s } }
+            }
+            s
+        }
+    }
+}
+
+/// When the intent next needs a `Time` event, or none when it is waiting for nothing.
+pub fn intent_due(s: rules.shell.Intent) -> Option<i64> {
+    match s.phase {
+        .Arming => .Some(s.since + rules.shell.OPEN_AFTER_MS),
+        .Closing => .Some(s.since + rules.shell.CLOSE_AFTER_MS),
+        _ => .None,
+    }
+}
+
+/// Whether the sidebar shows: open, or in its grace before closing.
+pub fn intent_open(s: rules.shell.Intent) -> bool { s.phase == .Open || s.phase == .Closing }
+
+/// Where the pointer was, and when.
+@derive(Copy, Eq, Show)
+pub struct Touch { x: f64, y: f64, t: i64 }
+
+/// Whether a press goes to the rail beneath the sidebar rather than the sidebar: the sidebar opened from hover intent at `opened` (where the pointer rested,
+/// and when), and the press comes soon after with the pointer still there. A user who aimed at a rail dot and clicked a moment after the sidebar slid out
+/// meant the dot, not the row that slid under the pointer.
+pub fn click_through(opened: Option<rules.shell.Touch>, at: rules.shell.Touch) -> bool {
+    let .Some(o) = opened else { return false }
+    at.t - o.t <= rules.shell.THROUGH_MS && (at.x - o.x).hypot(at.y - o.y) <= rules.shell.THROUGH_PX
+}
+
+// ---- time and minutes as text ----
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// A timer: m:ss under an hour, then h:mm:ss.
+pub fn clock_text(seconds: i64) -> str {
+    let s = std.num.max(0, seconds)
+    let h = s / 3600
+    let m = s % 3600 / 60
+    if h > 0 { "$h:${two(m)}:${two(s % 60)}" } else { "$m:${two(s % 60)}" }
+}
+
+/// Minutes as the sidebar shows them: 48m, 1h 05m.
+pub fn minutes_text(minutes: i64) -> str {
+    let m = std.num.max(0, minutes)
+    if m < 60 { "${m}m" } else { "${m / 60}h ${two(m % 60)}m" }
+}
+
+/// When something last happened, as words: "Not yet", "Just now", "5m ago", "3h ago", "Yesterday", "4 days ago", "3 weeks ago".
+pub fn ago_text(then: Option<i64>, now: i64, zone: base.zone.Zone) -> str {
+    let .Some(was) = then else { return "Not yet" }
+    let mins = std.i64.div_floor(now - was, 60000)
+    let days = zone.days_apart(was, now)
+    if days == 0 || mins < 60 {
+        if mins < 1 { return "Just now" }
+        if mins < 60 { return "${mins}m ago" }
+        return "${mins / 60}h ago"
+    }
+    if days == 1 { return "Yesterday" }
+    if days < 14 { return "$days days ago" }
+    "${days / 7} weeks ago"
+}
+
+/// A running session's ticks come once a minute; between them the timer runs on by the clock, up to this many seconds past the last one.
+pub const RUN_ON_S: i64 = 60
+
+/// The seconds a clock-driven timer shows: the focused seconds of the last tick, plus the time since they were seen, up to a minute. The session's times do
+/// not say when that tick came (a sleep counts nowhere), so the caller keeps when it first saw them: a sleep or a late tick never runs it on by more than
+/// a minute, and it never starts ahead of the store.
+pub fn live_seconds(focused_s: i64, seen_at: i64, now: i64) -> i64 {
+    focused_s + std.num.min(rules.shell.RUN_ON_S, std.num.max(0, std.i64.div_floor(now - seen_at, 1000)))
+}
+
+/// When a clock-driven session's last tick came, as near as its first sight at `now` can tell (after a restart, mid-minute): when its focused, idle and
+/// distracted time together reached what they hold, if that is within the last minute. Later than that a sleep lies somewhere in between, which counts
+/// nowhere, so the tick is taken to come now.
+pub fn last_tick_at(started_at: i64, focused_s: i64, idle_s: i64, distracted_s: i64, now: i64) -> i64 {
+    let reached = started_at + (focused_s + idle_s + distracted_s) * 1000
+    if reached <= now && now - reached <= rules.shell.RUN_ON_S * 1000 { reached } else { now }
+}
+
+/// A session counts from this many focused seconds (decision 4).
+pub const COUNTS_FROM_S: i64 = rules.growth.MIN_SESSION_S
+
+/// What a stopped session says, briefly.
+pub fn stop_text(name: str, focused_s: i64, counted: bool) -> str {
+    if counted { "$name: ${focused_s / 60} min. Counted." } else { "Under 10 minutes, so this one does not count." }
+}
+
+// ---- a subject's colour in the shell ----
+
+/// The ground the shell is made of, and the least a subject's colour must stand off it to be seen as a shape (WCAG 1.4.11).
+pub const GROUND: str = "#0e0d0b"
+priv const GROUND_LEAST: f64 = 3.0
+
+priv fn linear(v: f64) -> f64 { if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) } }
+
+priv fn luminance(c: base.V3) -> f64 { 0.2126 * linear(c.x) + 0.7152 * linear(c.y) + 0.0722 * linear(c.z) }
+
+priv fn ratio(a: f64, b: f64) -> f64 { (a.max(b) + 0.05) / (a.min(b) + 0.05) }
+
+/// How far two colours stand apart, 1 to 21 (WCAG).
+pub fn contrast(a: str, b: str) -> f64 { ratio(luminance(base.hex(a)), luminance(base.hex(b))) }
+
+priv fn is_color(hex: str) -> bool {
+    let b: [u8] = hex
+    if b.len() != 7 || b[0] != '#' { return false }
+    for i in 1..7 {
+        let c = b[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+/// A colour in whole steps of 255, as it is shown.
+priv fn shown(c: base.V3) -> base.V3 { base.v3(base.round_up(c.x * 255.0) / 255.0, base.round_up(c.y * 255.0) / 255.0, base.round_up(c.z * 255.0) / 255.0) }
+
+/// A subject's colour in the shell as numbers, 0 to 1 each: lifted to full strength as its leaves and label are in the garden, and then, for the
+/// few colours still too dark to be seen as a shape on the shell's ground (a deep blue or a black from an import), paled a tenth at a time until
+/// it stands 3:1 off it. Every pigment is far past that as it is, so a pigment is exactly its garden colour. Grey for a colour that cannot be read.
+pub fn ui_rgb(hex: str) -> base.V3 {
+    if !is_color(hex) { return base.v3(142.0 / 255.0, 149.0 / 255.0, 140.0 / 255.0) }
+    // The garden's glow (scene's subject_glow): the colour at full strength, a tenth towards white.
+    let c = base.hex(hex)
+    let white = base.v3(1.0, 1.0, 1.0)
+    let rgb = c.mul(1.0 / c.x.max(c.y).max(c.z).max(0.000001)).mix(white, 0.1).clamp01()
+    let ground = luminance(base.hex(rules.shell.GROUND))
+    // 40 steps reach white to within a sixtieth, which stands 19:1 off the ground.
+    let i: u64 = 0
+    while i < 40 && (luminance(shown(rgb)) + 0.05) / (ground + 0.05) < GROUND_LEAST {
+        rgb = rgb.add_by(white.sub(rgb), 0.1)
+        i += 1
+    }
+    shown(rgb)
+}
+
+/// A subject's colour as the shell and the charts show it, as CSS: the colour its leaves have in the garden, never under 3:1 off the shell's ground.
+pub fn ui_color(hex: str) -> str {
+    let c = rules.shell.ui_rgb(hex)
+    "rgb(${base.round_up(c.x * 255.0).to_i64()} ${base.round_up(c.y * 255.0).to_i64()} ${base.round_up(c.z * 255.0).to_i64()})"
+}
+
+/// The inks a word may be written in on a subject's colour (a disc's short name, Start): the shell's own black, white, and black for the few colours between.
+pub const BADGE_INKS: [str; 3] = ["#0e0d0b", "#ffffff", "#000000"]
+
+/// The least a short name stands off its disc (WCAG 1.4.3, small text).
+pub const BADGE_LEAST: f64 = 4.5
+
+/// How far an ink stands off a subject's colour in the shell (`ui_color`), 1 to 21.
+pub fn badge_contrast(hex: str, ink: str) -> f64 { ratio(luminance(rules.shell.ui_rgb(hex)), luminance(base.hex(ink))) }
+
+/// The ink a word is written in on a subject's colour: the first of the shell's black, white and black that stands 4.5:1 off it. Black or
+/// white always does (the worse of the two is never under 4.58:1), so every colour a subject can have gets a name that reads.
+pub fn badge_ink(hex: str) -> str {
+    for i in 0..3 {
+        if rules.shell.badge_contrast(hex, rules.shell.BADGE_INKS[i]) >= rules.shell.BADGE_LEAST { return rules.shell.BADGE_INKS[i].clone() }
+    }
+    "#000000"
+}

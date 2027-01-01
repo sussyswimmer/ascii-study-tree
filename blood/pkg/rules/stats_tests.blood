@@ -1,0 +1,875 @@
+namespace rules.stats
+
+// ---- building rows ----
+
+// 2026-12-21 is a Monday.
+priv const TODAY: str = "2026-12-21"
+priv const MINUTE: i64 = 60000
+priv const HOUR: i64 = 3600000
+
+/// A run from so many minutes after the session's start, so many minutes long.
+priv struct RunIn { from: i64, minutes: i64, by: str }
+/// A blocked attempt: the rule, when it came, its answer ("" for none yet) and when that was pressed (-1: not kept), in minutes after the start.
+priv struct BlockIn { rule: str, at: i64, answer: str, pressed: i64 }
+/// A day and its minutes.
+priv struct DayIn { date: str, minutes: i64 }
+
+/// What a session is made from. Left out: one run of `focus` minutes, ending with it, all of it on the UTC day it started.
+priv struct In {
+    subject: str = "econ",
+    source: rules.Source = .Manual,
+    runs: Vec<RunIn> = [],
+    no_runs: bool = false,
+    focus: i64 = -1,
+    idle: i64 = 0,
+    distracted: i64 = 0,
+    end: i64 = -1,
+    days: Vec<DayIn> = [],
+    blocks: Vec<BlockIn> = [],
+}
+
+/// "2026-12-21 10:00" as UTC ms.
+priv fn utc(text: str) -> i64 {
+    let parts = std.text.split(text, " ")
+    let clock = std.text.split(parts[1], ":")
+    (base.zone.day_number(parts[0]) * 24 + (std.text.parse_i64(clock[0]) ?? 0)) * HOUR + (std.text.parse_i64(clock[1]) ?? 0) * MINUTE
+}
+priv fn run(from: i64, minutes: i64, by: str) -> RunIn { RunIn { from, minutes, by: by.clone() } }
+priv fn press(rule: str, at: i64, answer: str, pressed: i64) -> BlockIn { BlockIn { rule: rule.clone(), at, answer: answer.clone(), pressed } }
+
+priv fn session_at(start: i64, x: In) -> rules.StatsSession {
+    let list: Vec<RunIn> = x.runs.clone()
+    if list.len() == 0 && !x.no_runs { list.push(run(0, if x.focus < 0 { 30 } else { x.focus }, "stop")) }
+    let sum: i64 = 0
+    let last: i64 = 0
+    let runs: Vec<rules.StatsRun> = []
+    for r in list {
+        sum = sum + r.minutes
+        last = std.num.max(last, r.from + r.minutes)
+        runs.push(rules.StatsRun { started_at: start + r.from * MINUTE, ended_at: start + (r.from + r.minutes) * MINUTE, ended_by: .Some(r.by.clone()) })
+    }
+    let focus = if x.focus < 0 { sum } else { x.focus }
+    let days: Vec<rules.StatsDay> = []
+    for d in x.days { days.push(rules.StatsDay { date: d.date.clone(), focused_s: d.minutes * 60 }) }
+    if days.len() == 0 { days.push(rules.StatsDay { date: base.zone.Zone.utc().day(start), focused_s: focus * 60 }) }
+    let blocks: Vec<rules.StatsBlock> = []
+    for b in x.blocks {
+        let responded_at: Option<i64> = if b.pressed < 0 { .None } else { .Some(start + b.pressed * MINUTE) }
+        blocks.push(rules.StatsBlock { rule_id: b.rule.clone(), at: start + b.at * MINUTE, response: rules.parse_block_response(b.answer), responded_at })
+    }
+    rules.StatsSession {
+        id: "",
+        subject_id: x.subject.clone(),
+        source: x.source,
+        open: false,
+        started_at: start,
+        ended_at: start + (if x.end < 0 { last } else { x.end }) * MINUTE,
+        focused_s: focus * 60,
+        idle_s: x.idle * 60,
+        distracted_s: x.distracted * 60,
+        days,
+        runs,
+        blocks,
+    }
+}
+priv fn session(start: str, x: In) -> rules.StatsSession { session_at(utc(start), x) }
+priv fn focused(start: str, minutes: i64) -> rules.StatsSession { session(start, In { focus: minutes }) }
+
+/// A daily row's goal, freeze and, above 0, its focused minutes in place of the sessions' own.
+priv struct Row { date: str, goal: i64 = 120, freeze: bool = false, focused: i64 = 0 }
+
+priv fn four_digits(n: u64) -> str {
+    let text = "$n"
+    while text.len() < 4 { text = "0$text" }
+    text
+}
+priv fn subject_row(id: str, section: str, name: str, color: str, sort: i64) -> rules.StatsSubject {
+    rules.StatsSubject { id: id.clone(), section_id: if section == "" { .None } else { .Some(section.clone()) }, name: name.clone(), color: color.clone(), sort, archived: false, deleted: false, points: 0 }
+}
+priv fn rule_row(id: str, label: str, deleted: bool) -> rules.StatsRule { rules.StatsRule { id: id.clone(), label: label.clone(), deleted } }
+
+/// Rows as the store keeps them: the daily table from the sessions' days, with these goals and marks laid over.
+priv fn data_on(today: str, list: Vec<rules.StatsSession>, rows: Vec<Row>) -> rules.StatsData {
+    let focus: Map<str, i64> = Map.new()
+    let dates: Vec<str> = [today.clone()]
+    focus.insert(today.clone(), 0)
+    let sessions: Vec<rules.StatsSession> = []
+    for i in 0..list.len() {
+        let s = list[i].clone()
+        s.id = "s${four_digits(i + 1)}"
+        for d in s.days {
+            if !focus.contains(d.date) { dates.push(d.date.clone()) }
+            focus.insert(d.date.clone(), (focus.get_cloned_str(d.date) ?? 0) + d.focused_s)
+        }
+        sessions.push(s)
+    }
+    for r in rows {
+        if !focus.contains(r.date) { dates.push(r.date.clone()) }
+        let had = focus.get_cloned_str(r.date) ?? 0
+        focus.insert(r.date.clone(), if r.focused > 0 { r.focused * 60 } else { had })
+    }
+    sessions.sort_by({ a, b => Ord.cmp(a.started_at, b.started_at).then(std.text.cmp(a.id, b.id)) })
+    dates.sort_by({ a, b => std.text.cmp(a, b) })
+    let daily: Vec<rules.StatsDaily> = []
+    for date in dates {
+        let goal_s: i64 = 7200
+        let freeze_used = false
+        for r in rows {
+            if r.date == date {
+                goal_s = r.goal * 60
+                freeze_used = r.freeze
+            }
+        }
+        let focused_s = focus.get_cloned_str(date) ?? 0
+        daily.push(rules.StatsDaily { date: date.clone(), focused_s, goal_s, streak_day: goal_s > 0 && focused_s >= goal_s, freeze_used })
+    }
+    rules.StatsData {
+        now: utc("$today 20:00"),
+        today: today.clone(),
+        sections: [rules.StatsSection { id: "ib", name: "IB", sort: 0, deleted: false }, rules.StatsSection { id: "sat", name: "SAT", sort: 1, deleted: false }],
+        subjects: [subject_row("econ", "ib", "Econ", "#A63A2B", 0), subject_row("math", "ib", "Math", "#2F4A8A", 1), subject_row("read", "sat", "Reading", "#1F6B52", 0), subject_row("hob", "", "Chess", "#855510", 0)],
+        rules: [rule_row("yt", "YouTube", false), rule_row("dc", "Discord", false)],
+        sessions,
+        daily,
+    }
+}
+priv fn data_of(list: Vec<rules.StatsSession>) -> rules.StatsData { data_on(TODAY, list, []) }
+priv fn days_of(rows: Vec<Row>) -> rules.StatsData { data_on(TODAY, [], rows) }
+
+priv fn range(from: str, to: str) -> Range { Range { from: from.clone(), to: to.clone() } }
+priv fn today_only() -> Range { range(TODAY, TODAY) }
+priv fn all() -> Query { Query { range: .All } }
+priv fn day() -> Query { Query { range: .Today } }
+priv fn custom() -> Query { Query { range: .Custom } }
+priv fn zulu() -> base.zone.Zone { base.zone.Zone.utc() }
+priv fn minutes(seconds: f64) -> str { csv_cell(.Number(seconds / 60.0)) }
+priv fn whole(seconds: i64) -> str { minutes(seconds.to_f64()) }
+priv fn perhaps(seconds: Option<f64>) -> str { match seconds { .Some(s) => minutes(s), .None => "-" } }
+priv fn joined(list: Vec<str>) -> str { std.text.join(list, ",") }
+
+/// The cells above 0 of a grid, as weekday 1 to 7, hour and minutes.
+priv fn cells(grid: HourGrid) -> str {
+    let out: Vec<str> = []
+    for d in 0..grid.rows.len() {
+        for h in 0..grid.rows[d].len() {
+            if grid.rows[d][h] > 0.0 { out.push("${d + 1} $h ${minutes(grid.rows[d][h])}") }
+        }
+    }
+    joined(out)
+}
+
+// ---- 1. Ranges: whole local days, ends included ----
+
+priv fn range_text(data: rules.StatsData, q: Query, term: str) -> str {
+    match resolve_range(data, q, term, zulu()) { .Some(r) => "${r.from} to ${r.to}", .None => "none" }
+}
+priv fn between(from: str, to: str) -> Query {
+    Query { range: .Custom, from: if from == "" { .None } else { .Some(from.clone()) }, to: if to == "" { .None } else { .Some(to.clone()) } }
+}
+
+test "ranges: today, 7d, 30d, term and all, both ends included, and a term unset or ahead" {
+    let data = data_of([session("2026-11-03 10:00", In {}), session("2026-12-21 10:00", In {})])
+    assert range_text(data, day(), "") == "2026-12-21 to 2026-12-21"
+    // Today and the 6 days before, or the 29.
+    assert range_text(data, Query { range: .Week }, "") == "2026-12-15 to 2026-12-21"
+    assert range_text(data, Query { range: .Month }, "") == "2026-11-22 to 2026-12-21"
+    let term = Query { range: .Term }
+    assert range_text(data, term, "2026-09-01") == "2026-09-01 to 2026-12-21"
+    assert range_text(data, term, "2026-12-21") == "2026-12-21 to 2026-12-21"
+    for unset in ["", "2026-12-22", "2026-02-30", "soon"] { assert "$unset ${range_text(data, term, unset)}" == "$unset none" }
+    // From the first day with counted time.
+    assert range_text(data, all(), "") == "2026-11-03 to 2026-12-21"
+    assert range_text(data_of([]), all(), "") == "2026-12-21 to 2026-12-21"
+    // A daily row with time and no session (an old garden) still starts All.
+    assert range_text(days_of([Row { date: "2026-10-01", focused: 20 }]), all(), "") == "2026-10-01 to 2026-12-21"
+    // The ends count: four sessions around a week's two ends.
+    let edge = data_of([session("2026-12-14 23:59", In {}), session("2026-12-15 00:00", In {}), session("2026-12-21 23:59", In {}), session("2026-12-22 00:00", In {})])
+    assert overview(edge, Query { range: .Week }, range("2026-12-15", "2026-12-21"), zulu()).sessions == 2
+    assert first_counted_day(edge) == .Some("2026-12-14")
+    assert first_counted_day(data_of([])) is .None
+}
+
+test "custom ranges: one day, never past today, a year half typed, and the ones that are no range" {
+    let data = data_of([session("2026-11-03 10:00", In {}), session("2026-12-21 10:00", In {})])
+    assert range_text(data, between("2026-11-01", "2026-11-30"), "") == "2026-11-01 to 2026-11-30"
+    assert range_text(data, between("2026-11-05", "2026-11-05"), "") == "2026-11-05 to 2026-11-05"
+    assert range_text(data, between("2028-02-29", "2028-02-29"), "") == "none"
+    assert range_text(data, between("2026-12-01", "2027-03-01"), "") == "2026-12-01 to 2026-12-21"
+    assert range_text(data, between("0202-12-01", "2026-12-01"), "") == "1970-01-01 to 2026-12-01"
+    for p in [("2026-12-05", "2026-12-04"), ("2026-12-05", ""), ("", "2026-12-05"), ("2026-12-5", "2026-12-06"), ("2026-13-01", "2026-12-06"), ("2025-02-29", "2026-12-06")] {
+        assert "${p.0} ${p.1} ${range_text(data, between(p.0, p.1), "")}" == "${p.0} ${p.1} none"
+    }
+}
+
+test "a range's name is read back" {
+    for kind in [RangeKind.Today, RangeKind.Week, RangeKind.Month, RangeKind.Term, RangeKind.All, RangeKind.Custom] { assert (match parse_range_kind(kind.word()) { .Some(k) => k.word(), .None => "" }) == kind.word() }
+    assert RangeKind.Week.word() == "7d" && RangeKind.Month.word() == "30d"
+    assert parse_range_kind("8d") is .None
+}
+
+// ---- 2. Filters ----
+
+priv fn day_sessions() -> Vec<rules.StatsSession> {
+    [
+        session("2026-12-21 08:00", In { focus: 30 }),
+        session("2026-12-21 09:00", In { focus: 20, source: .Auto }),
+        session("2026-12-21 10:00", In { subject: "math", focus: 40 }),
+        session("2026-12-21 11:00", In { subject: "read", focus: 50, source: .Auto }),
+        session("2026-12-21 12:00", In { subject: "hob", focus: 15 }),
+    ]
+}
+priv fn total(data: rules.StatsData, q: Query) -> i64 { overview(data, q, today_only(), zulu()).total_s / 60 }
+
+test "filters: section, subject and source together" {
+    let data = data_of(day_sessions())
+    assert total(data, day()) == 155
+    assert total(data, Query { range: .Today, section_id: .Some("ib") }) == 90
+    assert total(data, Query { range: .Today, section_id: .Some("ib"), source: .Some(.Manual) }) == 70
+    assert total(data, Query { range: .Today, section_id: .Some("ib"), source: .Some(.Manual), subject_id: .Some("econ") }) == 30
+    assert total(data, Query { range: .Today, source: .Some(.Auto) }) == 70
+    // A subject outside the section: nothing is both.
+    assert total(data, Query { range: .Today, section_id: .Some("sat"), subject_id: .Some("econ") }) == 0
+    assert total(data, Query { range: .Today, section_id: .Some(NO_SECTION) }) == 15
+    assert !is_filtered(all())
+    assert is_filtered(Query { range: .All, section_id: .Some(NO_SECTION) })
+    assert is_filtered(Query { range: .All, source: .Some(.Auto) })
+    assert is_filtered(Query { range: .All, subject_id: .Some("econ") })
+    // Every view follows the filters.
+    let auto = Query { range: .Today, source: .Some(.Auto) }
+    assert lockin(data, auto, today_only(), zulu()).runs == 2
+    let ids: Vec<str> = []
+    for s in by_subject(data, auto, today_only()).subjects { ids.push(s.id.clone()) }
+    assert joined(ids) == "read,econ"
+    let hours: Vec<str> = []
+    for b in rhythm(data, auto, today_only(), zulu()).best { hours.push("${b.hour}") }
+    assert joined(hours) == "11,9"
+    assert (match records(data, auto, zulu()).longest_session { .Some(s) => s.subject.clone(), .None => "" }) == "Reading"
+    assert trend(data, auto, today_only()).points[0].focused_s == 4200.0
+}
+
+priv fn query_text(q: Query) -> str {
+    let source = match q.source { .Some(s) => s.word(), .None => "-" }
+    "${q.range.word()} ${q.section_id.clone() ?? "-"} ${q.subject_id.clone() ?? "-"} $source"
+}
+
+test "changing the section clears a subject outside it, and only then; a subject's section is the one it is in now" {
+    let data = data_of(day_sessions())
+    assert query_text(pick_section(data, Query { range: .Week, subject_id: .Some("econ"), source: .Some(.Auto) }, .Some("sat"))) == "7d sat - auto"
+    assert query_text(pick_section(data, Query { range: .Week, subject_id: .Some("econ") }, .Some("ib"))) == "7d ib econ -"
+    assert query_text(pick_section(data, Query { range: .Week, subject_id: .Some("econ"), section_id: .Some("ib") }, .None)) == "7d - econ -"
+    assert query_text(pick_section(data, Query { range: .Week, subject_id: .Some("hob") }, .Some(NO_SECTION))) == "7d  hob -"
+    // Math moved to SAT takes its old time along.
+    let moved = data.clone()
+    moved.subjects[1].section_id = .Some("sat")
+    assert total(moved, Query { range: .Today, section_id: .Some("sat") }) == 90
+}
+
+test "a deleted subject's time still counts under its name, and one merged away does not show" {
+    let sessions = day_sessions()
+    sessions.push(session("2026-12-21 14:00", In { subject: "old", focus: 50 }))
+    let gone = data_of(sessions)
+    gone.sections.push(rules.StatsSection { id: "was", name: "Term 1", sort: 2, deleted: true })
+    let subjects: Vec<rules.StatsSubject> = [
+        rules.StatsSubject { deleted: true, ..subject_row("merged", "ib", "Economics", "#7A3B73", 0) },
+        rules.StatsSubject { deleted: true, points: 12, ..subject_row("old", "was", "Latin", "#1E6478", 0) },
+    ]
+    for s in gone.subjects { subjects.push(s.clone()) }
+    gone.subjects = subjects
+    let by = by_subject(gone, day(), today_only())
+    let rows: Vec<str> = []
+    let shares = 0.0
+    for s in by.subjects {
+        rows.push("${s.label}|${s.section}|${whole(s.focused_s)}|${s.deleted}")
+        shares = shares + s.share
+    }
+    // Most time first, a tie in tree order.
+    assert joined(rows) == "Econ|IB|50|false,Reading|SAT|50|false,Latin (removed)|Term 1 (removed)|50|true,Math|IB|40|false,Chess|No section|15|false"
+    assert by.total_s == 205 * 60
+    let sections: Vec<str> = []
+    for s in by.sections { sections.push("${s.id}|${s.label}|${whole(s.focused_s)}") }
+    assert joined(sections) == "ib|IB|90,sat|SAT|50,was|Term 1 (removed)|50,|No section|15"
+    assert std.text.fmt_f64_fixed(shares, 9) == "1.000000000"
+    assert by.subjects[3].share == 40.0 / 205.0
+    let choices = filter_choices(gone, all())
+    let offered: Vec<str> = []
+    for s in choices.sections { offered.push("${s.id}|${s.label}") }
+    assert joined(offered) == "ib|IB,sat|SAT,was|Term 1 (removed),|No section"
+    let named: Vec<str> = []
+    for s in choices.subjects { named.push("${s.id}|${s.label}|${s.color}") }
+    assert joined(named) == "econ|Econ|#A63A2B,math|Math|#2F4A8A,read|Reading|#1F6B52,hob|Chess|#855510,old|Latin (removed)|#1E6478"
+    let inside = filter_choices(gone, Query { range: .All, section_id: .Some("sat") }).subjects
+    assert inside.len() == 1
+    assert inside[0].id == "read"
+}
+
+// ---- 3. Overview ----
+
+test "overview: a day's own minutes against the sessions that started on it, over midnight" {
+    // 23:40 to 00:40 with 60 focused minutes, 20 before midnight; and a 30-minute one on the 20th with 6 idle and 4 distracted.
+    let over = session("2026-12-20 23:40", In { focus: 60, days: [DayIn { date: "2026-12-20", minutes: 20 }, DayIn { date: TODAY, minutes: 40 }] })
+    let short = session("2026-12-20 10:00", In { focus: 30, idle: 6, distracted: 4, end: 40 })
+    let data = data_of([over, short])
+    // Today holds its 40 minutes and no session.
+    let today = overview(data, day(), today_only(), zulu())
+    assert "${whole(today.total_s)} ${today.sessions} ${perhaps(today.average_s)} ${perhaps(today.ratio)} ${today.empty}" == "40 0 - - false"
+    // 90 focused of 100 minutes.
+    let before = overview(data, custom(), range("2026-12-20", "2026-12-20"), zulu())
+    assert "${whole(before.total_s)} ${before.sessions} ${perhaps(before.average_s)}" == "50 2 45"
+    assert before.ratio == .Some(0.9)
+    // Today against the goal is never filtered, by range nor by subject.
+    assert before.today == TodayStats { focused_s: 2400, goal_s: 7200, streak_day: false }
+    assert overview(data, Query { range: .Today, subject_id: .Some("math") }, today_only(), zulu()).today.focused_s == 2400
+    // Its run crosses midnight too: Sunday 23:00 and Monday 0:00.
+    assert cells(rhythm(data, all(), range("2026-12-20", TODAY), zulu()).grid) == "1 0 40,7 10 30,7 23 20"
+    // A first session that began before midnight and was credited after it: All holds it.
+    let late = data_of([session("2026-12-20 23:55", In { focus: 30, days: [DayIn { date: TODAY, minutes: 30 }] })])
+    assert first_counted_day(late) == .Some(TODAY)
+    assert range_text(late, all(), "") == "2026-12-20 to 2026-12-21"
+    assert overview(late, all(), range("2026-12-20", TODAY), zulu()).sessions == 1
+}
+
+test "overview: a freeze and a rest day neither add to the streak nor break it, and filters leave it alone" {
+    let streaky = days_of([
+        Row { date: "2026-12-14", goal: 30, focused: 30 },
+        Row { date: "2026-12-15", goal: 30, focused: 45 },
+        Row { date: "2026-12-16", goal: 30, focused: 31 },
+        Row { date: "2026-12-17", goal: 30, focused: 10, freeze: true },
+        Row { date: "2026-12-18", goal: 30, focused: 30 },
+        Row { date: "2026-12-19", goal: 0 },
+        Row { date: "2026-12-20", goal: 30, focused: 60 },
+        Row { date: "2026-12-21", goal: 30, focused: 5 },
+    ])
+    assert overview(streaky, Query { range: .Today, source: .Some(.Auto) }, today_only(), zulu()).streak == StreakStats { current: 5, best: 5 }
+}
+
+// ---- 4. Trend ----
+
+priv fn points_text(t: Trend) -> str {
+    let out: Vec<str> = []
+    for p in t.points { out.push("${p.label} ${minutes(p.focused_s)} ${perhaps(p.average)} ${perhaps(p.goal_s)}") }
+    joined(out)
+}
+
+test "trend: the 7-day average where history starts, and the goal line that hides when filtered" {
+    // 10 minutes on the 1st, 20 on the 2nd, on to 100 on the 10th.
+    let sessions: Vec<rules.StatsSession> = []
+    for i in 1i64..11 { sessions.push(focused("2026-12-${if i < 10 { "0$i" } else { "$i" }} 10:00", i * 10)) }
+    let data = data_on("2026-12-10", sessions, [])
+    let t = trend(data, custom(), range("2026-11-29", "2026-12-10"))
+    assert t.unit == .Day
+    // The average holds 7 days once there are 7, and never days before the first.
+    assert points_text(t) == joined([
+        "2026-11-29 0 - -",
+        "2026-11-30 0 - -",
+        "2026-12-01 10 10 120",
+        "2026-12-02 20 15 120",
+        "2026-12-03 30 20 120",
+        "2026-12-04 40 25 120",
+        "2026-12-05 50 30 120",
+        "2026-12-06 60 35 120",
+        "2026-12-07 70 40 120",
+        "2026-12-08 80 50 120",
+        "2026-12-09 90 60 120",
+        "2026-12-10 100 70 120",
+    ])
+    // It reaches back before the range.
+    assert points_text(trend(data, custom(), range("2026-12-09", "2026-12-10"))) == "2026-12-09 90 60 120,2026-12-10 100 70 120"
+    assert points_text(trend(data, Query { range: .Custom, subject_id: .Some("econ") }, range("2026-12-01", "2026-12-02"))) == "2026-12-01 10 10 -,2026-12-02 20 15 -"
+    // Filtered to a subject begun later, the average still counts the days from the garden's first: 40 minutes over 4 days.
+    let late = data_on("2026-12-10", [focused("2026-12-01 10:00", 70), session("2026-12-04 10:00", In { subject: "math", focus: 40 })], [])
+    assert points_text(trend(late, Query { range: .Custom, subject_id: .Some("math") }, range("2026-12-04", "2026-12-04"))) == "2026-12-04 40 10 -"
+}
+
+test "trend: 92 days are days and 93 are weeks, each its mean minutes a day" {
+    // 2026-09-21 is a Monday and 92 days end on 2026-12-21.
+    let days = buckets(range("2026-09-21", TODAY))
+    assert days.unit == .Day && days.list.len() == 92
+    let weeks = buckets(range("2026-09-20", TODAY))
+    assert weeks.unit == .Week && weeks.list.len() == 15
+    // Weeks run Monday to Sunday, the first and last cut to the range.
+    assert weeks.list[0] == Bucket { from: "2026-09-20", to: "2026-09-20", label: "2026-09-20" }
+    assert weeks.list[1] == Bucket { from: "2026-09-21", to: "2026-09-27", label: "2026-09-21 to 2026-09-27" }
+    assert weeks.list[14] == Bucket { from: "2026-12-21", to: "2026-12-21", label: "2026-12-21" }
+    // 70 + 140 over 7 days is 30; Sunday the 20th alone 45; this Monday so far 25.
+    let weekly = data_on(TODAY, [focused("2026-09-20 10:00", 45), focused("2026-09-21 10:00", 70), focused("2026-09-27 10:00", 140), focused("2026-12-21 10:00", 25)], [Row { date: "2026-09-22", goal: 60 }, Row { date: "2026-09-27", goal: 0 }])
+    let w = trend(weekly, custom(), range("2026-09-20", TODAY))
+    let means: Vec<str> = []
+    for i in [0u64, 1, 2, 14] { means.push(minutes(w.points[i].focused_s)) }
+    assert joined(means) == "45,30,0,25"
+    for p in w.points { assert p.average is .None }
+    // The mean goal of the days on record: 120, 60 and 0 minutes.
+    assert w.points[1].goal_s == .Some(3600.0)
+    assert w.points[2].goal_s is .None
+    // The calendar has every day.
+    assert w.days.len() == 93
+    assert w.days[0] == DayTime { date: "2026-09-20", focused_s: 2700 }
+    assert w.days[92] == DayTime { date: TODAY, focused_s: 1500 }
+    assert trend(data_of([]), Query { range: .Week }, range("2026-12-15", TODAY)).empty
+}
+
+// ---- 5. Lock-in ----
+
+test "lock-in: every bin edge, the long runs, the longest and its tie" {
+    let runs: Vec<RunIn> = []
+    let from: i64 = 0
+    for len in [4i64, 5, 9, 10, 14, 15, 24, 25, 39, 40, 59, 60, 89, 90, 200] {
+        runs.push(run(from, len, "idle"))
+        from = from + len + 1
+    }
+    let s = session("2026-12-21 00:00", In { runs })
+    // One ms short of each edge falls in the bin below; a run with no time in it is no run.
+    for m in [5i64, 10, 15, 25, 40, 60, 90] { s.runs.push(rules.StatsRun { started_at: s.started_at, ended_at: s.started_at + m * MINUTE - 1, ended_by: .Some("idle") }) }
+    s.runs.push(rules.StatsRun { started_at: s.started_at, ended_at: s.started_at, ended_by: .Some("idle") })
+    let v = lockin(data_of([s]), day(), today_only(), zulu())
+    let bins: Vec<str> = []
+    for b in v.bins { bins.push("${b.label}=${b.count}") }
+    assert joined(bins) == "Under 5=2,5 to 9=3,10 to 14=3,15 to 24=3,25 to 39=3,40 to 59=3,60 to 89=3,90 or more=2"
+    assert "${v.runs} ${v.over25} ${v.over60} ${v.over90}" == "22 11 5 2"
+    assert longest_text(v) == "12000 Econ 2026-12-21"
+    // Two runs as long: the earliest. And the session's day decides, not the run's.
+    let tie = data_of([session("2026-12-20 23:00", In { subject: "math", runs: [run(0, 10, "idle"), run(90, 50, "stop")] }), focused("2026-12-21 09:00", 50)])
+    assert longest_text(lockin(tie, all(), range("2026-12-20", TODAY), zulu())) == "3000 Math 2026-12-21"
+    assert lockin(tie, all(), today_only(), zulu()).runs == 1
+}
+priv fn longest_text(v: Lockin) -> str { match v.longest { .Some(r) => "${csv_cell(.Number(r.seconds))} ${r.subject} ${r.day}", .None => "none" } }
+
+// ---- 6. Blocked ----
+
+// Focus 0 to 20, away 20 to 23, focus 23 to 40, away 40 to 44, focus 44 to 46.
+priv fn broken_runs() -> Vec<RunIn> { [run(0, 20, "distract"), run(23, 17, "distract"), run(44, 2, "distract")] }
+// Minutes reclaimed and given away in a session of those runs that ends `end` minutes in.
+priv fn after(end: i64, blocks: Vec<BlockIn>) -> str {
+    let v = blocked(data_of([session("2026-12-21 10:00", In { runs: broken_runs(), end, distracted: 7, blocks: blocks.clone() })]), day(), today_only(), zulu())
+    "${minutes(v.reclaimed_s)} ${minutes(v.given_away_s)}"
+}
+
+test "blocked: reclaimed and given away stop at the session's end and count an overlap once" {
+    // Pressed at 21, focused from 23: 3 of the 5 minutes to 26.
+    assert after(50, [press("yt", 20, "back", 21)]) == "3 0"
+    // 41 to 46 with focus from 44 to 46: 3 minutes given away.
+    assert after(50, [press("yt", 40, "allow5", 41)]) == "0 3"
+    // Nothing studied after it.
+    assert after(50, [press("yt", 46, "back", 47)]) == "0 0"
+    // The session ends at 50, so 2 minutes and not 5.
+    assert after(50, [press("yt", 46, "allow5", 48)]) == "0 2"
+    // Ends at 45: focus from 44 on is 1 minute.
+    assert after(45, [press("yt", 40, "back", 42)]) == "1 0"
+    // A press after the end gives nothing away.
+    assert after(50, [press("yt", 49, "allow5", 51)]) == "0 0"
+    // A row with no time of its own is measured from when the overlay came up: 22 to 27.
+    assert after(50, [press("yt", 22, "back", -1)]) == "4 0"
+    assert after(50, [press("yt", 20, "ignored", -1), press("yt", 40, "", -1)]) == "0 0"
+    // Back at 21 and at 22 cover 21 to 27, with focus from 23. Allow 5 at 41 and 43 cover 41 to 48: 7 less 2.
+    assert after(50, [press("yt", 20, "back", 21), press("dc", 21, "back", 22)]) == "4 0"
+    assert after(50, [press("yt", 40, "allow5", 41), press("dc", 42, "allow5", 43)]) == "0 5"
+    // The two measures do not take from one another.
+    assert after(50, [press("yt", 40, "back", 41), press("dc", 41, "allow5", 42)]) == "2 3"
+    assert after(50, [press("yt", 20, "back", 21), press("yt", 40, "back", 41)]) == "5 0"
+}
+
+test "blocked: by rule, by day, and the top 5" {
+    let data = data_of([
+        session("2026-12-19 10:00", In { runs: broken_runs(), blocks: [press("yt", 20, "back", 21), press("zz", 40, "ignored", -1)] }),
+        session("2026-12-20 23:50", In { runs: broken_runs(), blocks: [press("dc", 20, "allow5", 21), press("yt", 40, "", -1)] }),
+        session("2026-12-21 10:00", In { subject: "math", runs: broken_runs(), blocks: [press("dc", 20, "back", 21), press("cc", 40, "back", 41)] }),
+    ])
+    data.rules = [rule_row("yt", "YouTube", false), rule_row("dc", "Discord", true), rule_row("cc", "Chess site", false)]
+    let week = Query { range: .Week }
+    let v = blocked(data, week, range("2026-12-18", TODAY), zulu())
+    // One still showing counts with the ignored.
+    assert "${v.attempts} ${v.back} ${v.allow5} ${v.ignored}" == "6 3 1 2"
+    let rows: Vec<str> = []
+    for r in v.by_rule { rows.push("${r.label} ${r.attempts} ${r.back} ${r.allow5} ${r.ignored}") }
+    // Most first, a tie by name; a rule not listed is still counted.
+    assert joined(rows) == "Discord (removed) 2 1 1 0,YouTube 2 1 0 1,(removed) 1 0 0 1,Chess site 1 1 0 0"
+    let days: Vec<str> = []
+    for d in v.by_day { days.push("${d.label} ${d.attempts}") }
+    // An attempt after midnight is the day the session started.
+    assert joined(days) == "2026-12-18 0,2026-12-19 2,2026-12-20 2,2026-12-21 2"
+    assert blocked(data, Query { range: .Week, subject_id: .Some("math") }, range("2026-12-18", TODAY), zulu()).attempts == 2
+    // Seven rules: the top 5.
+    let blocks: Vec<BlockIn> = []
+    for r in ["g", "f", "e", "d", "c", "b", "a", "a"] { blocks.push(press(r, 1, "ignored", -1)) }
+    let many = data_of([session("2026-12-21 10:00", In { blocks })])
+    many.rules = []
+    for id in ["a", "b", "c", "d", "e", "f", "g"] { many.rules.push(rule_row(id, id, false)) }
+    let top: Vec<str> = []
+    for r in blocked(many, day(), today_only(), zulu()).top() { top.push(r.id.clone()) }
+    assert joined(top) == "a,b,c,d,e"
+    // Past 92 days attempts add up by week.
+    let long = blocked(data_of([
+        session("2026-09-22 10:00", In { blocks: [press("yt", 1, "ignored", -1)] }),
+        session("2026-09-27 10:00", In { blocks: [press("yt", 1, "ignored", -1), press("yt", 2, "ignored", -1)] }),
+    ]), all(), range("2026-09-20", TODAY), zulu())
+    assert long.unit == .Week && long.by_day.len() == 15 && long.by_day[1].attempts == 3
+}
+
+// ---- 7. Rhythm and distraction ----
+
+priv fn best_text(v: Rhythm) -> str {
+    let out: Vec<str> = []
+    for b in v.best { out.push("${b.hour} ${b.label} ${minutes(b.focused_s)}") }
+    joined(out)
+}
+// Where a session started at 10:00 today, or the day before, lost its time.
+priv fn lost_of(s: rules.StatsSession) -> Distraction { distraction(data_of([s.clone()]), all(), range("2026-12-20", TODAY), zulu()) }
+
+test "rhythm: time laid on the hours it ran through, and a tie goes to the earlier hour" {
+    let v = rhythm(data_of([focused("2026-12-21 09:50", 80)]), day(), today_only(), zulu())
+    assert cells(v.grid) == "1 9 10,1 10 60,1 11 10"
+    assert best_text(v) == "10 10:00 to 11:00 60,9 09:00 to 10:00 10,11 11:00 to 12:00 10"
+    // Two weekdays' hours add up for the best hours.
+    let both = rhythm(data_of([focused("2026-12-20 20:00", 25), focused("2026-12-21 20:00", 25), focused("2026-12-21 08:00", 40)]), all(), range("2026-12-20", TODAY), zulu())
+    assert best_text(both) == "20 20:00 to 21:00 50,8 08:00 to 09:00 40"
+}
+
+test "distraction: lost time laid on the gaps by their length, with sleep left out" {
+    // 12 idle and 6 distracted minutes over gaps of 20 and 10.
+    let lost = lost_of(session("2026-12-21 10:00", In { runs: [run(0, 30, "idle"), run(50, 30, "distract"), run(90, 10, "stop")], idle: 12, distracted: 6 }))
+    assert cells(lost.grid) == "1 10 12,1 11 6"
+    assert "${lost.idle_s} ${lost.distracted_s} ${lost.sessions.len()}" == "720 360 1"
+    // The first gap follows a run ended by sleep: all 18 minutes go on the other.
+    assert cells(lost_of(session("2026-12-21 10:00", In { runs: [run(0, 30, "sleep"), run(50, 30, "distract"), run(90, 10, "stop")], idle: 12, distracted: 6 })).grid) == "1 11 18"
+    // Only sleep gaps: the time shows for the session and in no hour.
+    let only = lost_of(session("2026-12-21 10:00", In { runs: [run(0, 30, "sleep"), run(50, 30, "stop")], idle: 5 }))
+    assert "${cells(only.grid)} ${only.worst.len()} ${only.idle_s} ${only.empty}" == " 0 300 false"
+    // Idle, then a sleep, then study; and a sleep, then idle until Stop: the runs of no length leave out the sleep alone.
+    assert cells(lost_of(session("2026-12-20 22:00", In { runs: [run(0, 30, "idle"), run(35, 0, "sleep"), run(600, 30, "stop")], idle: 5 })).grid) == "7 22 5"
+    assert cells(lost_of(session("2026-12-21 10:00", In { runs: [run(0, 30, "sleep"), run(120, 0, "idle")], end: 140, idle: 20 })).grid) == "1 12 20"
+    // An auto session ends at its last study sample; what stands after that is not part of it.
+    assert cells(lost_of(session("2026-12-21 10:00", In { source: .Auto, runs: [run(0, 30, "idle"), run(40, 10, "idle"), run(52, 0, "sleep")], end: 50, idle: 10 })).grid) == "1 10 10"
+    // Stopped while idle: the stretch after the last run holds it.
+    assert cells(lost_of(session("2026-12-21 10:00", In { focus: 60, runs: [run(0, 60, "idle")], end: 75, idle: 15 })).grid) == "1 11 15"
+    // A gap over an hour's edge is shared by length: 20 and 40 of 60 minutes hold 30.
+    assert cells(lost_of(session("2026-12-21 10:00", In { runs: [run(0, 40, "idle"), run(100, 10, "stop")], idle: 30 })).grid) == "1 10 10,1 11 20"
+}
+
+priv fn gap(start: str, minutes: i64) -> rules.StatsSession { session(start, In { runs: [run(0, 10, "idle"), run(10 + minutes, 10, "stop")], idle: minutes }) }
+
+test "distraction: the worst 3, a tie to the earlier weekday and hour" {
+    let data = data_of([gap("2026-12-20 09:00", 7), gap("2026-12-19 15:00", 5), gap("2026-12-18 15:00", 5), gap("2026-12-18 09:00", 5), gap("2026-12-17 09:00", 5), session("2026-12-21 09:00", In {})])
+    let worst = distraction(data, all(), range("2026-12-15", TODAY), zulu())
+    let out: Vec<str> = []
+    for w in worst.worst { out.push("${w.weekday} ${w.hour} ${w.label} ${csv_cell(.Number(w.lost_s))}") }
+    assert joined(out) == "7 9 Sunday 09:00 to 10:00 420,4 9 Thursday 09:00 to 10:00 300,5 9 Friday 09:00 to 10:00 300"
+    // The one the clock drove lost nothing and is left out.
+    let days: Vec<str> = []
+    for s in worst.sessions { days.push(s.day.clone()) }
+    assert joined(days) == "2026-12-17,2026-12-18,2026-12-18,2026-12-19,2026-12-20"
+}
+
+// ---- 8. Clock changes ----
+
+priv fn zone_from(list: [(i64, i64)]) -> base.zone.Zone {
+    let spans: Vec<base.zone.Span> = []
+    for s in list { spans.push(base.zone.Span { from_ms: s.0, offset_s: s.1 }) }
+    base.zone.Zone.of(move spans)
+}
+priv fn new_york() -> base.zone.Zone {
+    let list: Vec<(i64, i64)> = [(utc("2025-11-02 06:00"), -18000), (utc("2026-03-08 07:00"), -14400), (utc("2026-11-01 06:00"), -18000)]
+    zone_from(list)
+}
+priv fn on(date: str, minutes: i64) -> Vec<DayIn> { [DayIn { date: date.clone(), minutes }] }
+
+test "clock changes: New York in spring and autumn" {
+    let zone = new_york()
+    // 02:00 becomes 03:00. A run from 01:30 to 04:15 by the clock is 1 h 45 min long.
+    let spring = utc("2026-03-08 06:30")
+    assert "${zone.day(spring)} ${zone.hour(spring)} ${zone.clock_text(spring)}" == "2026-03-08 1 01:30"
+    assert "${(zone.next_hour(spring) - spring) / MINUTE} ${zone.hour(zone.next_hour(spring))}" == "30 3"
+    let data = data_on("2026-03-08", [session_at(spring, In { focus: 105, days: on("2026-03-08", 105) })], [])
+    // No time falls in the hour that never was.
+    assert cells(rhythm(data, day(), range("2026-03-08", "2026-03-08"), zone).grid) == "7 1 30,7 3 60,7 4 15"
+    // 02:00 goes back to 01:00. 00:30 to 02:10 by the clock is 2 h 40 min: hour 01 is lived twice and holds both.
+    let back = data_on("2026-11-01", [session_at(utc("2026-11-01 04:30"), In { focus: 160, days: on("2026-11-01", 160) })], [])
+    assert cells(rhythm(back, day(), range("2026-11-01", "2026-11-01"), zone).grid) == "7 0 30,7 1 120,7 2 10"
+    // 23:30 on the 8th and 00:30 on the 9th are each their own day's.
+    let nights = data_on("2026-03-09", [session_at(utc("2026-03-09 03:30"), In { days: on("2026-03-08", 30) }), session_at(utc("2026-03-09 04:30"), In { days: on("2026-03-09", 30) })], [])
+    assert overview(nights, day(), range("2026-03-09", "2026-03-09"), zone).sessions == 1
+    assert resolve_range(data_on("2026-03-10", [], []), Query { range: .Week }, "", zone) == .Some(range("2026-03-04", "2026-03-10"))
+    assert resolve_range(data_on("2026-11-03", [], []), Query { range: .Week }, "", zone) == .Some(range("2026-10-28", "2026-11-03"))
+    assert trend(nights, Query { range: .Week }, range("2026-03-03", "2026-03-09")).points.len() == 7
+}
+
+test "clock changes: Lord Howe's half hour and Kathmandu's 5:45" {
+    // 02:00 goes back to 01:30.
+    let list: Vec<(i64, i64)> = [(utc("2025-10-04 15:30"), 39600), (utc("2026-04-04 15:00"), 37800)]
+    let zone = zone_from(list)
+    let howe = utc("2026-04-04 14:30")
+    assert zone.clock_text(howe) == "01:30"
+    let half = data_on("2026-04-05", [session_at(howe, In { focus: 90, days: on("2026-04-05", 90) })], [])
+    // 01:30 to 02:00 twice, then 02:00 on.
+    assert cells(rhythm(half, day(), range("2026-04-05", "2026-04-05"), zone).grid) == "7 1 60,7 2 30"
+    let nepal = base.zone.Zone.fixed(20700)
+    let at = utc("2026-12-21 04:00")
+    assert "${nepal.clock_text(at)} ${(nepal.next_hour(at) - at) / MINUTE}" == "09:45 15"
+}
+
+test "the zone that is given is the one used" {
+    let ahead = base.zone.Zone.fixed(32400)
+    let tokyo = data_of([session("2026-12-20 16:00", In { runs: [run(0, 30, "idle"), run(40, 10, "stop")], idle: 10, days: on(TODAY, 40) })])
+    assert cells(rhythm(tokyo, day(), today_only(), ahead).grid) == "1 1 40"
+    assert cells(distraction(tokyo, day(), today_only(), ahead).grid) == "1 1 10"
+    assert overview(tokyo, day(), today_only(), ahead).sessions == 1
+    assert lockin(tokyo, day(), today_only(), ahead).runs == 2
+    assert (match records(tokyo, all(), ahead).longest_session { .Some(s) => s.day.clone(), .None => "" }) == TODAY
+    // In New York it was still the 20th.
+    assert overview(tokyo, day(), today_only(), new_york()).sessions == 0
+}
+
+// ---- 9. Records ----
+
+test "records: the earliest on a tie, filtered by subject and source, never by range" {
+    let data = data_of([
+        focused("2026-11-30 10:00", 60),
+        session("2026-12-06 10:00", In { subject: "math", focus: 60 }),
+        focused("2026-12-07 10:00", 60),
+        session("2026-12-09 10:00", In { focus: 40, source: .Auto }),
+        session("2026-12-09 18:00", In { focus: 20, source: .Auto }),
+    ])
+    let v = records(data, day(), zulu())
+    assert (match v.longest_session { .Some(s) => "${s.day} ${s.focused_s} ${s.subject}", .None => "" }) == "2026-11-30 3600 Econ"
+    assert v.best_day == .Some(DayTime { date: "2026-11-30", focused_s: 3600 })
+    // Both weeks hold 120 minutes: the first.
+    assert v.best_week == .Some(WeekTime { from: "2026-11-30", to: "2026-12-06", focused_s: 7200 })
+    assert records(data, Query { range: .Today, subject_id: .Some("math") }, zulu()).best_day == .Some(DayTime { date: "2026-12-06", focused_s: 3600 })
+    assert records(data, Query { range: .Today, source: .Some(.Auto) }, zulu()).best_week == .Some(WeekTime { from: "2026-12-07", to: "2026-12-13", focused_s: 3600 })
+    // No goal reached, no streak.
+    assert records(data_of([session("2026-12-21 10:00", In {})]), all(), zulu()).longest_streak is .None
+}
+
+test "records: the longest streak with its dates, its freeze inside" {
+    let rows: Vec<Row> = []
+    for date in ["2026-12-01", "2026-12-03", "2026-12-04", "2026-12-19", "2026-12-20", "2026-12-21"] { rows.push(Row { date: date.clone(), goal: 30, focused: 30 }) }
+    for date in ["2026-12-05", "2026-12-06"] { rows.push(Row { date: date.clone(), goal: 30, focused: 5 }) }
+    rows.push(Row { date: "2026-12-02", goal: 30, focused: 5, freeze: true })
+    assert records(days_of(rows), Query { range: .All, source: .Some(.Auto) }, zulu()).longest_streak == .Some(LongestStreak { days: 3, from: "2026-12-01", to: "2026-12-04" })
+}
+
+test "records: the streak's walk agrees with the streak's own rules on 300 histories, freezes still to come included" {
+    let rng = base.Rng.new(7)
+    let goals: Vec<i64> = [30, 30, 30, 30, 30, 30, 30]
+    let today = base.zone.day_number(TODAY)
+    for round in 0..300 {
+        let count = 1 + (rng.next() * 60.0).to_i64()
+        let data = data_of([])
+        data.daily = []
+        let days: Vec<rules.streak.Day> = []
+        for i in 0i64..count {
+            let date = base.zone.date_of_number(today - count + 1 + i)
+            let focused_s = if rng.next() < 0.75 { 1800i64 } else { (rng.next() * 900.0).to_i64() }
+            let goal_s = if rng.next() < 0.1 { 0i64 } else { 1800 }
+            let streak_day = goal_s > 0 && focused_s >= goal_s
+            data.daily.push(rules.StatsDaily { date: date.clone(), focused_s, goal_s, streak_day, freeze_used: false })
+            days.push(rules.streak.Day { date, focused_s, goal_s, streak_day, freeze_used: false })
+        }
+        let best = rules.streak.walk(days, goals, TODAY).streak.best
+        let longest = records(data, all(), zulu()).longest_streak
+        assert "$round ${(match longest { .Some(s) => s.days, .None => 0 })}" == "$round $best"
+        if longest is .Some(s) {
+            let ends: i64 = 0
+            for d in data.daily {
+                if d.streak_day && d.date == s.from { ends = ends + 1 }
+                if d.streak_day && d.date == s.to { ends = ends + 1 }
+            }
+            assert ends == 2
+            assert base.zone.day_number(s.from) <= base.zone.day_number(s.to)
+        }
+    }
+}
+
+// ---- 10. Empty data ----
+
+test "empty data: every view says it is empty, and no number is missing" {
+    let data = data_of([])
+    let r = range("2026-12-15", TODAY)
+    let q = Query { range: .Week }
+    let o = overview(data, q, r, zulu())
+    assert o == Overview { empty: true, total_s: 0, sessions: 0, average_s: .None, ratio: .None, today: TodayStats { focused_s: 0, goal_s: 7200, streak_day: false }, streak: StreakStats { current: 0, best: 0 } }
+    let by = by_subject(data, q, r)
+    assert by.empty && by.total_s == 0 && by.subjects.len() == 0 && by.sections.len() == 0
+    let t = trend(data, q, r)
+    assert t.points.len() == 7
+    for p in t.points { assert p.focused_s == 0.0 && p.average is .None }
+    let l = lockin(data, q, r, zulu())
+    assert l.empty && l.runs == 0 && l.longest is .None
+    let b = blocked(data, q, r, zulu())
+    assert b.empty && b.attempts == 0 && b.by_rule.len() == 0 && b.reclaimed_s == 0.0 && b.given_away_s == 0.0
+    let h = rhythm(data, q, r, zulu())
+    assert h.empty && h.best.len() == 0
+    let d = distraction(data, q, r, zulu())
+    assert d.empty && d.sessions.len() == 0 && d.worst.len() == 0
+    let rec = records(data, q, zulu())
+    assert rec.empty && rec.longest_session is .None && rec.best_day is .None && rec.best_week is .None && rec.longest_streak is .None
+    assert records_csv(rec) == "Record,Minutes,Days,From,To,Subject\r\nLongest session,,,,,\r\nBest day,,,,,\r\nBest week,,,,,\r\nLongest streak,,,,,\r\n"
+    assert subjects_csv(by) == "Subject,Section,Minutes,Percent\r\n"
+    assert overview_csv(o) == "Measure,Value\r\nFocused minutes,0\r\nSessions,0\r\nAverage session minutes,\r\nFocus percent,\r\nMinutes today,0\r\nGoal minutes today,120\r\nCurrent streak days,0\r\nBest streak days,0\r\n"
+    // Rows a newer or broken garden could hold: a session of an unknown subject, with no runs.
+    let odd = data_of([session("2026-12-21 10:00", In { subject: "nobody", no_runs: true, focus: 12, idle: 3, end: 15 })])
+    assert by_subject(odd, q, r).subjects[0].label == "(removed)"
+    assert lockin(odd, q, r, zulu()).runs == 0
+    assert cells(distraction(odd, q, r, zulu()).grid) == "1 10 3"
+}
+
+// ---- 11. CSV ----
+
+test "CSV cells: quoting, formulas held back, and plain numbers" {
+    for p in [
+        ("Econ", "Econ"),
+        ("a,b", "\"a,b\""),
+        ("say \"hi\"", "\"say \"\"hi\"\"\""),
+        ("two\r\nlines", "\"two\r\nlines\""),
+        ("=1+1", "'=1+1"),
+        ("+1", "'+1"),
+        ("-1", "'-1"),
+        ("@SUM(A1)", "'@SUM(A1)"),
+        ("\tx", "'\tx"),
+        ("\rx", "\"'\rx\""),
+        ("=HYPERLINK(\"http://x\",\"y\")", "\"'=HYPERLINK(\"\"http://x\"\",\"\"y\"\")\""),
+        ("a=b", "a=b"),
+        ("", ""),
+    ] { assert csv_cell(.Text(p.0.clone())) == p.1 }
+    assert csv_cell(.Number(1.5)) == "1.5"
+    assert csv_cell(.Number(0.0)) == "0"
+    assert csv_cell(.Number(-3.0)) == "-3"
+    assert csv_cell(.Empty) == ""
+    assert csv_cell(.Number(std.f64.NAN)) == ""
+    assert to_csv(["A", "B"], [[Cell.Text("x"), Cell.Number(1.0)]]) == "A,B\r\nx,1\r\n"
+}
+
+test "CSV: Chinese, Vietnamese and Arabic names stay whole" {
+    let names: Vec<str> = ["\u{7ecf}\u{6d4e}\u{5b66}", "Ti\u{1ebf}ng Vi\u{1ec7}t", "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629}", "=Econ, HL"]
+    let sessions: Vec<rules.StatsSession> = []
+    let subjects: Vec<rules.StatsSubject> = []
+    for i in 0..names.len() {
+        let n = i.to_i64()
+        sessions.push(session("2026-12-21 0${n + 1}:00", In { subject: "x$n", focus: 40 - n * 10 }))
+        subjects.push(rules.StatsSubject { deleted: i == 1, ..subject_row("x$n", if i == 0 { "ib" } else { "" }, names[i], "#A63A2B", n) })
+    }
+    let data = data_of(sessions)
+    data.subjects = subjects
+    let by = by_subject(data, all(), today_only())
+    assert subjects_csv(by) == "Subject,Section,Minutes,Percent\r\n${names[0]},IB,40,40\r\n${names[1]} (removed),No section,30,30\r\n${names[2]},No section,20,20\r\n\"'=Econ, HL\",No section,10,10\r\n"
+    assert sections_csv(by) == "Section,Minutes,Percent\r\nNo section,60,60\r\nIB,40,40\r\n"
+}
+
+test "CSV: every view's columns, minutes to one decimal at most and dates as they are" {
+    let s = session("2026-12-20 10:05", In { runs: [run(0, 1500, "distract")], blocks: [press("yt", 1, "back", 1), press("yt", 9, "allow5", 9)] })
+    s.focused_s = 90100
+    s.idle_s = 90
+    s.distracted_s = 100
+    s.days = [rules.StatsDay { date: "2026-12-20", focused_s: 90100 }]
+    let d = data_on(TODAY, [s], [Row { date: "2026-12-20", goal: 75 }])
+    let two = range("2026-12-20", TODAY)
+    assert trend_csv(trend(d, all(), two)) == "Date,Minutes,7-day average,Goal minutes\r\n2026-12-20,1501.7,1501.7,75\r\n2026-12-21,0,750.8,120\r\n"
+    assert calendar_csv(trend(d, all(), two)) == "Date,Weekday,Minutes\r\n2026-12-20,Sunday,1501.7\r\n2026-12-21,Monday,0\r\n"
+    let weekly = std.text.split(trend_csv(trend(d, all(), range("2026-09-20", TODAY))), "\r\n")
+    assert "${weekly[0]}|${weekly[1]}|${weekly[2]}" == "From,To,Minutes a day,Goal minutes a day|2026-09-20,2026-09-20,0,|2026-09-21,2026-09-27,0,"
+    assert std.text.split(runs_csv(lockin(d, all(), two, zulu())), "\r\n")[8] == "90 or more,1"
+    let b = blocked(d, all(), two, zulu())
+    assert blocked_rules_csv(b) == "Rule,Attempts,Back to work,Allow 5 min,Ignored\r\nYouTube,2,1,1,0\r\n"
+    assert blocked_days_csv(b) == "Date,Attempts\r\n2026-12-20,2\r\n2026-12-21,0\r\n"
+    assert after_blocked_csv(b) == "Answer,Presses,Measure,Minutes\r\nBack to work,1,Reclaimed,5\r\nAllow 5 min,1,Given away,0\r\n"
+    let hours = std.text.split(rhythm_csv(rhythm(d, all(), two, zulu())), "\r\n")
+    assert hours.len() == 170
+    assert "${hours[0]}|${hours[1]}|${hours[155]}" == "Weekday,Hour,Focused minutes|Monday,0,60|Sunday,10,55"
+    let lost = distraction(d, all(), two, zulu())
+    assert std.text.split(lost_hours_csv(lost), "\r\n")[0] == "Weekday,Hour,Lost minutes"
+    assert lost_sessions_csv(lost, zulu()) == "Date,Started,Subject,Focused minutes,Idle minutes,Distracted minutes\r\n2026-12-20,10:05,Econ,1501.7,1.5,1.7\r\n"
+    assert records_csv(records(d, all(), zulu())) == "Record,Minutes,Days,From,To,Subject\r\nLongest session,1501.7,,2026-12-20,2026-12-20,Econ\r\nBest day,1501.7,,2026-12-20,2026-12-20,\r\nBest week,1501.7,,2026-12-14,2026-12-20,\r\nLongest streak,,1,2026-12-20,2026-12-20,\r\n"
+    assert overview_csv(overview(d, all(), two, zulu())) == "Measure,Value\r\nFocused minutes,1501.7\r\nSessions,1\r\nAverage session minutes,1501.7\r\nFocus percent,99.8\r\nMinutes today,0\r\nGoal minutes today,120\r\nCurrent streak days,1\r\nBest streak days,1\r\n"
+    assert csv_name(.Trend, two) == "tilth-trend-2026-12-20-to-2026-12-21.csv"
+    assert csv_name_on(.Records, TODAY) == "tilth-records-2026-12-21.csv"
+}
+
+// ---- 13. Speed: 5 years, 8,000 sessions, 40,000 runs ----
+
+priv fn five_years() -> rules.StatsData {
+    let first = base.zone.day_number(TODAY) - 1825
+    let sessions: Vec<rules.StatsSession> = []
+    let ends = ["idle", "distract", "sleep", "idle", "stop"]
+    for i in 0i64..8000 {
+        let runs: Vec<RunIn> = []
+        for r in 0i64..5 { runs.push(run(r * 26, 5 + (i + r) % 20, ends[r.to_u64()])) }
+        let start = ((first + i * 1825 / 8000) * 24 + 13 + i % 9) * HOUR + i % 60 * MINUTE
+        sessions.push(session_at(start, In {
+            subject: "s${i * 7 % 12}",
+            source: if i % 3 != 0 { .Manual } else { .Auto },
+            runs,
+            idle: 6,
+            distracted: 4,
+            blocks: [press("yt", 27, "back", 28), press("dc", 50, "allow5", 51)],
+        }))
+    }
+    let data = data_of(sessions)
+    data.subjects = []
+    for i in 0i64..12 { data.subjects.push(rules.StatsSubject { deleted: i == 11, ..subject_row("s$i", if i % 3 == 0 { "" } else { "c${i % 3}" }, "Subject $i", "#A63A2B", i) }) }
+    data.sections = [rules.StatsSection { id: "c1", name: "c1", sort: 0, deleted: false }, rules.StatsSection { id: "c2", name: "c2", sort: 1, deleted: false }]
+    data
+}
+
+// The middle of a few times, in ms.
+priv fn median(list: Vec<f64>) -> f64 {
+    let sorted = list.clone()
+    sorted.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    sorted[sorted.len() / 2]
+}
+
+// The same arithmetic on every machine, in ms: how the limits below stretch on a slow or busy one.
+priv fn yard() -> f64 needs { std.sys.Clock } {
+    let cells: Vec<f64> = []
+    for i in 0..4096 { cells.push(0.0) }
+    let timer = std.time.Timer.start()
+    for i in 0u64..1000000 {
+        let x = i.to_f64()
+        cells[i % 4096] = cells[i % 4096] + x.sqrt() * (x * 0.001).sin()
+    }
+    let took = timer.elapsed_ns().to_f64() / 1000000.0
+    assert cells[1] == cells[1]
+    took
+}
+
+// How long one view takes, and something it found, so its work is used.
+priv fn time_view(which: u64, data: rules.StatsData, q: Query, r: Range, zone: base.zone.Zone) -> (f64, i64) needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    let found: i64 = match which {
+        0 => if resolve_range(data, q, "", zone) is .None { 0 } else { 1 },
+        1 => filter_choices(data, q).subjects.len().to_i64(),
+        2 => overview(data, q, r, zone).sessions,
+        3 => by_subject(data, q, r).subjects.len().to_i64(),
+        4 => trend(data, q, r).points.len().to_i64(),
+        5 => lockin(data, q, r, zone).runs,
+        6 => blocked(data, q, r, zone).attempts,
+        7 => rhythm(data, q, r, zone).best.len().to_i64(),
+        8 => distraction(data, q, r, zone).sessions.len().to_i64(),
+        _ => if records(data, q, zone).best_day is .None { 0 } else { 1 },
+    }
+    (timer.elapsed_ns().to_f64() / 1000000.0, found)
+}
+
+test "speed: every view answers within 50 ms on 5 years of data" {
+    provide { std.sys.Host } {
+        let data = five_years()
+        let runs: u64 = 0
+        for s in data.sessions { runs = runs + s.runs.len() }
+        assert runs == 40000
+        let zone = new_york()
+        let r = resolve_range(data, all(), "", zone) ?? today_only()
+        let filtered = Query { range: .All, section_id: .Some("c1"), source: .Some(.Manual) }
+        for which in 0u64..10 {
+            let yards: Vec<f64> = []
+            for i in 0..5 { yards.push(yard()) }
+            let slowness = std.num.max(1.0, median(yards) / 9.0)
+            for q in [all(), filtered.clone()] {
+                let times: Vec<f64> = []
+                for i in 0..7 {
+                    let t = time_view(which, data, q, r, zone)
+                    assert t.1 > 0
+                    times.push(t.0)
+                }
+                let took = median(times)
+                assert took < 50.0 * slowness
+            }
+        }
+    }
+}

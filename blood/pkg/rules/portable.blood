@@ -1,0 +1,537 @@
+/// Reading an export back in. The file is not to be trusted: it is taken whole, its rows as the newest schema has them, or refused with one plain sentence. No text
+/// of the file is ever in that sentence.
+///
+/// - At most 64 MiB of text and a million rows, counted while reading.
+/// - It says that it is Tilth's, and its schema is one this Tilth knows. Its tables and their columns are exactly those of that schema.
+/// - A value is a whole number, text or null, as its column says. Ids are never empty, nothing is there twice, every row that points to another finds it, and a
+///   number stays in the range its column can mean, so nothing is made to draw or count for ever.
+/// - Names, colours, rules and settings pass the checks they pass when typed in. A plant is a species in the catalogue, and slots run from 0 with none left out.
+///   Dates are real. A closed session has an end.
+namespace rules.portable
+
+/// The most text an import holds, in bytes. A file's size can be checked against it before it is read.
+pub const MAX_BYTES: u64 = 67108864
+/// The most rows, over all tables.
+pub const MAX_ROWS: u64 = 1000000
+/// The most values in one row: more than any table has columns.
+pub const MAX_CELLS: u64 = 64
+/// The longest setting key and value, in Unicode scalar values, and the most settings kept.
+pub const KEY_MAX: u64 = 64
+pub const VALUE_MAX: u64 = 4096
+pub const SETTINGS_MAX: u64 = 200
+
+pub const TOO_BIG: str = "That file is too big for Tilth."
+pub const NOT_EXPORT: str = "That is not a Tilth export."
+pub const NEWER_FILE: str = "That file is from a newer Tilth. Update Tilth first."
+pub const NOT_WHOLE: str = "That file does not hold a whole garden."
+
+// The end of the year 9999, in Unix ms.
+const TIME_MAX: i64 = 253402300799999
+// Ten years, in seconds: the longest a session can have gone on.
+const SPAN_MAX_S: i64 = 315360000
+// What a 64-bit float holds exactly.
+const WHOLE_MAX: i64 = 9007199254740991
+
+/// What is said of a row that cannot be used.
+pub fn bad_row(table: str) -> str { "Tilth can't use a row of $table in that file." }
+
+/// Whether a setting belongs to this computer and stays when a garden is imported: its id, its hotkeys, whether its widget shows, what it has already told the person
+/// at it, the last day it looked at the streak, and whether macOS ever let it read titles.
+pub fn is_device_setting(key: str) -> bool {
+    match key {
+        "device_id" | "tour.done" | "widget.on" | "close.told" | "notify.streak.day" | "titles.had" => true,
+        _ => key.starts_with("hotkey."),
+    }
+}
+
+/// Whether a setting's key and value are of a size that is kept.
+pub fn setting_fits(key: str, value: str) -> bool { key != "" && key.char_count() <= KEY_MAX && value.char_count() <= VALUE_MAX }
+
+// ---- The schema ----
+
+/// A column of a table.
+pub struct Column {
+    name: str
+    /// Text, or else a whole number.
+    text: bool
+    /// Whether it may be null.
+    null: bool = false
+    /// The table's primary key.
+    key: bool = false
+    /// The schema version that added it. A row from before it gets null, or 0 where null is not allowed.
+    since: i64 = 1
+}
+
+/// A table of the newest schema.
+pub struct Shape {
+    name: str
+    since: i64 = 1
+    columns: Vec<Column>
+}
+
+priv fn text(name: str) -> Column { Column { name: name.clone(), text: true } }
+priv fn whole(name: str) -> Column { Column { name: name.clone(), text: false } }
+priv fn maybe_text(name: str) -> Column { Column { name: name.clone(), text: true, null: true } }
+priv fn maybe_whole(name: str) -> Column { Column { name: name.clone(), text: false, null: true } }
+priv fn key(name: str) -> Column { Column { name: name.clone(), text: true, key: true } }
+priv fn later(move column: Column, since: i64) -> Column {
+    column.since = since
+    column
+}
+
+/// Every table and its columns, by the alphabet, the columns in the order the schema has them.
+pub fn tables() -> Vec<Shape> {
+    [
+        Shape { name: "blocks", columns: [
+            key("id"), maybe_text("session_id"), text("rule_id"), whole("at"), maybe_text("response"), text("device_id"),
+            later(move maybe_whole("responded_at"), 6),
+        ] },
+        Shape { name: "daily", columns: [
+            key("date"), whole("focused_s"), whole("goal_s"), whole("streak_day"), whole("freeze_used"), whole("updated_at"),
+        ] },
+        Shape { name: "events", columns: [key("id"), whole("at"), text("type"), maybe_text("payload")] },
+        Shape { name: "plants", columns: [
+            key("id"), maybe_text("session_id"), text("species"), text("rarity"), whole("slot"), whole("planted_at"), whole("updated_at"), maybe_whole("deleted_at"),
+            text("device_id"),
+        ] },
+        Shape { name: "rules", columns: [
+            key("id"), maybe_text("kind"), maybe_text("match_on"), text("pattern"), text("label"), maybe_text("subject_id"), whole("enabled"), whole("updated_at"),
+            maybe_whole("deleted_at"), text("device_id"), later(move maybe_text("flag"), 5), later(move whole("sort"), 5),
+        ] },
+        Shape { name: "runs", columns: [key("id"), text("session_id"), whole("started_at"), whole("ended_at"), maybe_text("ended_by")] },
+        Shape { name: "sections", columns: [
+            key("id"), text("name"), whole("sort"), whole("updated_at"), maybe_whole("deleted_at"), text("device_id"),
+        ] },
+        Shape { name: "session_days", since: 3, columns: [
+            key("id"), text("session_id"), text("date"), whole("focused_s"), whole("updated_at"), text("device_id"),
+        ] },
+        Shape { name: "sessions", columns: [
+            key("id"), maybe_text("subject_id"), maybe_text("source"), whole("started_at"), maybe_whole("ended_at"), whole("focused_s"), whole("idle_s"),
+            whole("distracted_s"), whole("longest_run_s"), whole("points"), text("status"), whole("updated_at"), maybe_whole("deleted_at"), text("device_id"),
+            later(move maybe_whole("last_study_at"), 5),
+        ] },
+        Shape { name: "settings", columns: [key("key"), text("value"), whole("updated_at")] },
+        Shape { name: "subjects", columns: [
+            key("id"), maybe_text("section_id"), text("name"), text("color"), whole("sort"), whole("archived"), whole("points"), whole("updated_at"),
+            maybe_whole("deleted_at"), text("device_id"),
+        ] },
+        Shape { name: "tree", columns: [key("id"), whole("seed"), whole("total_points"), whole("updated_at"), text("device_id")] },
+        Shape { name: "unlocks", columns: [key("id"), maybe_text("kind"), text("ref"), whole("at"), text("device_id")] },
+    ]
+}
+
+/// The place of a column in its table, and so in each of its rows.
+pub fn Shape.place(s: Shape, column: str) -> Option<u64> { s.columns.find_index({ c => c.name == column }) }
+
+/// The numbers a column can mean, the same for each table: the least and the most.
+pub fn range_of(column: str) -> (i64, i64) {
+    match column {
+        "at" | "started_at" | "ended_at" | "last_study_at" | "planted_at" | "responded_at" | "updated_at" | "deleted_at" => (0, TIME_MAX),
+        "focused_s" | "idle_s" | "distracted_s" | "longest_run_s" => (0, SPAN_MAX_S),
+        "goal_s" => (0, 86400),
+        "points" | "total_points" => (0, 100000000),
+        "archived" | "enabled" | "streak_day" | "freeze_used" => (0, 1),
+        "sort" | "slot" => (0, 1000000000),
+        "seed" => (0, 4294967295),
+        _ => (-WHOLE_MAX, WHOLE_MAX),
+    }
+}
+
+// ---- What is read ----
+
+/// One value of a row.
+@derive(Eq, Show)
+pub enum Value { Null, Int(i64), Text(str) }
+
+/// A table's rows, each with a value for every column, in the order of `Shape.columns`.
+pub struct Table {
+    shape: Shape
+    rows: Vec<Vec<Value>>
+}
+
+/// An export that passed every check, its rows as the newest schema has them.
+pub struct Import {
+    /// The schema the file was written with.
+    schema: i64
+    /// When it was exported, in Unix ms.
+    exported_at: i64
+    /// Every table of `tables()`, in that order. One the file's schema did not have yet is empty.
+    tables: Vec<Table>
+}
+
+/// Where a table stands in `Import.tables`.
+pub fn Import.place(file: Import, name: str) -> Option<u64> { file.tables.find_index({ t => t.shape.name == name }) }
+
+/// How many rows a table has.
+pub fn Import.count(file: Import, name: str) -> u64 { if file.place(name) is .Some(i) { file.tables[i].rows.len() } else { 0 } }
+
+/// Takes out what an import does not bring: the settings of the device it was made on, and when the garden was last seen there.
+pub fn Import.leave_behind(mut file: Import) {
+    if file.place("settings") is .Some(i) { file.tables[i].rows.retain({ row => !is_device_setting(text_in(row, 0)) }) }
+    if file.place("events") is .Some(i) { file.tables[i].rows.retain({ row => text_in(row, 2) != rules.seen.SEEN }) }
+}
+
+// The text at a place of a row, "" for none.
+priv fn text_in(row: Vec<Value>, i: u64) -> str { if row[i] is .Text(t) { t.clone() } else { "" } }
+
+/// The value of a column in row `r`. The column is one of the table's own.
+pub fn Table.value(t: Table, r: u64, column: str) -> view Value {
+    let i: u64 = t.shape.place(column) ?? { assert false; 0 }
+    t.rows[r][i]
+}
+/// The text of a column in row `r`, or none where it holds none.
+pub fn Table.text(t: Table, r: u64, column: str) -> Option<str> { if t.value(r, column) is .Text(s) { .Some(s.clone()) } else { .None } }
+/// The whole number of a column in row `r`, or none where it holds none.
+pub fn Table.whole(t: Table, r: u64, column: str) -> Option<i64> { if t.value(r, column) is .Int(n) { .Some(n) } else { .None } }
+
+// ---- Reading ----
+
+priv fn refused(message: str) -> rules.names.Refused { rules.names.Refused { message: message.clone() } }
+
+// A value, a row or a list that is not what stands there in an export.
+priv fn unread(c: std.json.Cursor, expected: str) -> std.json.Bad { std.json.Bad { at: c.offset(), field: .None, expected: expected.clone(), found: .Other } }
+
+// Whether JSON's text of a string names half a character alone, which is no text at all.
+priv fn is_torn(raw: [u8]) -> bool {
+    let i: u64 = 0
+    let high = false
+    while i < raw.len() {
+        if raw[i] != 92u8 {
+            if high { return true }
+            i = i + 1
+            continue
+        }
+        // Backslash, u, and the first two hex digits tell a half apart: D8 to DB come first, DC to DF after them.
+        let half: u8 = if raw[i + 1] == 117u8 && (raw[i + 2] == 68u8 || raw[i + 2] == 100u8) { raw[i + 3] } else { 48u8 }
+        let first = half == 56u8 || half == 57u8 || half == 65u8 || half == 66u8 || half == 97u8 || half == 98u8
+        let second = (half >= 67u8 && half <= 70u8) || (half >= 99u8 && half <= 102u8)
+        if high != second { return true }
+        high = first
+        i = i + if raw[i + 1] == 117u8 { 6 } else { 2 }
+    }
+    high
+}
+
+priv fn read_value(c: std.json.Cursor) -> Value fails { std.json.Bad } {
+    match c.kind()? {
+        .Null => .Null,
+        .Number => {
+            let n = c.as_i64()?
+            // "-0" is a fraction's zero, not a whole number.
+            if n == 0 && c.raw()?[0] == 45u8 { fail unread(c, "a whole number") }
+            .Int(n)
+        },
+        .Str => {
+            if is_torn(c.as_str_raw()?) { fail unread(c, "text") }
+            .Text(c.as_str()?)
+        },
+        _ => fail unread(c, "a whole number, text or null"),
+    }
+}
+
+// Whether a value fits its column.
+priv fn fits(value: Value, column: Column) -> bool {
+    match value {
+        .Null => column.null,
+        .Int(n) => {
+            let (low, high) = range_of(column.name)
+            !column.text && n >= low && n <= high
+        },
+        .Text(t) => column.text && !(column.key && t == ""),
+    }
+}
+
+// A table as it is read: its rows, and whether every one had just the columns it should, each with a value that fits.
+priv struct Read {
+    rows: Vec<Vec<Value>>
+    sound: bool = true
+}
+
+// Reads a table's rows, counting them over the whole file. `columns` is what the file's schema has; what a later one added is filled in. With no columns the rows
+// are read and dropped: nobody knows the table.
+priv fn read_rows(from: std.json.Cursor, columns: Vec<Column>, schema: i64, mut count: u64) -> Read fails { std.json.Bad, rules.names.Refused } {
+    let out = Read { rows: [] }
+    let there: u64 = 0
+    for c in columns { if schema >= c.since { there = there + 1 } }
+    let list = from
+    while list.next_elem()? is .Some(item) {
+        let row: Vec<Value> = []
+        for c in columns { row.push(if schema >= c.since || c.null { .Null } else { .Int(0) }) }
+        let filled: Vec<bool> = []
+        for _ in 0..columns.len() { filled.push(false) }
+        let cells: u64 = 0
+        let good: u64 = 0
+        let fields = item
+        while fields.next_field()? is .Some(f) {
+            if cells == MAX_CELLS { fail unread(item, "fewer values in a row") }
+            let value = read_value(f.value)?
+            // The columns mostly come in the schema's own order, so the next one is looked at first.
+            let i: u64 = if cells < columns.len() && f.key_eq(columns[cells].name) { cells } else { columns.find_index({ c => f.key_eq(c.name) }) ?? columns.len() }
+            cells = cells + 1
+            if i < columns.len() && schema >= columns[i].since && !filled[i] && fits(value, columns[i]) {
+                filled[i] = true
+                good = good + 1
+                row[i] = move value
+            }
+        }
+        count = count + 1
+        if count > MAX_ROWS { fail refused(TOO_BIG) }
+        if cells != there || good != there { out.sound = false }
+        if out.sound && columns.len() > 0 { out.rows.push(move row) }
+    }
+    out
+}
+
+// What a file says of itself.
+@derive(Copy)
+priv struct Head {
+    schema: i64
+    exported_at: i64
+}
+
+// Reads all but the rows, and sees that the whole of it is JSON. None when it is no export, or says one of these things twice.
+priv fn read_head(text: [u8]) -> Option<Head> {
+    let out = (try read_head_or(text)).ok()
+    if out is .Some(head) { head } else { .None }
+}
+
+priv fn read_head_or(text: [u8]) -> Option<Head> fails { std.json.Bad } {
+    let whole = std.json.Cursor.new(text)
+    whole.skip_value()?
+    if !whole.at_end() { return .None }
+    let app: Option<str> = .None
+    let schema: Option<i64> = .None
+    let exported_at: Option<i64> = .None
+    let has_tables = false
+    let fields = std.json.Cursor.new(text)
+    while fields.next_field()? is .Some(f) {
+        if f.key_eq("app") {
+            if !(app is .None) { return .None }
+            app = .Some(f.value.as_str()?)
+        } else if f.key_eq("schema") {
+            if !(schema is .None) { return .None }
+            schema = .Some(whole_of(f.value)?)
+        } else if f.key_eq("exportedAt") {
+            if !(exported_at is .None) { return .None }
+            exported_at = .Some(whole_of(f.value)?)
+        } else if f.key_eq("tables") {
+            if has_tables { return .None }
+            has_tables = true
+        }
+    }
+    let (.Some(name), .Some(version), .Some(at)) = (app, schema, exported_at) else { return .None }
+    if !has_tables || name != "tilth" || version < 1 || at < 0 || at > TIME_MAX { return .None }
+    .Some(Head { schema: version, exported_at: at })
+}
+
+priv fn whole_of(c: std.json.Cursor) -> i64 fails { std.json.Bad } { if read_value(c)? is .Int(n) { n } else { fail unread(c, "a whole number") } }
+
+/// Reads and checks an export whole, for a Tilth whose schema is `current`. Fails with one of the sentences above.
+pub fn read_import(text: str, current: i64) -> Import fails { rules.names.Refused } {
+    if text.len() > MAX_BYTES { fail refused(TOO_BIG) }
+    let body = std.bytes.of_str(text.strip_prefix("\u{FEFF}") ?? text)
+    // What it is comes first, so a newer Tilth's file is told as that, whatever its rows hold.
+    let .Some(head) = read_head(body.view_of()) else { fail refused(NOT_EXPORT) }
+    if head.schema > current { fail refused(NEWER_FILE) }
+    let shapes = tables()
+    let read: Vec<Option<Read>> = []
+    for _ in shapes { read.push(.None) }
+    let whole = true
+    let count: u64 = 0
+    let nothing: Vec<Column> = []
+    let list = try { std.json.Cursor.new(body.view_of()).field("tables")? } catch { std.json.Bad { .. } => fail refused(NOT_EXPORT) }
+    loop {
+        let next = try { list.next_field()? } catch { std.json.Bad { .. } => fail refused(NOT_WHOLE) }
+        let .Some(f) = next else { break }
+        let known = shapes.find_index({ s => head.schema >= s.since && f.key_eq(s.name) })
+        // A table is named only when it is one of ours: no text of the file is repeated.
+        if known is .Some(i) {
+            let rows = try { read_rows(f.value, shapes[i].columns, head.schema, mut count)? } catch { std.json.Bad { .. } => fail refused(bad_row(shapes[i].name)), _ => ? }
+            if !(read[i] is .None) { fail refused(NOT_WHOLE) }
+            read[i] = .Some(move rows)
+        } else {
+            try { read_rows(f.value, nothing, head.schema, mut count)? } catch { std.json.Bad { .. } => fail refused(NOT_WHOLE), _ => ? }
+            whole = false
+        }
+    }
+    for i in 0..shapes.len() { if (read[i] is .None) && head.schema >= shapes[i].since { whole = false } }
+    if !whole { fail refused(NOT_WHOLE) }
+    let species: Set<str> = Set.new()
+    for s in rules.plants.species_catalog().species { species.insert(s.id.clone()) }
+    let out: Vec<Table> = []
+    for i in 0..shapes.len() {
+        let sound = true
+        let rows: Vec<Vec<Value>> = []
+        if read[i].take() is .Some(got) {
+            sound = got.sound
+            rows = move got.rows
+        }
+        let table = Table { shape: shapes[i].clone(), rows: move rows }
+        if !sound || !table.holds_together(head.schema) { fail refused(bad_row(table.shape.name)) }
+        for r in 0..table.rows.len() { if !table.makes_sense(r, species) { fail refused(bad_row(table.shape.name)) } }
+        out.push(move table)
+    }
+    let file = Import { schema: head.schema, exported_at: head.exported_at, tables: move out }
+    if file.broken_link() is .Some(name) { fail refused(bad_row(name)) }
+    if head.schema < 2 { file.close_all_but_one() }
+    file
+}
+
+// ---- The checks ----
+
+// Whether a row's end lies within ten years of its start, either way: a clock can be set back.
+priv fn Table.is_near(t: Table, r: u64) -> bool {
+    let (.Some(from), .Some(to)) = (t.whole(r, "started_at"), t.whole(r, "ended_at")) else { return true }
+    (to - from).abs() <= SPAN_MAX_S * 1000
+}
+
+priv fn keeps_name(name: str) -> bool { (try rules.names.clean_name(name)).ok() == .Some(name.clone()) }
+priv fn keeps_color(color: str) -> bool { (try rules.names.clean_color(color)).ok() == .Some(color.clone()) }
+
+// What a row must hold beyond its columns' types: whatever the garden checks when it writes one. `species` is every one in the catalogue.
+priv fn Table.makes_sense(t: Table, r: u64, species: Set<str>) -> bool {
+    match t.shape.name {
+        "sections" => keeps_name(t.text(r, "name") ?? ""),
+        "subjects" => keeps_name(t.text(r, "name") ?? "") && keeps_color(t.text(r, "color") ?? ""),
+        "rules" => {
+            let made = (try rules.engine.rule_of(t.text(r, "kind") ?? "", t.text(r, "match_on") ?? "", t.text(r, "flag"), t.text(r, "pattern") ?? "", t.text(r, "label") ?? "")).ok()
+            let .Some(rule) = made else { return false }
+            rules.engine.is_rule(rule) && (rule.kind != .Map || !(t.text(r, "subject_id") is .None))
+        },
+        "sessions" => {
+            let .Some(source) = t.text(r, "source") else { return false }
+            let status: str = t.text(r, "status") ?? ""
+            if source != "manual" && source != "auto" { return false }
+            if status != "open" && status != "inbox" && status != "planted" && status != "discarded" { return false }
+            (status == "open" || !(t.whole(r, "ended_at") is .None)) && t.is_near(r)
+        },
+        "runs" => t.is_near(r),
+        "blocks" => match t.text(r, "response") { .None => true, .Some(word) => word == "back" || word == "allow5" || word == "ignored" },
+        "plants" => !(rules.parse_rarity(t.text(r, "rarity") ?? "") is .None) && species.contains(t.text(r, "species") ?? ""),
+        "unlocks" => match t.text(r, "kind") { .None => false, .Some(word) => word == "species" || word == "animal" || word == "decor" },
+        "daily" | "session_days" => {
+            let date: str = t.text(r, "date") ?? ""
+            base.zone.is_date(date) && date >= "1970-01-01"
+        },
+        "settings" => {
+            let name: str = t.text(r, "key") ?? ""
+            let value: str = t.text(r, "value") ?? ""
+            // One of a device's own is not taken, so what it holds is no matter. A term may have begun where the file comes from and not here yet.
+            setting_fits(name, value) && (is_device_setting(name) || (try rules.settings.clean_setting(name, value, "9999-12-31")).ok() == .Some(value.clone()))
+        },
+        _ => true,
+    }
+}
+
+// Whether no two rows are alike in these columns. A null is like nothing.
+priv fn Table.is_distinct(t: Table, columns: [str]) -> bool {
+    let seen: Set<str> = Set.new()
+    for r in 0..t.rows.len() {
+        let id = ""
+        let has_null = false
+        for c in columns {
+            match t.value(r, c) {
+                .Null => has_null = true,
+                .Int(n) => id.push("$n,"),
+                .Text(s) => id.push("${s.len()}:$s,"),
+            }
+        }
+        if has_null { continue }
+        if seen.contains(id) { return false }
+        seen.insert(move id)
+    }
+    true
+}
+
+priv fn Table.open_count(t: Table) -> u64 {
+    let n: u64 = 0
+    for r in 0..t.rows.len() { if t.text(r, "status") == .Some("open") { n = n + 1 } }
+    n
+}
+
+// What only a table's rows together can break.
+priv fn Table.holds_together(t: Table, schema: i64) -> bool {
+    let n = t.rows.len()
+    let id: str = t.shape.columns[0].name.clone()
+    if !t.is_distinct([id]) { return false }
+    match t.shape.name {
+        "tree" => n <= 1,
+        "settings" => n <= SETTINGS_MAX,
+        "plants" => {
+            for r in 0..n { if (t.whole(r, "slot") ?? 0) >= n.to_i64() { return false } }
+            t.is_distinct(["slot"]) && t.is_distinct(["session_id"])
+        },
+        "unlocks" => t.is_distinct(["kind", "ref"]),
+        "session_days" => t.is_distinct(["session_id", "date"]),
+        // The first schema let more than one be open.
+        "sessions" => schema < 2 || t.open_count() <= 1,
+        _ => true,
+    }
+}
+
+// The columns that point to another table's id: the table, the column, and where it points.
+const LINKS: [(str, str, str); 8] = [
+    ("blocks", "session_id", "sessions"),
+    ("blocks", "rule_id", "rules"),
+    ("plants", "session_id", "sessions"),
+    ("rules", "subject_id", "subjects"),
+    ("runs", "session_id", "sessions"),
+    ("session_days", "session_id", "sessions"),
+    ("sessions", "subject_id", "subjects"),
+    ("subjects", "section_id", "sections"),
+]
+
+// The first table with a row that points to one that is not there.
+priv fn Import.broken_link(file: Import) -> Option<str> {
+    for (name, column, to) in LINKS {
+        let ids: Set<str> = Set.new()
+        let there: u64 = file.place(to) ?? 0
+        for row in file.tables[there].rows { ids.insert(text_in(row, 0)) }
+        let from: u64 = file.place(name) ?? 0
+        let at: u64 = file.tables[from].shape.place(column) ?? 0
+        for row in file.tables[from].rows { if row[at] is .Text(id) { if !ids.contains(id) { return .Some(name.clone()) } } }
+    }
+    .None
+}
+
+// From schema 2 on one session at most is open. Of several in an older file the earliest stays open, and each other ends where its counted time did: planted when it
+// has the 10 minutes, discarded otherwise.
+priv fn Import.close_all_but_one(mut file: Import) {
+    let at: u64 = file.place("sessions") ?? 0
+    if file.tables[at].open_count() < 2 { return }
+    let first: Option<(i64, str)> = .None
+    for r in 0..file.tables[at].rows.len() {
+        if !(file.tables[at].text(r, "status") == .Some("open")) { continue }
+        let mine = (file.tables[at].whole(r, "started_at") ?? 0, file.tables[at].text(r, "id") ?? "")
+        let sooner = match first { .None => true, .Some((when, id)) => mine.0 < when || (mine.0 == when && mine.1 < id) }
+        if sooner { first = .Some(move mine) }
+    }
+    let .Some((_, kept)) = first else { return }
+    let ended: u64 = file.tables[at].shape.place("ended_at") ?? 0
+    let status: u64 = file.tables[at].shape.place("status") ?? 0
+    for r in 0..file.tables[at].rows.len() {
+        if !(file.tables[at].text(r, "status") == .Some("open")) || file.tables[at].text(r, "id") == .Some(kept.clone()) { continue }
+        let focused_s: i64 = file.tables[at].whole(r, "focused_s") ?? 0
+        let from: i64 = file.tables[at].whole(r, "started_at") ?? 0
+        file.tables[at].rows[r][ended] = .Int(from + focused_s * 1000)
+        file.tables[at].rows[r][status] = .Text(if focused_s >= rules.growth.MIN_SESSION_S { "planted" } else { "discarded" })
+    }
+}
+
+/// What a file holds, as the panel says it before the garden is replaced. The date is the local one.
+pub fn summary_of(file: Import, zone: base.zone.Zone) -> rules.ImportSummary {
+    let subjects: i64 = 0
+    let sessions: i64 = 0
+    let focused_s: i64 = 0
+    for t in file.tables {
+        for r in 0..t.rows.len() {
+            match t.shape.name {
+                "subjects" => { if t.whole(r, "deleted_at") is .None { subjects = subjects + 1 } },
+                "sessions" => { if (t.whole(r, "deleted_at") is .None) && t.text(r, "status") == .Some("planted") { sessions = sessions + 1 } },
+                "daily" => { focused_s = focused_s + (t.whole(r, "focused_s") ?? 0) },
+                _ => {},
+            }
+        }
+    }
+    rules.ImportSummary { exported_on: zone.day(file.exported_at), subjects, sessions, focused_s }
+}

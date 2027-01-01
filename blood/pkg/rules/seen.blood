@@ -1,0 +1,172 @@
+/// What changed while the garden was out of sight, for the "What's new" card. A mark keeps when the main window was last visible and what the garden had then. The
+/// card compares it with now and writes nothing. It stays quiet before the first mark, within 4 hours of the last one, and when nothing changed.
+namespace rules.seen
+
+/// The `events` type of the one row that says when the garden was last seen.
+pub const SEEN: str = "seen"
+/// How long the garden must have been out of sight: 4 hours.
+pub const AWAY_MS: i64 = 14400000
+
+/// What the garden had when it was last seen: the row's payload.
+pub struct Had {
+    /// Every subject's points, by id.
+    points: Map<str, i64>
+    /// Every plant ever planted.
+    plants: i64
+    /// Sessions in the inbox.
+    inbox: i64
+}
+
+/// The payload to keep, the subjects in the order of their ids.
+pub fn Had.text(h: rules.seen.Had) -> str {
+    let ids: Vec<str> = []
+    h.points.for_each({ id, _ => ids.push(id.clone()) })
+    ids.sort_by { (a: str, b: str) -> Ordering => std.text.cmp(a, b) }
+    let points: Vec<str> = []
+    for id in ids { points.push("${std.json.encode(id)}:${h.points.lookup_str(id) ?? 0}") }
+    "{\"points\":{${std.text.join(points, ",")}},\"plants\":${h.plants},\"inbox\":${h.inbox}}"
+}
+
+/// A payload read back. One that is not whole is no mark, and the garden then counts as never seen.
+pub fn had_from(payload: Option<str>) -> Option<rules.seen.Had> {
+    let .Some(text) = payload else { return .None }
+    let .Some(v) = (try std.json.Value.parse(text)).ok() else { return .None }
+    let .Some(plants) = std.json.Value.get_view(v, "plants") else { return .None }
+    let .Some(inbox) = std.json.Value.get_view(v, "inbox") else { return .None }
+    let .Some(points) = std.json.Value.get_view(v, "points") else { return .None }
+    let .Some(plants_n) = std.json.Value.as_i64(plants) else { return .None }
+    let .Some(inbox_n) = std.json.Value.as_i64(inbox) else { return .None }
+    let had: Map<str, i64> = Map.new()
+    match points {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let .Some(n) = std.json.Value.as_i64(values[i]) else { return .None }
+                had.insert(keys[i].clone(), n)
+            }
+        }
+        _ => return .None,
+    }
+    .Some(rules.seen.Had { points: had, plants: plants_n, inbox: inbox_n })
+}
+
+/// A subject as its row has it.
+pub struct SubjectRow { id: str, name: str, color: str, points: i64 }
+/// A plant as its row has it.
+pub struct PlantRow { species: str, rarity: str, slot: i64, removed: bool = false }
+/// A plant, an animal or a decoration found, as its row has it.
+pub struct UnlockRow { kind: str, ref_id: str, at: i64 }
+
+/// What the card is worked out from.
+pub struct Rows {
+    since: i64
+    had: rules.seen.Had
+    now: i64
+    /// Not deleted, archived ones included.
+    subjects: Vec<rules.seen.SubjectRow>
+    /// Every plant, removed ones included.
+    plants: Vec<rules.seen.PlantRow>
+    unlocks: Vec<rules.seen.UnlockRow>
+    daily: Vec<rules.streak.Day>
+    /// Minutes, Monday first.
+    goals: Vec<i64>
+    inbox: i64
+}
+
+// Plants are told by slot, which counts every plant ever planted, so one planted at a launch with an earlier time is new all the same. The first ever of a species
+// come first, then slot order.
+priv fn new_plants(r: rules.seen.Rows) -> Vec<rules.NewPlant> {
+    let firsts: Map<str, i64> = Map.new()
+    for p in r.plants {
+        if p.slot < (firsts.lookup_str(p.species) ?? std.i64.MAX) { firsts.insert(p.species.clone(), p.slot) }
+    }
+    let told: Vec<(i64, rules.NewPlant)> = []
+    for p in r.plants {
+        if p.removed || p.slot < r.had.plants { continue }
+        if rules.parse_rarity(p.rarity) is .Some(rarity) {
+            told.push((p.slot, rules.NewPlant { species: p.species.clone(), rarity, is_new: firsts.lookup_str(p.species) == .Some(p.slot) }))
+        }
+    }
+    told.sort_by { (a: (i64, rules.NewPlant), b: (i64, rules.NewPlant)) -> Ordering =>
+        if a.1.is_new != b.1.is_new { if a.1.is_new { .Less } else { .Greater } } else { Ord.cmp(a.0, b.0) }
+    }
+    let out: Vec<rules.NewPlant> = []
+    for t in told { out.push(t.1.clone()) }
+    out
+}
+
+// Subjects with more points than then, most grown first. One made since counts from 0.
+priv fn grown(r: rules.seen.Rows) -> Vec<rules.GrownBranch> {
+    let out: Vec<rules.GrownBranch> = []
+    for s in r.subjects {
+        let from = r.had.points.lookup_str(s.id) ?? 0
+        if s.points > from { out.push(rules.GrownBranch { subject_id: s.id.clone(), name: s.name.clone(), color: s.color.clone(), from, to: s.points }) }
+    }
+    out.sort_by { (a: rules.GrownBranch, b: rules.GrownBranch) -> Ordering =>
+        match Ord.cmp(b.to - b.from, a.to - a.from) { .Equal => std.text.cmp(a.subject_id, b.subject_id), other => other }
+    }
+    out
+}
+
+// What of one kind was unlocked since, in the order it came; what `rank` puts first comes first of several earned at one time.
+priv fn unlocked(r: rules.seen.Rows, kind: str, rank: |str| -> u64) -> Vec<str> {
+    let found: Vec<(i64, u64, str)> = []
+    for u in r.unlocks {
+        if u.kind == kind && u.at > r.since { found.push((u.at, rank(u.ref_id), u.ref_id.clone())) }
+    }
+    found.sort_by { (a: (i64, u64, str), b: (i64, u64, str)) -> Ordering =>
+        match Ord.cmp(a.0, b.0) {
+            .Equal => match Ord.cmp(a.1, b.1) { .Equal => std.text.cmp(a.2, b.2), other => other },
+            other => other,
+        }
+    }
+    let out: Vec<str> = []
+    for f in found { out.push(f.2.clone()) }
+    out
+}
+
+/// Everything new since the garden was last seen, or nothing.
+pub fn whats_new(r: rules.seen.Rows, zone: base.zone.Zone) -> Option<rules.WhatsNew> {
+    if r.now - r.since < AWAY_MS { return .None }
+    let plants = new_plants(r)
+    let branches = grown(r)
+    let animals = unlocked(r, "animal", { _ => 0 })
+    let catalog = rules.plants.decor_catalog()
+    let decor = unlocked(r, "decor", { id => rules.plants.decor_rank(catalog, id) })
+    let streak = streak_since(r, zone)
+    let quiet = plants.len() + branches.len() + animals.len() + decor.len() == 0 && streak.0 == 0 && streak.1 is .None
+    if quiet && r.inbox <= r.had.inbox { return .None }
+    .Some(rules.WhatsNew { since: r.since, plants, branches, animals, decor, freezes_used: streak.0, streak_ended: streak.1, inbox: r.inbox })
+}
+
+// The freezes used, and the longest streak that ended, on the local days from the one it was last seen on up to yesterday.
+priv fn streak_since(r: rules.seen.Rows, zone: base.zone.Zone) -> (i64, Option<i64>) {
+    let from = zone.day_number(r.since)
+    let today = zone.day_number(r.now)
+    let today_date = base.zone.date_of_number(today)
+    // As reading the garden would leave the days.
+    let days = r.daily.clone()
+    for date in rules.streak.unrowed(days, today_date) {
+        let goal_s = rules.streak.goal_seconds_on(date, r.goals)
+        days.push(rules.streak.Day { date: date.clone(), focused_s: 0, goal_s, streak_day: false, freeze_used: false })
+    }
+    let frozen: Set<str> = Set.new()
+    for date in rules.streak.walk(days, r.goals, today_date).freezes { frozen.insert(date.clone()) }
+    let freezes: i64 = 0
+    let studied: Set<i64> = Set.new()
+    for d in mut days {
+        if frozen.contains(d.date) { d.freeze_used = true }
+        let n = base.zone.day_number(d.date)
+        if d.freeze_used && n >= from && n < today { freezes += 1 }
+        if d.streak_day { studied.insert(n) }
+    }
+    // A streak that stood on one day and not the next, the next day's own study aside, ended on the first of them.
+    let ended: Option<i64> = .None
+    let stood = rules.streak.walk(days, r.goals, base.zone.date_of_number(from)).streak.current
+    for n in from + 1..today + 1 {
+        let then = rules.streak.walk(days, r.goals, base.zone.date_of_number(n)).streak.current
+        let own: i64 = if studied.contains(n) { 1 } else { 0 }
+        if stood > 0 && then == own { ended = .Some(std.num.max(ended ?? 0, stood)) }
+        stood = then
+    }
+    (freezes, ended)
+}

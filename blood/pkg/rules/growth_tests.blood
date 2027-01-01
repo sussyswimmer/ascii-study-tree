@@ -1,0 +1,193 @@
+namespace rules.growth
+
+priv struct Ticked { points: i64, last: Weighed }
+
+// Weighs a whole session ticked once a minute on one day: its points, and the last tick with the seconds all the ticks added.
+priv fn session(mins: i64, other_s: i64, goal_s: i64) -> Ticked {
+    let w = Weighed { milli: 0, share: DayShare { other_s, minutes: 0 }, day_add_s: 0 }
+    let added: i64 = 0
+    for m in 1..=mins {
+        w = weigh((m - 1) * 60, m * 60, w.milli, w.share, goal_s)
+        added = added + w.day_add_s
+    }
+    Ticked { points: points_of(w.milli), last: Weighed { day_add_s: added, ..w } }
+}
+
+priv fn share(other_s: i64, mins: i64) -> DayShare { DayShare { other_s, minutes: mins } }
+
+priv fn came(milli: i64, other_s: i64, mins: i64, day_add_s: i64) -> Weighed { Weighed { milli, share: share(other_s, mins), day_add_s } }
+
+test "nothing before ten minutes" {
+    assert credited_minutes(0) == 0
+    assert credited_minutes(540) == 0
+    assert credited_minutes(599) == 0
+    assert !counted(599)
+    assert weigh(0, 599, 0, share(0, 0), 7200) == came(0, 0, 0, 0)
+    for s in 0..600i64 { assert points_for(s) == 0 }
+    assert points_for(-5) == 0
+}
+
+test "ten minutes at once at minute ten, then one a minute, and never taken back" {
+    assert counted(600)
+    assert credited_minutes(600) == 10
+    assert weigh(540, 600, 0, share(0, 0), 7200) == came(10000, 0, 10, 600)
+    assert credit_delta(10000, 0) == 10
+    // A tick that crosses the line late adds all its seconds to the day.
+    assert weigh(590, 650, 0, share(0, 0), 7200) == came(10000, 0, 10, 650)
+    assert points_for(600) == 10
+    assert points_for(659) == 10
+    assert points_for(660) == 11
+    assert points_for(3600) == 60
+    let last: i64 = 0
+    let s: i64 = 0
+    while s <= 7200 {
+        assert points_for(s) >= last
+        last = points_for(s)
+        s = s + 7
+    }
+    // Ticks of any length add up to the same points, and none is ever negative.
+    for step in [1i64, 13, 59, 60, 61, 97, 600, 601] {
+        let sum: i64 = 0
+        let at: i64 = 0
+        while at < 5000 {
+            let c = credit_for(at, at + step)
+            assert c >= 0
+            sum = sum + c
+            at = at + step
+        }
+        assert sum == points_for(at)
+    }
+    assert credit_for(700, 300) == 0
+    assert counted_seconds(599) == 0 && counted_seconds(600) == 600
+}
+
+test "the ten minute backlog is weighed one by one" {
+    // Earlier sessions put 115 minutes on the day and the goal is 120: the backlog's minutes 1..5 come before the goal, 6..10 after it.
+    let w = weigh(540, 600, 0, share(115 * 60, 0), 7200)
+    assert w.milli == 5 * 1000 + 5 * 1100
+    assert points_of(w.milli) == 10
+    assert w.share.minutes == 10
+    // The goal already met by earlier sessions: all ten get the bonus.
+    assert weigh(540, 600, 0, share(7200, 0), 7200).milli == 11000
+    // A rest day never gives the bonus.
+    assert weigh(540, 600, 0, share(500 * 60, 0), 0).milli == 10000
+    // The session's own earlier minutes count toward the goal, backlog included.
+    let two = weigh(540, 600, 0, share(0, 0), 120)
+    assert two.milli == 2 * 1000 + 8 * 1100
+    assert points_of(two.milli) == 10
+    let on = weigh(600, 660, two.milli, two.share, 120)
+    assert on.milli == 10800 + 1100 && points_of(on.milli) == 11
+}
+
+test "one a minute after" {
+    assert credited_minutes(660) == 11
+    assert credited_minutes(719) == 11
+    let t = session(20, 0, 0)
+    assert t.points == 20 && t.last.milli == 20000 && t.last.day_add_s == 1200
+    let w = weigh(660, 690, 11000, t.last.share, 0)
+    assert w.milli == 11000 && w.day_add_s == 30
+}
+
+test "the run bonus starts at minute 26" {
+    assert minute_weight(25, false) == 1000
+    assert minute_weight(26, false) == 1250
+    assert session(25, 0, 0).last.milli == 25000
+    let a = session(26, 0, 0)
+    assert a.points == 26 && a.last.milli == 26250
+    // 25 and 4 x 1.25 make 30 at minute 29: the quarter points carry, never rounded twice.
+    let b = session(29, 0, 0)
+    assert b.points == 30 && b.last.milli == 30000
+    let c = session(28, 0, 0)
+    assert c.points == 28 && c.last.milli == 28750
+    assert session(90, 0, 0).points == 25 + (65 * 1250) / 1000
+}
+
+test "the goal bonus starts exactly at the goal" {
+    assert !goal_met(1799, 1800)
+    assert goal_met(1800, 1800)
+    assert !goal_met(0, 0)
+    assert minute_weight(3, true) == 1100
+    // A 30 minute goal: minutes 1..25 plain, 26..30 run, 31..40 both.
+    let t = session(40, 0, 1800)
+    assert t.last.milli == 25 * 1000 + 5 * 1250 + 10 * 1375
+    assert t.points == 45
+    // A 20 minute goal: 1..20 plain, 21..25 goal, 26..40 both.
+    assert session(40, 0, 1200).last.milli == 20 * 1000 + 5 * 1100 + 15 * 1375
+    // Other sessions count toward the goal.
+    assert session(12, 900, 1200).last.milli == 5 * 1000 + 7 * 1100
+    assert weigh(540, 600, 0, share(7020, 0), 7200).milli == 3 * 1000 + 7 * 1100
+    assert weigh(540, 600, 0, share(7019, 0), 7200).milli == 4 * 1000 + 6 * 1100
+    // Seconds past the session's last whole minute do not count toward the bonus.
+    assert weigh(650, 710, 10000, share(6560, 10), 7200).milli == 11000
+    assert weigh(710, 770, 11000, share(6560, 11), 7200).milli == 12100
+    assert weigh(1500, 1560, 25000, share(0, 25), 7200).milli == 26250
+    assert weigh(1500, 1560, 25000, share(5700, 25), 7200).milli == 26375
+    assert weigh(600, 660, 10000, share(99999, 10), 0).milli == 11000
+    assert weigh(660, 840, 11000, share(0, 11), 7200) == came(14000, 0, 14, 180)
+    assert weigh(700, 650, 11000, share(0, 11), 7200) == came(11000, 0, 11, 0)
+    assert weigh(1500, 1560, 25000, share(0, 0), 60).milli == 26250
+}
+
+test "both bonuses make 1375 and never pass the cap" {
+    assert minute_weight(26, true) == 1375
+    assert minute_weight(1000, true) == 1375
+    for m in 1..200i64 {
+        for g in [false, true] {
+            let w = minute_weight(m, g)
+            assert w == 1000 || w == 1100 || w == 1250 || w == 1375
+            assert w <= MAX_MILLI
+        }
+    }
+}
+
+test "a whole session of ticks, and points are the whole part of the sum" {
+    let milli: i64 = 0
+    for m in 0..90i64 { milli = weigh(m * 60, (m + 1) * 60, milli, share(0, 0), 7200).milli }
+    assert milli == 25000 + 65 * 1250
+    assert points_of(milli) == 106
+    // With the goal met: 26.375, 27.75, 29.125, 30.5, 31.875.
+    let sum: i64 = 25000
+    let points: Vec<i64> = []
+    for m in 25..30i64 {
+        sum = weigh(m * 60, (m + 1) * 60, sum, share(7200, 0), 7200).milli
+        points.push(points_of(sum))
+    }
+    assert points == [26i64, 27, 29, 30, 31]
+    assert points_of(11999) == 11
+}
+
+test "the run bonus can come from the runs" {
+    assert weight(false, false) == 1000
+    assert weight(true, false) == 1250
+    assert weight(false, true) == 1100
+    assert weight(true, true) == 1375
+    // A second run that passes 25 minutes at session minute 40: only minutes 40 on gain.
+    let w = weigh_by(540, 45 * 60, 0, share(0, 0), 0, { m => m >= 40 })
+    assert w.milli == 39 * 1000 + 6 * 1250
+    let a = weigh_by(540, 45 * 60, 0, share(0, 0), 0, { m => m >= RUN_BONUS_FROM })
+    assert a == weigh(540, 45 * 60, 0, share(0, 0), 0)
+}
+
+test "credit is never negative" {
+    assert credit_delta(5000, 10) == 0
+    assert credit_delta(12999, 30) == 0
+    assert credit_delta(0, 0) == 0
+    assert credit_delta(12999, 11) == 1
+    assert points_of(-5) == 0
+}
+
+test "gaps are measured on both clocks and capped" {
+    assert take_gap(60000, 60000) == Gap { s: 60, left_ms: 0 }
+    // The 900 ms left over stay behind the mark and count next time.
+    assert take_gap(61900, 61900) == Gap { s: 61, left_ms: 900 }
+    assert take_gap(60900, 60900) == Gap { s: 60, left_ms: 900 }
+    assert take_gap(-5000, 60000) == Gap { s: 0, left_ms: 0 }
+    assert take_gap(3600000, 3600000) == Gap { s: MAX_GAP_S, left_ms: 0 }
+    assert take_gap(MAX_GAP_S * 1000, MAX_GAP_S * 1000) == Gap { s: MAX_GAP_S, left_ms: 0 }
+    assert take_gap(MAX_GAP_S * 1000 + 1, MAX_GAP_S * 1000 + 1) == Gap { s: MAX_GAP_S, left_ms: 0 }
+    // The smaller of the two clocks counts.
+    assert take_gap(100000, 5000) == Gap { s: 5, left_ms: 0 }
+    assert take_gap(5000, 100000) == Gap { s: 5, left_ms: 0 }
+    assert take_gap(5400, 100000) == Gap { s: 5, left_ms: 400 }
+    assert take_gap(3600000, 200000) == Gap { s: MAX_GAP_S, left_ms: 0 }
+}

@@ -1,0 +1,82 @@
+namespace rules
+
+// Each list holds every word of one enum, as the database and the exports spell them. A word that reads back as itself has both halves right.
+test "every stored word reads back" {
+    for w in ["manual", "auto"] { assert w == (parse_source(w) ?? .Auto).word() }
+    for w in ["study", "neutral", "idle", "distract"] { assert w == (parse_sample_state(w) ?? .Study).word() }
+    for w in ["allow", "block", "map"] { assert w == (parse_rule_kind(w) ?? .Allow).word() }
+    for w in ["app", "title"] { assert w == (parse_match_on(w) ?? .App).word() }
+    for w in ["manual", "mapped"] { assert w == (parse_rule_flag(w) ?? .Manual).word() }
+    for w in ["on", "off", "lost"] { assert w == (parse_titles(w) ?? .On).word() }
+    for w in ["plant", "reassign", "split", "discard"] { assert w == (parse_inbox_action(w) ?? .Plant).word() }
+    for w in ["off", "waiting", "on", "unlocked"] { assert w == (parse_link_phase(w) ?? .Off).word() }
+    for w in ["relock", "back", "here"] { assert w == (parse_link_action(w) ?? .Relock).word() }
+    for w in ["common", "uncommon", "rare", "epic", "legendary"] { assert w == (parse_rarity(w) ?? .Common).word() }
+    for w in ["species", "animal", "decor"] { assert w == (parse_unlock_kind(w) ?? .Species).word() }
+    for w in ["sections", "subjects", "rules"] { assert w == (parse_kind(w) ?? .Sections).word() }
+    for w in ["back", "allow5", "ignored"] { assert w == (parse_block_response(w) ?? .Back).word() }
+    for w in ["toggle", "open", "widget", "link"] { assert w == (parse_hotkey_action(w) ?? .Toggle).word() }
+    for w in ["accessibility", "control", "override"] { assert w == (parse_titles_list(w) ?? .Accessibility).word() }
+    for w in ["damaged", "busy", "newer"] { assert w == (parse_recovery_kind(w) ?? .Damaged).word() }
+    for w in ["restore", "new", "again"] { assert w == (parse_recover(w) ?? .Restore).word() }
+}
+
+test "a word that is none of them is refused" {
+    for w in ["", "Manual", "auto ", "none"] {
+        assert parse_source(w) is .None
+        assert parse_sample_state(w) is .None
+        assert parse_rule_kind(w) is .None
+        assert parse_match_on(w) is .None
+        assert parse_rule_flag(w) is .None
+        assert parse_rarity(w) is .None
+        assert parse_unlock_kind(w) is .None
+        assert parse_kind(w) is .None
+        assert parse_block_response(w) is .None
+        assert parse_hotkey_action(w) is .None
+    }
+    assert rules.Rarity.Common < rules.Rarity.Legendary
+}
+
+test "a garden can be made, copied, compared and shown" {
+    let planted = rules.Planted { id: "p", session_id: "s", species: "daisy", rarity: .Rare, slot: 3, planted_at: 9, is_new: true, luck: 2 }
+    let settings: Map<str, str> = Map.new()
+    settings.insert("goal.1", "90")
+    let g = rules.Garden {
+        seed: 7,
+        total_points: 12,
+        sections: [rules.Section { id: "a", name: "IB", sort: 0 }],
+        subjects: [rules.Subject { id: "b", section_id: .Some("a"), name: "Econ", color: "#1f6b52", sort: 0, archived: false, points: 12, minutes7d: 12, last_studied_at: .Some(5), week: [12, 0, 0, 0, 0, 0, 0] }],
+        open_session: .None,
+        start_subject_id: .Some("b"),
+        settings,
+        today: rules.Today { date: "2026-12-21", focused_s: 720, goal_s: 7200, streak_day: false },
+        streak: rules.Streak { current: 0, best: 0, freeze_left: 1 },
+        goals: [120, 120, 120, 120, 120, 60, 60],
+        plants: [planted.plant()],
+        unlocks: [rules.Unlock { kind: .Species, ref_id: "daisy", at: 9 }],
+        animals_max: 3,
+        visit: .None,
+        stretch_s: 0,
+        inbox_count: 0,
+        tracker: rules.Tracker { on: true, available: true, titles: .On },
+    }
+    let same = g.clone()
+    assert same == g
+    same.subjects[0].points = 13
+    assert same != g
+    assert "$g".contains("daisy")
+    assert g.plants[0].rarity == .Rare
+}
+
+test "what is left out of a rule or a patch" {
+    let rule = rules.RuleInput { kind: .Allow, match_on: .App, pattern: "word", label: "Word" }
+    assert rule.enabled
+    assert rule.flag is .None
+    assert rule.subject_id is .None
+    let patch = rules.RulePatch { flag: .Some(.None) }
+    assert patch.flag is .Some(_)
+    assert patch.subject_id is .None
+    assert rules.SubjectPatch { name: .Some("x") }.section_id is .None
+    let gone = rules.Deleted { row: rules.Section { id: "a", name: "IB", sort: 0 }, deleted_at: 4 }
+    assert gone.row.name == "IB"
+}

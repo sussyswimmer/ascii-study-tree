@@ -1,0 +1,662 @@
+/// Tilth on the desktop (spec 2.8): the text of a hotkey and who holds it, quiet hours, what is notified and in what words, the tray's line and menu. All of it
+/// is decided here; nothing here talks to the system. `mac` says whether this is a Mac, which writes its keys and its words its own way.
+namespace rules.desktop
+
+// ---- settings and words ----
+
+/// Whether closing the window leaves Tilth in the tray.
+pub const CLOSE_KEY: str = "close.tray"
+pub const WIDGET_KEY: str = "widget.on"
+pub const PLANT_KEY: str = "notify.plant"
+pub const GOAL_KEY: str = "notify.goal"
+pub const STREAK_KEY: str = "notify.streak"
+pub const QUIET_KEY: str = "notify.quiet"
+pub const QUIET_DEFAULT: str = "22:00-08:00"
+/// The settings that hold the hotkeys start with this.
+pub const KEY_PREFIX: str = "hotkey."
+
+/// Another app holds the combination.
+pub const TAKEN: str = "Another app is using it."
+/// The system refused it for another reason.
+pub const REFUSED: str = "This computer does not allow it."
+/// Why no session can be locked to a link.
+pub const NO_LINK_KEYS: str = "It has no keys."
+pub const BAD_ACTION: str = "That is not a hotkey Tilth has."
+pub const BAD_QUIET: str = "Quiet hours are two different times, such as 22:00-08:00."
+pub const NO_AUTOSTART: str = "Launch at login is only for an installed Tilth."
+/// A Mac, where Tilth runs from its disk image or from where macOS puts a fresh download: it will not be there at the next login.
+pub const MOVE_FIRST: str = "Move Tilth to Applications first."
+/// What a row says for keys that type something no one could read off the layout.
+pub const TYPES_ON_MAC: str = "Opt alone types characters on a Mac. Add Cmd or Ctrl."
+
+/// What a row says for a combination that types a character on the user's keyboard.
+pub fn types_only(typed: str) -> str { "On this keyboard it types $typed." }
+
+/// What a row says for text that is no hotkey.
+pub fn bad_keys(mac: bool) -> str {
+    let mods = if mac { "Cmd, Ctrl or Opt" } else { "Ctrl, Alt or Win" }
+    "Use a letter, digit, function key or named key with $mods."
+}
+
+/// Why no session can be locked to a link, when `problem` is what keeps the unlocking hotkey from working.
+pub fn no_link(problem: str) -> str { "The hotkey that unlocks the link does not work. $problem Set another in Settings." }
+
+/// Settings that no screen may write by hand, by their lowercase key: they have commands of their own, or are notes Tilth keeps.
+pub fn is_own_setting(lower: str) -> bool {
+    lower.starts_with(KEY_PREFIX) || lower == WIDGET_KEY || lower == "close.told" || lower == "notify.streak.day"
+}
+
+// ---- the four actions ----
+
+/// The actions, in the order Settings lists them.
+pub const ACTIONS: [rules.HotkeyAction; 4] = [.Toggle, .Open, .Widget, .Link]
+
+/// The setting that holds an action's keys.
+pub fn setting_of(a: rules.HotkeyAction) -> str { "hotkey.${a.word()}" }
+
+/// An action's name, as Settings shows it.
+pub fn name_of(a: rules.HotkeyAction) -> str {
+    match a { .Toggle => "Start/Stop focus", .Open => "Open garden", .Widget => "Toggle widget", .Link => "Unlock the link" }
+}
+
+/// An action's keys until the user sets them. The link's has three modifiers, so that nobody unlocks by accident.
+pub fn default_keys(a: rules.HotkeyAction, mac: bool) -> str {
+    match a {
+        .Toggle => if mac { "Cmd+Opt+G" } else { "Ctrl+Alt+G" }
+        .Link => if mac { "Cmd+Opt+Shift+U" } else { "Ctrl+Alt+Shift+U" }
+        .Open => ""
+        .Widget => ""
+    }
+}
+
+priv fn index_of(a: rules.HotkeyAction) -> u64 { match a { .Toggle => 0, .Open => 1, .Widget => 2, .Link => 3 } }
+
+priv fn taken_by(other: rules.HotkeyAction) -> str { "${name_of(other)} already uses it." }
+
+// ---- a hotkey's text ----
+
+@derive(Copy, Eq, Show)
+pub enum Key {
+    /// 'A' to 'Z' or '0' to '9'.
+    Char(u8)
+    /// 1 to 24.
+    Function(u8)
+    /// An index into the named keys.
+    Named(u64)
+}
+
+/// A hotkey that may be registered. `cmd` is Win, or Cmd on a Mac.
+@derive(Copy, Eq, Show)
+pub struct Keys { ctrl: bool, alt: bool, shift: bool, cmd: bool, key: rules.desktop.Key }
+
+const NAMED: [str; 14] = ["Space", "Tab", "Enter", "Backspace", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right"]
+
+priv fn named(lower: str) -> Option<rules.desktop.Key> {
+    let name = match lower { "return" => "enter", "arrowup" => "up", "arrowdown" => "down", "arrowleft" => "left", "arrowright" => "right", _ => lower.clone() }
+    for i in 0..NAMED.len() {
+        if std.text.lower(NAMED[i]) == name { return .Some(.Named(i)) }
+    }
+    .None
+}
+
+/// F1 to F24, written without a leading zero.
+priv fn function_key(lower: str) -> Option<rules.desktop.Key> {
+    let b: [u8] = lower
+    if b.len() < 2 || b.len() > 3 || b[0] != 'f' || b[1] == '0' { return .None }
+    let n: u8 = 0
+    for i in 1..b.len() {
+        if !std.text.is_ascii_digit(b[i]) { return .None }
+        n = n * 10 + (b[i] - '0')
+    }
+    if n <= 24 { .Some(.Function(n)) } else { .None }
+}
+
+/// A key by its plain name or by the code that says where it is ("KeyG", "Digit1").
+priv fn parse_key(name: str) -> Option<rules.desktop.Key> {
+    let lower = std.text.lower(name)
+    let plain = lower.clone()
+    if lower.starts_with("key") { plain = lower[3..].clone() } else if lower.starts_with("digit") { plain = lower[5..].clone() }
+    if std.text.char_count(plain) == 1 {
+        let b: [u8] = plain
+        if !std.text.is_ascii_alnum(b[0]) { return .None }
+        return .Some(.Char(if b[0] >= 'a' { b[0] - 32 } else { b[0] }))
+    }
+    if function_key(lower) is .Some(f) { return .Some(f) }
+    named(lower)
+}
+
+/// Reads a hotkey's text ("Ctrl+Alt+G", modifiers first, in any letter case and by any of their names). None when it is not one that may be registered: a letter,
+/// digit, function key or named key with at least one of Ctrl, Alt and Win (a function key may stand alone), Shift allowed.
+pub fn parse_keys(text: str) -> Option<Keys> {
+    // This capital's lowercase form is two characters, so no name holds it.
+    if text.contains("\u{130}") { return .None }
+    let parts = text.split("+")
+    let last = parts.len() - 1
+    let .Some(key) = parse_key(rules.classify.trim(parts[last])) else { return .None }
+    let keys = Keys { ctrl: false, alt: false, shift: false, cmd: false, key }
+    for i in 0..last {
+        // The same modifier twice is a mistake.
+        match std.text.lower(rules.classify.trim(parts[i])) {
+            "ctrl" | "control" => { if keys.ctrl { return .None }; keys.ctrl = true }
+            "alt" | "opt" | "option" => { if keys.alt { return .None }; keys.alt = true }
+            "shift" => { if keys.shift { return .None }; keys.shift = true }
+            "win" | "cmd" | "command" | "super" | "meta" => { if keys.cmd { return .None }; keys.cmd = true }
+            _ => return .None
+        }
+    }
+    if key is .Function(_) { return .Some(keys) }
+    if keys.ctrl || keys.alt || keys.cmd { .Some(keys) } else { .None }
+}
+
+/// The key's own name: "G", "F5", "PageUp".
+pub fn Keys.key_name(k: rules.desktop.Keys) -> str {
+    match k.key {
+        .Char(c) => std.text.from_scalar(c.to_u32())
+        .Function(n) => "F$n"
+        .Named(i) => NAMED[i].clone()
+    }
+}
+
+/// How it is written and saved: "Ctrl+Alt+Shift+Win+G", or "Cmd+Ctrl+Opt+Shift+G" on a Mac.
+pub fn Keys.text(k: rules.desktop.Keys, mac: bool) -> str {
+    let out = ""
+    if mac && k.cmd { out.push("Cmd+") }
+    if k.ctrl { out.push("Ctrl+") }
+    if k.alt { out.push(if mac { "Opt+" } else { "Alt+" }) }
+    if k.shift { out.push("Shift+") }
+    if !mac && k.cmd { out.push("Win+") }
+    out.push(k.key_name())
+    out
+}
+
+/// A hotkey's text as it is written and saved, from any way of typing it, or none when it is not one that may be used.
+pub fn hotkey_text(text: str, mac: bool) -> Option<str> {
+    let .Some(k) = parse_keys(text) else { return .None }
+    .Some(k.text(mac))
+}
+
+// ---- what a keyboard types ----
+
+/// Whether a Mac types a character with the keys: Opt, or Opt and Shift, with a letter or digit. It types its other characters so, and a hotkey would take
+/// them away.
+pub fn types_on_mac(k: rules.desktop.Keys) -> bool { k.key is .Char(_) && k.alt && !k.ctrl && !k.cmd }
+
+const OPT_KEYS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"
+const OPT_TYPES: str = "\u{e5}\u{222b}\u{e7}\u{2202}\u{b4}\u{192}\u{a9}\u{2d9}\u{2c6}\u{2206}\u{2da}\u{ac}\u{b5}\u{2dc}\u{f8}\u{3c0}\u{153}\u{ae}\u{df}\u{2020}\u{a8}\u{221a}\u{2211}\u{2248}\u{a5}\u{3a9}\u{a1}\u{2122}\u{a3}\u{a2}\u{221e}\u{a7}\u{b6}\u{2022}\u{aa}\u{ba}"
+/// U+F8FF is the Apple logo.
+const OPT_SHIFT_TYPES: str = "\u{c5}\u{131}\u{c7}\u{ce}\u{b4}\u{cf}\u{2dd}\u{d3}\u{2c6}\u{d4}\u{f8ff}\u{d2}\u{c2}\u{2dc}\u{d8}\u{220f}\u{152}\u{2030}\u{cd}\u{2c7}\u{a8}\u{25ca}\u{201e}\u{2db}\u{c1}\u{b8}\u{2044}\u{20ac}\u{2039}\u{203a}\u{fb01}\u{fb02}\u{2021}\u{b0}\u{b7}\u{201a}"
+
+/// What a US Mac types with the keys, or none when they type nothing. A Mac reads the user's own keyboard for it; this is for where that cannot be read.
+pub fn us_mac_types(k: rules.desktop.Keys) -> Option<str> {
+    if !types_on_mac(k) { return .None }
+    let .Char(c) = k.key else { return .None }
+    let keys: [u8] = OPT_KEYS
+    let at: u64 = 0
+    while keys[at] != c { at += 1 }
+    for t: u32 in (if k.shift { OPT_SHIFT_TYPES } else { OPT_TYPES }).chars() {
+        if at == 0 { return .Some(std.text.from_scalar(t)) }
+        at -= 1
+    }
+    .None
+}
+
+/// A key's place on a Mac's keyboard: its number there, and what a US keyboard prints on it.
+@derive(Copy, Eq, Show)
+pub struct Place { at: u32, us: u8 }
+
+/// What the page calls the place: "KeyA" is where a US keyboard has its A, whatever is printed there.
+pub fn Place.code(p: rules.desktop.Place) -> str {
+    let c = std.text.from_scalar(p.us.to_u32())
+    match c {
+        "=" => "Equal"
+        "-" => "Minus"
+        "]" => "BracketRight"
+        "[" => "BracketLeft"
+        "'" => "Quote"
+        ";" => "Semicolon"
+        "\\" => "Backslash"
+        "," => "Comma"
+        "/" => "Slash"
+        "." => "Period"
+        "`" => "Backquote"
+        _ => if std.text.is_ascii_digit(p.us) { "Digit$c" } else { "Key$c" }
+    }
+}
+
+const PLACE_ATS: [u32; 47] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b,
+    0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x32,
+]
+const PLACE_US: str = "ASDFHGZXCVBQWERYT123465=97-80]OU[IPLJ'K;\\,/NM.`"
+
+/// Every key that prints a character, in the order of their numbers.
+pub fn places() -> Vec<rules.desktop.Place> {
+    let us: [u8] = PLACE_US
+    let out: Vec<rules.desktop.Place> = []
+    for i in 0..PLACE_ATS.len() { out.push(Place { at: PLACE_ATS[i], us: us[i] }) }
+    out
+}
+
+priv fn ascii_upper(c: u32) -> u32 { if c >= 97 && c <= 122 { c - 32 } else { c } }
+priv fn is_alnum(c: u32) -> bool { c < 128 && std.text.is_ascii_alnum(c.to_u8()) }
+
+/// Where `c` (a capital or a digit) is on a layout that prints `printed(place)`; where a US keyboard has it when no key prints it by itself (the digits of a
+/// French keyboard need Shift, and a Russian one has no A).
+pub fn place_of(c: u8, printed: |u32| -> Option<u32>) -> Option<rules.desktop.Place> {
+    let all = places()
+    for p in all {
+        if printed(p.at) is .Some(t) && ascii_upper(t) == c.to_u32() { return .Some(p) }
+    }
+    for p in all {
+        if p.us == c { return .Some(p) }
+    }
+    .None
+}
+
+/// Keys recorded by their place ("Cmd+Opt+KeyQ"), as every press with Opt held is on a Mac, with the letter printed there in its stead.
+pub fn letter_at_place(text: str, printed: |u32| -> Option<u32>) -> str {
+    let cut: i64 = -1
+    let b: [u8] = text
+    for i in 0..b.len() { if b[i] == '+' { cut = i.to_i64() } }
+    let from = (cut + 1).to_u64()
+    let key = rules.classify.trim(text[from..])
+    for p in places() {
+        if !std.text.is_ascii_alnum(p.us) || p.code() != key { continue }
+        let .Some(t) = printed(p.at) else { return text.clone() }
+        if !is_alnum(t) { return text.clone() }
+        return "${text[..from]}${std.text.from_scalar(ascii_upper(t))}"
+    }
+    text.clone()
+}
+
+/// What a row says for the system's error when it refuses a hotkey. On a Mac it refuses a combination only when an app holds it for itself alone, and says no
+/// more than that the call failed.
+pub fn refusal(error: str) -> str {
+    if std.text.lower(error).contains("already registered") || error.contains("RegisterEventHotKey failed") { TAKEN } else { REFUSED }
+}
+
+// ---- who holds what ----
+
+/// What the table asks of the system. `Hold` is answered with what the row says when the system refuses it, or none when it holds the keys from now on.
+/// `LetGo` is answered with none.
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    Hold { action: rules.HotkeyAction, keys: rules.desktop.Keys }
+    LetGo(rules.desktop.Keys)
+}
+
+/// One action's row: its keys as saved ("" for unset), why they do not work, what the system holds for it, and what was let go while a hotkey is recorded.
+@derive(Eq, Show)
+pub struct Row {
+    action: rules.HotkeyAction
+    keys: str
+    problem: Option<str>
+    held: Option<rules.desktop.Keys>
+    paused: Option<rules.desktop.Keys>
+}
+
+/// The hotkeys as they stand. `link` says whether a session is locked to a link, so that its hotkey is to be held.
+@derive(Eq, Show)
+pub struct Table { rows: Vec<rules.desktop.Row>, link: bool, mac: bool }
+
+/// Nothing set or held: before the garden is open.
+pub fn Table.new(mac: bool) -> rules.desktop.Table {
+    let rows: Vec<rules.desktop.Row> = []
+    for a in ACTIONS { rows.push(Row { action: a, keys: "", problem: .None, held: .None, paused: .None }) }
+    Table { rows, link: false, mac }
+}
+
+/// The rows as Settings shows them.
+pub fn Table.hotkeys(t: rules.desktop.Table) -> Vec<rules.Hotkey> {
+    let out: Vec<rules.Hotkey> = []
+    for r in t.rows { out.push(rules.Hotkey { action: r.action, keys: r.keys.clone(), problem: r.problem.clone() }) }
+    out
+}
+
+/// Whether the system is to hold this one now.
+priv fn wanted(t: rules.desktop.Table, a: rules.HotkeyAction) -> bool { a != .Link || t.link }
+
+/// The other action that has these keys.
+priv fn owner(t: rules.desktop.Table, k: rules.desktop.Keys, but: rules.HotkeyAction) -> Option<rules.HotkeyAction> {
+    for r in t.rows {
+        if r.action != but && parse_keys(r.keys) == .Some(k) { return .Some(r.action) }
+    }
+    .None
+}
+
+/// Takes the saved hotkeys from the settings, the defaults where none is saved, and asks for each. What was held before is let go first, so it can run again
+/// after an import.
+pub fn Table.load(mut t: rules.desktop.Table, settings: Map<str, str>, ask: |rules.desktop.Ask| -> Option<str>) {
+    for r in mut t.rows {
+        if r.held is .Some(k) { let _ = ask(.LetGo(k)) }
+        r.keys = ""
+        r.problem = .None
+        r.held = .None
+        r.paused = .None
+    }
+    for a in ACTIONS {
+        let text = settings.lookup_str(setting_of(a)) ?? default_keys(a, t.mac)
+        let held: Option<rules.desktop.Keys> = .None
+        let problem: Option<str> = .None
+        if text != "" {
+            if parse_keys(text) is .Some(k) {
+                if owner(t, k, a) is .Some(other) {
+                    problem = .Some(taken_by(other))
+                } else if wanted(t, a) {
+                    problem = ask(.Hold { action: a, keys: k })
+                    if problem is .None { held = .Some(k) }
+                }
+            } else {
+                problem = .Some(bad_keys(t.mac))
+            }
+        }
+        let i = index_of(a)
+        t.rows[i].keys = text
+        t.rows[i].held = held
+        t.rows[i].problem = problem
+    }
+}
+
+/// Lets go of the link's hotkey: no session is locked to a link any more.
+pub fn Table.free_link(mut t: rules.desktop.Table, ask: |rules.desktop.Ask| -> Option<str>) {
+    t.link = false
+    let i = index_of(.Link)
+    t.rows[i].paused = .None
+    if t.rows[i].held is .Some(k) {
+        t.rows[i].held = .None
+        let _ = ask(.LetGo(k))
+    }
+}
+
+/// Holds the link's hotkey as a session is about to be locked to one, and gives its keys. Fails with why there are none that work, and then nothing is held.
+pub fn Table.hold_link(mut t: rules.desktop.Table, ask: |rules.desktop.Ask| -> Option<str>) -> str fails { rules.names.Refused } {
+    t.link = true
+    let i = index_of(.Link)
+    if t.rows[i].held is .None && t.rows[i].paused is .None {
+        let problem: Option<str> = .Some(NO_LINK_KEYS)
+        if parse_keys(t.rows[i].keys) is .Some(k) {
+            problem = if owner(t, k, .Link) is .Some(other) { .Some(taken_by(other)) } else { ask(.Hold { action: .Link, keys: k }) }
+            if problem is .None { t.rows[i].held = .Some(k) }
+        }
+        // Unset is not a problem of the row's.
+        t.rows[i].problem = if t.rows[i].keys == "" { .None } else { problem.clone() }
+        if problem is .Some(why) {
+            t.link = false
+            fail rules.names.Refused { message: why.clone() }
+        }
+    }
+    t.rows[i].keys.clone()
+}
+
+/// Changes one hotkey; "" unsets it. The new keys are asked for first, then saved (`save` says what went wrong, or none), then the old ones are let go. A refusal
+/// or a failed save leaves everything as it was.
+pub fn Table.change(mut t: rules.desktop.Table, a: rules.HotkeyAction, typed: str, ask: |rules.desktop.Ask| -> Option<str>, save: |str| -> Option<str>) -> () fails { rules.names.Refused } {
+    let trimmed = rules.classify.trim(typed)
+    let keys: Option<rules.desktop.Keys> = .None
+    if trimmed != "" {
+        let .Some(k) = parse_keys(trimmed) else { fail rules.names.Refused { message: bad_keys(t.mac) } }
+        if owner(t, k, a) is .Some(other) { fail rules.names.Refused { message: taken_by(other) } }
+        keys = .Some(k)
+    }
+    let i = index_of(a)
+    let held = t.rows[i].held
+    // Setting the same keys again is how a hotkey refused at launch is tried once more.
+    let fresh: Option<rules.desktop.Keys> = if keys == held { .None } else { keys }
+    if fresh is .Some(k) {
+        if ask(.Hold { action: a, keys: k }) is .Some(why) { fail rules.names.Refused { message: why.clone() } }
+    }
+    let text = if keys is .Some(k) { k.text(t.mac) } else { "" }
+    if save(text) is .Some(why) {
+        if fresh is .Some(k) { let _ = ask(.LetGo(k)) }
+        fail rules.names.Refused { message: why.clone() }
+    }
+    if held is .Some(old) && keys != held { let _ = ask(.LetGo(old)) }
+    // Tried with the system, and not needed yet.
+    let keep: Option<rules.desktop.Keys> = if wanted(t, a) { keys } else { .None }
+    if keep is .None && fresh is .Some(k) { let _ = ask(.LetGo(k)) }
+    t.rows[i].keys = text
+    t.rows[i].held = keep
+    t.rows[i].problem = .None
+    t.rows[i].paused = .None
+}
+
+/// Lets go of every hotkey while one is recorded, so that the keys are heard here and none of them does what it does. The rows still show them.
+pub fn Table.pause(mut t: rules.desktop.Table, ask: |rules.desktop.Ask| -> Option<str>) {
+    for r in mut t.rows {
+        if r.held is .Some(k) {
+            let _ = ask(.LetGo(k))
+            r.held = .None
+            r.paused = .Some(k)
+        }
+    }
+}
+
+/// Takes back what `pause` let go of; nothing when nothing is paused. Says whether a row changed: one that another app has taken meanwhile stays saved with its
+/// problem, as at launch.
+pub fn Table.resume(mut t: rules.desktop.Table, ask: |rules.desktop.Ask| -> Option<str>) -> bool {
+    let lost = false
+    for r in mut t.rows {
+        if r.paused is .Some(k) {
+            r.paused = .None
+            let why = ask(.Hold { action: r.action, keys: k })
+            if why is .None { r.held = .Some(k) } else {
+                r.problem = why
+                lost = true
+            }
+        }
+    }
+    lost
+}
+
+// ---- the desktop as the settings have it ----
+
+/// What this computer can do and how things stand on it. `stays` is false for a Mac's copy that has yet to be moved to Applications.
+@derive(Copy, Eq, Show)
+pub struct Here { tray: bool, installed: bool, at_login: bool, mac: bool, stays: bool = true, titles_list: rules.TitlesList = .Accessibility }
+
+priv fn is_on(settings: Map<str, str>, key: str, or: bool) -> bool {
+    if settings.lookup_str(key) is .Some(v) { v == "1" } else { or }
+}
+
+/// The desktop as the settings have it on this computer, with the hotkeys as they stand.
+pub fn desktop_from(settings: Map<str, str>, here: rules.desktop.Here, hotkeys: Vec<rules.Hotkey>) -> rules.Desktop {
+    let move_first = here.installed && !here.stays
+    let available = here.installed && here.stays
+    rules.Desktop {
+        tray: here.tray
+        autostart: rules.Autostart { on: available && here.at_login, available, move_first }
+        hotkeys: hotkeys.clone()
+        widget_on: is_on(settings, WIDGET_KEY, false)
+        close_to_tray: is_on(settings, CLOSE_KEY, true)
+        notify: rules.Notify {
+            plant: is_on(settings, PLANT_KEY, true)
+            goal: is_on(settings, GOAL_KEY, true)
+            streak: is_on(settings, STREAK_KEY, true)
+            quiet: settings.lookup_str(QUIET_KEY) ?? QUIET_DEFAULT
+        }
+        mac: here.mac
+        titles_list: if here.mac { .Some(here.titles_list) } else { .None }
+    }
+}
+
+// ---- notifications ----
+
+/// Streak at risk goes out from this minute of the day (20:00).
+const RISK_FROM: i64 = 1200
+pub const GOAL_TEXT: str = "Today's goal is met."
+
+/// Where Tilth went when its window was closed: a Mac has a menu bar and no tray.
+pub fn hidden_text(mac: bool) -> str { if mac { "Tilth is still running in the menu bar." } else { "Tilth is still running in the tray." } }
+
+/// Minutes of the day, from the first up to but not including the second; past midnight when the first is later.
+@derive(Copy, Eq, Show)
+pub struct Quiet { from: i64, to: i64 }
+
+/// "HH:MM" at `at` as minutes of the day.
+priv fn minutes_at(b: [u8], at: u64) -> Option<i64> {
+    for i in [0u64, 1, 3, 4] { if !std.text.is_ascii_digit(b[at + i]) { return .None } }
+    if b[at + 2] != ':' { return .None }
+    let h = (b[at] - '0').to_i64() * 10 + (b[at + 1] - '0').to_i64()
+    let m = (b[at + 3] - '0').to_i64() * 10 + (b[at + 4] - '0').to_i64()
+    if h < 24 && m < 60 { .Some(h * 60 + m) } else { .None }
+}
+
+/// Reads "HH:MM-HH:MM". Two equal times are refused: they could mean all day or never.
+pub fn parse_quiet(text: str) -> Option<rules.desktop.Quiet> {
+    let b: [u8] = text
+    if b.len() != 11 || b[5] != '-' { return .None }
+    let .Some(from) = minutes_at(b, 0) else { return .None }
+    let .Some(to) = minutes_at(b, 6) else { return .None }
+    if from == to { .None } else { .Some(Quiet { from, to }) }
+}
+
+/// Whether a value may be saved as the quiet hours: "" for none, or two different times.
+pub fn is_quiet_value(value: str) -> bool { value == "" || parse_quiet(value) is .Some(_) }
+
+pub fn Quiet.covers(q: rules.desktop.Quiet, minute: i64) -> bool {
+    if q.from < q.to { minute >= q.from && minute < q.to } else { minute >= q.from || minute < q.to }
+}
+
+/// Which notifications are on, and the quiet hours.
+@derive(Copy, Eq, Show)
+pub struct Prefs { plant: bool, goal: bool, streak: bool, quiet: Option<rules.desktop.Quiet> }
+
+/// The notifications' preferences as the desktop shows them.
+pub fn Prefs.of(n: rules.Notify) -> rules.desktop.Prefs { Prefs { plant: n.plant, goal: n.goal, streak: n.streak, quiet: parse_quiet(n.quiet) } }
+
+/// What a notification is about. `Visitor` is a lucky visitor's coming, `Hidden` the first time the main window is closed to the tray.
+@derive(Copy, Eq, Show)
+pub enum Note { Plant, Goal, Visitor, Hidden }
+
+pub fn Prefs.is_quiet(p: rules.desktop.Prefs, minute: i64) -> bool { if p.quiet is .Some(q) { q.covers(minute) } else { false } }
+
+/// Whether a notification goes out at `minute` of the local day. Plant, goal and visitor wait for the garden to be out of sight, since otherwise it says so
+/// itself. A visitor goes by the plant switch: it is about plants.
+pub fn Prefs.allows(p: rules.desktop.Prefs, note: rules.desktop.Note, minute: i64, in_front: bool) -> bool {
+    let wanted = match note { .Plant => p.plant && !in_front, .Visitor => p.plant && !in_front, .Goal => p.goal && !in_front, .Hidden => true }
+    wanted && !p.is_quiet(minute)
+}
+
+/// Whether to look at the streak now: from 20:00, once for `today` (`spent` is the day it was last looked at), while it is wanted. The day is then spent, sent or
+/// not: nothing is saved up for after the quiet hours.
+pub fn Prefs.risk_time(p: rules.desktop.Prefs, minute: i64, today: str, spent: Option<str>) -> bool {
+    if spent is .Some(day) && day == today { return false }
+    p.streak && minute >= RISK_FROM
+}
+
+/// "Streak at risk", when the streak would end with today as it stands.
+pub fn risk_text(focused_s: i64, goal_s: i64, streak: i64, freeze_left: i64) -> Option<str> {
+    if streak < 1 || goal_s <= 0 || focused_s >= goal_s { return .None }
+    // Rounded up, so any time left never reads 0:00.
+    let text = "${hm(goal_s - focused_s + 59)} left today to keep your $streak-day streak."
+    if freeze_left > 0 { text.push(" Your weekly freeze will cover a miss.") }
+    .Some(text)
+}
+
+@derive(std.Json)
+priv struct Species { id: str, name: str }
+@derive(std.Json)
+priv struct Catalogue { species: Vec<rules.desktop.Species> }
+
+/// A species' name, or its id in words when the catalogue has none such.
+priv fn species_name(id: str) -> str {
+    if (try std.json.decode<Catalogue>(assets.SPECIES)).ok() is .Some(c) {
+        for s in c.species { if s.id == id { return s.name.clone() } }
+    }
+    id.replace("-", " ").replace("_", " ")
+}
+
+/// "Planted a clover.", or for the first of a species "New species: Moonflower. Rare."
+pub fn plant_text(species: str, rarity: rules.Rarity, is_new: bool) -> str {
+    let name = species_name(species)
+    if is_new { return "New species: ${capital(name)}. ${capital(rarity.word())}." }
+    let low = std.text.lower(name)
+    let b: [u8] = low
+    let vowel = b.len() > 0 && (b[0] == 'a' || b[0] == 'e' || b[0] == 'i' || b[0] == 'o' || b[0] == 'u')
+    "Planted ${if vowel { "an" } else { "a" }} $low."
+}
+
+/// The text with its first letter a capital.
+pub fn capital(text: str) -> str {
+    let out = ""
+    let first = true
+    for c: std.text.Char in text.chars() {
+        out.push_scalar(if first { std.text.upper_char(c) } else { c })
+        first = false
+    }
+    out
+}
+
+// ---- the tray ----
+
+/// A session that is under way.
+@derive(Eq, Show)
+pub struct Open { subject: Option<str>, manual: bool, focused_s: i64 }
+
+/// What the tray shows of the garden. `last` is the subject Start takes: its id and its name.
+@derive(Eq, Show)
+pub struct Glance { open: Option<rules.desktop.Open>, last: Option<(str, str)>, today_s: i64, goal_s: i64, widget_on: bool }
+
+/// What Start or Stop does now: stop the session, start one in that subject, or open the garden with the composer focused.
+@derive(Eq, Show)
+pub enum Toggle { Stop, Start(str), Compose }
+
+pub fn toggle_of(g: rules.desktop.Glance) -> rules.desktop.Toggle {
+    if g.open is .Some(o) && o.manual { return .Stop }
+    if g.last is .Some(l) { return .Start(l.0.clone()) }
+    .Compose
+}
+
+/// The tray as it reads. `running` marks the icon; `line` is the tooltip and the menu's first line.
+@derive(Eq, Show)
+pub struct View { line: str, toggle: str, running: bool, widget_on: bool }
+
+/// The icon's first tooltip, because screen readers may say it before the current one.
+pub const FIRST_TOOLTIP: str = "Tilth"
+
+/// Hours and minutes, whole minutes only: "1:12".
+priv fn hm(seconds: i64) -> str {
+    let minutes = std.num.max(0, seconds) / 60
+    let m = minutes % 60
+    "${minutes / 60}:${if m < 10 { "0" } else { "" }}$m"
+}
+
+/// What the tray reads; none for the garden when it is not open.
+pub fn view_of(glance: Option<rules.desktop.Glance>) -> rules.desktop.View {
+    let .Some(g) = glance else { return View { line: "Tilth: the garden is not open", toggle: "Start focus", running: false, widget_on: false } }
+    let line = ""
+    if g.open is .Some(o) {
+        let who = o.subject ?? "Unsorted"
+        line = "Tilth: $who ${hm(o.focused_s)}"
+    } else if g.goal_s <= 0 {
+        line = "Tilth: ${hm(g.today_s)} today"
+    } else {
+        line = "Tilth: ${hm(g.today_s)} of ${hm(g.goal_s)} today"
+    }
+    let running = toggle_of(g) == .Stop
+    let toggle = if running { "Stop" } else if g.last is .Some(l) { "Start ${l.1}" } else { "Start focus" }
+    View { line, toggle, running, widget_on: g.widget_on }
+}
+
+/// A menu reads an ampersand as the mark of a shortcut, so each is written twice.
+pub fn menu_text(text: str) -> str { text.replace("&", "&&") }
+
+/// What a line of the tray's menu does. `Line` does nothing and is greyed out.
+@derive(Copy, Eq, Show)
+pub enum MenuAct { Line, Toggle, Open, Widget, Quit, Separator }
+
+@derive(Eq, Show)
+pub struct MenuItem { act: rules.desktop.MenuAct, text: str, enabled: bool = true, checked: Option<bool> = .None }
+
+/// The tray's menu, from the top.
+pub fn menu_of(v: rules.desktop.View) -> Vec<rules.desktop.MenuItem> {
+    [
+        MenuItem { act: .Line, text: menu_text(v.line), enabled: false },
+        MenuItem { act: .Toggle, text: menu_text(v.toggle) },
+        MenuItem { act: .Separator, text: "" },
+        MenuItem { act: .Open, text: "Open garden" },
+        MenuItem { act: .Widget, text: "Show widget", checked: .Some(v.widget_on) },
+        MenuItem { act: .Separator, text: "" },
+        MenuItem { act: .Quit, text: "Quit" },
+    ]
+}
