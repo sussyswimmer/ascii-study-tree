@@ -21,7 +21,7 @@ pub struct Picture {
     h: u64 = 0
     /// Straight RGBA, clear where nothing is drawn.
     rgba: Vec<u8> = []
-    /// Text the chart's own face has no letters for, laid over the picture as words.
+    /// Text the chart's own face has no letters for and nobody has drawn, laid over the picture as words.
     runs: Vec<scene.charts.Run> = []
     /// What the window shows it as, once it has been sent there.
     image: ui.ImageId = ui.ImageId.none()
@@ -31,8 +31,8 @@ pub struct Picture {
     fresh: bool = false
 }
 
-/// Paints a chart for a screen of this density, with one mark lit or none.
-pub fn paint(mut p: Picture, chart: scene.charts.Chart, font: scene.font.Font, scale: f64, picked: Option<u64>) {
+/// Paints a chart for a screen of this density, with one mark lit or none. `inks` has the system's pictures of text that the face lacks.
+pub fn paint(mut p: Picture, chart: scene.charts.Chart, font: scene.font.Font, inks: scene.ink.Book, scale: f64, picked: Option<u64>) {
     let cell = scene.charts.cell_size(scale)
     p.cols = chart.cols
     p.rows = chart.rows
@@ -43,6 +43,16 @@ pub fn paint(mut p: Picture, chart: scene.charts.Chart, font: scene.font.Font, s
     p.runs = scene.charts.paint(chart, font, mut p.rgba, cell.w, cell.h, picked, std.num.max(1, scale.round().to_i64()))
     p.picked = picked
     p.fresh = true
+    p.lay_runs(inks, scale)
+}
+
+/// Lays over the picture what has been drawn since of the text its face lacks.
+pub fn Picture.lay_runs(mut p: Picture, inks: scene.ink.Book, scale: f64) {
+    let had = p.runs.len()
+    if had == 0 { return }
+    let cell = scene.charts.cell_size(scale)
+    p.runs = scene.charts.lay_runs(mut p.rgba, p.cols, move std.mem.take(mut p.runs), inks, cell.w, cell.h)
+    if p.runs.len() < had { p.fresh = true }
 }
 
 /// Sends what was painted since the last time to the window, and lets go of pictures no longer shown. True when the window has something new to show.

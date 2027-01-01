@@ -260,8 +260,7 @@ test "raster: letters the font lacks are left to the window, on a plate of their
             for x in 4 * 7u64..5 * 7 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { lit += 1 } }
         }
         assert lit > 10
-        // A run in a joining script is one piece, and takes the width the window measured for it.
-        r.measured("हिन्दी", 20.0, 9.0, 1.0)
+        // A run in a joining script is one piece, and takes a width guessed from its letters until its picture is there.
         assert r.cells_of("हिन्दी") == 3
         r.paint(mut out, .None, .None, names(["[हिन्दी]"]), [], .None)
         assert r.runs.len() == 1
@@ -270,6 +269,51 @@ test "raster: letters the font lacks are left to the window, on a plate of their
         // The next frame without them leaves none.
         r.paint(mut out, .None, .None, names(["[ECON]"]), [], .None)
         assert r.runs.len() == 0
+    }
+}
+
+/// A run as the system might draw it, `wide` ems across and as tall as an em, with ink in all of its left half.
+priv fn half(wide: f64) -> scene.ink.Ink {
+    let w = (wide * 20.0).to_u64()
+    let mask: Vec<u8> = Vec.filled(w * 20, 0u8)
+    for y in 0u64..20 { for x in 0u64..w / 2 { mask[y * w + x] = 255 } }
+    scene.ink.Ink.of(mask, w.to_u32(), 20, 20, 0, 17, wide * 20.0)
+}
+
+test "raster: letters the font lacks are drawn from the system's pictures of them, in the cells they really need" {
+    provide { std.sys.Host } {
+        let r = Raster.new()
+        r.resize(420, 100, 7, 10, type_of_garden()?)
+        r.begin(cam_of(golden()?.overlay.cam), 1.0, 0.0, 0.0, .None)
+        // Only what the font has no letters for is asked for, each run once.
+        assert r.lacks("Toán ẤĐ Ёж") == []
+        assert r.lacks("[A经济 हिन्दी कक्षा]") == ["经", "济", "हिन्दी कक्षा"]
+        r.drawn("经", move .Some(half(1.0)))
+        r.drawn("济", move .None)
+        r.drawn("हिन्दी", move .Some(half(4.0)))
+        assert r.lacks("[A经济 हिन्दी]") == []
+        // A wide letter has two cells. The run of four ems is fitted to the cell's height, then given the cells that leaves it.
+        assert r.cells_of("[经]") == 4
+        assert r.cells_of("[हिन्दी]") == 7
+        let out = Vec.filled(420 * 100 * 4, 7u8)
+        r.paint(mut out, .None, .None, names(["[经济]", "[हिन्दी]"]), [], .None)
+        // Only the letter no font has is left for the window.
+        assert r.runs.len() == 1
+        assert r.runs[0].text == "济"
+        // The picture's inked half stands in the left of its two cells, and its bare half is clear.
+        let at = (r.runs[0].col.to_u64() - 2) * 7
+        let left: u32 = 0
+        let right: u32 = 0
+        for y in 10u64..20 {
+            for x in at..at + 7 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { left += 1 } }
+            for x in at + 8..at + 14 { if (r.pixels[y * 420 + x] & 0xffffff) != 0 { right += 1 } }
+        }
+        assert left > 30
+        assert right == 0
+        // At another size what was told still holds.
+        r.resize(840, 200, 14, 20, type_of_garden()?)
+        assert r.lacks("[A经济 हिन्दी]") == []
+        assert r.cells_of("[हिन्दी]") == 7
     }
 }
 

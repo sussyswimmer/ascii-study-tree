@@ -242,6 +242,23 @@ pub fn told_to_go(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sy
     (try std.sys.Signals.try_recv(watcher)) is .Ok(.Some(_))
 }
 
+/// What the system makes of a run of text that Tilth's own monospace face lacks.
+priv fn ink_for(run: str) -> Option<scene.ink.Ink> needs { desk.Sys } {
+    let .Some(d) = desk.words.draw(run) else { return .None }
+    .Some(scene.ink.Ink.of(d.mask, d.w, d.h, desk.words.EM, d.x, d.baseline, d.width))
+}
+
+/// Has the system draw the names on the tree and in the charts that Tilth's own face has no letters for. Each run is asked for once.
+priv fn fill_in(mut s: State) needs { desk.Sys } {
+    for run in move s.garden.lacks() { s.garden.drawn(run, move ink_for(run)) }
+    let inks: Vec<(str, Option<scene.ink.Ink>)> = []
+    for run in move app.stats.lacks(s) {
+        let ink = ink_for(run)
+        inks.push((move run, move ink))
+    }
+    if inks.len() > 0 { app.stats.drawn(mut s, move inks) }
+}
+
 /// The window, from its first frame until it is over.
 priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>, signals: Option<std.sys.SignalWatcher>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, Msg>()
@@ -269,6 +286,7 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
     // The picture takes the garden before the window is first drawn, so the shell waits for its opening from the first frame and never
     // shows for a moment before it.
     show_garden(mut s)
+    fill_in(mut s)
     if !(s.open_first is .None) { s.ask_open = true }
     loop {
         r.set_idle_wait_ms(w.wait_ms(s))
@@ -292,6 +310,7 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
             hand_on(mut r, mut s, .Open(move card))
         }
         follow(mut r, mut s)
+        fill_in(mut s)
         if s.paint {
             s.paint = false
             s.garden.paint_shared()

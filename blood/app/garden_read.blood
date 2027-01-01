@@ -62,6 +62,7 @@ priv fn plant(mut p: Picture, g: rules.Garden, wall_ms: i64) {
     p.world = seed
     p.there = true
     p.branches = p.asked.branches(g)
+    p.unread = true
     p.land = land_of(p, g)
     p.total = g.total_points.to_f64()
     let shape = grown(p, g)
@@ -133,6 +134,7 @@ priv fn follow(mut p: Picture, g: rules.Garden, wall_ms: i64) {
         p.placed = []
     }
     p.branches = move branches
+    p.unread = true
     spread(mut p, land_of(p, g))
     regrow(mut p, grown(p, g))
 }

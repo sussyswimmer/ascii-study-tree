@@ -174,6 +174,33 @@ pub fn paint(chart: Chart, font: scene.font.Font, mut out: [u8], cell_w: i64, ce
     missing
 }
 
+/// Lays over a painted chart, `cols` cells wide, each run that `inks` holds a picture of, and gives back the others. A run keeps to its cells: it is squeezed
+/// when it is wider and shrunk when it is taller than a row, and one that would stick out above or below is moved to the middle.
+pub fn lay_runs(mut out: [u8], cols: i64, move runs: Vec<Run>, inks: scene.ink.Book, cell_w: i64, cell_h: i64) -> Vec<Run> {
+    let left: Vec<Run> = []
+    let px = letter_px(cell_w)
+    let base = baseline_of(cell_w, cell_h).to_f64()
+    let high = cell_h.to_f64()
+    for run in move runs {
+        if inks.kept.get_view(run.text) is .Some(.Some(ink)) {
+            let room = (run.cells * cell_w).to_f64()
+            let up = ink.up * px
+            let down = ink.down * px
+            let k = (high / (up + down).max(1.0)).min(1.0)
+            let across = k.min(room / (ink.width * px).max(1.0))
+            let fits = up * k <= base && base + down * k <= high
+            let x = if run.centred { (room - ink.width * px * across) / 2.0 } else { 0.0 }
+            let y = if fits { base } else { (high - (up + down) * k) / 2.0 + up * k }
+            let size = CellSize { w: run.cells * cell_w, h: cell_h }
+            let mask = ink.mask_wide(px * k, across / k, size.w.to_u32(), size.h.to_u32(), x, y)
+            lay_letter(mut out, cols * cell_w, run.col * cell_w, run.row * cell_h, size, mask, bytes_of(run.color))
+        } else {
+            left.push(move run)
+        }
+    }
+    left
+}
+
 /// A line around a mark's cells, where the next cell is not its own.
 priv fn outline(mut out: [u8], chart: Chart, cell_w: i64, cell_h: i64, mark: u64, line: i64) {
     let own: Vec<bool> = Vec.filled((chart.cols * chart.rows).to_u64(), false)

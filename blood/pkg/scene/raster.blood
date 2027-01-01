@@ -97,10 +97,6 @@ priv struct Eye {
 priv struct Written { cells: u32, alpha: Vec<u8>, gaps: Vec<scene.raster.Gap> }
 priv struct Gap { text: str, at: u32, cells: u32, px: f64 }
 
-/// How a run the font lacks measures in the font that will draw it, in pixels.
-@derive(Copy)
-priv struct Measured { width: f64, up: f64, down: f64 }
-
 /// A part of a label in letters the font lacks. Its black plate is drawn; the text itself is for the window to lay over it, centred in `cells` cells from
 /// (`col`, `row`) at a font size of `px`. It may start left of the grid or end right of it.
 pub struct Run {
@@ -186,13 +182,13 @@ pub struct Raster {
     /// The texts drawn so far at this cell size, by the text.
     priv known: Map<str, u32>
     priv written: Vec<scene.raster.Written> = []
-    priv measures: Map<str, scene.raster.Measured>
+    priv inks: scene.ink.Book
     /// How many runs this paint has left so far.
     priv said: u64 = 0
 }
 
 pub fn Raster.new() -> scene.raster.Raster {
-    scene.raster.Raster { stage: scene.raster.Stage {}, soft: scene.raster.Glow {}, known: Map.new(), measures: Map.new() }
+    scene.raster.Raster { stage: scene.raster.Stage {}, soft: scene.raster.Glow {}, known: Map.new(), inks: scene.ink.Book.empty() }
 }
 
 // ---- Colour and light ----
@@ -321,7 +317,6 @@ priv fn lay_out(mut r: scene.raster.Raster, width: u32, height: u32, cell_w: u32
     r.pixels = Vec.filled(width.to_u64() * height.to_u64() + r.stride, 0u32)
     r.known = Map.new()
     r.written = []
-    r.measures = Map.new()
     r.runs = []
     r.soft.size(width.to_u64(), height.to_u64(), r.ch.to_f64())
 }
@@ -1163,10 +1158,22 @@ pub fn Raster.cells_of(mut r: scene.raster.Raster, text: str) -> u32 {
 /// The font size a label's text is measured at, in pixels.
 pub fn Raster.text_px(r: scene.raster.Raster) -> f64 { r.ch.to_f64() * scene.ramp.FILL }
 
-/// Tells how a run the font lacks measures in the font that will draw it, at `text_px`: its width, and how far its ink reaches above and below its baseline,
-/// in pixels. Until it is told, a run kept whole takes a width guessed from its letters. `resize` forgets it.
-pub fn Raster.measured(mut r: scene.raster.Raster, run: str, width: f64, up: f64, down: f64) {
-    r.measures.insert(run.clone(), Measured { width, up, down })
+/// The runs of a label that the font has no letters for and that have not been asked for yet, for `drawn` to be told of.
+pub fn Raster.lacks(r: scene.raster.Raster, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(font) = r.font else { return out }
+    for p in pieces(text) {
+        let said = text[p.from..p.to]
+        if p.kind == Kind.Ascii || (p.kind == Kind.Letter && drawable(font, composed(said))) || r.inks.has(said) { continue }
+        out.push(said.clone())
+    }
+    out
+}
+
+/// Takes the picture of a run the font lacks, as the system draws it, or that it has none. With one the run is measured and drawn here; without one, or
+/// until it is told, the run takes a width guessed from its letters and is left for the window to draw. What is told holds at every size.
+pub fn Raster.drawn(mut r: scene.raster.Raster, run: str, move ink: Option<scene.ink.Ink>) {
+    r.inks.put(run, move ink)
     r.known = Map.new()
     r.written.clear()
 }
@@ -1189,10 +1196,11 @@ priv fn text_of(mut r: scene.raster.Raster, text: str) -> u64 {
 /// A name (more than one letter) is drawn smaller, so its tails and brackets are whole and its letters keep their shape, each in the middle of its cell.
 /// The text is cut into pieces, each on whole cells, so a label in any script keeps to the grid:
 /// - plain ASCII is drawn a letter a cell;
-/// - a run in a joining, right-to-left or headline script is left whole for the window to draw, in the cells it needs at the cell's height;
+/// - a run in a joining, right-to-left or headline script is drawn whole from its picture, fitted to the cell's height and given the cells it then needs;
 /// - any other letter gets a cell, or two when it is wide, as CJK letters are. A wide letter is centred in its cells and shrunk to fit when taller; a narrow
 ///   one keeps the name's baseline and, if its ink rises more than a pixel above the cell (an accented capital), is pressed down onto the baseline until it
-///   fits. A letter the font lacks is left for the window to draw.
+///   fits. A letter the font lacks is drawn from its picture.
+/// What has no picture is left for the window to draw.
 priv fn Raster.letter(r: scene.raster.Raster, text: str) -> scene.raster.Written {
     let .Some(font) = r.font else {
         let cells = std.num.max(length(text), 1)
@@ -1259,6 +1267,12 @@ priv fn Raster.letter(r: scene.raster.Raster, text: str) -> scene.raster.Written
             for cp in cps {
                 lay(mut out.alpha, font.mask_wide(cp, px * size, squeeze * narrow, takes[i] * r.cw, r.ch, (room - drawn) / 2.0, y), at, cells, r.cw, r.ch)
             }
+        } else if r.inks.kept.get_view(said) is .Some(.Some(drawn)) {
+            // A run kept whole is squeezed less, and by its own share.
+            let across = if p.kind == Kind.Whole { squeeze.max(WHOLE_SQUEEZE) } else { squeeze * narrow }
+            if p.kind == Kind.Whole { y = (ch - (up + down) * size) / 2.0 + up * size }
+            let x = (room - drawn.width * px * size * across) / 2.0
+            lay(mut out.alpha, drawn.mask_wide(px * size, across, takes[i] * r.cw, r.ch, x, y), at, cells, r.cw, r.ch)
         } else {
             out.gaps.push(Gap { text: said.clone(), at, cells: takes[i], px: px * size })
         }
@@ -1273,9 +1287,9 @@ priv fn drawable(font: scene.font.Font, cps: [u32]) -> bool {
     cps.len() > 0
 }
 
-/// A piece's width in pixels at `text_px`, before it is squeezed: the font's, what was measured for it, or a guess.
+/// A piece's width in pixels at `text_px`, before it is squeezed: the font's, its picture's, or a guess.
 priv fn Raster.width_for(r: scene.raster.Raster, font: scene.font.Font, said: str, cps: [u32]) -> f64 {
-    if r.measures.lookup(said) is .Some(m) { return m.width }
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) { return i.width * r.text_px() }
     if drawable(font, cps) { return font.advance_of(cps[0]) * r.text_px() }
     // An em for a wide letter, the font's own advance for any other.
     (if std.text.grapheme_width(said) >= 2 { 1.0 } else { font.advance }) * r.text_px()
@@ -1283,7 +1297,7 @@ priv fn Raster.width_for(r: scene.raster.Raster, font: scene.font.Font, said: st
 
 /// How far a piece's ink reaches above and below its baseline at `text_px`, in whole pixels.
 priv fn Raster.ink_for(r: scene.raster.Raster, font: scene.font.Font, said: str, cps: [u32]) -> (f64, f64) {
-    if r.measures.lookup(said) is .Some(m) { return (m.up.ceil(), m.down.ceil()) }
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) { return ((i.up * r.text_px()).ceil(), (i.down * r.text_px()).ceil()) }
     if drawable(font, cps) { return ink_of(font, cps, r.text_px()) }
     // Most letters of most scripts stand in an em, with an eighth of it below the line.
     ((r.text_px() * 0.875).ceil(), (r.text_px() * 0.125).ceil())
@@ -1294,10 +1308,11 @@ priv fn Raster.cells_for(r: scene.raster.Raster, font: scene.font.Font, kind: sc
     let cw = r.cw.to_f64()
     if kind == Kind.Ascii { return said.len.to_u32() }
     if kind == Kind.Letter { return if r.width_for(font, said, composed(said)) * squeeze > cw * WIDE { 2 } else { 1 } }
-    if r.measures.lookup(said) is .Some(m) {
+    if r.inks.kept.get_view(said) is .Some(.Some(i)) {
         // Scripts kept whole come from fonts whose letters need more room than the garden's font gives.
-        let fit = (r.ch.to_f64() / (m.up.ceil() + m.down.ceil() + 1.0)).min(1.0)
-        return (m.width * squeeze.max(WHOLE_SQUEEZE) * fit / cw - 0.01).ceil().max(1.0).to_u32()
+        let (up, down) = r.ink_for(font, said, [])
+        let fit = (r.ch.to_f64() / (up + down + 1.0)).min(1.0)
+        return (i.width * r.text_px() * squeeze.max(WHOLE_SQUEEZE) * fit / cw - 0.01).ceil().max(1.0).to_u32()
     }
     // Joined letters run close together; those under a headline stand wider.
     let guess: f64 = 0.0

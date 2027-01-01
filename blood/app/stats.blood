@@ -79,6 +79,8 @@ pub struct State {
     pub picked: Option<Mark> = .None
     /// One picture to a part of the page; a part with no chart has an empty one.
     pub pictures: Vec<app.stats_chart.Picture> = []
+    /// What the system drew of the text in the charts that their face has no letters for.
+    pub inks: scene.ink.Book = scene.ink.Book.empty()
     /// Pictures the window still holds and no part shows.
     retired: Vec<ui.ImageId> = []
     /// The view is to go back to its top, and the lit mark is to be brought into sight, at the next look at the window.
@@ -257,7 +259,7 @@ priv fn paint(mut s: app.State, all: bool) -> bool {
         if s.stats.page.parts[i] is .Figure(f) && f.chart is .Some(chart) {
             if !all && s.stats.pictures[i].picked == lit && s.stats.pictures[i].cols == chart.cols && s.stats.pictures[i].rows == chart.rows { continue }
             if s.stats.fonts.mono is .Some(font) {
-                app.stats_chart.paint(mut s.stats.pictures[i], chart, font, scale, lit)
+                app.stats_chart.paint(mut s.stats.pictures[i], chart, font, s.stats.inks, scale, lit)
                 any = true
             }
         } else if s.stats.pictures[i].cols != 0 || !s.stats.pictures[i].image.is_none() {
@@ -277,6 +279,20 @@ priv fn marks_of(page: app.stats_page.Page, part: u64) -> u64 {
 pub fn upload(mut s: app.State, mut win: ui.Window) -> bool needs { ui.WindowHost } {
     if !open(s) && s.stats.retired.len() == 0 { return false }
     app.stats_chart.upload(mut s.stats.pictures, mut s.stats.retired, mut win)
+}
+
+/// The runs of text in the charts that their face has no letters for and that have not been asked for.
+pub fn lacks(s: app.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.stats.pictures { for r in p.runs { if !s.stats.inks.has(r.text) && !out.contains(r.text) { out.push(r.text.clone()) } } }
+    out
+}
+
+/// Takes the system's pictures of such runs, or that it has none, and lays them where they belong.
+pub fn drawn(mut s: app.State, move inks: Vec<(str, Option<scene.ink.Ink>)>) {
+    for (run, ink) in move inks { s.stats.inks.put(run, move ink) }
+    let scale = s.room.scale.to_f64()
+    for p in mut s.stats.pictures { p.lay_runs(s.stats.inks, scale) }
 }
 
 /// Whether the loop has pictures to send to the window.

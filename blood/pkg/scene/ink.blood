@@ -1,0 +1,101 @@
+/// Names in letters that the garden's own font lacks: pictures of runs of text, drawn large by the system once and laid into the cells of a label or a chart at
+/// whatever size is asked for. Measures come from the same pictures, so a run takes the cells that it really needs.
+namespace scene.ink
+
+/// A run of text as the system drew it, cut to its ink.
+pub struct Ink {
+    /// How much of each pixel is covered, row by row.
+    priv mask: Vec<u8>
+    priv w: u64
+    priv h: u64
+    /// Where the pen starts and the baseline lies, in the mask's pixels from its top left corner.
+    priv x: f64
+    priv base: f64
+    /// How many of those pixels an em is.
+    priv em: f64
+    /// How far the run carries the pen, and how far its ink reaches above and below the baseline, in ems.
+    pub width: f64
+    pub up: f64
+    pub down: f64
+}
+
+/// Takes a picture of a run: `w` by `h` shares of coverage at `em` pixels an em, with the pen's start at `x` and the baseline `base` rows down.
+pub fn Ink.of(mask: [u8], w: u32, h: u32, em: u32, x: u32, base: u32, width: f64) -> Ink {
+    let across = w.to_u64()
+    let left = across
+    let right: u64 = 0
+    let top = h.to_u64()
+    let bottom: u64 = 0
+    for i in 0..std.num.min(mask.len(), across * h.to_u64()) {
+        if mask[i] == 0 { continue }
+        left = std.num.min(left, i % across)
+        right = std.num.max(right, i % across + 1)
+        top = std.num.min(top, i / across)
+        bottom = std.num.max(bottom, i / across + 1)
+    }
+    let size = std.num.max(em, 1).to_f64()
+    if right <= left { return Ink { mask: [], w: 0, h: 0, x: 0.0, base: 0.0, em: size, width: width / size, up: 0.0, down: 0.0 } }
+    let own: Vec<u8> = Vec.with_capacity((right - left) * (bottom - top))
+    for y in top..bottom { for x in left..right { own.push(mask[y * across + x]) } }
+    Ink {
+        mask: own, w: right - left, h: bottom - top, x: x.to_f64() - left.to_f64(), base: base.to_f64() - top.to_f64(), em: size, width: width / size
+        up: ((base.to_f64() - top.to_f64()) / size).max(0.0), down: ((bottom.to_f64() - base.to_f64()) / size).max(0.0)
+    }
+}
+
+/// The run's coverage in a room of `cell_w` by `cell_h` pixels, as `scene.font`'s `mask_wide` gives a letter's: `px` pixels an em, `stretch` times as wide as
+/// it was drawn, the pen's start at `x` and the baseline at `baseline`. What falls outside is cut off.
+pub fn Ink.mask_wide(s: Ink, px: f64, stretch: f64, cell_w: u32, cell_h: u32, x: f64, baseline: f64) -> Vec<u8> {
+    let w = cell_w.to_u64()
+    let h = cell_h.to_u64()
+    let out: Vec<u8> = Vec.filled(w * h, 0u8)
+    let ky = px / s.em
+    let kx = ky * stretch
+    if !(kx > 0.0 && ky > 0.0) || s.w == 0 { return out }
+    let sums: Vec<f64> = Vec.filled(s.w, 0.0)
+    for row in 0..h {
+        // Each pixel takes the mean of what it covers of the large picture: down first, then across.
+        let (y0, y1) = span((row.to_f64() - baseline) / ky + s.base, 1.0 / ky, s.h)
+        if y1 <= y0 { continue }
+        for c in 0..s.w { sums[c] = 0.0 }
+        for r in y0.floor().to_u64()..y1.ceil().to_u64() {
+            let share = (y1.min((r + 1).to_f64()) - y0.max(r.to_f64())) * ky
+            for c in 0..s.w { sums[c] += s.mask[r * s.w + c].to_f64() * share }
+        }
+        for col in 0..w {
+            let (x0, x1) = span((col.to_f64() - x) / kx + s.x, 1.0 / kx, s.w)
+            if x1 <= x0 { continue }
+            let sum: f64 = 0.0
+            for c in x0.floor().to_u64()..x1.ceil().to_u64() { sum += sums[c] * (x1.min((c + 1).to_f64()) - x0.max(c.to_f64())) * kx }
+            out[row * w + col] = (sum + 0.5).floor().clamp(0.0, 255.0).to_u8()
+        }
+    }
+    out
+}
+
+/// A stretch of the large picture that starts at `from` and is `long`, cut to the picture.
+priv fn span(from: f64, long: f64, all: u64) -> (f64, f64) { (from.clamp(0.0, all.to_f64()), (from + long).clamp(0.0, all.to_f64())) }
+
+/// How many bytes of pictures a book holds before it starts again. A name of 40 letters takes about a fifth of a million.
+const ROOM: u64 = 24000000
+
+/// The runs asked for so far, each with its picture, or with none where the system has no font for it.
+pub struct Book {
+    priv kept: Map<str, Option<Ink>>
+    priv bytes: u64
+}
+
+pub fn Book.empty() -> Book { Book { kept: Map.new(), bytes: 0 } }
+
+/// Whether the run has been asked for, whatever the answer was.
+pub fn Book.has(s: Book, run: str) -> bool { s.kept.contains(run) }
+
+/// Keeps the answer for a run.
+pub fn Book.put(mut s: Book, run: str, move ink: Option<Ink>) {
+    if s.bytes > ROOM {
+        s.kept = Map.new()
+        s.bytes = 0
+    }
+    if ink is .Some(i) { s.bytes += i.mask.len() }
+    s.kept.insert(run.clone(), move ink)
+}

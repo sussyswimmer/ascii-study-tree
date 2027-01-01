@@ -94,7 +94,24 @@ pub fn Picture.cell_units(p: Picture) -> f64 {
     (p.cw * p.ch).sqrt() * p.rig.cam.home / p.rig.cam.focal
 }
 
-/// The letters of the last frame's labels that the garden's font lacks: the window lays them over the picture, each centred in its box.
+/// The runs of the branches' names that the garden's font has no letters for and that nobody has drawn yet. They are told once, after a change of names.
+pub fn Picture.lacks(mut p: Picture) -> Vec<str> {
+    let out: Vec<str> = []
+    if !p.unread || p.font is .None { return out }
+    p.unread = false
+    for i in 0..p.branches.len() {
+        for run in move p.raster.lacks(words_of(p, i)) { if !out.contains(run) { out.push(move run) } }
+    }
+    out
+}
+
+/// Takes the system's picture of a run the font lacks, or that it has none. The next frame draws the labels with it.
+pub fn Picture.drawn(mut p: Picture, run: str, move ink: Option<scene.ink.Ink>) {
+    p.raster.drawn(run, move ink)
+    p.stale = true
+}
+
+/// The letters of the last frame's labels that neither the garden's font nor the system's pictures gave: the window lays them over the picture, each centred in its box.
 pub fn Picture.words(p: Picture) -> Vec<app.garden_labels.Word> {
     let out: Vec<app.garden_labels.Word> = []
     if nothing_drawn(p) { return out }

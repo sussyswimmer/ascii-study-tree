@@ -128,6 +128,31 @@ test "letters the font has are drawn, and the rest is handed back with its place
     }
 }
 
+priv fn on_two(text: str, col: i64) -> Run { Run { text: text.clone(), col, row: 1, cells: 2, color: "#ff8000", centred: true } }
+
+test "text the font lacks is laid from its picture in its own cells, and what has none is given back" {
+    // Two ems wide and one tall, all ink: three quarters of it above the line.
+    let inks = scene.ink.Book.empty()
+    inks.put("中", move .Some(scene.ink.Ink.of(Vec.filled(800, 255u8), 40, 20, 20, 0, 15, 40.0)))
+    inks.put("文", move .None)
+    let out: Vec<u8> = Vec.filled(9216, 0u8)
+    let left = lay_runs(mut out, 6, move [on_two("中", 1), on_two("文", 3), on_two("字", 4)], inks, 8, 16)
+    assert left.len() == 2
+    assert left[0].text == "文" && left[1].text == "字"
+    // On the line it would hang out of its row, so it stands in the middle.
+    assert baseline_of(8, 16).to_f64() + 0.25 * letter_px(8) > 16.0
+    let (top, foot) = (24.0 - 0.5 * letter_px(8), 24.0 + 0.5 * letter_px(8))
+    for y in 0..48u64 {
+        for x in 0..48u64 {
+            let at = (y * 48 + x) * 4
+            let inside = x >= 8 && x < 24 && y >= 16 && y < 32
+            // Squeezed to its two cells, as tall as an em of the chart's letters, and nothing outside its cells.
+            if !inside { assert out[at + 3] == 0 }
+            if inside && y.to_f64() >= top && (y + 1).to_f64() <= foot { assert out[at] == 255 && out[at + 1] == 128 && out[at + 2] == 0 && out[at + 3] == 255 }
+        }
+    }
+}
+
 test "a letter drawn is its mask in its colour, over what lies behind it" {
     provide { std.sys.Host } {
         let font = scene.font.Font.parse(scene.font.bundled()?)?
