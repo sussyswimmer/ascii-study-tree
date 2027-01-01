@@ -157,7 +157,8 @@ pub fn Raster.share_all(mut r: scene.raster.Raster, hands: u32, pal: scene.Palet
     r.used = first + ends.len()
     let stage = r.stage
     std.tasks.par_for_chunks_mut(mut r.layers[first..r.used], 1, |n, mut mine| {
-        if first + n > 0 { fill_all(mut mine[0].zs, FAR) }
+        // The first hand goes on in the layer being drawn into, over what this frame has already put there; the others begin one afresh.
+        if n > 0 { fill_all(mut mine[0].zs, FAR) }
         for i in (if n == 0 { 0 } else { ends[n - 1] })..ends[n] { mine[0].draw(stage, pieces[i].mesh, pieces[i].how) }
     })
     r.tally()

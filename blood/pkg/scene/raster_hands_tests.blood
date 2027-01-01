@@ -86,3 +86,49 @@ test "raster: a frame shared over several cores is the one a single core draws" 
         }
     }
 }
+
+test "raster: meshes shared out in several goes stay in the frame" {
+    provide { std.tasks.PoolTasks } {
+        let pal = scene.Palette { rgb: [], of: Map.new() }
+        for i in 0..4 * scene.TONES * 3 { pal.rgb.push((i % 31).to_f64() / 31.0) }
+        let hills: Vec<scene.Mesh> = []
+        for i in 0..40u32 { hills.push(hill((i.to_f64() * 0.9).sqrt() * 0.8, i.to_f64() * 2.399963, i)) }
+        let near: Vec<scene.raster.Shown> = []
+        let level: Vec<scene.raster.Shown> = []
+        for h in hills {
+            near.push(Shown { mesh: h, how: scene.PLAIN })
+            level.push(Shown { mesh: h, how: scene.Showing { dim: 0.3, ..scene.PLAIN } })
+        }
+        // Out of sight, so nothing drawn later can hide what the first go has lost.
+        let away: Vec<scene.Mesh> = []
+        for i in 0..40u32 { away.push(hill(500.0, 0.0, i)) }
+        let far: Vec<scene.raster.Shown> = []
+        for h in away { far.push(Shown { mesh: h, how: scene.PLAIN }) }
+        let cam = scene.Camera {
+            yaw: 0.4, pitch: 0.35, dist: 9.0, target: base.v3(0.0, 1.0, 0.0), focal: 473.4, half_w: 208.5, half_h: 131.5
+            home: 14.0, haze_from: 2.0, haze_depth: 30.0, far_from: 18.0, far_depth: 10.0, near: 0.5
+        }
+        let plain = Raster.new()
+        lay_out(mut plain, 417, 263, 7, 10)
+        let shared = Raster.new()
+        lay_out(mut shared, 417, 263, 7, 10)
+        let one = Vec.filled(417u64 * 263 * 4, 0u8)
+        let many = Vec.filled(417u64 * 263 * 4, 9u8)
+        // The second frame begins with layers the first one left full.
+        for turn in 0..2u32 {
+            plain.begin(cam, 0.9, turn.to_f64(), 0.0, .None)
+            for p in near { plain.draw(pal, p.mesh, p.how) }
+            for p in far { plain.draw(pal, p.mesh, p.how) }
+            for p in level { plain.draw(pal, p.mesh, p.how) }
+            plain.paint(mut one, .None, .None, [], [], .None)
+            shared.begin(cam, 0.9, turn.to_f64(), 0.0, .None)
+            shared.share_all(4, pal, near)
+            shared.share_all(3, pal, far)
+            shared.share_all(2, pal, level)
+            shared.share_paint(4, mut many, .None, .None, [], [], .None)
+            assert plain.filled > 250
+            assert [plain.filled, plain.drawn, plain.shown, plain.tris, plain.verts] == [shared.filled, shared.drawn, shared.shown, shared.tris, shared.verts]
+            assert plain.level == shared.level && plain.ink == shared.ink && one == many
+        }
+    }
+}
