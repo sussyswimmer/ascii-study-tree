@@ -161,14 +161,15 @@ priv fn move_on(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         }
     }
     s.settings.trash.held = true
-    cmds.focus(heading_id())
+    // The answer can come before the heading was ever drawn as one that takes the keyboard, so it is sent there until it is.
+    app.sidebar.focus_to(mut s, heading_id(), mut cmds)
     s.settings.spoken += 1
     s.settings.spoken_at = 7
 }
 
-/// After a turn of the window: a heading the keyboard has left is a heading again. True when it is to be drawn again.
+/// After a turn of the window: a heading the keyboard has left, and is not on its way to, is a heading again. True when it is to be drawn again.
 pub fn watch(mut s: app.State, at: ui.Id) -> bool {
-    if !s.settings.trash.held || s.settings.trash.going != "" || at == heading_id() { return false }
+    if !s.settings.trash.held || s.settings.trash.going != "" || at == heading_id() || s.sidebar.wish == heading_id() { return false }
     s.settings.trash.held = false
     true
 }

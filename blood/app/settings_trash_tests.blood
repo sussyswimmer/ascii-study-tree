@@ -84,3 +84,47 @@ test "settings lists sections, subjects and rules that were removed, newest firs
     assert app.settings.reads(d, at.child("none"), "Nothing here.")
     assert d.w.focused() == at.child("heading")
 }
+
+/// Does what the card asked for as the loop does: the answers come between two frames, and the window is looked at before the next one is
+/// drawn, which is when the keyboard comes to what was not there before. Every wait comes in its turn.
+priv fn as_the_loop(mut d: app.settings.Desk, mut b: app.settings.Both) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.settings.carry(mut b, mut cmds)
+    let _ = app.settings.watch(mut b.s, mut d.w, d.t)
+    for _ in 0..8 {
+        let later: Vec<app.Msg> = []
+        let effects: Vec<ui.Effect<app.Msg>> = []
+        while cmds.pop() is .Some(e) { effects.push(move e) }
+        effects.reverse()
+        for e in move effects {
+            match move e {
+                .Focus { key } => d.w.input_with(mut b, .Focus { id: key }, app.settings.both_draw, app.settings.both_drive)
+                .Send { msg } => later.push(move msg)
+                .After { msg, .. } => later.push(move msg)
+                _ => ()
+            }
+        }
+        d.show(mut b)
+        for m in move later { app.on(mut b.s, move m, mut cmds) }
+    }
+}
+
+test "settings gives the heading the keyboard when the last removed thing goes between two frames, and Shift+Tab goes back from there" {
+    for pinned in [false, true] {
+        let (d, b) = app.settings.open()
+        b.s.sidebar.pinned = pinned
+        d.show(mut b)
+        d.go(mut b, 7)
+        let at = app.settings.block_id(7)
+        b.hold = true
+        while b.s.settings.trash.trash is .Some(left) && items(left).len() > 0 {
+            let first = items(left)[0].id.clone()
+            d.press(mut b, restore_id(at, first))
+            as_the_loop(mut d, mut b)
+        }
+        assert app.settings.reads(d, at.child("none"), "Nothing here.")
+        assert d.w.focused() == heading_id()
+        d.chord(mut b, .Tab, ui.Mods { shift: true })
+        assert app.settings.said(d, d.w.focused()) == "Show, button"
+    }
+}
