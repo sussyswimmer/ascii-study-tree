@@ -12,6 +12,8 @@ pub const SHORT_H: f32 = 640.0
 pub const FORWARD_W: f32 = 96.0
 pub const CHECK: f32 = 18.0
 pub const CHECK_ROW_H: f32 = 32.0
+/// What a list reaches past its left, where the keyboard's ring goes round the first thing in a row: the list clips what it holds.
+pub const RING_ROOM: f32 = 5.0
 
 // ---- where things are, for the keyboard ----
 
@@ -245,7 +247,8 @@ priv fn rows(s: app.State, mut v: ui.View<app.onboarding.Msg>, most: f32) {
     // Room for a row's focus ring at the left, and for the scroll's own at the right.
     v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: most }) { mut v =>
-            let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 6.0, bottom: 2.0 } })
+            v.margin_x(-RING_ROOM, 0.0)
+            let pad = v.style(ui.Style { pad: ui.Insets { left: RING_ROOM, top: 2.0, right: 6.0, bottom: 2.0 } })
             v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
                 let first = true
                 for g in draft.sections {
@@ -394,7 +397,8 @@ priv fn apps(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, room
         // The list has all the room the card has left, and gives way before the buttons do.
         v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: room.max(CHECK_ROW_H * 2.0) }) { mut v =>
-                    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 6.0, bottom: 2.0 } })
+                v.margin_x(-RING_ROOM, 0.0)
+                let pad = v.style(ui.Style { pad: ui.Insets { left: RING_ROOM, top: 2.0, right: 6.0, bottom: 2.0 } })
                 v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
                     checks(s, mut v, "allow", "Which apps count as study?", all, choices.allow)
                     gap(mut v, "g-sub", 14.0)

@@ -373,6 +373,16 @@ test "Next saves the sections, then the subjects in the tree's order, and goes o
     assert d.speak(app.onboarding_draw.card_id()) == "Which apps count as study?, dialog"
 }
 
+test "the list of apps leaves room at its left for the ring round its first boxes, which stand in line with the card's words" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    add_subject(mut d, mut s, "Economics")
+    d.press(mut s, app.onboarding_draw.forward_id())
+    let (Option.Some(all), list) = (s.onboarding.apps.clone(), app.onboarding_draw.list_id()) else { assert false; return }
+    let .Some(id) = app.onboarding_draw.first_check(all) else { assert false; return }
+    let box = d.at(app.onboarding_draw.check_id(all, id))
+    assert box.x == d.at(list).x && box.x - d.at(list.child("body")).x >= 4.0
+}
+
 test "a name that cannot be saved holds Next and is shown at its row" {
     let (s, d) = first("new", 1100.0, 720.0)
     add_subject(mut d, mut s, "Economics")
