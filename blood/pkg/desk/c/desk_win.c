@@ -34,6 +34,7 @@ enum {
     HOLDS = 16,
     TIP_ROOM = 128,     // what the shell takes, with the 0 at the end
     WAIT_MS = 1000,     // the longest the app's thread waits for the desk thread
+    LAST_MS = 5000,     // the longest Windows is held up at a sign-out while the app saves
 };
 
 // ---- text ----
@@ -386,6 +387,18 @@ static void key_pressed(WPARAM slot) {
 
 // ---- the desk thread itself ----
 
+// The session ends. Windows may end Tilth as soon as every window has answered this, so the answer waits while the app saves and ends by itself. What the app
+// still sends this thread is answered meanwhile.
+static void hold_the_end(void) {
+    tell(TILTH_EVENT_QUIT, 0);
+    DWORD from = GetTickCount();
+    for (DWORD gone = 0; gone < LAST_MS; gone = GetTickCount() - from) {
+        (void)MsgWaitForMultipleObjectsEx(0, NULL, LAST_MS - gone, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) (void)DispatchMessageW(&m);
+    }
+}
+
 static LRESULT CALLBACK desk_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
         case SAY_TRAY: {
@@ -408,6 +421,9 @@ static LRESULT CALLBACK desk_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
             return 0;
         // The window has no close button, and nothing else may end it.
         case WM_CLOSE: return 0;
+        case WM_ENDSESSION:
+            if (wp) hold_the_end();
+            return 0;
         default: break;
     }
     if (m && m == say_show) {

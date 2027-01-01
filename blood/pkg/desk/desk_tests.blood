@@ -47,6 +47,7 @@ test "what the system says comes back as what it was asked" {
     assert event_of(6, 1) == .Some(Event.Tray(true))
     assert event_of(6, 0) == .Some(Event.Tray(false))
     assert event_of(7, 0) == .Some(Event.Settings)
+    assert event_of(8, 0) == .Some(Event.Quit)
 }
 
 test "nothing comes of a click on the first line, or of what is not known" {

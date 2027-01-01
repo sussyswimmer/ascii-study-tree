@@ -158,6 +158,7 @@ enum {
                                   // picked in the Dock, Finder or Launchpad while it runs (Mac)
     TILTH_EVENT_TRAY = 6,         // value: 1 when the tray icon can be seen from now on, 0 when it cannot
     TILTH_EVENT_SETTINGS = 7,     // Settings was picked in the app's own menu (Mac)
+    TILTH_EVENT_QUIT = 8,         // the user signs out or the computer shuts down: save and end now (Windows)
 };
 
 typedef struct TilthEvent {

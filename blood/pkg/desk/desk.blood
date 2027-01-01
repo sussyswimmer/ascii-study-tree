@@ -297,7 +297,7 @@ priv fn id_of(a: rules.HotkeyAction) -> i32 {
 // ---- what has happened ----
 
 /// What the system had to say. `TrayClick` is a click on the icon that does not open its menu, `Show` another copy of Tilth that was started, `Tray` whether
-/// the icon can be seen from now on, and `Settings` the entry in a Mac's own menu.
+/// the icon can be seen from now on, `Settings` the entry in a Mac's own menu, and `Quit` that the user signs out or the computer shuts down.
 @derive(Copy, Eq, Show)
 pub enum Event {
     Hotkey(rules.HotkeyAction)
@@ -307,6 +307,7 @@ pub enum Event {
     Show
     Tray(bool)
     Settings
+    Quit
 }
 
 priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
@@ -330,6 +331,7 @@ priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
         5 => .Some(.Show)
         6 => .Some(.Tray(value != 0))
         7 => .Some(.Settings)
+        8 => .Some(.Quit)
         _ => .None
     }
 }

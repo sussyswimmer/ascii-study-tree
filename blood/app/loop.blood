@@ -46,6 +46,8 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.read is .Some(g) && g.open_session.is_some() && (s.in_sight() || s.widget_on) && !s.ticking() { sh.every("second", std.time.millis(1000), .Due(.System)) }
     if s.wait.system_fd >= 0 { sh.fd(s.wait.system_fd, .Due(.System)) }
     if s.wait.stop_fd >= 0 { sh.fd(s.wait.stop_fd, .Due(.Quit)) }
+    // Cmd+Q, the Dock's Quit and the end of a session end Tilth as the tray's Quit does.
+    sh.on_quit(.Due(.Quit))
     if s.wait.browser_ms > 0 { sh.every("browser", std.time.millis(s.wait.browser_ms), .Due(.Browser)) }
 }
 
@@ -217,7 +219,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         dir = named
         if !only_copy(dir, s.stand.start_hidden) { return 0u8 }
     }
-    // Told to end by the system, Tilth ends as it does by Quit: the last tick is saved. Where there are no such signals (Windows) there is nothing to watch.
+    // Told to end by the system, Tilth ends as it does by Quit: the last tick is saved. Windows has no such signals: there desk.next says so.
     let signals = (try std.sys.Signals.open([.Int, .Term, .Hup])).ok()
     if signals is .Some(watcher) && std.sys.Signals.poll_fd(watcher) is .Some(fd) { s.wait.stop_fd = fd.raw_fd() }
     let jobs = app.slow.jobs()

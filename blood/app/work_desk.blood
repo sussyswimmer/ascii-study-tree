@@ -339,6 +339,7 @@ pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) ne
             }
             .TrayClick => d.open_garden(mut s, false, mut news)
             .NoteClick => d.open_garden(mut s, false, mut news)
+            .Quit => { s.quit = true }
         }
     }
 }
