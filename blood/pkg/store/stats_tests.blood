@@ -735,6 +735,8 @@ test "a file written in part is removed" {
 }
 
 test "a link to nowhere is stepped over" {
+    // Blood makes no links on Windows.
+    if std.path.host_flavor() is .Windows { return }
     provide { std.sys.Host } {
         let temp = std.test.TempDir.with_prefix("stats")?
         defer { std.r#test.TempDir.close_quiet(move temp) }

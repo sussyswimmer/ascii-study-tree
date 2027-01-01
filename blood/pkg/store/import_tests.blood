@@ -417,11 +417,15 @@ test "a garden open elsewhere is not replaced" {
         defer store.backup.Home.close(move h)
         let _ = store.subjects.create_subject(mut h.garden, "Mine", .None, .None, T0)?
         let text = good()?
-        {
-            let other = bsqlite.Database.open_rw(std.path.join(dir, store.backup.DB_FILE))?
-            defer bsqlite.Database.close(move other)
-            let _ = other.query("SELECT COUNT(*) FROM subjects")?
-            assert told(mut h, text, T0) != "done"
+        let second = try bsqlite.Database.open_rw(std.path.join(dir, store.backup.DB_FILE))
+        match move second {
+            .Ok(other) => {
+                defer bsqlite.Database.close(move other)
+                let _ = other.query("SELECT COUNT(*) FROM subjects")?
+                assert told(mut h, text, T0) != "done"
+            }
+            // On Windows the garden's lock keeps everyone else out of the file while it is open here, so there is no one to import around.
+            .Err(e) => assert std.path.host_flavor() is .Windows && e is .Busy
         }
         assert words(mut h.garden, "SELECT name FROM subjects")? == "Mine"
         assert !names(dir).contains("incoming")
@@ -543,8 +547,8 @@ test "an open session in the file is closed as a launch does" {
     }
 }
 
-// The fixture with 8,000 sessions more, 40,000 runs and a day for each.
-priv fn five_years() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
+// The fixture with 1,600 sessions more, 8,000 runs and a day for each.
+priv fn busy_year() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, NotFound } {
     let export = shared()?.get("export")?
     let all = export.get("tables")?
     let sessions: Vec<str> = []
@@ -556,7 +560,7 @@ priv fn five_years() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Ma
     let session_text = edited(session, [.Key("id")], 0, .Some("\"@\""))
     let run_text = edited(std.json.Value.parse(edited(run, [.Key("id")], 0, .Some("\"#\"")))?, [.Key("session_id")], 0, .Some("\"@\""))
     let day_text = edited(std.json.Value.parse(edited(day, [.Key("id")], 0, .Some("\"#\"")))?, [.Key("session_id")], 0, .Some("\"@\""))
-    for i in 0..8000 {
+    for i in 0..1600 {
         let id = "019b4a00-aaaa-7000-8000-$i"
         sessions.push(std.text.replace(session_text, "@", id))
         let of_it = std.text.replace(run_text, "@", id)
@@ -570,21 +574,23 @@ priv fn five_years() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Ma
     text
 }
 
-test "five busy years are imported in good time" {
+// A test build is about seven times slower than the app's: five such years take 2 s in a release build.
+test "a busy year is imported in good time" {
     provide { std.sys.Host } {
-        let text = five_years()?
+        let text = busy_year()?
         let temp = std.test.TempDir.with_prefix("import")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let h = store.backup.Home.open(temp.path(), utc(), T0)?
         defer store.backup.Home.close(move h)
+        let slow = base.yardstick.slowness_now()
         let t0 = std.sys.Clock.now()
         let inside = check_import(h, text, T0)?
         assert inside.sessions == 2
         let t1 = std.sys.Clock.now()
         import(mut h, text, T0)?
         let t2 = std.sys.Clock.now()
-        std.sys.Stdio.eprintln("${text.len() / 1024} KB: checked in ${(t1 - t0) / 1000000} ms, imported in ${(t2 - t1) / 1000000} ms")
-        assert h.garden.number("SELECT COUNT(*) FROM runs", [])? == 40004
-        assert (t2 - t1) / 1000000 < 60000
+        std.sys.Stdio.eprintln("${text.len() / 1024} KB: checked in ${(t1 - t0) / 1000000} ms, imported in ${(t2 - t1) / 1000000} ms, slowness $slow")
+        assert h.garden.number("SELECT COUNT(*) FROM runs", [])? == 8004
+        assert ((t2 - t0) / 1000000).to_f64() < 2500.0 * slow
     }
 }
