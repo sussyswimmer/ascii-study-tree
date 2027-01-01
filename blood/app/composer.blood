@@ -149,6 +149,8 @@ pub enum Msg {
     HideCue
     /// The link line's button.
     LinkDo(rules.LinkAction)
+    /// Whatever stood over the garden has gone: the keyboard comes to the composer.
+    Ready
 }
 
 // ---- where its parts are ----
@@ -665,6 +667,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.composer.cue_hidden = true
             focus_home(s, mut cmds)
         }
+        .Ready => take_keyboard(s, mut cmds)
         .LinkDo(action) => {
             if !s.composer.busy {
                 s.composer.busy = true
@@ -748,6 +751,14 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
     look(mut s, mut cmds)
 }
 
+/// Puts the keyboard in the composer: in the question, or with a session running on the bar itself, not Stop, because the keys that asked may
+/// still be down.
+priv fn take_keyboard(s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.read is .Some(g) {
+        if manual_session(g) is .Some(_) { cmds.focus(bar_id()) } else { cmds.focus(field_id()) }
+    }
+}
+
 /// Something happened of its own accord.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
     match n {
@@ -766,10 +777,8 @@ pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
             read_rules(mut s)
         }
         .Compose => {
-            // Asked for from outside: the question, or with a session running the bar itself, not Stop. The keys that asked may still be down.
-            if s.read is .Some(g) {
-                if manual_session(g) is .Some(_) { cmds.focus(bar_id()) } else { cmds.focus(field_id()) }
-            }
+            // Asked for from outside. Onboarding, the tour and the recovery page keep the keyboard they have.
+            if !s.onboarding.up && !s.visits.up { take_keyboard(s, mut cmds) }
         }
         _ => {}
     }

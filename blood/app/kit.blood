@@ -345,24 +345,17 @@ pub struct Btn {
     pub tint: Option<app.theme.Tint> = .None
     pub disabled: bool = false
     pub w: ui.Sizing = .Hug
+    /// A height of its own, beside a taller field. 0 is the kind's own.
+    pub h: f32 = 0.0
 }
 
 /// A button with its word. A disabled one keeps its role and name and does nothing. The press, the focus and the name are the child
 /// "action", as in every control of the kit.
-pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg) {
-    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
-    let look = match spec.kind {
-        .Plain => app.theme.button(h)
-        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
-        .Strong => app.theme.button_strong(h)
-        .Quiet => app.theme.button_quiet(h)
-    }
-    word_button(mut v, key, label, label, spec.w, h, look, spec.disabled, move msg)
-}
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg) { button_named(mut v, key, label, label, spec, move msg) }
 
-/// A button whose name for a screen reader says more than its word ("Choose a file to import").
+/// A button whose word is short and whose name for a screen reader says more: "Remove", named "Remove Economics".
 pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, spec: Btn, move msg: Msg) {
-    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
+    let h = if spec.h > 0.0 { spec.h } else if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
     let look = match spec.kind {
         .Plain => app.theme.button(h)
         .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)

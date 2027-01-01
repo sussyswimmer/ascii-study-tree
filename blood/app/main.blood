@@ -66,7 +66,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             garden_keys(mut v, ui.Mods {})
             garden_keys(mut v, ui.Mods { shift: true })
         }
-        if !s.card_open() { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
+        if !s.card_open() && !app.visits.news_clear(s) { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
         // The composer stands in the middle of what the sidebar leaves, and the name on the way in stands where the composer will.
         let lead = app.sidebar.foot_lead(s, vp.w)
         draw_words(s, mut v)
@@ -84,6 +84,13 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             ending_keys(mut v, ui.Mods { shift: true })
         }
         let come = s.garden.shares()
+        // Onboarding has the window to itself: nothing else of the shell is drawn while it is up.
+        if s.onboarding.up {
+            v.scope("onboarding", { (move m: app.onboarding.Msg) -> Msg => Msg.Onboarding(move m) }, { mut c => app.onboarding.draw_over(s, mut c) })
+            return
+        }
+        // The what's-new card lies on the garden, under every other part of the shell.
+        v.scope("news", { (move m: app.visits.Msg) -> Msg => Msg.Visits(move m) }, { mut c => app.visits.draw(s, mut c) })
 
         let left = v.style(arriving(ui.Style {}, come.rail))
         v.row("left", ui.Box { style: left, w: .Fill, h: .Fill }) { mut v =>
@@ -129,6 +136,9 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     let at = w.focused()
     if at == s.focus_seen { return side }
     s.focus_seen = at
+    s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
+    // Onboarding's rows scroll in a list of their own.
+    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), t_ns) || side }
     if !s.card_open() { return side }
     app.kit.panel_reveal(mut w, s.card_id(), t_ns) || side
 }
@@ -271,7 +281,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Answered { who, tag, answer } => answered(mut s, who, tag, move answer, mut cmds)
         .News(n) => {
             ground_hears(mut s, n)
+            // The first garden read begins the opening: the screens know of it before they hear of the garden, or the tour would come first.
+            settle_ground(mut s, mut cmds)
             heard(mut s, n, mut cmds)
+            if n is .Settings { to_settings(mut s, mut cmds) }
             settle_ground(mut s, mut cmds)
         }
         .Gallery(g) => app.gallery.on(mut s, move g, mut cmds)
@@ -302,6 +315,17 @@ priv fn opened(mut s: State, mut cmds: ui.Cmds<Msg>) {
         .Settings => app.settings.opened(mut s, mut cmds)
         .Subject(_) => app.subject.opened(mut s, mut cmds)
     }
+}
+
+/// The app's own menu on a Mac asks for Settings: its card opens, and has the keyboard if it is open already. Not under a page that keeps
+/// the keyboard: onboarding, the tour and the recovery page.
+priv fn to_settings(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.onboarding.up || s.visits.up { return }
+    if !(s.panel is .Settings) {
+        s.panel = Panel.Settings
+        opened(mut s, mut cmds)
+    }
+    cmds.focus(app.settings.close_id())
 }
 
 /// An answer goes to the screen that asked, open or not.

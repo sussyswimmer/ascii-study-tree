@@ -530,6 +530,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Tour => {
             s.settings.tour_asked += 1
             close(mut s, mut cmds)
+            cmds.send(app.Msg.Visits(.ShowTour))
         }
         .Restore(id) => app.settings_trash.restore(mut s, id, mut cmds)
     }

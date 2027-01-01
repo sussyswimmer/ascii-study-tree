@@ -259,7 +259,8 @@ test "work: coming back after hours tells what is new, once" {
         let w = in_temp(temp.path(), mut s)
         let id = subject_of(mut w, mut s, "Economics")
         w.pass(mut s)
-        std.test.assert_eq("a first launch tells nothing", news_of(mut w).contains("what's new"), false)
+        std.test.assert_eq("a first launch tells nothing", asked(mut w, mut s, .WhatsNew) == Answer.Good(.WhatsNew(.None)), true)
+        std.test.assert_eq("seen", asked(mut w, mut s, .MarkSeen) == Answer.Good(.Done), true)
         s.shown = false
         w.pass(mut s)
         later(mut s, 60_000)
@@ -273,12 +274,13 @@ test "work: coming back after hours tells what is new, once" {
         let _ = news_of(mut w)
         s.shown = true
         w.pass(mut s)
-        std.test.assert_eq("back", news_of(mut w), "shown, read, what's new")
-        s.shown = false
+        std.test.assert_eq("back", news_of(mut w), "shown, read")
         w.pass(mut s)
-        s.shown = true
-        w.pass(mut s)
-        std.test.assert_eq("once", news_of(mut w).contains("what's new"), false)
+        std.test.assert_eq("told once", news_of(mut w), "")
+        let found = if asked(mut w, mut s, .WhatsNew) is .Good(.WhatsNew(.Some(n))) { n.plants.len().to_i64() } else { -1 }
+        std.test.assert_eq("a plant", found, 1)
+        let _ = asked(mut w, mut s, .MarkSeen)
+        std.test.assert_eq("once", asked(mut w, mut s, .WhatsNew) == Answer.Good(.WhatsNew(.None)), true)
         w.close(s)
     }
 }

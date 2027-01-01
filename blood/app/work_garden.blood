@@ -9,6 +9,7 @@ priv fn reads_only(ask: Ask) -> bool {
         .Inbox => true
         .Stats => true
         .WhatsNew => true
+        .MarkSeen => true
         .CheckImport { .. } => true
         .SaveCsv { .. } => true
         .ExportJson => true

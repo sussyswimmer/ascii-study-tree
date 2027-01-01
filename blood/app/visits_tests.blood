@@ -1,0 +1,927 @@
+namespace app.visits
+
+fn here(width: f32, height: f32) -> (app.State, app.onboarding.Desk) { app.onboarding.stage(["news"], width, height) }
+
+/// The sample garden at a moment, with its tour still owed.
+fn owing(moment: str, width: f32, height: f32) -> (app.State, app.onboarding.Desk) {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    world.at_moment("news", mut s)
+    if moment != "" { world.at_moment(moment, mut s) }
+    world.garden.settings.insert(rules.visits.TOUR_DONE.clone(), "0")
+    app.onboarding.stage_of(move s, move world, width, height)
+}
+
+/// The same two with the garden drawn: its tree and its labels have a place, which a card keeps clear of.
+fn here_drawn(width: f32, height: f32) -> (app.State, app.onboarding.Desk) needs { std.sys.Fs } { drawn(false, true, width, height) }
+fn owing_drawn(width: f32, height: f32) -> (app.State, app.onboarding.Desk) needs { std.sys.Fs } { drawn(true, true, width, height) }
+
+fn drawn(owed: bool, at_rest: bool, width: f32, height: f32) -> (app.State, app.onboarding.Desk) needs { std.sys.Fs } {
+    let s = app.State.new()
+    s.wall_ms = app.sample.NOON
+    app.onboarding.with_garden(mut s, at_rest)
+    let world = app.sample.World.new(app.sample.NOON, s.zone)
+    world.at_moment("news", mut s)
+    if owed { world.garden.settings.insert(rules.visits.TOUR_DONE.clone(), "0") }
+    app.onboarding.stage_of(move s, move world, width, height)
+}
+
+fn rail(name: str) -> ui.Id { ui.key("root").child("left").child("nav").child("rail").child("in").child(name).child("box").child("b").child("action") }
+
+/// The Inbox's button on the rail, which stands in a slot with its count.
+fn rail_inbox() -> ui.Id { ui.key("root").child("left").child("nav").child("rail").child("in").child("inbox-slot").child("inbox") }
+
+fn boxed_of(r: ui.Rect) -> rules.visits.Box { rules.visits.Box { x: r.x.to_f64(), y: r.y.to_f64(), w: r.w.to_f64(), h: r.h.to_f64() } }
+
+/// A card's own place: its hairline lies one point outside it.
+fn card_box(d: app.onboarding.Desk, id: ui.Id) -> rules.visits.Box {
+    let r = d.at(id)
+    rules.visits.Box { x: r.x.to_f64() + 1.0, y: r.y.to_f64() + 1.0, w: r.w.to_f64() - 2.0, h: r.h.to_f64() - 2.0 }
+}
+
+fn overlap(a: rules.visits.Box, b: rules.visits.Box) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+fn holds(outer: rules.visits.Box, inner: rules.visits.Box) -> bool {
+    inner.x >= outer.x - 0.01 && inner.y >= outer.y - 0.01 && inner.x + inner.w <= outer.x + outer.w + 0.01 && inner.y + inner.h <= outer.y + outer.h + 0.01
+}
+
+fn close_to(a: f64, b: f64) -> bool { (a - b).abs() < 0.01 }
+
+/// What the what's-new card holds and where it stands, read out of the state.
+struct Stood {
+    shown: bool
+    at: rules.visits.At
+    size: rules.visits.Size
+    lines: u64
+    more: i64
+    inbox: str
+    first: str
+    said: str
+    waiting: str
+    took: bool
+    entered: Entered
+    arrival: Arrival
+    before: ui.Id
+}
+
+fn stood(s: app.State) -> Option<Stood> {
+    let .Some(n) = s.visits.news else { return .None }
+    let view = n.views[view_at(n, n.shape)]
+    .Some(Stood {
+        shown: n.at is .Some(_),
+        at: n.at ?? rules.visits.At { x: -1.0, y: -1.0 },
+        size: app.visits_news.size(view, rules.visits.news_shapes()[n.shape].size),
+        lines: view.lines.len(),
+        more: view.more,
+        inbox: view.inbox.clone(),
+        first: if view.lines.len() > 0 { view.lines[0].text.clone() } else { "" },
+        said: rules.visits.news_said(view),
+        waiting: rules.visits.news_waiting(view),
+        took: n.took,
+        entered: n.entered,
+        arrival: n.arrival,
+        before: n.before,
+    })
+}
+
+/// The sample's news as if the garden had been seen some hours later than it says.
+fn later(hours: i64) -> rules.WhatsNew {
+    let n = app.sample.some_news(app.sample.NOON)
+    rules.WhatsNew { since: n.since + hours * 3600000, ..n }
+}
+
+fn news_card() -> ui.Id { app.visits_news.card_id() }
+
+// ---- the what's-new card ----
+
+test "news of time away stands in a corner clear of the tree and is read out, with no control under the keyboard" {
+    provide { std.sys.Host } {
+        let (s, d) = here_drawn(1100.0, 720.0)
+        // Coming into sight asks what is new, and only then marks the garden seen.
+        assert d.asked == ["news", "seen"]
+        let .Some(k) = stood(s) else { assert false; return }
+        assert k.shown && k.arrival is .Clear && k.entered is .Made && k.took
+        // It is drawn where it was placed, at the size it was measured.
+        let r = d.at(news_card())
+        assert close_to(r.x.to_f64(), k.at.x - 1.0) && close_to(r.y.to_f64(), k.at.y - 1.0)
+        assert close_to(r.w.to_f64(), k.size.w + 2.0) && close_to(r.h.to_f64(), k.size.h + 2.0)
+        assert k.size.w == app.visits_news.WIDTHS[0]
+        // In a corner of what the garden leaves free, and away from the tree.
+        let room = free_room(s, 1100.0, 720.0)
+        let card = card_box(d, news_card())
+        assert holds(room, card)
+        assert (close_to(card.x, room.x) || close_to(card.x + card.w, room.x + room.w)) && (close_to(card.y, room.y) || close_to(card.y + card.h, room.y + room.h))
+        let trees = s.garden.tree_boxes(true)
+        assert trees.len() > 0
+        for b in trees { assert !rules.visits.near(card, b, NEWS_GAP) }
+        // At most six lines, then how many more, then the line that opens the inbox.
+        assert k.lines.to_i64() <= rules.visits.NEWS_LINES && k.lines > 0 && k.more == 2
+        assert d.speak(news_card()) == "What's new, dialog"
+        let lines = news_card().child("lines")
+        assert d.speak(lines.index(0)).starts_with(k.first)
+        for i in 0..k.lines { assert d.there(lines.index(i)) }
+        assert !d.there(lines.index(k.lines))
+        assert d.speak(lines.child("more").child("words")) == "and 2 more, text"
+        assert d.speak(news_card().child("top").child("since").child("words")).starts_with("Since ")
+        assert k.inbox == "3 sessions to review"
+        assert d.speak(app.visits_news.inbox_id()) == "3 sessions to review, button"
+        assert d.speak(app.visits_news.close_id()) == "Close, button"
+        // The card itself has the keyboard, so it is read out and a stray Enter presses nothing; Tab goes to its buttons.
+        assert d.w.focused() == news_card()
+        d.key(mut s, .Enter)
+        d.key(mut s, .Space)
+        assert s.visits.news is .Some(_)
+        d.key(mut s, .Tab)
+        assert d.w.focused() == app.visits_news.close_id()
+        d.key(mut s, .Tab)
+        assert d.w.focused() == app.visits_news.inbox_id()
+    }
+}
+
+test "Escape and Close close the card, and the keyboard goes back where it was" {
+    let (s, d) = here(1100.0, 720.0)
+    d.key(mut s, .Escape)
+    assert s.visits.news is .None && !d.there(news_card()) && !s.visits.looking
+    // With the card gone, Escape is the garden's again and closes nothing more.
+    d.key(mut s, .Escape)
+    // News that comes while the keyboard is on the rail: the card is read out, and closing it gives the rail the keyboard back.
+    d.focus(mut s, rail("stats"))
+    d.tell(mut s, .WhatsNew(later(1)))
+    let .Some(k) = stood(s) else { assert false; return }
+    assert k.shown && k.took && k.before == rail("stats")
+    assert d.w.focused() == news_card() && d.there(news_card())
+    d.key(mut s, .Escape)
+    assert s.visits.news is .None && d.w.focused() == rail("stats")
+    // Closed by its button, with the keyboard in the card.
+    d.tell(mut s, .WhatsNew(later(2)))
+    d.key(mut s, .Tab)
+    assert d.w.focused() == app.visits_news.close_id()
+    d.key(mut s, .Enter)
+    assert s.visits.news is .None && !d.there(news_card()) && d.w.focused() == rail("stats")
+    // And by the mouse.
+    d.tell(mut s, .WhatsNew(later(3)))
+    d.press(mut s, app.visits_news.close_id())
+    assert s.visits.news is .None && !d.there(news_card())
+}
+
+test "someone typing, or at work in an open card, keeps the keyboard and is told" {
+    // A control that is typed in counts as busy, and so does any control of the open card.
+    let (o, od) = app.onboarding.first("new", 1100.0, 720.0)
+    assert busy_at(od.w, app.onboarding_draw.entry_id(), .None)
+    assert !busy_at(od.w, app.onboarding_draw.skip_id(), .None)
+    assert !busy_at(od.w, ui.Id.none(), .None)
+    assert o.onboarding.up
+    let (s, d) = here(1920.0, 1200.0)
+    d.key(mut s, .Escape)
+    d.hand(mut s, app.Msg.Open(app.Panel.Stats))
+    let close = s.card_id().child("head").child("close").child("action")
+    d.focus(mut s, close)
+    assert s.focus_busy
+    d.tell(mut s, .WhatsNew(later(1)))
+    let .Some(k) = stood(s) else { assert false; return }
+    assert k.shown && k.entered is .Made && !k.took
+    assert d.there(news_card()) && d.w.focused() == close
+    assert s.notes.said == k.said && k.said == "What's new: 8 things. Escape closes it."
+    // The card's Escape is the open card's first; the news stays.
+    d.focus(mut s, rail("stats"))
+    assert !s.focus_busy
+}
+
+test "with no room its card waits out of sight, a line says so, and it shows once there is room" {
+    provide { std.sys.Host } {
+        let (s, d) = here_drawn(600.0, 420.0)
+        let .Some(k) = stood(s) else { assert false; return }
+        assert !k.shown && k.arrival is .Waiting && k.entered is .Waited && !k.took
+        assert !d.there(news_card())
+        assert s.visits.note == k.waiting && k.waiting == "What's new: 8 things. They show when there is room."
+        assert s.notes.said == k.waiting
+        assert d.there(app.visits_news.note_id())
+        assert holds(rules.visits.Box { x: 0.0, y: 0.0, w: 600.0, h: 420.0 }, boxed_of(d.at(app.visits_news.note_id())))
+        assert !news_clear(s)
+        // The line goes after a while. An older line's end does not take a newer line away.
+        d.hand(mut s, app.Msg.Visits(.NoteOver(s.visits.note_n + 1)))
+        assert s.visits.note != ""
+        d.hand(mut s, app.Msg.Visits(.NoteOver(s.visits.note_n)))
+        assert s.visits.note == "" && !d.there(app.visits_news.note_id())
+        // The window grows: at its next look the card shows and is told again, and it never takes the keyboard now.
+        d.focus(mut s, rail("stats"))
+        d.resize(mut s, 1100.0, 720.0)
+        assert s.visits.looking
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        let .Some(k2) = stood(s) else { assert false; return }
+        assert k2.shown && k2.entered is .Made && !k2.took
+        assert d.there(news_card()) && s.notes.said == k2.said && d.w.focused() == rail("stats")
+        // A look of an earlier run is let go. The real one finds no room in a small window, and the card goes out of sight without a word.
+        d.resize(mut s, 600.0, 420.0)
+        assert !d.there(news_card())
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n + 1)))
+        let .Some(k3) = stood(s) else { assert false; return }
+        assert k3.shown
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        let .Some(k4) = stood(s) else { assert false; return }
+        assert !k4.shown && s.visits.note == "" && s.notes.said == k2.said
+        d.resize(mut s, 1100.0, 720.0)
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        assert d.there(news_card())
+        // With the window hidden nothing looks any more.
+        s.shown = false
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        assert !s.visits.looking
+    }
+}
+
+test "one thing that waits is said as one" {
+    let (s, d) = here(300.0, 200.0)
+    d.tell(mut s, .Another)
+    assert s.visits.news is .None && s.visits.note == ""
+    let one = rules.WhatsNew { since: 5, plants: [rules.NewPlant { species: "clover", rarity: .Common, is_new: false }], branches: [], animals: [], decor: [], freezes_used: 0, streak_ended: .None, inbox: 0 }
+    d.tell(mut s, .WhatsNew(move one))
+    assert s.visits.note == "What's new: 1 thing. It shows when there is room."
+}
+
+test "the line about sessions to review opens the inbox, and the news has been read" {
+    let (s, d) = here(1100.0, 720.0)
+    d.press(mut s, app.visits_news.inbox_id())
+    assert s.panel is .Inbox && s.visits.news is .None && !d.there(news_card())
+    // By the keyboard, and with the inbox open already it stays open.
+    d.tell(mut s, .WhatsNew(later(1)))
+    d.hand(mut s, app.Msg.Visits(.Inbox))
+    assert s.panel is .Inbox && s.visits.news is .None
+    // News with nothing to review has no such line.
+    let (s2, d2) = here(1100.0, 720.0)
+    d2.key(mut s2, .Escape)
+    let none = rules.WhatsNew { inbox: 0, ..later(1) }
+    d2.tell(mut s2, .WhatsNew(move none))
+    assert d2.there(news_card()) && !d2.there(app.visits_news.inbox_id())
+}
+
+test "the same news told twice is one card, and another garden drops it" {
+    let (s, d) = here(1100.0, 720.0)
+    let was = d.says(news_card())
+    d.tell(mut s, .WhatsNew(app.sample.some_news(app.sample.NOON)))
+    let .Some(k) = stood(s) else { assert false; return }
+    assert k.took && d.w.focused() == news_card() && d.says(news_card()) == was
+    // A card on screen never changes under its reader: its lines were made as the news came.
+    d.tell(mut s, .Read)
+    assert d.says(news_card()) == was
+    d.tell(mut s, .Another)
+    assert s.visits.news is .None && !d.there(news_card())
+}
+
+test "the card keeps clear of an open card, holds its place while it can, and is narrower in a narrow window" {
+    provide { std.sys.Host } {
+        let (s, d) = here_drawn(1920.0, 1200.0)
+        let first = card_box(d, news_card())
+        d.hand(mut s, app.Msg.Open(app.Panel.Stats))
+        let .Some(panel) = panel_box(s, 1920.0, 1200.0) else { assert false; return }
+        let moved = card_box(d, news_card())
+        assert d.there(news_card()) && !rules.visits.near(moved, panel, NEWS_GAP) && !close_to(moved.x, first.x)
+        for b in s.garden.tree_boxes(true) { assert !rules.visits.near(moved, b, NEWS_GAP) }
+        // The card gone again, it stays where it is: it moves only when it must.
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        d.hand(mut s, app.Msg.Close)
+        d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
+        let stays = card_box(d, news_card())
+        assert close_to(stays.x, moved.x) && close_to(stays.y, moved.y)
+        // No room beside a wide card in an ordinary window: it waits out of sight, and comes back as the card closes.
+        let (m, dm) = here_drawn(1100.0, 720.0)
+        dm.hand(mut m, app.Msg.Open(app.Panel.Stats))
+        assert !dm.there(news_card()) && m.visits.news is .Some(_)
+        dm.hand(mut m, app.Msg.Close)
+        assert dm.there(news_card())
+        // The smallest window leaves a strip beside the tree: a narrower shape stands in it.
+        let (n, dn) = here_drawn(760.0, 520.0)
+        let .Some(k) = stood(n) else { assert false; return }
+        assert k.shown && k.size.w < app.visits_news.WIDTHS[0]
+        let small = card_box(dn, news_card())
+        assert holds(free_room(n, 760.0, 520.0), small)
+        for b in n.garden.tree_boxes(true) { assert !rules.visits.near(small, b, NEWS_GAP) }
+        assert dn.there(app.visits_news.close_id()) && holds(small, boxed_of(dn.at(app.visits_news.close_id())))
+    }
+}
+
+test "a shape with fewer lines lists fewer things and says how many more" {
+    let (s, _d) = here(1100.0, 720.0)
+    let .Some(n) = s.visits.news else { assert false; return }
+    assert n.caps == [6, 4, 3] && n.views.len() == 3
+    let all = n.views[0].lines.len().to_i64() + n.views[0].more
+    for i in 0..n.views.len() {
+        assert n.views[i].lines.len().to_i64() <= n.caps[i]
+        assert n.views[i].lines.len().to_i64() + n.views[i].more == all
+        assert n.views[i].inbox == "3 sessions to review"
+    }
+    // Every shape is measured from its own lines: narrower is never shorter in words, fewer lines is never taller.
+    let shapes = rules.visits.news_shapes()
+    let wide = app.visits_news.size(n.views[view_at(n, 0)], shapes[0].size)
+    let thin = app.visits_news.size(n.views[view_at(n, 3)], shapes[3].size)
+    let few = app.visits_news.size(n.views[view_at(n, 6)], shapes[6].size)
+    assert thin.w < wide.w && thin.h >= wide.h && few.h < wide.h && few.w == wide.w
+}
+
+test "words are broken into lines that fit, in order, with nothing lost" {
+    let text = "Economics branch grew 4 cells and the moonflower is new"
+    for room in [276.0f32, 200.0f32, 120.0f32, 60.0f32] {
+        let parts = app.visits_words.wrap(text, room, 14.0, .Sans)
+        assert parts.len() >= 1
+        let joined = ""
+        for i in 0..parts.len() {
+            if i > 0 { joined.push(" ") }
+            joined.push(parts[i])
+            assert parts[i] != ""
+            // A line is wider than its room only when it is one word that had nowhere to break.
+            assert app.visits_words.width(parts[i], 14.0, .Sans) <= room + 0.01 || !parts[i].contains(" ")
+        }
+        assert joined == text || room < 80.0
+    }
+    assert app.visits_words.wrap("", 100.0, 14.0, .Sans) == [""]
+    assert app.visits_words.wrap("Economics", 1000.0, 14.0, .Sans) == ["Economics"]
+    // A word longer than the room is cut into pieces that fit, and no letter is lost.
+    let long = app.visits_words.wrap("Pneumonoultramicroscopicsilicovolcanoconiosis", 90.0, 14.0, .Sans)
+    assert long.len() > 1
+    let whole = ""
+    for part in long {
+        whole.push(part)
+        assert app.visits_words.width(part, 14.0, .Sans) <= 90.01
+    }
+    assert whole == "Pneumonoultramicroscopicsilicovolcanoconiosis"
+    // Widths: the garden's face is the same for every letter, wide scripts take two cells' worth, and a heavier face is never narrower.
+    assert app.visits_words.width("abc", 10.0, .Mono) == 18.0
+    assert app.visits_words.width("中文", 10.0, .Mono) == 20.0
+    assert app.visits_words.width("Toán cao cấp", 14.0, .Semi) >= app.visits_words.width("Toán cao cấp", 14.0, .Sans)
+    assert app.visits_words.width("Toán cao cấp", 14.0, .Sans) > app.visits_words.width("Toan cao", 14.0, .Sans)
+}
+
+// ---- the tour ----
+
+fn tour_card() -> ui.Id { app.visits_tour.card_id() }
+
+test "the tour that is owed walks its four steps, each read out, and is then done for good" {
+    let (s, d) = owing("", 1100.0, 720.0)
+    assert s.visits.tour == .Some(0) && s.visits.up
+    // The keyboard starts on the way forward, and the card says its step whole.
+    assert d.w.focused() == app.visits_tour.next_id()
+    assert d.speak(tour_card()) == "Your tree. One tree, with a branch for each subject in its own colour. It grows while you study, a little every few minutes., dialog"
+    assert d.speak(tour_card().child("head").child("steps").child("text")) == "Step 1 of 4, text"
+    assert d.speak(tour_card().child("title").child("words")) == "Your tree, heading"
+    assert d.speak(app.visits_tour.next_id()) == "Next, button" && d.speak(app.visits_tour.skip_id()) == "Skip, button"
+    assert !d.there(app.visits_tour.back_id())
+    // The what's-new card waits for the tour.
+    assert s.visits.news is .Some(_) && !d.there(news_card())
+    let steps = tour_steps(s)
+    assert steps.len() == 4
+    d.key(mut s, .Enter)
+    assert s.visits.tour == .Some(1) && s.notes.said == rules.visits.tour_said(1, steps)
+    assert s.notes.said.starts_with("Step 2 of 4. Start here. Type a subject and press Start.")
+    assert d.speak(app.visits_tour.back_id()) == "Back, button" && d.w.focused() == app.visits_tour.next_id()
+    // Beside the composer, over its middle.
+    assert d.says(tour_card()) == "387.0 418.0 326.0 213.0"
+    d.press(mut s, app.visits_tour.next_id())
+    assert s.visits.tour == .Some(2) && s.notes.said.starts_with("Step 3 of 4. Everything else. The rail holds")
+    // Beside the rail, at its head; a step with more to say is taller.
+    assert d.says(tour_card()) == "63.0 11.0 326.0 235.0"
+    d.press(mut s, app.visits_tour.next_id())
+    assert s.visits.tour == .Some(3) && s.notes.said.starts_with("Step 4 of 4. Plants and the Inbox.")
+    assert d.speak(app.visits_tour.next_id()) == "Done, button"
+    assert d.speak(tour_card().child("head").child("steps").child("text")) == "Step 4 of 4, text"
+    assert d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("0")
+    d.asked = []
+    d.press(mut s, app.visits_tour.next_id())
+    assert s.visits.tour is .None && s.visits.toured && !s.visits.up && !d.there(tour_card())
+    assert d.asked == ["toured"] && d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("1")
+    // Now the news may show, and is read out as it comes.
+    let .Some(k) = stood(s) else { assert false; return }
+    assert k.shown && k.took && d.there(news_card())
+    // It does not come back unasked.
+    d.tell(mut s, .Read)
+    d.tell(mut s, .Changed)
+    assert s.visits.tour is .None
+}
+
+test "Back goes a step back, and Skip and Escape end the tour at any step" {
+    let (s, d) = owing("", 1100.0, 720.0)
+    d.press(mut s, app.visits_tour.next_id())
+    d.press(mut s, app.visits_tour.next_id())
+    d.press(mut s, app.visits_tour.back_id())
+    assert s.visits.tour == .Some(1) && s.notes.said.starts_with("Step 2 of 4.")
+    d.press(mut s, app.visits_tour.back_id())
+    // Back is not there on the first step: the keyboard is on the way forward.
+    assert s.visits.tour == .Some(0) && !d.there(app.visits_tour.back_id()) && d.w.focused() == app.visits_tour.next_id()
+    d.hand(mut s, app.Msg.Visits(.Back))
+    assert s.visits.tour == .Some(0)
+    d.key(mut s, .Enter)
+    d.asked = []
+    d.key(mut s, .Escape)
+    assert s.visits.tour is .None && s.visits.toured && d.asked == ["toured"]
+    assert d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("1")
+    // Skip by its button, on the first step.
+    let (s2, d2) = owing("", 1100.0, 720.0)
+    d2.press(mut s2, app.visits_tour.skip_id())
+    assert s2.visits.tour is .None && d2.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("1")
+    // A message that comes after the end changes nothing.
+    d2.hand(mut s2, app.Msg.Visits(.Next))
+    d2.hand(mut s2, app.Msg.Visits(.Skip))
+    assert s2.visits.tour is .None
+    // A store that cannot write it down still lets the tour end here.
+    let (s3, d3) = owing("", 1100.0, 720.0)
+    d3.refuse = "toured"
+    d3.why = "No."
+    d3.key(mut s3, .Escape)
+    assert s3.visits.tour is .None && s3.visits.toured
+    d3.tell(mut s3, .Read)
+    assert s3.visits.tour is .None
+}
+
+test "each step stands beside what it points at, which shows through the scrim in a frame" {
+    provide { std.sys.Host } {
+        for size in [(1100.0f32, 720.0f32), (760.0f32, 520.0f32), (1920.0f32, 1200.0f32)] {
+            let (w, h) = size
+            let (s, d) = owing_drawn(w, h)
+            let window = rules.visits.Box { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }
+            let steps = tour_steps(s)
+            for i in 0..steps.len() {
+                assert s.visits.tour == .Some(i.to_i64())
+                let cut = app.visits_tour.holes(s, steps[i].target, w.to_f64(), h.to_f64())
+                assert cut.len() >= 1
+                // The card is whole in the window, over none of what it points at, and as wide as the window's width asks.
+                let card = card_box(d, tour_card())
+                assert holds(window, card)
+                assert card.w == (if w <= 800.0 { app.visits_tour.CARD_W_NARROW } else { app.visits_tour.CARD_W })
+                // Beside the tree it takes a corner that no part of the tree or its labels reaches, in the frame round them all or not: the
+                // one that covers least of it, where a small window has none that is clear.
+                if steps[i].target is .Tree {
+                    let reach = s.garden.tree_boxes(true)
+                    assert reach.len() > 0
+                    if w >= 1100.0 { for b in reach { assert !rules.visits.near(card, b, TIP_GAP) } }
+                } else {
+                    assert !overlap(card, cut[0])
+                }
+                let size_now = app.visits_tour.size(steps[i], w.to_f64())
+                assert close_to(card.h, size_now.h)
+                assert holds(card, boxed_of(d.at(app.visits_tour.next_id()))) && holds(card, boxed_of(d.at(app.visits_tour.skip_id())))
+                // Each thing pointed at has its frame, drawn where the hole is.
+                let frames = app.visits_tour.wrap_id().child("frames")
+                for j in 0..cut.len() {
+                    let f = boxed_of(d.at(frames.index(j).child("line").child("box")))
+                    assert close_to(f.x, cut[j].x) && close_to(f.y, cut[j].y) && close_to(f.w, cut[j].w) && close_to(f.h, cut[j].h)
+                }
+                // The scrim is the window less its holes: its slabs cover that, once, and nothing of a hole.
+                let slabs = app.visits_tour.scrim_boxes(rules.visits.scrim_points(w.to_f64(), h.to_f64(), cut))
+                let area: f64 = 0.0
+                for a in 0..slabs.len() {
+                    area += slabs[a].w * slabs[a].h
+                    assert holds(window, slabs[a])
+                    for hole in cut { assert !overlap(slabs[a], hole) }
+                    for b in 0..a { assert !overlap(slabs[a], slabs[b]) }
+                }
+                let cut_area: f64 = 0.0
+                for hole in cut { cut_area += hole.w * hole.h }
+                assert (area - (w.to_f64() * h.to_f64() - cut_area)).abs() < 1.0
+                match steps[i].target {
+                    .Tree => { for b in s.garden.tree_boxes(false) { assert overlap(cut[0], b) } }
+                    .Composer => assert holds(cut[0], composer_box(s, w.to_f64(), h.to_f64()))
+                    .Rail => assert holds(rail_box(s, w.to_f64(), h.to_f64()), cut[0])
+                    .Plants => assert cut.len() == 2 && overlap(cut[0], inbox_box(s, w.to_f64(), h.to_f64())) && cut[0].x + cut[0].w <= app.theme.RAIL.to_f64() + FRAME_PAD
+                }
+                d.press(mut s, app.visits_tour.next_id())
+            }
+            assert s.visits.tour is .None
+        }
+    }
+}
+
+test "with the sidebar pinned the tour and the what's-new card go by it, and where things are said to stand is where they are drawn" {
+    provide { std.sys.Host } {
+        for size in [(1100.0f32, 720.0f32), (760.0f32, 520.0f32)] {
+            let (w, h) = size
+            let (s, d) = owing_drawn(w, h)
+            let steps = tour_steps(s)
+            d.hand(mut s, app.Msg.Visits(.Skip))
+            for pinned in [false, true] {
+                s.sidebar.pinned = pinned
+                // Out to its full width, not on its way.
+                s.sidebar.slide = if pinned { 1.0 } else { 0.0 }
+                d.tell(mut s, .Read)
+                let bar = composer_box(s, w.to_f64(), h.to_f64())
+                let real = boxed_of(d.at(app.composer.bar_id()))
+                assert holds(rules.visits.Box { x: bar.x - 1.0, y: bar.y - 1.0, w: bar.w + 2.0, h: bar.h + 2.0 }, real) && holds(real, rules.visits.Box { x: bar.x + 1.0, y: bar.y + 1.0, w: bar.w - 2.0, h: bar.h - 2.0 })
+                let entry = if pinned { app.sidebar.lists_id().child("nav").child("inbox").child("action") } else { rail_inbox() }
+                let at = boxed_of(d.at(entry))
+                let said = inbox_box(s, w.to_f64(), h.to_f64())
+                assert (at.y - said.y).abs() <= 2.0 && (at.h - said.h).abs() <= 2.0
+                assert free_room(s, w.to_f64(), h.to_f64()).x >= rail_box(s, w.to_f64(), h.to_f64()).w
+            }
+            assert tour_steps(s)[2].text != steps[2].text
+        }
+    }
+}
+
+test "under the tour the garden's keys still move the view, and nothing else can be pressed or reached" {
+    let (s, d) = owing("", 1100.0, 720.0)
+    s.owed = false
+    d.key(mut s, .Left)
+    assert s.owed && s.visits.tour == .Some(0)
+    s.owed = false
+    d.key(mut s, .Home)
+    assert s.owed
+    // The rail and the composer are dimmed and out of reach.
+    d.press(mut s, rail("stats"))
+    assert s.panel is .None && s.visits.tour == .Some(0)
+    d.click(mut s, 550.0, 680.0)
+    d.click(mut s, 900.0, 300.0)
+    assert s.panel is .None && s.visits.tour == .Some(0)
+    // Tab goes round the card's own buttons.
+    d.press(mut s, app.visits_tour.next_id())
+    let seen: Vec<ui.Id> = []
+    for _ in 0..9 {
+        d.key(mut s, .Tab)
+        let at = d.w.focused()
+        assert app.kit.inside(d.w, at, tour_card())
+        if !seen.contains(at) { seen.push(at) }
+    }
+    assert seen.contains(app.visits_tour.next_id()) && seen.contains(app.visits_tour.back_id()) && seen.contains(app.visits_tour.skip_id())
+    // Nothing is asked from outside while it is up.
+    assert s.visits.up
+}
+
+test "during a session of the user's own the second step is about the session" {
+    let (s, d) = owing("session", 1100.0, 720.0)
+    assert s.visits.tour == .Some(0)
+    let steps = tour_steps(s)
+    assert steps[1].title == "Your session"
+    d.key(mut s, .Enter)
+    assert d.speak(tour_card()) == "Your session. A session is running. The bar shows its time, and it runs until you press Stop. A session counts from 10 minutes., dialog"
+    assert s.notes.said == "Step 2 of 4. Your session. A session is running. The bar shows its time, and it runs until you press Stop. A session counts from 10 minutes."
+    // A session the tracker found is not the user's own: the step is about starting one.
+    let (t, _dt) = owing("tracked", 1100.0, 720.0)
+    assert tour_steps(t)[1].title == "Start here"
+}
+
+test "Settings asks for the tour again: its card closes and the tour starts, as often as asked" {
+    let (s, d) = here(1100.0, 720.0)
+    d.key(mut s, .Escape)
+    assert s.visits.tour is .None
+    d.hand(mut s, app.Msg.Open(app.Panel.Settings))
+    assert s.panel is .Settings
+    d.hand(mut s, app.Msg.Visits(.ShowTour))
+    assert s.visits.tour == .Some(0) && s.panel is .None && s.visits.up && !s.visits.tour_asked
+    assert d.w.focused() == app.visits_tour.next_id() && d.there(tour_card())
+    d.asked = []
+    d.key(mut s, .Escape)
+    assert s.visits.tour is .None && d.asked == ["toured"]
+    // The keyboard was in the card that closed, so nothing stale is given it back.
+    assert s.visits.tour_before.is_none()
+    d.hand(mut s, app.Msg.Visits(.ShowTour))
+    assert s.visits.tour == .Some(0)
+    // With the keyboard on the rail and no card open, the rail has it back at the end.
+    d.key(mut s, .Escape)
+    d.focus(mut s, rail("stats"))
+    d.hand(mut s, app.Msg.Visits(.ShowTour))
+    assert d.w.focused() == app.visits_tour.next_id()
+    d.key(mut s, .Escape)
+    assert d.w.focused() == rail("stats")
+}
+
+test "the tour and the news wait for the garden's opening" {
+    provide { std.sys.Host } {
+        let (s, d) = drawn(true, false, 1100.0, 720.0)
+        assert s.opening is .Wait
+        assert s.visits.tour is .None && !d.there(tour_card()) && !d.there(news_card()) && !s.visits.up
+        d.play_to(mut s, .In)
+        assert s.visits.tour is .None && !d.there(tour_card()) && !d.there(news_card()) && !s.visits.up
+        d.play_to(mut s, .Done)
+        assert s.visits.tour == .Some(0) && d.there(tour_card()) && d.w.focused() == app.visits_tour.next_id()
+        // Without a tour owed, the news shows as the opening ends.
+        let (s2, d2) = drawn(false, false, 1100.0, 720.0)
+        assert s2.visits.news is .Some(_) && !d2.there(news_card())
+        d2.play_to(mut s2, .Done)
+        assert d2.there(news_card())
+    }
+}
+
+test "onboarding owes the tour, which comes as its last step is left and takes the keyboard" {
+    let (s, d) = app.onboarding.first("new", 1100.0, 720.0)
+    assert s.visits.tour is .None && !s.visits.up
+    d.press(mut s, app.onboarding_draw.skip_id())
+    // Owed from the moment the first step is left, and not shown before onboarding is gone.
+    assert d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("0") && s.visits.tour is .None
+    d.press(mut s, app.onboarding_draw.skip_id())
+    d.press(mut s, app.onboarding_draw.skip_id())
+    assert !s.onboarding.up && s.visits.tour == .Some(0) && s.visits.up
+    assert d.w.focused() == app.visits_tour.next_id() && d.there(tour_card())
+    d.key(mut s, .Escape)
+    assert d.world.garden.settings.lookup(rules.visits.TOUR_DONE) == .Some("1")
+    // Onboarding's own button is gone, so the keyboard is not sent back to it.
+    assert s.visits.tour_before.is_none()
+    // A garden quit in the middle of onboarding is not asked its steps again, and still gets its tour.
+    let (s0, world) = app.onboarding.blank()
+    world.garden.settings.insert("onboarded", "1")
+    world.garden.settings.insert(rules.visits.TOUR_DONE.clone(), "0")
+    let (q, dq) = app.onboarding.stage_of(move s0, move world, 1100.0, 720.0)
+    assert !q.onboarding.wanted && q.visits.tour == .Some(0) && dq.there(tour_card())
+    // A garden from before there was a tour has no word of it, and is not shown it unasked.
+    let (s1, old) = app.onboarding.blank()
+    old.garden.settings.insert("onboarded", "1")
+    let (p, _dp) = app.onboarding.stage_of(move s1, move old, 1100.0, 720.0)
+    assert p.visits.tour is .None
+}
+
+// ---- the recovery page ----
+
+fn rec_card() -> ui.Id { app.visits_recovery.card_id() }
+fn choice(i: u64) -> ui.Id { app.visits_recovery.choice_id(i) }
+fn rec_words(part: str) -> ui.Id { rec_card().child(part).child("words") }
+
+test "a damaged garden: the page says why, offers its backup first, and opens it" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    assert s.visits.up && d.there(rec_card())
+    // The card itself has the keyboard as it comes, so it is read out and no button is under a stray Enter.
+    assert d.w.focused() == rec_card()
+    d.key(mut s, .Enter)
+    // Nothing is read or marked while the garden is shut.
+    assert d.asked.len() == 0
+    assert d.speak(rec_card()) == "Tilth could not open your garden, dialog"
+    assert d.speak(rec_card().child("title")) == "Tilth could not open your garden, heading"
+    assert d.speak(rec_card().child("body").child("reason").child("in").child("words")) == "The garden's file is damaged., text"
+    assert d.speak(rec_card().child("body").index(0).child("note")) == "A backup from 22 Dec 2026 opens. It holds your garden as it was then, without anything studied since., text"
+    assert d.speak(rec_card().child("body").index(1).child("note")) == "The file that would not open is kept under a new name. It is never deleted., text"
+    assert d.speak(choice(0)) == "Quit, button" && d.speak(choice(1)) == "Start a new garden, button" && d.speak(choice(2)) == "Restore the backup from 22 Dec 2026, button"
+    // The quiet way out stands at the left, the way on last at the right; the card is in the middle of the window.
+    assert d.at(choice(0)).x < d.at(choice(1)).x && d.at(choice(1)).x < d.at(choice(2)).x
+    let card = d.at(rec_card())
+    assert card.w == app.visits_recovery.CARD_W + 2.0 && (card.x + card.w / 2.0 - 550.0).abs() < 1.0 && (card.y + card.h / 2.0 - 360.0).abs() < 1.0
+    // It covers the shell: the rail under it cannot be pressed, and Tab stays on its choices.
+    d.click(mut s, 24.0, 140.0)
+    assert s.panel is .None
+    for _ in 0..7 {
+        d.key(mut s, .Tab)
+        assert app.kit.inside(d.w, d.w.focused(), rec_card())
+    }
+    d.key(mut s, .Escape)
+    assert s.recovery is .Some(_)
+    d.press(mut s, choice(2))
+    assert d.asked[0] == "recover:1"
+    assert s.recovery is .None && !s.visits.up && !d.there(rec_card())
+    // The page goes without a word of its own, so which garden stands there is said.
+    assert s.notes.said == "The backup from 22 Dec 2026 is open."
+    // Opened here, it is no return from time away: it is marked seen, and nothing is asked about news.
+    assert d.asked.contains("seen") && !d.asked.contains("news") && s.visits.news is .None
+    assert s.visits.rec.busy is .None && s.visits.rec.error == ""
+}
+
+test "a new garden is asked about first, with the keyboard on the way back" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    d.press(mut s, choice(1))
+    assert s.visits.rec.asking == .Some(1) && d.asked.len() == 0
+    assert d.speak(rec_card()) == "Start a new garden?, dialog"
+    assert d.speak(rec_card().child("body").child("ask")) == "It starts empty, with a new tree. The file that would not open is kept under a new name, and so is the backup., text"
+    assert d.speak(app.visits_recovery.no_id()) == "Go back, button" && d.speak(app.visits_recovery.yes_id()) == "Start a new garden, button"
+    assert d.w.focused() == app.visits_recovery.no_id()
+    assert !d.there(choice(0)) && !d.there(choice(2))
+    // Escape and Go back take the question away; the keyboard is on the choice again.
+    d.key(mut s, .Escape)
+    assert s.visits.rec.asking is .None && d.w.focused() == choice(1) && d.asked.len() == 0
+    d.key(mut s, .Enter)
+    assert s.visits.rec.asking == .Some(1)
+    d.key(mut s, .Enter)
+    assert s.visits.rec.asking is .None && d.w.focused() == choice(1) && s.recovery is .Some(_)
+    d.press(mut s, choice(1))
+    d.press(mut s, app.visits_recovery.yes_id())
+    assert d.asked[0] == "recover:1" && s.recovery is .None && !d.there(rec_card())
+    // An answer that comes twice, or to a question no longer asked, does nothing.
+    d.hand(mut s, app.Msg.Visits(.Yes))
+    d.hand(mut s, app.Msg.Visits(.No))
+    d.hand(mut s, app.Msg.Visits(.Choose(1)))
+    assert s.visits.rec.asking is .None && s.visits.rec.busy is .None
+}
+
+test "a new garden from the recovery page goes on to its first question, and says nothing of its own" {
+    let (s, d) = app.onboarding.stage(["new", "recovery"], 1100.0, 720.0)
+    assert !s.onboarding.up && d.there(rec_card())
+    let before = s.notes.said.clone()
+    d.press(mut s, choice(1))
+    d.press(mut s, app.visits_recovery.yes_id())
+    assert s.recovery is .None && s.notes.said == before
+    assert s.onboarding.up && d.there(app.onboarding_draw.card_id()) && d.w.focused() == app.onboarding_draw.entry_id()
+}
+
+test "while the store works the page says so, its bar moves and its buttons wait" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    d.begin(mut s, app.Msg.Visits(.Choose(2)))
+    assert s.visits.rec.busy == .Some(.Restore) && s.visits.rec.round == 1 && s.visits.rec.chosen == .Some(2)
+    // Its buttons wait, so the keyboard waits on the card.
+    assert d.w.focused() == rec_card()
+    assert d.speak(rec_words("working")) == "Restoring the backup. This can take a few seconds., text"
+    for i in 0..3 { assert d.speak(choice(i)).ends_with("button, dimmed") }
+    // A second choice while it works is not taken.
+    d.begin(mut s, app.Msg.Visits(.Choose(1)))
+    d.begin(mut s, app.Msg.Visits(.Choose(0)))
+    assert s.visits.rec.asking is .None && !s.visits.rec.quitting && s.visits.rec.round == 1
+    // The bar's run goes round, one cell a beat; a beat of an earlier try is let go.
+    let meter = rec_card().child("working").child("meter")
+    let was = d.says(meter.index(0))
+    d.begin(mut s, app.Msg.Visits(.Working(1)))
+    assert s.visits.rec.tick == 1
+    d.begin(mut s, app.Msg.Visits(.Working(7)))
+    assert s.visits.rec.tick == 1
+    assert d.there(meter) && was != ""
+    // Each beat arms the next, but none with motion paused: the bar stands still then.
+    let cmds = ui.Cmds.new<app.Msg>()
+    on(mut s, .Working(1), mut cmds)
+    assert cmds.len() == 1 && s.visits.rec.tick == 2
+    let (p, dp) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    p.still = true
+    // Only the keyboard is asked for then; with motion on, the first beat as well.
+    let quiet = ui.Cmds.new<app.Msg>()
+    on(mut p, .Choose(2), mut quiet)
+    assert quiet.len() == 1 && p.visits.rec.busy == .Some(.Restore)
+    let (m, _dm) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    let moving = ui.Cmds.new<app.Msg>()
+    on(mut m, .Choose(2), mut moving)
+    assert moving.len() == 2
+    dp.settle(mut p)
+    assert p.recovery is .None
+    // The answer comes: the garden is open and the beats stop.
+    d.settle(mut s)
+    assert s.recovery is .None && s.visits.rec.busy is .None
+    let after = ui.Cmds.new<app.Msg>()
+    on(mut s, .Working(1), mut after)
+    assert after.len() == 0
+}
+
+test "a try that fails says so in the store's words, and the choices stand again" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    d.refuse = "recover:"
+    d.why = "The backup would not open either."
+    d.press(mut s, choice(2))
+    assert s.recovery is .Some(_) && s.visits.rec.busy is .None && d.there(rec_card())
+    assert s.visits.rec.error == "The backup would not open either."
+    assert d.speak(rec_card().child("error").child("body").child("words")) == "The backup would not open either., text"
+    assert d.speak(choice(2)) == "Restore the backup from 22 Dec 2026, button" && d.w.focused() == choice(2)
+    // Words that only repeat the reason the page gives already are not said twice.
+    d.why = " The garden's file is damaged. "
+    d.press(mut s, choice(2))
+    assert s.visits.rec.error == "Tilth tried, and the garden still would not open."
+    d.why = ""
+    d.press(mut s, choice(2))
+    assert s.visits.rec.error == "Tilth tried, and the garden still would not open."
+    // An answer to an earlier try is let go.
+    d.hand(mut s, app.Msg.Answered { who: .Visits, tag: "recover:1", answer: .Good(.Done) })
+    assert s.recovery is .Some(_) && s.visits.rec.error != ""
+    // The next try takes the words away while it works, and opens the garden.
+    d.refuse = ""
+    d.begin(mut s, app.Msg.Visits(.Choose(2)))
+    assert s.visits.rec.error == "" && !d.there(rec_card().child("error"))
+    d.settle(mut s)
+    assert s.recovery is .None && s.notes.said == "The backup from 22 Dec 2026 is open."
+}
+
+test "a store that says no but has the garden open after all counts as opened" {
+    let (s, d) = app.onboarding.stage(["recovery-busy"], 1100.0, 720.0)
+    d.begin(mut s, app.Msg.Visits(.Choose(1)))
+    assert s.visits.rec.busy == .Some(.Again)
+    s.recovery = .None
+    d.hand(mut s, app.Msg.Answered { who: .Visits, tag: "recover:1", answer: .Bad("It was open already.") })
+    assert s.visits.rec.busy is .None && s.visits.rec.error == "" && s.notes.said == "Your garden is open."
+}
+
+test "a file that is only busy offers Try again, and a garden from a newer Tilth only Quit" {
+    let (s, d) = app.onboarding.stage(["recovery-busy"], 1100.0, 720.0)
+    assert d.speak(rec_card()) == "Tilth could not open your garden, dialog"
+    assert d.speak(rec_card().child("body").child("reason").child("in").child("words")) == "Another program is using the garden., text"
+    assert d.speak(rec_card().child("body").index(0).child("note")) == "The garden itself is not at fault, and nothing was changed or moved. Once that is put right, try again., text"
+    assert d.speak(choice(0)) == "Quit, button" && d.speak(choice(1)) == "Try again, button" && !d.there(choice(2))
+    d.begin(mut s, app.Msg.Visits(.Choose(1)))
+    assert d.speak(rec_words("working")) == "Trying again. This can take a few seconds., text"
+    d.settle(mut s)
+    assert s.recovery is .None && s.notes.said == "Your garden is open."
+    let (n, dn) = app.onboarding.stage(["recovery-newer"], 1100.0, 720.0)
+    assert dn.speak(rec_card()) == "This garden needs a newer Tilth, dialog"
+    assert dn.speak(rec_card().child("body").child("reason").child("in").child("words")) == "A newer Tilth made this garden., text"
+    assert dn.speak(rec_card().child("body").index(0).child("note")) == "Your garden is left exactly as it is. Nothing was changed or moved., text"
+    assert dn.speak(choice(0)) == "Quit, button" && !dn.there(choice(1))
+    assert n.recovery is .Some(_)
+}
+
+test "Quit closes Tilth, says so while it does, and offers the choices again if the window is still there" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    d.press(mut s, choice(0))
+    assert d.asked == ["quit:1"] && s.visits.rec.quitting && d.w.focused() == rec_card()
+    assert d.speak(rec_card().child("closing")) == "Closing Tilth., text"
+    for i in 0..3 { assert d.speak(choice(i)).ends_with("button, dimmed") }
+    // Nothing else is taken meanwhile.
+    d.hand(mut s, app.Msg.Visits(.Choose(2)))
+    assert s.visits.rec.busy is .None
+    // A wait of an earlier try is let go; its own gives the choices back, with the keyboard on Quit.
+    d.hand(mut s, app.Msg.Visits(.QuitWait(9)))
+    assert s.visits.rec.quitting
+    d.hand(mut s, app.Msg.Visits(.QuitWait(1)))
+    assert !s.visits.rec.quitting && d.speak(choice(0)) == "Quit, button" && d.w.focused() == choice(0)
+    assert !d.there(rec_card().child("closing"))
+    // A Quit that is refused says why.
+    d.refuse = "quit:"
+    d.why = "Tilth could not close."
+    d.press(mut s, choice(0))
+    assert !s.visits.rec.quitting && s.visits.rec.error == "Tilth could not close."
+    assert d.speak(rec_card().child("error").child("body").child("words")) == "Tilth could not close., text"
+}
+
+test "the pages fit the smallest window, and windows smaller than any the app opens in do not trap" {
+    let (s, d) = app.onboarding.stage(["recovery"], 760.0, 520.0)
+    let window = rules.visits.Box { x: 0.0, y: 0.0, w: 760.0, h: 520.0 }
+    assert holds(window, boxed_of(d.at(rec_card())))
+    for i in 0..3 { assert holds(boxed_of(d.at(rec_card())), boxed_of(d.at(choice(i)))) }
+    d.press(mut s, choice(1))
+    assert holds(window, boxed_of(d.at(rec_card()))) && holds(window, boxed_of(d.at(app.visits_recovery.yes_id())))
+    for size in [(400.0f32, 300.0f32), (200.0f32, 120.0f32), (1.0f32, 1.0f32)] {
+        let (w, h) = size
+        // The recovery page, asked and answered.
+        let (r, dr) = app.onboarding.stage(["recovery"], w, h)
+        dr.hand(mut r, app.Msg.Visits(.Choose(1)))
+        dr.hand(mut r, app.Msg.Visits(.No))
+        dr.hand(mut r, app.Msg.Visits(.Choose(0)))
+        dr.hand(mut r, app.Msg.Visits(.QuitWait(r.visits.rec.round)))
+        if w >= 400.0 { assert dr.at(rec_card()).x >= 0.0 && dr.at(rec_card()).w <= w }
+        dr.hand(mut r, app.Msg.Visits(.Choose(2)))
+        assert r.recovery is .None
+        // The tour, walked to its end.
+        let (t, dt) = owing("", w, h)
+        for _ in 0..4 {
+            assert t.visits.tour is .Some(_)
+            dt.hand(mut t, app.Msg.Visits(.Next))
+        }
+        assert t.visits.tour is .None
+        // The news: no room, so it waits; closing it is still possible.
+        let (n, dn) = here(w, h)
+        assert n.visits.news is .Some(_) && !dn.there(news_card())
+        dn.hand(mut n, app.Msg.Visits(.Look(n.visits.look_n)))
+        dn.hand(mut n, app.Msg.Visits(.CloseNews))
+        assert n.visits.news is .None
+    }
+}
+
+// ---- seen ----
+
+test "the garden is marked seen as it comes into sight, as it goes out of it, and now and then between" {
+    let (s, d) = here(1100.0, 720.0)
+    assert d.asked == ["news", "seen"] && s.visits.seeing
+    d.key(mut s, .Escape)
+    // News of other kinds changes nothing about what is in sight.
+    d.asked = []
+    d.tell(mut s, .Read)
+    d.tell(mut s, .Desktop)
+    assert d.asked.len() == 0
+    // Hidden to the tray: marked once more.
+    s.shown = false
+    d.tell(mut s, .Shown)
+    assert d.asked == ["seen"] && !s.visits.seeing
+    // Back in sight: what is new is asked first, then it is marked.
+    d.asked = []
+    s.shown = true
+    d.tell(mut s, .Shown)
+    assert d.asked == ["news", "seen"] && s.visits.seeing
+    // While it stays in sight it is marked now and then; a mark of an earlier stay is let go.
+    d.key(mut s, .Escape)
+    d.asked = []
+    d.hand(mut s, app.Msg.Visits(.Mark(s.visits.mark_n)))
+    assert d.asked == ["seen"]
+    d.asked = []
+    d.hand(mut s, app.Msg.Visits(.Mark(s.visits.mark_n + 1)))
+    assert d.asked.len() == 0
+    let cmds = ui.Cmds.new<app.Msg>()
+    on(mut s, .Mark(s.visits.mark_n), mut cmds)
+    assert cmds.len() == 1
+    // Out of sight nothing is marked by the clock.
+    s.shown = false
+    d.tell(mut s, .Shown)
+    d.asked = []
+    d.hand(mut s, app.Msg.Visits(.Mark(s.visits.mark_n)))
+    assert d.asked.len() == 0
+}
+
+test "the app's menu opens Settings with the keyboard in it, and not under the tour or onboarding" {
+    let (s, d) = here(1100.0, 720.0)
+    assert s.panel is .None
+    d.tell(mut s, .Settings)
+    assert s.panel is .Settings
+    assert d.w.focused() == app.settings.close_id()
+    // Asked for again it stays open.
+    d.tell(mut s, .Settings)
+    assert s.panel is .Settings && d.w.focused() == app.settings.close_id()
+    let (t, e) = owing("", 1100.0, 720.0)
+    assert t.visits.tour == .Some(0)
+    e.tell(mut t, .Settings)
+    assert t.panel is .None && t.visits.tour == .Some(0)
+    let (n, f) = app.onboarding.first("", 1100.0, 720.0)
+    assert n.onboarding.up
+    f.tell(mut n, .Settings)
+    assert n.panel is .None && n.onboarding.up
+}
+
+test "Show the tour again in Settings closes it and starts the tour" {
+    let (s, d) = here(1100.0, 720.0)
+    d.hand(mut s, app.Msg.Open(.Settings))
+    assert s.panel is .Settings && s.visits.tour is .None
+    d.hand(mut s, app.Msg.Settings(.Tour))
+    assert s.panel is .None && s.visits.tour == .Some(0) && d.there(tour_card())
+}

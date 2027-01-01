@@ -15,6 +15,8 @@ pub struct World {
     pub trash: rules.Trash
     pub desktop: rules.Desktop
     pub link: rules.LinkState
+    /// What is told as new since the garden was last seen, until it is marked seen (the moment "news").
+    pub fresh: Option<rules.WhatsNew> = .None
     /// How many ids have been given.
     made: i64 = 0
 }
@@ -530,8 +532,11 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
         .AskTitles => .Good(.Done)
         .Restart => .Good(.Done)
 
-        .WhatsNew => .Good(.WhatsNew(.Some(some_news(now))))
-        .MarkSeen => .Good(.Done)
+        .WhatsNew => .Good(.WhatsNew(w.fresh.clone()))
+        .MarkSeen => {
+            w.fresh = .None
+            .Good(.Done)
+        }
         .Recover { action } => {
             let _ = action
             news.push(.Another)
@@ -542,7 +547,7 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
 
 /// The sample at a moment that is worth a look: "session" (one is on, with idle and distracted time), "tracked" (the tracker found one), "visitor" (a gold
 /// hare is here), "link" (a session locked to a link), "lockin" (a blocked app is in front), "new" (a garden nobody has been in, so onboarding shows),
-/// "recovery", "recovery-busy" and "recovery-newer" (it cannot be opened), "mac" (a Mac that gives no window titles), "met" (today's goal is met).
+/// "recovery", "recovery-busy" and "recovery-newer" (it cannot be opened), "mac" (a Mac that gives no window titles), "news" (the garden is seen again after hours away), "met" (today's goal is met).
 /// Any other word leaves the sample as it is.
 pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
     let now = s.wall_ms
@@ -581,6 +586,7 @@ pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
         "recovery" => { s.recovery = .Some(rules.Recovery { kind: .Damaged, reason: "The garden's file is damaged.", backup: .Some(s.zone.day(now - DAY)) }) }
         "recovery-busy" => { s.recovery = .Some(rules.Recovery { kind: .Busy, reason: "Another program is using the garden.", backup: .None }) }
         "recovery-newer" => { s.recovery = .Some(rules.Recovery { kind: .Newer, reason: "A newer Tilth made this garden.", backup: .None }) }
+        "news" => { w.fresh = .Some(some_news(now)) }
         "mac" => {
             w.desktop = a_desktop(true)
             w.garden.tracker.titles = .Off
@@ -590,7 +596,8 @@ pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
             w.garden.today.streak_day = true
             w.garden.streak.current += 1
         }
-        _ => {}
+        // Moments joined by a plus are all applied, in order: "new+mac" is a new garden on a Mac.
+        _ => { if moment.contains("+") { for part in moment.split("+") { w.at_moment(part, mut s) } } }
     }
 }
 
@@ -617,7 +624,10 @@ pub fn World.carry(mut w: World, mut s: app.State, move ask: app.Ask, mut news: 
     let look = ask is .Look
     if look && w.garden.open_session is .None { return .Good(.Done) }
     let quiet = reads_only(ask)
+    let opens = ask is .Recover { .. }
     let answer = w.answer(if look { .Tick } else { move ask }, s.wall_ms, s.zone, mut news)
+    // The recovery page's way on opens the garden.
+    if opens && answer is .Good(_) { s.recovery = .None }
     if !quiet {
         w.show(mut s)
         news.push(.Read)
@@ -635,6 +645,7 @@ priv fn reads_only(ask: app.Ask) -> bool {
         .Stats => true
         .Desktop => true
         .WhatsNew => true
+        .MarkSeen => true
         .PickImport => true
         .CheckImport { .. } => true
         .SaveCsv { .. } => true

@@ -32,11 +32,8 @@ pub linear struct Work {
     outside: Option<Outside> = .None
     track: Track = Track {}
     day: rules.shell_onboard.DayWatch
-    /// Whether the window was up at the last pass, and when the garden was last marked seen.
+    /// Whether the window was up at the last pass.
     was_shown: bool = false
-    /// The garden came into sight on the recovery page, which is no return from time away.
-    quiet: bool = false
-    marked_at: i64 = 0
     /// When the garden was last read, and when the day and the time zone were last looked at.
     read_at: i64 = 0
     passed_at: Option<i64> = .None
@@ -62,7 +59,6 @@ pub fn Work.open(mut s: State, dir: str) -> Work needs { std.sys.Fs, std.sys.Ran
     match move (try app.keeper.open(dir, s.zone, now_of(s))) {
         .Ok(k) => {
             s.recovery = k.recovery()
-            w.quiet = !k.is_open()
             w.hear(mut k, mut s, true)
             w.put(move k)
         }
@@ -345,20 +341,22 @@ pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio } 
         s.opening = opening
         w.news.push(.Opening)
     }
-    if w.was_shown != s.in_sight() {
+    let turned = w.was_shown != s.in_sight()
+    w.was_shown = s.in_sight()
+    if turned {
+        // The what's-new card asks what is new and marks the garden seen when it hears this.
         w.news.push(.Shown)
         s.owed = true
     }
     let kept = std.mem.replace(mut w.keeper, .None)
     if move kept is .Some(k) {
-        w.pass_garden(mut k, mut s)
+        w.pass_garden(mut k, mut s, turned)
         w.put(move k)
-    } else if !w.lent { w.was_shown = s.in_sight() }
+    }
 }
 
-priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, turned: bool) needs { std.sys.Fs, std.sys.Stdio } {
     let now = now_of(s)
-    let turned = w.was_shown != s.in_sight()
     let due = if w.passed_at is .Some(at) { now.mono_ms - at >= 1000 } else { true }
     if !turned && !due { return }
     w.passed_at = .Some(now.mono_ms)
@@ -369,29 +367,11 @@ priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State) ne
     }
     if w.day.turned(s.zone.day(now.ms)) { again = true }
     if s.read is .Some(g) && rules.lucky.visit_due(g.visit, g.stretch_s, g.open_session.is_some(), now.ms) && now.ms - w.read_at >= 60000 { again = true }
-    if k.is_open() {
-        if again { w.hear(mut k, mut s, true) }
-        for step in rules.visits.seen_steps(w.was_shown, s.in_sight(), w.quiet) {
-            match step {
-                .Ask => {
-                    let new = try { store.seen.whats_new(mut k.home.garden, now.ms)? } catch { e => {
-                        said("the news was not read", e)
-                        .None
-                    } }
-                    if move new is .Some(n) { w.news.push(.WhatsNew(move n)) }
-                }
-                .Mark => w.mark(mut k, now)
-            }
-        }
-        if s.in_sight() && now.ms - w.marked_at >= rules.visits.SEEN_EVERY_MS { w.mark(mut k, now) }
-        w.quiet = false
-    }
-    w.was_shown = s.in_sight()
+    if again && k.is_open() { w.hear(mut k, mut s, true) }
 }
 
 /// Marks the garden seen as it is now.
-priv fn Work.mark(mut w: Work, mut k: app.keeper.Keeper, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio } {
-    w.marked_at = now.ms
+priv fn mark(mut k: app.keeper.Keeper, now: app.keeper.Now) needs { std.sys.Fs, std.sys.Stdio } {
     try { store.seen.mark(mut k.home.garden, now.ms)? } catch { e => said("the garden was not marked seen", e) }
 }
 
@@ -409,7 +389,7 @@ pub fn Work.close(move w: Work, s: State) needs { std.sys.Fs, std.sys.Stdio, des
     if move kept is .Some(k) {
         if k.is_open() {
             try { k.tick(now)? } catch { e => said("last tick failed", e) }
-            if s.in_sight() { w.mark(mut k, now) }
+            if s.in_sight() { mark(mut k, now) }
         }
         k.close()
     }

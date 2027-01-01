@@ -354,7 +354,7 @@ priv fn idle_now(s: app.State) -> i64 {
 
 /// The card was just opened: asks for what it shows. Nothing of the last time is kept but that System Settings was asked for.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let asked = s.rulebook.titles.asked
+    let asked = s.rulebook.titles.asked || s.onboarding.asked
     s.rulebook = State { browsers: browser_keys(), titles: app.rulebook_titles.State { asked } }
     s.rulebook.idle.shown = idle_now(s)
     reload(mut s)
