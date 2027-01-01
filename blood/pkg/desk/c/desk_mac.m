@@ -390,7 +390,11 @@ static NSWindow *main_window(void) {
 int32_t tilth_desk_own(void) {
     @autoreleasepool {
         NSWindow *w = main_window();
-        return !w ? 0 : w.miniaturized ? TILTH_OWN_THERE | TILTH_OWN_MINIMIZED : TILTH_OWN_THERE;
+        if (!w) return 0;
+        int32_t how = TILTH_OWN_THERE;
+        if (w.miniaturized) how |= TILTH_OWN_MINIMIZED;
+        if (w.styleMask & NSWindowStyleMaskFullScreen) how |= TILTH_OWN_FULL;
+        return how;
     }
 }
 
@@ -398,6 +402,7 @@ int32_t tilth_desk_set_own(int32_t how) {
     @autoreleasepool {
         NSWindow *w = main_window();
         if (!w) return 0;
+        if ((how & TILTH_OWN_LEAVE_FULL) && (w.styleMask & NSWindowStyleMaskFullScreen)) [w toggleFullScreen:nil];
         if (how & TILTH_OWN_RAISE) {
             if (w.miniaturized) [w deminiaturize:nil];
             [w makeKeyAndOrderFront:nil];

@@ -74,6 +74,7 @@ enum {
     TILTH_OWN_THERE = 1,      // it is open and not hidden
     TILTH_OWN_MAXIMIZED = 2,  // also while it is minimized and comes back maximized (Windows, X11)
     TILTH_OWN_MINIMIZED = 4,
+    TILTH_OWN_FULL = 8,       // in a full screen of its own, on a Mac alone
 };
 // How the one window of this program that the taskbar or the Dock shows stands: the flags above, or 0
 // when there is none. Panels are not it. A Mac window is never maximized.
@@ -82,6 +83,7 @@ int32_t tilth_desk_own(void);
 enum {
     TILTH_OWN_RAISE = 1,     // out of the taskbar or the Dock if it is there, and to the front with the keyboard
     TILTH_OWN_MAXIMIZE = 2,  // nothing on a Mac
+    TILTH_OWN_LEAVE_FULL = 4, // starts it on its way out of full screen, which takes about a second; on a Mac alone
 };
 // Does that to it. Returns 1 when the system was asked, 0 when there is no such window.
 int32_t tilth_desk_set_own(int32_t how);

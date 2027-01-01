@@ -63,4 +63,5 @@ test "how Tilth's own window stands" {
     assert own_of(1) == Own { there: true, maximized: false, minimized: false }
     assert own_of(3) == Own { there: true, maximized: true, minimized: false }
     assert own_of(7) == Own { there: true, maximized: true, minimized: true }
+    assert own_of(9) == Own { there: true, maximized: false, minimized: false, full: true }
 }
