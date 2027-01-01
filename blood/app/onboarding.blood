@@ -452,6 +452,7 @@ priv fn finish(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.onboarding.round = round + 1
     s.onboarding.asked = asked
     s.onboarding.decided = true
+    app.notes.tend(mut s, mut cmds)
     if !app.visits.after_onboarding(mut s, mut cmds) { cmds.send(app.Msg.Composer(.Ready)) }
 }
 

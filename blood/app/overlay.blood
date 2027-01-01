@@ -1,9 +1,73 @@
-/// The lock-in overlay's window, over a blocked app or one that keeps the user from their link (spec 2.7, 2.16).
+/// The lock-in overlay's page (spec 2.7 "Lock-in"): the garden's black over the app that pulled the user away, the TILTH banner in glyphs, and
+/// under it one ruled sheet of the shell's ground with the way back to work.
+///
+/// A session locked to a link (spec 2.16) puts it over the app the user went to instead: then there is no blocklist rule to name and no five
+/// minutes to allow, but the way back to the link, the keys that unlock it, and "Stop focus" in the corner.
+///
+/// What it says is `s.lockin` and `s.link`, which the loop keeps fresh. It is one page for each appearance: a new one starts with no note and
+/// its buttons ready.
 namespace app.overlay
+
+/// The sheet and the banner over it: this wide, or as wide as the window leaves.
+pub const SHEET_W: f32 = 460.0
+/// The room round them.
+pub const PAGE_PAD: f32 = 24.0
+/// A button of the page.
+pub const BUTTON_H: f32 = 46.0
+/// Where "Stop focus" stands: in from the top and from the right.
+pub const CORNER_TOP: f32 = 22.0
+pub const CORNER_RIGHT: f32 = 24.0
+/// The window until the desk says what it covers.
+pub const FIRST_W: f32 = 560.0
+pub const FIRST_H: f32 = 300.0
+
+/// Two answers stand side by side while each has this much; in less they stand one over the other.
+pub const BUTTON_MIN_W: f32 = 168.0
+pub const BUTTON_GAP: f32 = 10.0
+
+priv const T_PAGE: f32 = 15.0
+priv const T_BANNER: f32 = 16.0
+priv const T_GOAL: f32 = 13.0
+/// The banner's letters are pulled a hair together so the underscores meet, and its lines so the bars do.
+priv const BANNER_PITCH: f32 = 8.16
+priv const BANNER_LINE: f32 = 16.32
+/// The banner with the room under it. Every height on the page is a whole point, so no edge falls between two rows of the screen.
+priv const HEAD_H: f32 = 108.0
+priv const LINE_TITLE: f32 = 27.0
+priv const LINE_RULE: f32 = 22.0
+priv const LINE_GOAL: f32 = 21.0
+priv const LINE_NOTE: f32 = 20.0
+/// A button's word stands a point over the middle, where the page's hand sets it.
+priv const WORD_LIFT: f32 = 2.0
+/// The sheet's own padding, with the hairline that lies round it.
+priv const SHEET_PAD_X: f32 = 29.0
+
+pub const TITLE: str = "Your tree is waiting"
+pub const BACK: str = "Back to work"
+pub const ALLOW: str = "Allow 5 min"
+pub const GOAL_MET: str = "Today's goal is met"
+pub const FAILED: str = "That did not work."
+/// What the desk answers when the overlay went while its button was pressed: nothing to say.
+pub const NOT_SHOWING: str = "The overlay is not showing."
 
 pub struct State {
     /// What went wrong last, in a plain sentence; "" when nothing did.
     pub problem: str = ""
+    /// An answer is on its way: the buttons wait for it.
+    pub waiting: bool = false
+    /// The appearance the page is showing, by its blocked attempt.
+    pub block_id: str = ""
+    /// It covers an app because the session is locked to a link, and stays so until it goes.
+    pub for_link: bool = false
+    /// The user was away from the link when the page last looked.
+    pub away: bool = false
+    /// Counts the appearances, so a screen reader is brought to each new one once.
+    pub shows: u64 = 0
+    /// A new appearance has not been given its keyboard focus yet: the loop sends `Shown` to the overlay's window.
+    pub focus_owed: bool = false
+    /// The window's size: the screen it covers.
+    pub w: f32 = FIRST_W
+    pub h: f32 = FIRST_H
 }
 
 pub fn State.new() -> State { State {} }
@@ -12,43 +76,313 @@ pub fn State.new() -> State { State {} }
 pub enum Msg {
     Back
     Allow
+    Stop
+    /// A new appearance is on the screen: the keyboard starts on the way back.
+    Shown
 }
 
-/// The lock-in overlay's window, with its own words. What it covers and when comes with the tracker.
-pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    let st = v.style(ui.Style { pad: ui.Insets.all(28.0), ..app.theme.surface() })
-    v.col("overlay", ui.Box { style: st, w: .Fill, h: .Fill, gap: 10.0, justify: .Center }) { mut v =>
-        app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
-        v.decorative()
-        app.kit.text(mut v, "title", "Your tree is waiting", app.theme.text(app.theme.mono(app.theme.T_CLOCK), app.theme.ink()))
-        v.describe_heading()
-        v.spacer("air", .Fill, .Fixed(10.0))
-        v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            app.kit.button(mut v, "back", "Back to work", app.kit.Btn { kind: .Primary }, .Back)
-            app.kit.button(mut v, "allow", "Allow 5 min", app.kit.Btn {}, .Allow)
+/// Says what the overlay covers: the size of its window and of its page.
+pub fn cover(mut s: app.State, w: f32, h: f32) {
+    if std.f32.is_finite(w) && std.f32.is_finite(h) && w >= 1.0 && h >= 1.0 {
+        s.overlay.w = w
+        s.overlay.h = h
+        s.stand.overlay_size = ui.Size { w, h }
+    }
+}
+
+/// The same from words, "800x600". Anything else changes nothing.
+pub fn cover_text(mut s: app.State, text: str) {
+    let parts = text.split("x")
+    if parts.len() != 2 { return }
+    let w = std.text.parse_i64(parts[0]) ?? 0
+    let h = std.text.parse_i64(parts[1]) ?? 0
+    if w < 1 || h < 1 || w > 100000 || h > 100000 { return }
+    cover(mut s, w.to_f32(), h.to_f32())
+}
+
+/// The button the keyboard starts on when the overlay's window takes it.
+pub fn back_id() -> ui.Id { ui.key("page").child("overlay").child("page").child("sheet").child("actions").child("back").child("action") }
+
+/// "1:12 left of today's goal" for 72 minutes, "0:05" for 5; seconds round up, so a goal with any time left never reads 0:00.
+pub fn goal_left_text(goal_left_s: i64) -> str {
+    if goal_left_s <= 0 { return GOAL_MET }
+    let minutes = std.i64.div_floor(goal_left_s + 59, 60)
+    let h = std.i64.div_floor(minutes, 60)
+    let m = minutes - h * 60
+    let mm: str = if m < 10 { "0$m" } else { "$m" }
+    "$h:$mm left of today's goal"
+}
+
+/// What the blocked app is called on the sheet.
+pub fn rule_text(label: str) -> str { "$label is on the blocklist" }
+
+/// The sheet's two lines: what happened, and what is left of today or which keys unlock.
+pub fn lines(s: app.State) -> (str, str) {
+    if s.overlay.for_link { return (rules.link_ui.OVERLAY_RULE, rules.link_ui.overlay_keys(s.link.keys)) }
+    match s.lockin {
+        .Some(l) => (rule_text(l.label), goal_left_text(l.goal_left_s))
+        .None => ("", "")
+    }
+}
+
+// ---- drawing ----
+
+/// A ruled box with its word, 46 tall. The press, the focus and the name are the child "action". While an answer is on its way it is
+/// dimmed and does nothing. The keyboard's focus leaves its ground as it is: the ring alone says where the keyboard stands.
+priv fn button(mut v: ui.View<Msg>, key: str, word: str, primary: bool, dead: bool, w: ui.Sizing, move msg: Msg) {
+    let base = if primary { app.theme.button_primary(app.theme.bone(), BUTTON_H) } else { app.theme.button(BUTTON_H) }
+    let font = app.theme.centered(if primary { app.theme.semi(T_PAGE) } else { app.theme.medium(T_PAGE) })
+    let look = if primary {
+        ui.Style { hover_bg: .Some(app.theme.accent_hover()), pressed_bg: .Some(app.theme.accent_hover()), hover_border: .Some(app.theme.accent_hover()), font, ..base }
+    } else {
+        ui.Style { font, ..base }
+    }
+    v.stack(key, ui.Box { w, h: .Fixed(BUTTON_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = if dead {
+            v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+        } else {
+            let under = v.is_hovered(id)
+            v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..app.kit.quiet_focus(look, under) })
+        }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(word)
+        if dead { v.describe(ui.DISABLED, "") }
+        let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: WORD_LIFT } })
+        v.row("face", ui.Box { style: lift, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: look.color, font: look.font, opacity: if dead { 0.45 } else { 1.0 } })
+            v.text("word", word, t)
         }
     }
 }
 
-pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.overlay.problem
-    match move m {
-        .Back => cmds.send(app.Msg.Overlay(false))
-        .Allow => cmds.send(app.Msg.Overlay(false))
+/// "Stop focus" with Tilth's mark before it: the way out of a locked session, in the corner.
+priv fn corner(mut v: ui.View<Msg>, dead: bool) {
+    v.stack("stop", ui.Box { w: .Hug, h: .Fixed(BUTTON_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let look = ui.Style {
+            radius: app.theme.R_CTL
+            border_w: 1.0
+            border: .Some(app.theme.edge_line())
+            hover_border: .Some(if dead { app.theme.edge_line() } else { app.theme.ink2() })
+            bg: .Some(app.theme.ground())
+            hover_bg: .Some(if dead { app.theme.ground() } else { app.theme.raise() })
+            pressed_bg: .Some(if dead { app.theme.ground() } else { app.theme.raise() })
+            opacity: if dead { 0.45 } else { 1.0 }
+        }
+        let under = v.is_hovered(id)
+        let st = if dead { v.style(look) } else { v.style(ui.Style { focus_for: id, ..app.kit.quiet_focus(look, under) }) }
+        v.button_box("action", "", .Fill, .Fill, st, .Stop)
+        v.describe_label(rules.link_ui.STOP_FOCUS)
+        if dead { v.describe(ui.DISABLED, "") }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 23.0, right: 23.0, top: 0.0, bottom: WORD_LIFT }, opacity: if dead { 0.45 } else { 1.0 } })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            v.decorative()
+            // The mark's three strokes stand a point closer than the face sets them.
+            app.kit.cells(mut v, "mark", rules.link_ui.STOP_MARK, app.theme.mono(16.0), 8.6, app.theme.ink())
+            app.kit.text(mut v, "word", rules.link_ui.STOP_FOCUS, app.theme.text(app.theme.semi(T_PAGE), app.theme.ink()))
+        }
     }
+}
+
+/// TILTH in glyphs, one to a cell so its strokes join.
+priv fn banner(mut v: ui.View<Msg>) {
+    // Its left edge on the words' under it.
+    let pad = v.style(ui.Style { pad: ui.Insets { left: SHEET_PAD_X, right: 0.0, top: 0.0, bottom: 0.0 } })
+    v.col("banner", ui.Box { style: pad, w: .Fill, h: .Fixed(HEAD_H) }) { mut v =>
+        v.decorative()
+        // The face sets its letters three points lower in a line than the page's hand does: a shorter line in each row lifts them.
+        let font = ui.Font { line_height: BANNER_LINE - 6.0, trim_line_height: false, ..app.theme.mono(T_BANNER) }
+        let n: u64 = 0
+        for line in assets.TITLE.split("\n") {
+            if line.trim() == "" { continue }
+            v.stack_ix(n, ui.Box { w: .Hug, h: .Fixed(BANNER_LINE) }) { mut v => app.kit.cells(mut v, "line", line, font, BANNER_PITCH, app.theme.ink()) }
+            n += 1
+        }
+    }
+}
+
+/// The room the sheet's words have in a window this wide.
+pub fn inner_w(window_w: f32) -> f32 { std.num.max(0.0, std.num.min(SHEET_W + 2.0, window_w - 2.0 * (PAGE_PAD - 1.0)) - 2.0 * SHEET_PAD_X) }
+
+/// Whether the two answers stand side by side in a window this wide.
+pub fn side_by_side(window_w: f32) -> bool { inner_w(window_w) >= 2.0 * BUTTON_MIN_W + BUTTON_GAP }
+
+/// One more point of room on a side whose length is odd, so what is centred in it starts on a whole point.
+priv fn odd(length: f32) -> f32 { if std.i64.rem_floor(length.to_i64(), 2) == 1 { 1.0 } else { 0.0 } }
+
+priv fn top(by: f32) -> ui.Insets { ui.Insets { left: 0.0, right: 0.0, top: by, bottom: 0.0 } }
+
+/// One of the sheet's lines of words.
+priv fn words(mut v: ui.View<Msg>, key: str, text: str, above: f32, font: ui.Font, line: f32, ink: ui.Color) {
+    let room = v.style(ui.Style { pad: top(above) })
+    v.col(key, ui.Box { style: room, w: .Fill, h: .Hug }) { mut v =>
+        let st = v.style(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..font }, ink))
+        v.text_box("words", text, .Fill, .Hug, st)
+    }
+}
+
+/// The page. `draw` reads the state and nothing else.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let (rule, goal) = lines(s)
+    let dead = s.overlay.waiting
+    let link = s.overlay.for_link
+    let wide = side_by_side(s.overlay.w)
+    let black = v.style(ui.Style { bg: .Some(app.theme.black()), color: .Some(app.theme.ink2()), font: app.theme.sans(T_PAGE), clip_children: true })
+    v.stack("overlay", ui.Box { style: black, w: .Fill, h: .Fill }) { mut v =>
+        // It takes every press: nothing under it is reached through it.
+        app.kit.solid(mut v)
+        // The corner comes first, as the keyboard reaches it: Stop focus, then the sheet's answers.
+        if link {
+            let place = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: CORNER_RIGHT, top: CORNER_TOP, bottom: 0.0 } })
+            v.col("corner", ui.Box { style: place, w: .Fill, h: .Hug, align: .End }) { mut v => corner(mut v, dead) }
+        }
+        let edge = PAGE_PAD - 1.0
+        let room = v.style(ui.Style { pad: ui.Insets { left: edge, right: edge + odd(s.overlay.w), top: edge, bottom: edge + odd(s.overlay.h) }, fade_enter: !s.still })
+        v.col("page", ui.Box { style: room, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.describe_pane_title(TITLE)
+            v.col("head", ui.Box { w: .Fill, h: .Hug, max_w: SHEET_W + 2.0 }) { mut v => banner(mut v) }
+            // The hairline round the sheet lies outside its box: one point more on each side. The words of each line stand a point lower in
+            // it than the page's hand sets them, so each line starts a point sooner.
+            let sheet = v.style(ui.Style { pad: ui.Insets { left: SHEET_PAD_X, right: SHEET_PAD_X, top: 26.0, bottom: 22.0 }, ..app.theme.card() })
+            v.col("sheet", ui.Box { style: sheet, w: .Fill, h: .Hug, max_w: SHEET_W + 2.0 }) { mut v =>
+                let title = ui.Font { line_height: LINE_TITLE, trim_line_height: false, ..app.theme.mono(app.theme.T_CLOCK) }
+                app.kit.text(mut v, "title", TITLE, app.theme.text(title, app.theme.ink()))
+                v.describe_heading()
+                v.request_a11y_focus(s.overlay.shows)
+                words(mut v, "rule", rule, 10.0, app.theme.medium(T_PAGE), LINE_RULE, app.theme.ink())
+                words(mut v, "goal", goal, 6.0, app.theme.mono(T_GOAL), LINE_GOAL, app.theme.ink2())
+                let answers = v.style(ui.Style { pad: top(29.0) })
+                if wide {
+                    v.row("actions", ui.Box { style: answers, w: .Fill, h: .Hug, gap: BUTTON_GAP }) { mut v =>
+                        button(mut v, "back", if link { rules.link_ui.BACK_TO_LINK } else { BACK }, true, dead, .Fill, .Back)
+                        // With one answer it is as wide, and stands where, Back to work does beside the other.
+                        if link { v.spacer("beside", .Fill, .Fixed(BUTTON_H)) } else { button(mut v, "allow", ALLOW, false, dead, .Fill, .Allow) }
+                    }
+                } else {
+                    v.col("actions", ui.Box { style: answers, w: .Fill, h: .Hug, gap: BUTTON_GAP }) { mut v =>
+                        button(mut v, "back", if link { rules.link_ui.BACK_TO_LINK } else { BACK }, true, dead, .Fill, .Back)
+                        if !link { button(mut v, "allow", ALLOW, false, dead, .Fill, .Allow) }
+                    }
+                }
+                let last = v.style(ui.Style { pad: top(15.0) })
+                v.col("note", ui.Box { style: last, w: .Fill, h: .Hug, min_h: 15.0 + LINE_NOTE }) { mut v =>
+                    let font = ui.Font { line_height: LINE_NOTE, trim_line_height: false, ..app.theme.sans(T_GOAL) }
+                    let st = v.style(app.theme.text(font, app.theme.ink3()))
+                    v.text_box("words", s.overlay.problem, .Fill, .Hug, st)
+                    v.describe_live_polite()
+                }
+            }
+        }
+    }
+}
+
+// ---- what happens ----
+
+/// A new appearance starts with no note and its buttons ready.
+priv fn fresh(mut s: app.State) {
+    s.overlay.problem = ""
+    s.overlay.waiting = false
+    s.overlay.shows += 1
+    s.overlay.focus_owed = true
+}
+
+/// Looks at what the overlay is up for: a blocked app, or the link the session is locked to.
+priv fn hear(mut s: app.State) {
+    if s.link.away {
+        // Each time the user leaves the link is an appearance of its own.
+        if !s.overlay.away {
+            s.overlay.away = true
+            s.overlay.for_link = true
+            fresh(mut s)
+        }
+        return
+    }
+    s.overlay.away = false
+    if !s.overlay_on {
+        // It has gone: the next appearance is a page of its own.
+        s.overlay.for_link = false
+        s.overlay.block_id = ""
+        s.overlay.problem = ""
+        s.overlay.waiting = false
+        return
+    }
+    if s.overlay.for_link { return }
+    let id: str = match s.lockin {
+        .Some(l) => if l.show { l.block_id.clone() } else { s.overlay.block_id.clone() }
+        .None => s.overlay.block_id.clone()
+    }
+    if id != s.overlay.block_id {
+        s.overlay.block_id = id
+        fresh(mut s)
+    }
+}
+
+pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
+    if m is .Shown {
+        s.overlay.focus_owed = false
+        cmds.focus(back_id())
+        return
+    }
+    if s.overlay.waiting { return }
+    match move m {
+        .Back => {
+            s.overlay.waiting = true
+            if s.overlay.for_link { s.ask(.Overlay, "link", .LinkDo { action: .Back }) } else { s.ask(.Overlay, "back", .Lockin { response: .Back }) }
+        }
+        .Allow => {
+            if s.overlay.for_link { return }
+            s.overlay.waiting = true
+            s.ask(.Overlay, "allow", .Lockin { response: .Allow5 })
+        }
+        .Stop => {
+            s.overlay.waiting = true
+            s.ask(.Overlay, "stop", .Stop)
+        }
+        .Shown => {}
+    }
+}
+
+/// The buttons can be pressed again. They gave the keyboard up while they waited, so it goes back to the first of them.
+priv fn ready(mut s: app.State) {
+    s.overlay.waiting = false
+    s.overlay.focus_owed = true
 }
 
 /// What came of an Ask made with `s.ask(.Overlay, tag, …)`.
 pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.overlay.problem = why }
+    match move a {
+        .Good(_) => {
+            // Back to the link: the overlay stays until the user is there, and can be answered again.
+            if tag == "link" {
+                ready(mut s)
+                return
+            }
+            // The appearance is over and its window goes.
+            s.overlay = State { shows: s.overlay.shows, w: s.overlay.w, h: s.overlay.h }
+            cmds.send(app.Msg.Overlay(false))
+        }
+        .Bad(why) => {
+            if why == NOT_SHOWING { return }
+            s.overlay.problem = if why == "" { FAILED } else { why }
+            ready(mut s)
+        }
+    }
 }
 
 /// Something happened of its own accord.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
     let _ = cmds.len()
-    let _ = s.overlay.problem
+    match n {
+        .Read => hear(mut s)
+        .Lockin => hear(mut s)
+        .Link => hear(mut s)
+        .Changed => hear(mut s)
+        .Another => {
+            s.overlay = State { shows: s.overlay.shows, w: s.overlay.w, h: s.overlay.h }
+            hear(mut s)
+        }
+        _ => {}
+    }
 }

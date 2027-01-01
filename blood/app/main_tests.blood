@@ -476,29 +476,51 @@ test "the widget and the overlay are windows of their own with named controls" {
     let s = fresh()
     s.widget_on = true
     s.overlay_on = true
-    let w = ui.Scene.open<Msg>(256, WIDGET_W, WIDGET_H)
+    let w = ui.Scene.open<Msg>(1024, WIDGET_W, WIDGET_H)
     w.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, widget_draw)
-    let close = ui.key("page").child("widget").child("head").child("close").child("action")
-    assert w.a11y.speak(close) == "Close the widget, button"
+    let close = ui.key("page").child("widget").child("page").child("picture").child("corner").child("tools").child("close").child("action")
+    assert w.a11y.speak(close) == "Close widget, button"
     w.input_with(mut s, .Activate { id: close }, widget_draw, drive)
-    assert s.take_asks()[0].ask == Ask.SetWidget { on: false }
-    // What no control takes is a hand on the window, until it is let go.
+    // The desktop is asked to put the widget away, and its window goes once that is done.
+    assert s.out.len() == 1 && s.out[0].who is .Widget && s.out[0].ask is .SetWidget { on } && !on
+    let _ = s.take_asks()
+    assert s.widget_on
+    done_for(mut s, .Widget, "close")
+    assert s.out.len() == 0
+    // A press on the picture is a hand on the window, until it is let go.
     w.input_with(mut s, .Down { x: 120.0, y: 110.0 }, widget_draw, drive)
     assert s.stand.held
     w.input_with(mut s, .Up { x: 120.0, y: 110.0 }, widget_draw, drive)
     assert !s.stand.held
 
-    let o = ui.Scene.open<Msg>(256, 560.0, 300.0)
+    let o = ui.Scene.open<Msg>(1024, 560.0, 300.0)
     o.prefer(.Instant)
     let osh = ui.FakeShell {}
     let _ = o.step_with(s, mut osh, ui.OutlineText {}, overlay_draw)
-    let .Some(title) = o.a11y.node(ui.key("page").child("overlay").child("title")) else { assert false; return }
+    let sheet = ui.key("page").child("overlay").child("page").child("sheet")
+    let .Some(title) = o.a11y.node(sheet.child("title")) else { assert false; return }
     assert title.role is .Heading
-    let back = ui.key("page").child("overlay").child("actions").child("back").child("action")
+    let back = sheet.child("actions").child("back").child("action")
+    assert back == app.overlay.back_id()
     assert o.a11y.speak(back) == "Back to work, button"
-    assert o.a11y.speak(ui.key("page").child("overlay").child("actions").child("allow").child("action")) == "Allow 5 min, button"
+    assert o.a11y.speak(sheet.child("actions").child("allow").child("action")) == "Allow 5 min, button"
     o.input_with(mut s, .Activate { id: back }, overlay_draw, drive)
+    // The desktop is asked to take the user back, and the overlay's window goes once that is done.
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].ask is .Lockin { response } && response is .Back
+    let _ = s.take_asks()
+    assert s.overlay_on
+    done_for(mut s, .Overlay, "back")
     assert !s.overlay_on
+}
+
+/// Tells a page of its own window that what it asked for is done, and does what it then sends.
+fn done_for(mut s: State, who: For, tag: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Answered { who, tag: tag.clone(), answer: .Good(.Done) }, mut cmds)
+    let due: Vec<Msg> = []
+    cmds.drain({ move e => if e is .Send { msg } { due.push(move msg) } })
+    let next = ui.Cmds.new<Msg>()
+    for m in move due { on(mut s, move m, mut next) }
 }

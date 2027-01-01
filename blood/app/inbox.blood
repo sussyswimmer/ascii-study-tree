@@ -667,6 +667,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             // What was done is said aloud: nothing of it stays on the page.
             s.inbox.said = p.words.clone()
             app.notes.say(mut s, p.words)
+            if r.planted is .Some(grown) { app.notes.planted(mut s, grown, mut cmds) }
             // Focus goes to the session that took its place, or the last, or the card.
             let n = r.sessions.len()
             if s.panel is .Inbox {

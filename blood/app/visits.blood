@@ -26,8 +26,6 @@ pub const WORKING_RUN: i64 = 4
 pub const QUIT_WAIT_MS: i64 = 4000
 /// How often the what's-new card looks whether its place is still clear.
 pub const LOOK_MS: i64 = 1000
-/// How long the line that says news is waiting stands under the top line.
-pub const NOTE_MS: i64 = 4500
 
 /// How the first search for the card's place ended: it could show as the news came, or must wait.
 @derive(Copy, Eq, Show)
@@ -79,9 +77,6 @@ pub struct State {
     /// for from outside wait.
     pub up: bool = false
     pub news: Option<NewsState> = .None
-    /// The line that says news is waiting for room; "" when there is none.
-    pub note: str = ""
-    pub note_n: u64 = 0
     /// Whether the card's look every second is running, and which run it is.
     pub looking: bool = false
     pub look_n: u64 = 0
@@ -109,7 +104,6 @@ pub enum Msg {
     CloseNews
     Inbox
     Look(u64)
-    NoteOver(u64)
     /// Time to mark the garden seen again.
     Mark(u64)
     /// Settings asks for the tour: "Show the tour again".
@@ -164,7 +158,7 @@ pub fn panel_box(s: app.State, win_w: f64, win_h: f64) -> Option<rules.visits.Bo
 /// The part of the window the garden leaves free for a card: right of the rail (or of a pinned sidebar), under the top line, above the composer.
 pub fn free_room(s: app.State, win_w: f64, win_h: f64) -> rules.visits.Box {
     let left = (if s.sidebar.pinned { app.sidebar.side_w(win_w.to_f32()) } else { app.theme.RAIL }).to_f64() + EDGE - 4.0
-    let top = if s.has_top_line() || s.visits.note != "" { UNDER_TOP } else { EDGE }
+    let top = if app.notes.showing(s) { UNDER_TOP } else { EDGE }
     let bottom = composer_box(s, win_w, win_h).y - EDGE + 2.0
     boxed(left, top, win_w - EDGE - left, bottom - top)
 }
@@ -250,7 +244,7 @@ priv fn arrive(mut s: app.State, what: rules.WhatsNew, mut cmds: ui.Cmds<app.Msg
         views.push(rules.visits.news_of(what, s.garden.cell_units(), s.wall_ms, s.zone, shape.cap, subjects, names, { p => scene.tree.bough_length(p) }))
     }
     s.visits.news = .Some(NewsState { since: what.since, caps, views })
-    s.visits.note = ""
+    app.notes.waiting(mut s, .None, mut cmds)
     seek(mut s, mut cmds)
 }
 
@@ -290,12 +284,9 @@ priv fn seek(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         let how = rules.visits.news_entrance(n.arrival is .Clear, n.entered is .Waited, typing)
         if how is .Wait {
             n.entered = .Waited
-            s.visits.note = rules.visits.news_waiting(view)
-            s.visits.note_n += 1
-            cmds.after(std.time.millis(NOTE_MS), app.Msg.Visits(.NoteOver(s.visits.note_n)))
-            app.notes.say(mut s, s.visits.note)
+            app.notes.waiting(mut s, .Some(rules.visits.news_waiting(view)), mut cmds)
         } else if clear {
-            s.visits.note = ""
+            app.notes.waiting(mut s, .None, mut cmds)
             n.entered = .Made
             if how is .Say { app.notes.say(mut s, rules.visits.news_said(view)) } else {
                 // The card itself takes the keyboard, so it is read out and no button is under a stray Enter: Tab goes to its
@@ -312,7 +303,7 @@ priv fn seek(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 priv fn close_news(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let taken = std.mem.take(mut s.visits.news)
     let .Some(n) = move taken else { return }
-    s.visits.note = ""
+    app.notes.waiting(mut s, .None, mut cmds)
     s.visits.looking = false
     if in_news(s.focus_seen) { give_back(n.before, mut cmds) }
 }
@@ -440,7 +431,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Inbox => {
             // The line about sessions to review opens the inbox, and the news has been read.
             s.visits.news = .None
-            s.visits.note = ""
+            app.notes.waiting(mut s, .None, mut cmds)
             s.visits.looking = false
             if !(s.panel is .Inbox) { cmds.send(app.Msg.Open(app.Panel.Inbox)) }
         }
@@ -454,7 +445,6 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             cmds.after(std.time.millis(LOOK_MS), app.Msg.Visits(.Look(n)))
             seek(mut s, mut cmds)
         }
-        .NoteOver(n) => { if n == s.visits.note_n { s.visits.note = "" } }
         .Mark(n) => {
             if n != s.visits.mark_n || !s.visits.seeing { return }
             s.ask(.Visits, "seen", .MarkSeen)
@@ -584,7 +574,6 @@ pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
         .Another => {
             // Another garden stands here: nothing of the one before may linger, and its tour is its own.
             s.visits.news = .None
-            s.visits.note = ""
             s.visits.looking = false
             s.visits.tour = .None
             s.visits.toured = false

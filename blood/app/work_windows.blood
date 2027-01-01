@@ -25,6 +25,8 @@ pub struct Stand {
     pub held: bool = false
     /// Where in the widget it was taken hold of, in points.
     pub held_at: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    /// How far the arrow keys want the widget moved, in points, until the desk has moved it.
+    pub nudge: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
     pub overlay_at: Option<ui.app.Point> = .None
     pub overlay_size: ui.Size = ui.Size { w: 560.0, h: 300.0 }
     /// An app keeps the user from the link their session is locked to, and the overlay covers it.
@@ -253,6 +255,7 @@ pub fn Places.show_widget(p: Places, mut s: State) needs { desk.Sys } {
 
 /// The widget goes along with the pointer while it is held, and its place is kept when it is let go.
 pub fn Places.drag_widget(mut p: Places, mut s: State) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    if s.stand.nudge.x != 0.0 || s.stand.nudge.y != 0.0 { p.nudge_widget(mut s) }
     if !s.stand.held && p.grip is .None { return }
     let screens = desk.screens()
     let c = counting()
@@ -278,6 +281,25 @@ pub fn Places.drag_widget(mut p: Places, mut s: State) needs { std.sys.Fs, std.s
     }
 }
 
+/// The arrow keys on the widget's picture move it a step, but never off every screen.
+fn Places.nudge_widget(mut p: Places, mut s: State) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    let by = s.stand.nudge
+    s.stand.nudge = ui.app.Point { x: 0.0, y: 0.0 }
+    if s.stand.held { return }
+    let screens = desk.screens()
+    let c = counting()
+    let .Some(at) = s.stand.widget_at else { return }
+    let corner = to_desk(at, desk.place.HEIGHT, screens, c)
+    let scale = scale_at(corner.0, corner.1, screens, c)
+    let x = (corner.0 + by.x.to_f64() * scale).round()
+    let y = (corner.1 + by.y.to_f64() * scale).round()
+    let next = (x.to_i32_sat(), y.to_i32_sat())
+    if desk.place.widget(.Some(next), screens) != .Some(next) { return }
+    s.stand.widget_at = .Some(to_point(x, y, desk.place.HEIGHT, screens, c))
+    p.widget = .Some(Corner { x: next.0, y: next.1 })
+    if !p.dir.is_empty() && p.widget is .Some(w) { keep(desk.folders.under(p.dir, WIDGET_FILE), std.json.encode(w)) }
+}
+
 /// Lays the overlay over the screen of the app in front. While that is not known it stays where it is.
 pub fn cover_screen(mut s: State, front: Option<desk.Front>) needs { desk.Sys } {
     let rect: Option<desk.Rect> = .None
@@ -293,7 +315,7 @@ pub fn cover_screen(mut s: State, front: Option<desk.Front>) needs { desk.Sys } 
     let scale = if c is .FromFoot || screens.is_empty() { 1.0 } else { nearest(r.x + r.w / 2.0, r.y + r.h / 2.0, screens).scale }
     let h = r.h / scale
     s.stand.overlay_at = .Some(to_point(r.x, r.y, h, screens, c))
-    s.stand.overlay_size = ui.Size { w: (r.w / scale).to_f32(), h: h.to_f32() }
+    app.overlay.cover(mut s, (r.w / scale).to_f32(), h.to_f32())
 }
 
 /// Looks where the garden's window is, for the next start. The window kit knows the place and the system the rest.

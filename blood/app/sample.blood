@@ -546,7 +546,7 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
 }
 
 /// The sample at a moment that is worth a look: "session" (one is on, with idle and distracted time), "tracked" (the tracker found one), "visitor" (a gold
-/// hare is here), "link" (a session locked to a link), "lockin" (a blocked app is in front), "new" (a garden nobody has been in, so onboarding shows),
+/// hare is here), "link" (a session locked to a link), "away" (the same, with the user in another app and the overlay over it), "lockin" (a blocked app is in front), "new" (a garden nobody has been in, so onboarding shows),
 /// "recovery", "recovery-busy" and "recovery-newer" (it cannot be opened), "mac" (a Mac that gives no window titles), "news" (the garden is seen again after hours away), "met" (today's goal is met).
 /// Any other word leaves the sample as it is.
 pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
@@ -564,6 +564,15 @@ pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
             w.link.returns = 3
             s.widget_on = true
             w.desktop.widget_on = true
+        }
+        "away" => {
+            w.study(.Manual, now)
+            w.link.phase = .On
+            w.link.returns = 3
+            w.link.away = true
+            s.widget_on = true
+            w.desktop.widget_on = true
+            s.overlay_on = true
         }
         "lockin" => {
             w.study(.Manual, now)

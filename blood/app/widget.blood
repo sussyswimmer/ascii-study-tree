@@ -1,54 +1,593 @@
-/// The mini widget's window: the tip of the branch being studied, the time and Start or Stop (spec 2.8).
+/// The mini widget's page (spec 2.8 "Widget"): a 240 x 200 window with no frame, always on top. The study tree's newest growth, and under it a
+/// label of the shell's ground: a bar of glyphs (a session's focus, or today against its goal), then the subject, the timer or today's time
+/// against its goal, and Start or Stop. The picture moves the window; two small buttons over its corner open the garden and close the widget.
+///
+/// Start starts the subject named over it, by its id (`rules.widget.start_of`), and Stop stops the session. With no subject named, Start opens
+/// the garden on its composer.
+///
+/// While a session is locked to a link (spec 2.16) the way out stands in the corner: Tilth's mark and "Stop focus", in place of the two small
+/// buttons. A line on the picture says how the lock stands and which keys unlock it, and the button in the label is the lock's own, or none.
+///
+/// What it shows is `s.read`, which the loop keeps fresh; a garden that is shut leaves only the way to open it.
 namespace app.widget
 
+/// The picture's height; the bar and the label share what is left of the window.
+pub const PICTURE_H: f32 = 140.0
+pub const BAR_H: f32 = 13.0
+/// A problem stays in the name's place this long.
+pub const NOTE_MS: i64 = 6000
+/// One cell of the bar: 36 of them between the same margins as the words.
+pub const BAR_CELL: f32 = 6.0
+/// The small buttons over the picture's corner, and their icon.
+pub const TOOL: f32 = 26.0
+pub const TOOL_ICON: f32 = 16.0
+/// Start or Stop.
+pub const GO_H: f32 = 30.0
+pub const GO_MIN_W: f32 = 58.0
+/// How far an arrow key moves the window.
+pub const STEP: f32 = 8.0
+/// "Stop focus", in the corner while a session is locked to a link.
+pub const STOP_H: f32 = 28.0
+
+priv const T_PAGE: f32 = 13.0
+priv const T_TIME: f32 = 17.0
+priv const T_BAR: f32 = 11.0
+priv const T_LOCK: f32 = 11.5
+priv const T_MARK: f32 = 22.0
+/// Words nobody sees and a screen reader reads: a part that cannot be seen at all is not read.
+priv const UNSEEN: f32 = 0.002
+
+/// The bar's glyphs, as the composer's focus bar and the rail's meter draw them.
+priv const G_FOCUSED: str = "\u{2501}"
+priv const G_IDLE: str = "\u{2504}"
+priv const G_DISTRACTED: str = "\u{2573}"
+priv const G_ON: str = "\u{2501}"
+priv const G_OFF: str = "\u{2500}"
+
+/// What a press came to, said to a screen reader.
+pub const SAID_OPEN: str = "The garden is open."
+pub const SAID_STOPPED: str = "Session stopped."
+pub const SAID_STARTED: str = "Session started."
+pub const SAID_PICK: str = "Pick a subject in the garden."
+pub const FAILED: str = "That did not work."
+pub const OPEN_GARDEN: str = "Open garden"
+pub const CLOSE_WIDGET: str = "Close widget"
+
+/// The open session as the widget last heard of it, so its seconds run on between what the store says.
+@derive(Eq, Show)
+pub struct Seen {
+    pub id: str
+    pub focused_s: i64
+    /// When that count of focused seconds was heard.
+    pub at: i64
+    /// The last tick, or when the clock took the session over.
+    pub tick: i64
+    /// Whether the clock drives it (no tracker).
+    pub clocked: bool
+}
+
 pub struct State {
-    /// What went wrong last, in a plain sentence; "" when nothing did.
+    /// A problem, shown in the name's place for a while; "" when there is none.
     pub problem: str = ""
+    /// Which problem that is, counted up: a later one is read out afresh and an earlier one's time does not clear it.
+    pub noted: i64 = 0
+    /// What a press came to, or how the lock now stands.
+    pub said: str = ""
+    /// Something was asked for and its answer is not here yet.
+    pub busy: bool = false
+    /// The tree's newest growth, as the garden's renderer drew it. None until a picture is given.
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// The garden was read since the picture last took it.
+    pub stale: bool = true
+    /// The picture has frames to come, so the loop keeps time for it.
+    pub moves: bool = false
+    /// Pixels to a point on the widget's screen.
+    pub scale: f32 = 1.0
+    pub seen: Option<Seen> = .None
+    /// How the lock stood when it was last said.
+    pub lock_said: str = ""
 }
 
 pub fn State.new() -> State { State {} }
 
 @derive(Eq, Show)
 pub enum Msg {
+    /// Start, Stop or Open garden: the button under the picture.
+    Press
+    /// The lock's own button ("Lock again", "Lock page").
+    Lock
+    StopFocus
+    Open
     Close
+    /// The problem numbered so has had its time.
+    NoteGone(i64)
+    /// The picture was taken hold of at this place in the window, and let go. In between the window goes where the pointer goes (Places.drag_widget).
+    Grab { x: f32, y: f32 }
+    Drop
+    /// An arrow key on the picture: the window moves a step.
+    Step { dx: f32, dy: f32 }
 }
 
-/// The mini widget's window. Its picture and its words come with the widget's own screen; until then it says what it is.
-pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.shown
-    let st = v.style(ui.Style { pad: ui.Insets.all(12.0), ..app.theme.surface() })
-    v.col("widget", ui.Box { style: st, w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
-            v.decorative()
-            app.kit.text(mut v, "name", "Tilth", app.theme.title())
-            v.spacer("gap", .Fill, .Fixed(0.0))
-            app.kit.icon_button(mut v, "close", "Close the widget", .Close, false, .Close)
-        }
-        app.kit.rule2(mut v, "rule")
-        v.spacer("room", .Fixed(0.0), .Fill)
-        app.kit.meter(mut v, "bar", 0.0, 36)
-        app.kit.text(mut v, "words", "The widget's picture is not here yet.", app.theme.small())
+/// Gives the widget its picture: the study tree's newest growth, uploaded to the widget's window. `ui.ImageId.none()` takes it away.
+pub fn picture(mut s: app.State, image: ui.ImageId) { s.widget.image = image }
+
+/// The state a sample left a session the user started in: none while the clock drives it, whatever a last sample said.
+priv fn word_of(g: rules.Garden, open: rules.Session) -> Option<str> {
+    if open.source == .Manual && g.tracker.on && g.tracker.available { rules.shell_detect.state_word(open.state) } else { .None }
+}
+
+/// The open session's seconds as they run on between the store's ticks and samples, by the composer's own rule: on the clock, up to a minute
+/// past the last tick; with the tracker, up to one sample past the last one and only while focused. A session the tracker noticed shows what
+/// the store last said.
+pub fn seconds(s: app.State) -> i64 {
+    let .Some(g) = s.read else { return 0 }
+    let .Some(open) = g.open_session else { return 0 }
+    let .Some(seen) = s.widget.seen else { return open.focused_s }
+    if open.source != .Manual || seen.id != open.id { return open.focused_s }
+    match word_of(g, open) {
+        .None => rules.shell.live_seconds(open.focused_s, seen.tick, s.wall_ms)
+        .Some(word) => rules.shell_detect.tracked_seconds(open.focused_s, seen.at, s.wall_ms, word == "Focused")
     }
 }
 
+/// Everything under the picture, from the garden as last read.
+pub fn face(s: app.State) -> rules.widget.Face {
+    match s.read {
+        .Some(g) => rules.widget.face_of(g, seconds(s).to_f64(), rules.widget.BAR_CELLS)
+        .None => rules.widget.shut_face(rules.widget.BAR_CELLS, rules.widget.SHUT_TEXT)
+    }
+}
+
+/// How the lock stands, while a session of the user's own is locked to a link.
+pub fn lock(s: app.State, f: rules.widget.Face) -> Option<rules.link_ui.LinkLine> {
+    if f.mode is .Session && rules.link_ui.is_locked(.Some(s.link.clone())) { .Some(rules.link_ui.link_line(s.link)) } else { .None }
+}
+
+// ---- drawing ----
+
+priv fn page_font() -> ui.Font { ui.Font { line_height: T_PAGE * 1.35, trim_line_height: false, ..app.theme.sans(T_PAGE) } }
+
+/// `words`, or as much of them as `room` holds with an ellipsis after.
+priv fn fitted<M>(mut v: ui.View<M>, words: str, font: ui.Font, room: f32) -> str {
+    if !(room > 0.0) || v.measure_text(words, font) <= room { return words.clone() }
+    let b: [u8] = words
+    let ends: Vec<u64> = []
+    let i: u64 = 0
+    while i < b.len() {
+        i += if b[i] < 0x80u8 { 1 } else if b[i] < 0xe0u8 { 2 } else if b[i] < 0xf0u8 { 3 } else { 4 }
+        ends.push(std.num.min(i, b.len()))
+    }
+    let keep = ends.len()
+    while keep > 1 {
+        keep -= 1
+        let cut = "${words[0..ends[keep - 1]].trim_end()}\u{2026}"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    "\u{2026}"
+}
+
+/// An icon at the size a place asks for.
+priv fn icon<M>(mut v: ui.View<M>, key: str, which: app.kit.Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, which.path(), size / 24.0, which.stroke() * size / 24.0, ink) }
+    v.decorative()
+}
+
+/// One of the two small buttons over the picture's corner. They are dim until the pointer or the keyboard is on the widget.
+priv fn tool(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, near: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(TOOL), h: .Fixed(TOOL) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let under = v.is_hovered(id)
+        let st = v.style(ui.Style { focus_for: id, radius: 0.0, ..app.kit.quiet_focus(app.theme.icon_button(false), under) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        let ink = if v.is_hovered(id) { app.theme.ink() } else if near { app.theme.ink2() } else { app.theme.ink3() }
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", which, TOOL_ICON, ink)
+        }
+    }
+}
+
+/// A ruled or filled box with its word, named `label` where that says more than the word. The press, the focus and the name are the
+/// child "action". While the widget waits for an answer it is dimmed and a press does nothing; it keeps the keyboard's focus, which a
+/// button that says it is disabled would lose.
+priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style, busy: bool, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(GO_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = if busy {
+            v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, focus_for: id, ..look })
+        } else {
+            let under = v.is_hovered(id)
+            v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..app.kit.quiet_focus(look, under) })
+        }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, min_w: GO_MIN_W, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: look.color, font: look.font, opacity: if busy { 0.45 } else { 1.0 } })
+            v.text("word", word, t)
+        }
+    }
+}
+
+priv fn go_look(tint: Option<app.theme.Tint>) -> ui.Style {
+    let base = match tint {
+        .Some(t) => app.theme.button_primary(t, GO_H)
+        .None => app.theme.button(GO_H)
+    }
+    ui.Style { pad: ui.Insets.xy(13.0, 0.0), font: app.theme.centered(app.theme.semi(T_PAGE)), ..base }
+}
+
+/// "Stop focus" with Tilth's mark before it: the way out of a locked session, in the picture's corner.
+priv fn stop_focus(mut v: ui.View<Msg>, busy: bool) {
+    v.stack("stop", ui.Box { w: .Hug, h: .Fixed(STOP_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let look = ui.Style {
+            radius: app.theme.R_CTL
+            border_w: 1.0
+            border: .Some(app.theme.edge_line())
+            hover_border: .Some(if busy { app.theme.edge_line() } else { app.theme.ink2() })
+            bg: .Some(app.theme.ground())
+            hover_bg: .Some(if busy { app.theme.ground() } else { app.theme.raise() })
+            pressed_bg: .Some(if busy { app.theme.ground() } else { app.theme.raise() })
+            opacity: if busy { 0.5 } else { 1.0 }
+            focus_for: id
+        }
+        let under = v.is_hovered(id)
+        let st = v.style(app.kit.quiet_focus(look, under))
+        v.button_box("action", "", .Fill, .Fill, st, .StopFocus)
+        v.describe_label(rules.link_ui.STOP_FOCUS)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 12.0, top: 0.0, bottom: 0.0 }, opacity: if busy { 0.5 } else { 1.0 } })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
+            v.decorative()
+            // The mark's three strokes stand a point closer than the face sets them.
+            app.kit.cells(mut v, "mark", rules.link_ui.STOP_MARK, app.theme.mono(12.0), 6.2, app.theme.ink())
+            app.kit.text(mut v, "word", rules.link_ui.STOP_FOCUS, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink()))
+        }
+    }
+}
+
+/// The line on the picture that says how the lock stands.
+priv fn lock_line(mut v: ui.View<Msg>, line: rules.link_ui.LinkLine, room: f32) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets { left: 7.0, right: 9.0, top: 3.0, bottom: 3.0 }
+        radius: app.theme.R_CTL
+        bg: .Some(app.theme.ground())
+        border_w: 1.0
+        border: .Some(app.theme.rim())
+    })
+    v.row("lock", ui.Box { style: st, w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        let ink = match line.tone {
+            .Wait => app.theme.warn()
+            .Open => app.theme.ink3()
+            .Held => app.theme.ink()
+        }
+        icon(mut v, "icon", .Link, 12.0, ink)
+        let font = ui.Font { line_height: T_LOCK * 1.35, trim_line_height: false, ..app.theme.sans(T_LOCK) }
+        let words = fitted(mut v, line.short, font, room - 16.0 - 12.0 - 6.0)
+        // Short for the eye, it is said in full.
+        app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+        v.describe_label(line.text)
+    }
+}
+
+/// How many cells the bar's part `i` takes.
+priv fn cells_of(f: rules.widget.Face, i: u64) -> u64 { if i < f.bar.cells.len() && f.bar.cells[i] > 0 { f.bar.cells[i].to_u64() } else { 0 } }
+
+/// The bar: a session's focused, idle and distracted time, each part its own glyph as well as its own shade, or today against its goal.
+priv fn bar(mut v: ui.View<Msg>, f: rules.widget.Face) {
+    // The glyphs' strokes lie in the middle of their line: two points down, they stand where the page's own do, four under the hairline.
+    let st = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 0.0 }, bg: .Some(app.theme.ground()), clip_children: true })
+    v.row("bar", ui.Box { style: st, w: .Fill, h: .Fixed(BAR_H) }) { mut v =>
+        let font = ui.Font { line_height: 9.0, trim_line_height: false, ..app.theme.mono(T_BAR) }
+        if f.bar.kind is .Focus {
+            v.describe_image(f.bar.label)
+            let own = match f.color {
+                .Some(c) => app.theme.tint(c).fill()
+                .None => app.theme.ink2()
+            }
+            app.kit.cells(mut v, "focused", G_FOCUSED.repeat(cells_of(f, 0)), font, BAR_CELL, own)
+            app.kit.cells(mut v, "idle", G_IDLE.repeat(cells_of(f, 1)), font, BAR_CELL, app.theme.ink3())
+            app.kit.cells(mut v, "distracted", G_DISTRACTED.repeat(cells_of(f, 2)), font, BAR_CELL, app.theme.warn())
+        } else {
+            v.decorative()
+            app.kit.cells(mut v, "on", G_ON.repeat(cells_of(f, 0)), font, BAR_CELL, app.theme.leaf())
+            app.kit.cells(mut v, "off", G_OFF.repeat(cells_of(f, 1)), font, BAR_CELL, app.theme.ink4())
+        }
+    }
+}
+
+/// The name and the time, or a problem in their place.
+priv fn words(s: app.State, mut v: ui.View<Msg>, f: rules.widget.Face, hold: bool, room: f32) {
+    // A point under the two lines keeps them on whole points in the label's 44, where the figure's strokes are sharpest.
+    let whole = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 1.0 } })
+    v.col("words", ui.Box { style: whole, w: .Fill, h: .Hug }) { mut v =>
+        if s.widget.problem != "" {
+            v.stack_ix(s.widget.noted.to_u64(), ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let rule = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+                v.row("note", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.rect("rule", ui.Box { style: rule, w: .Fixed(2.0), h: .Fill })
+                    v.decorative()
+                    let font = ui.Font { line_height: 14.0, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }
+                    let st = v.style(app.theme.text(font, app.theme.ink()))
+                    v.text_box("words", s.widget.problem, .Fill, .Hug, st)
+                    v.describe_live_polite()
+                }
+            }
+            return
+        }
+        let plain = f.mode is .Shut
+        if plain {
+            let font = ui.Font { line_height: 15.0, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }
+            let st = v.style(app.theme.text(font, app.theme.ink2()))
+            v.text_box("name", f.name, .Fill, .Hug, st)
+        } else {
+            v.row("name", ui.Box { w: .Fill, h: .Fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
+                let dot: f32 = if f.color is .Some(_) { 9.0 + 6.0 } else { 0.0 }
+                if f.color is .Some(c) { app.kit.dot_sized(mut v, "dot", c, 9.0) }
+                let font = ui.Font { line_height: 16.0, trim_line_height: false, ..app.theme.medium(T_PAGE) }
+                let shown = fitted(mut v, f.name, font, room - dot)
+                // Cut short for the eye, it is still said whole.
+                app.kit.text(mut v, "b", shown, app.theme.text(font, app.theme.ink()))
+                v.describe_label(f.name)
+            }
+        }
+        if f.time != "" {
+            v.row("time", ui.Box { w: .Fill, h: .Fixed(21.0), gap: 6.0, align: .Baseline }) { mut v =>
+                let figure = ui.Font { line_height: 21.0, trim_line_height: false, ..app.theme.mono(T_TIME) }
+                // The figure stands for the whole line as a screen reader hears it; the words after it are for the eye.
+                app.kit.text(mut v, "figure", f.time, app.theme.text(figure, if f.held { app.theme.ink3() } else { app.theme.ink() }))
+                v.describe_label(f.spoken)
+                if f.aside != "" && !(f.small && hold) {
+                    let size: f32 = if f.small { T_LOCK } else { app.theme.T_SMALL }
+                    let font = ui.Font { line_height: size * 1.35, trim_line_height: false, ..app.theme.sans(size) }
+                    let took = v.measure_text(f.time, figure) + 6.0
+                    let shown = fitted(mut v, f.aside, font, room - took)
+                    app.kit.text(mut v, "aside", shown, app.theme.text(font, if f.aside == "Distracted" { app.theme.warn() } else { app.theme.ink3() }))
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+/// The page. `draw` reads the state and nothing else.
+pub fn draw(s: app.State, mut v: ui.View<Msg>) {
+    let f = face(s)
+    let line = lock(s, f)
+    let read = s.read is .Some(_)
+    let black = v.style(ui.Style { bg: .Some(app.theme.black()), color: .Some(app.theme.ink2()), font: page_font(), clip_children: true })
+    v.stack("widget", ui.Box { style: black, w: .Fill, h: .Fill, max_w: app.WIDGET_W, max_h: app.WIDGET_H }) { mut v =>
+        v.describe_pane_title("Tilth widget")
+        let root = v.scope_id()
+        let near = v.hover_within(root)
+        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("picture", ui.Box { style: clip, w: .Fill, h: .Fixed(PICTURE_H) }) { mut v =>
+                // The picture is the handle the window is moved by.
+                if s.widget.image.is_none() {
+                    v.rect("view", ui.Box { w: .Fill, h: .Fill })
+                } else {
+                    v.image("view", ui.Size { w: app.WIDGET_W, h: PICTURE_H }, s.widget.image)
+                }
+                v.describe_image(f.picture)
+                // Whatever hears the pointer is also a stop for Tab: there the arrow keys move the window a step.
+                v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> =>
+                    match e.kind {
+                        .Down { button, clicks: _ } => if button is .Left { .Send(.Grab { x: e.x, y: e.y }) } else { .Take }
+                        .Up { button: _ } => .Send(.Drop)
+                        .Cancel => .Send(.Drop)
+                        .Key { key, repeat: _ } => match key {
+                            .Left => .Send(.Step { dx: -STEP, dy: 0.0 })
+                            .Right => .Send(.Step { dx: STEP, dy: 0.0 })
+                            .Up => .Send(.Step { dx: 0.0, dy: -STEP })
+                            .Down => .Send(.Step { dx: 0.0, dy: STEP })
+                            _ => .Pass
+                        }
+                        _ => .Pass
+                    }
+                })
+                if !read {
+                    v.col("mark", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        app.kit.text(mut v, "strokes", "\\|/", app.theme.text(app.theme.mono(T_MARK), app.theme.ink4()))
+                    }
+                }
+                if line is .Some(l) {
+                    let corner = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 6.0, top: 6.0, bottom: 0.0 } })
+                    v.col("corner", ui.Box { style: corner, w: .Fill, h: .Fill, align: .End }) { mut v => stop_focus(mut v, s.widget.busy) }
+                    // The hairline round the line lies outside its box: one point out on each side.
+                    let foot = v.style(ui.Style { pad: ui.Insets { left: 5.0, right: 5.0, top: 0.0, bottom: 5.0 } })
+                    v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, justify: .End }) { mut v => lock_line(mut v, l, app.WIDGET_W - 10.0) }
+                } else {
+                    let corner = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 5.0, top: 5.0, bottom: 0.0 } })
+                    v.col("corner", ui.Box { style: corner, w: .Fill, h: .Fill, align: .End }) { mut v =>
+                        let ground = v.style(ui.Style { bg: .Some(app.theme.black()) })
+                        v.row("tools", ui.Box { style: ground, w: .Hug, h: .Hug }) { mut v =>
+                            tool(mut v, "open", OPEN_GARDEN, .Garden, near, .Open)
+                            tool(mut v, "close", CLOSE_WIDGET, .Close, near, .Close)
+                        }
+                    }
+                }
+                // The hairline the label starts under.
+                v.col("edge", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                    let rim = v.style(ui.Style { bg: .Some(app.theme.rim()) })
+                    v.rect("line", ui.Box { style: rim, w: .Fill, h: .Fixed(1.0) })
+                    v.decorative()
+                }
+            }
+            bar(mut v, f)
+            let hold = if line is .Some(l) { l.button is .Some(_) } else { false }
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 9.0, top: 0.0, bottom: 3.0 }, bg: .Some(app.theme.ground()) })
+            v.row("foot", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                // What the button takes of the label's width, so the words beside it can give way.
+                let word: str = if line is .Some(l) {
+                    if l.button is .Some(b) { b.short.clone() } else { "" }
+                } else if read || f.mode is .Shut { f.button.word() } else { "" }
+                let button: f32 = if word == "" { 0.0 } else { std.num.max<f32>(GO_MIN_W, v.measure_text(word, app.theme.semi(T_PAGE)) + 28.0) + 8.0 }
+                words(s, mut v, f, hold, app.WIDGET_W - 21.0 - button)
+                if line is .Some(l) {
+                    if l.button is .Some(b) {
+                        let low = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 2.0 } })
+                        v.col("lock", ui.Box { style: low, w: .Hug, h: .Hug }) { mut v => go(mut v, "go", b.short, b.text, go_look(.None), s.widget.busy, .Lock) }
+                    }
+                } else if word != "" {
+                    let tint: Option<app.theme.Tint> = if f.button is .Stop { .None } else {
+                        .Some(match f.color {
+                            .Some(c) => app.theme.tint(c)
+                            .None => app.theme.bone()
+                        })
+                    }
+                    let low = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 2.0 } })
+                    v.col("press", ui.Box { style: low, w: .Hug, h: .Hug }) { mut v => go(mut v, "go", word, f.press, go_look(tint), s.widget.busy, .Press) }
+                }
+            }
+        }
+        // What a press came to, for a screen reader alone.
+        let unseen = v.style(ui.Style { opacity: UNSEEN, clip_children: true })
+        v.stack("spoken", ui.Box { style: unseen, w: .Fixed(1.0), h: .Fixed(1.0) }) { mut v =>
+            let st = v.style(app.theme.note())
+            v.text_box("said", s.widget.said, .Fixed(1.0), .Fixed(1.0), st)
+            v.describe_live_polite()
+        }
+        // The rim round the whole window, over everything and in nobody's way.
+        let rim = v.style(ui.Style { border_w: 1.0, border: .Some(app.theme.rim()) })
+        v.rect("rim", ui.Box { style: rim, w: .Fill, h: .Fill })
+        v.decorative()
+    }
+}
+
+// ---- what happens ----
+
+/// Follows the open session, so its seconds run on from when each count was heard.
+priv fn follow(mut s: app.State) {
+    let now = s.wall_ms
+    let before = s.widget.seen.clone()
+    let .Some(g) = s.read else {
+        s.widget.seen = .None
+        return
+    }
+    let .Some(open) = g.open_session else {
+        s.widget.seen = .None
+        return
+    }
+    let clocked = word_of(g, open) is .None
+    let fresh = Seen { id: open.id.clone(), focused_s: open.focused_s, at: now, tick: rules.shell.last_tick_at(open.started_at, open.focused_s, open.idle_s, open.distracted_s, now), clocked }
+    let next = match move before {
+        .Some(was) => {
+            if was.id != open.id { move fresh }
+            else if was.focused_s != open.focused_s { Seen { id: was.id, focused_s: open.focused_s, at: now, tick: now, clocked } }
+            // Handed to the clock mid-session: the timer runs on from here, not from a last focused sample that may be long past.
+            else if clocked && !was.clocked { Seen { id: was.id, focused_s: was.focused_s, at: was.at, tick: now, clocked } }
+            else { Seen { id: was.id, focused_s: was.focused_s, at: was.at, tick: was.tick, clocked } }
+        }
+        .None => move fresh
+    }
+    s.widget.seen = .Some(move next)
+}
+
+/// Says how the lock stands as it changes: held, waiting, unlocked. Being brought back is not a change.
+priv fn hear_lock(mut s: app.State) {
+    let said = rules.link_ui.link_said(s.link)
+    if said == s.widget.lock_said { return }
+    s.widget.lock_said = said.clone()
+    if said != "" { s.widget.said = said }
+}
+
+priv fn trouble(mut s: app.State, why: str, mut cmds: ui.Cmds<app.Msg>) {
+    s.widget.problem = if why == "" { FAILED } else { why.clone() }
+    s.widget.noted += 1
+    s.widget.said = ""
+    let n = s.widget.noted
+    cmds.after(std.time.millis(NOTE_MS), app.Msg.WidgetPage(.NoteGone(n)))
+}
+
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.widget.problem
     match move m {
-        .Close => cmds.send(app.Msg.Widget(false))
+        .Press => {
+            if s.widget.busy { return }
+            let f = face(s)
+            if lock(s, f) is .Some(_) { return }
+            s.widget.busy = true
+            s.widget.problem = ""
+            match f.button {
+                .Open => s.ask(.Widget, "open", .OpenGarden { compose: false })
+                .Stop => s.ask(.Widget, "stop", .Stop)
+                .Start => {
+                    // The subject named over the button, and no other. With none named it is picked in the garden's composer.
+                    if f.start is .Some(id) { s.ask(.Widget, "start", .Start { subject_id: id, link: .None, whole: false }) }
+                    else { s.ask(.Widget, "pick", .OpenGarden { compose: true }) }
+                }
+            }
+        }
+        .Lock => {
+            if s.widget.busy { return }
+            let f = face(s)
+            let .Some(line) = lock(s, f) else { return }
+            let .Some(b) = line.button else { return }
+            s.widget.busy = true
+            s.widget.problem = ""
+            s.ask(.Widget, "lock", .LinkDo { action: b.action })
+        }
+        .StopFocus => {
+            if s.widget.busy { return }
+            s.widget.busy = true
+            s.widget.problem = ""
+            s.ask(.Widget, "stop", .Stop)
+        }
+        .Open => s.ask(.Widget, "garden", .OpenGarden { compose: false })
+        .Close => s.ask(.Widget, "close", .SetWidget { on: false })
+        .NoteGone(n) => { if n == s.widget.noted { s.widget.problem = "" } }
+        .Grab { x, y } => {
+            s.stand.held = true
+            s.stand.held_at = ui.app.Point { x, y }
+        }
+        .Drop => { s.stand.held = false }
+        .Step { dx, dy } => {
+            s.stand.nudge.x += dx
+            s.stand.nudge.y += dy
+        }
     }
 }
 
 /// What came of an Ask made with `s.ask(.Widget, tag, …)`.
 pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.widget.problem = why }
+    let held = tag == "open" || tag == "stop" || tag == "start" || tag == "pick" || tag == "lock"
+    if held { s.widget.busy = false }
+    match move a {
+        .Bad(why) => trouble(mut s, why, mut cmds)
+        .Good(_) => {
+            match tag {
+                // "close" needs nothing here: the desk has turned the widget off, and its window goes with the next look.
+                "open" => { s.widget.said = SAID_OPEN }
+                "stop" => { s.widget.said = SAID_STOPPED }
+                "start" => { s.widget.said = SAID_STARTED }
+                "pick" => { s.widget.said = SAID_PICK }
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Something happened of its own accord.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
     let _ = cmds.len()
-    let _ = s.widget.problem
+    match n {
+        .Read => {
+            s.widget.stale = true
+            follow(mut s)
+            hear_lock(mut s)
+        }
+        .Another => {
+            s.widget.stale = true
+            s.widget.seen = .None
+            follow(mut s)
+        }
+        .Tick(_) => follow(mut s)
+        .Sample(_) => follow(mut s)
+        .Changed => follow(mut s)
+        .Link => hear_lock(mut s)
+        _ => {}
+    }
 }

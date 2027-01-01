@@ -48,10 +48,14 @@ pub fn Work.open(mut s: State, dir: str) -> Work needs { std.sys.Fs, std.sys.Ran
     if s.sample_on {
         let world = app.sample.World.new(s.wall_ms, s.zone)
         world.at_moment(s.sample_moment, mut s)
+        // --widget asked for it: the sample's desktop has it on too, so it stays up.
+        if s.widget_on { world.desktop.widget_on = true }
         world.show(mut s)
         w.sample = .Some(move world)
         w.news.push(.Read)
         w.news.push(.Desktop)
+        // The goal was met a moment ago: the garden says so as it opens.
+        if s.sample_moment == "met" && s.read is .Some(g) { w.news.push(.Goal(rules.Goal { date: g.today.date.clone(), focused_s: g.today.focused_s, goal_s: g.today.goal_s })) }
         // A minute of the sample goes by at every look, so a session shows itself.
         s.wait.look = true
         return w
@@ -231,10 +235,7 @@ pub fn Work.hear(mut w: Work, mut k: app.keeper.Keeper, mut s: State, force: boo
     for e in move events {
         match move e {
             .Tick(t) => w.news.push(.Tick(move t))
-            .Goal(g) => {
-                if !s.still { s.garden.rain() }
-                w.news.push(.Goal(move g))
-            }
+            .Goal(g) => w.news.push(.Goal(move g))
             .Planted(p) => w.news.push(.Planted(move p))
             .Sample(e) => {
                 s.sample = .Some(e.clone())
@@ -269,8 +270,6 @@ priv fn Work.reread(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs {
         said("the garden was not read", e)
         return
     } }
-    let before = if s.read is .Some(was) && was.seed == g.seed { was.open_session.is_some() } else { false }
-    if before && g.open_session is .None { s.garden.celebrate() }
     // The garden's wish for motion is followed as it changes, with a setting or with another garden. A still picture asked for otherwise stays so.
     let wants = g.settings.lookup_str("motion") == .Some("paused")
     let wanted = if s.read is .Some(was) && was.seed == g.seed { was.settings.lookup_str("motion") == .Some("paused") } else { false }

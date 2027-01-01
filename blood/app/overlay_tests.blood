@@ -1,0 +1,525 @@
+namespace app.overlay
+
+fn overlay_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Overlay, s, mut v) }
+
+fn overlay_drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+struct Over { w: ui.Scene<app.Msg>, sh: ui.FakeShell }
+
+/// The overlay over a screen of this size.
+fn over(mut s: app.State, w: f32, h: f32) -> Over {
+    cover(mut s, w, h)
+    let scene = ui.Scene.open<app.Msg>(1024, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, overlay_draw)
+    let d = Over { w: move scene, sh }
+    d.own(mut s)
+    d
+}
+
+/// Draws again what the state now holds.
+fn Over.show(mut d: Over, s: app.State) {
+    d.w.invalidate()
+    let _ = d.w.step_with(s, mut d.sh, ui.OutlineText {}, overlay_draw)
+}
+
+/// What the loop does when the page is owed the keyboard: the overlay's own window takes `Shown`, and the focus goes where it says.
+fn Over.own(mut d: Over, mut s: app.State) {
+    if !s.overlay.focus_owed { return }
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .OverlayPage(.Shown), mut cmds)
+    let to: Vec<ui.Id> = []
+    cmds.drain({ move e => if e is .Focus { key } { to.push(key) } })
+    assert to.len() == 1 && to[0] == back_id()
+    assert !s.overlay.focus_owed
+    d.show(s)
+    d.w.input_with(mut s, .Focus { id: to[0] }, overlay_draw, overlay_drive)
+}
+
+fn Over.says(d: Over, id: ui.Id) -> str { d.w.a11y.speak(id) }
+
+fn Over.at(d: Over, id: ui.Id) -> ui.Rect { d.w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 } }
+
+fn Over.press(mut d: Over, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    d.w.input_with(mut s, .Down { x, y }, overlay_draw, overlay_drive)
+    d.w.input_with(mut s, .Up { x, y }, overlay_draw, overlay_drive)
+}
+
+fn Over.key(mut d: Over, mut s: app.State, key: ui.KeyIn) { d.w.input_with(mut s, .Key { key }, overlay_draw, overlay_drive) }
+
+/// Gives the app a message and then the messages it sends itself in answer, as the window's loop does.
+fn follow(mut s: app.State, move m: app.Msg) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, move m, mut cmds)
+    let due: Vec<app.Msg> = []
+    cmds.drain({ move e => if e is .Send { msg } { due.push(move msg) } })
+    let next = ui.Cmds.new<app.Msg>()
+    for m in move due { app.on(mut s, move m, mut next) }
+}
+
+/// Answers what was asked, tells the news and draws again, as the loop does between two frames.
+fn Over.settle(mut d: Over, mut s: app.State, mut world: app.sample.World) {
+    let news: Vec<app.News> = []
+    for _ in 0..8 {
+        let due: Vec<app.Msg> = []
+        for a in move s.take_asks() {
+            let answer = world.carry(mut s, a.ask, mut news)
+            if !(a.who is .Shell) { due.push(.Answered { who: a.who, tag: a.tag, answer: move answer }) }
+        }
+        for n in move std.mem.take(mut news) { due.push(.News(move n)) }
+        for m in move due { follow(mut s, move m) }
+        if s.out.is_empty() { break }
+    }
+    d.show(s)
+    d.own(mut s)
+}
+
+/// Hands the overlay an answer the desktop might give, and does what it then sends.
+fn told(mut s: app.State, tag: str, move a: app.Answer) { follow(mut s, .Answered { who: .Overlay, tag: tag.clone(), answer: move a }) }
+
+fn hears(mut s: app.State, move n: app.News) {
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .News(move n), mut cmds)
+}
+
+fn root() -> ui.Id { ui.key("page").child("overlay") }
+fn page() -> ui.Id { root().child("page") }
+fn sheet_id() -> ui.Id { page().child("sheet") }
+fn banner_id() -> ui.Id { page().child("head").child("banner") }
+fn title_id() -> ui.Id { sheet_id().child("title") }
+fn rule_id() -> ui.Id { sheet_id().child("rule").child("words") }
+fn goal_id() -> ui.Id { sheet_id().child("goal").child("words") }
+fn note_id() -> ui.Id { sheet_id().child("note").child("words") }
+fn allow_id() -> ui.Id { sheet_id().child("actions").child("allow").child("action") }
+fn stop_id() -> ui.Id { root().child("corner").child("stop").child("action") }
+
+/// The sample with a blocked app in front of a session of the user's own.
+fn blocked() -> (app.State, app.sample.World) {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment("lockin", mut s)
+    world.show(mut s)
+    hears(mut s, .Read)
+    hears(mut s, .Lockin)
+    (s, world)
+}
+
+/// The sample with a session locked to a link, and the user in another app.
+fn away() -> (app.State, app.sample.World) {
+    let (s, world) = app.sample.stage(.None)
+    world.at_moment("away", mut s)
+    world.show(mut s)
+    hears(mut s, .Read)
+    hears(mut s, .Link)
+    (s, world)
+}
+
+fn dead(d: Over, id: ui.Id) -> bool {
+    let .Some(n) = d.w.a11y.node(id) else { return false }
+    (n.flags & ui.DISABLED) != 0
+}
+
+fn whole(x: f32) -> bool { x == std.f32.floor(x) }
+
+test "what is left of today's goal is told in hours and minutes, rounded up" {
+    assert goal_left_text(4320) == "1:12 left of today's goal"
+    assert goal_left_text(300) == "0:05 left of today's goal"
+    assert goal_left_text(1) == "0:01 left of today's goal"
+    assert goal_left_text(59) == "0:01 left of today's goal"
+    assert goal_left_text(60) == "0:01 left of today's goal"
+    assert goal_left_text(61) == "0:02 left of today's goal"
+    assert goal_left_text(3540) == "0:59 left of today's goal"
+    assert goal_left_text(3541) == "1:00 left of today's goal"
+    assert goal_left_text(3600) == "1:00 left of today's goal"
+    assert goal_left_text(36000) == "10:00 left of today's goal"
+    assert goal_left_text(86400) == "24:00 left of today's goal"
+    assert goal_left_text(0) == "Today's goal is met"
+    assert goal_left_text(-30) == "Today's goal is met"
+    assert rule_text("YouTube") == "YouTube is on the blocklist"
+}
+
+test "a blocked app: the banner and the sheet stand in the middle of an 800 x 600 screen" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    let sheet = d.at(sheet_id())
+    assert sheet.x == 169.0 && sheet.y == 232.0 && sheet.w == SHEET_W + 2.0 && sheet.h == 244.0
+    let banner = d.at(banner_id())
+    assert banner.x == sheet.x && banner.y == 124.0 && banner.y + banner.h == sheet.y
+    // Middle of the screen, both ways.
+    assert banner.y == 600.0 - (sheet.y + sheet.h)
+    assert sheet.x == 800.0 - (sheet.x + sheet.w)
+    let title = d.at(title_id())
+    assert title.x == 198.0 && title.y == 258.0 && title.h == 27.0
+    assert d.at(rule_id()).y == 295.0 && d.at(goal_id()).y == 323.0
+    let back = d.at(back_id())
+    let allow = d.at(allow_id())
+    assert back.x == 198.0 && back.y == 373.0 && back.w == 197.0 && back.h == BUTTON_H
+    assert allow.x == back.x + back.w + BUTTON_GAP && allow.y == back.y && allow.w == back.w && allow.h == BUTTON_H
+    assert allow.x + allow.w == sheet.x + sheet.w - 29.0
+    assert d.at(note_id()).y == 434.0
+    assert d.w.rect_of(stop_id()) is .None
+}
+
+test "a blocked app: the words, and what a screen reader is told" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    let .Some(title) = d.w.a11y.node(title_id()) else { assert false; return }
+    assert title.role is .Heading
+    assert d.says(title_id()).starts_with(TITLE)
+    assert d.says(rule_id()) == "YouTube is on the blocklist, text"
+    assert d.says(goal_id()) == "1:12 left of today's goal, text"
+    assert d.says(back_id()) == "Back to work, button"
+    assert d.says(allow_id()) == "Allow 5 min, button"
+    // The banner is a picture of the name: nothing of it is read.
+    assert d.w.a11y.node(banner_id()) is .None
+    assert lines(s) == ("YouTube is on the blocklist", "1:12 left of today's goal")
+
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-1", label: "YouTube", goal_left_s: 0 })
+    d.show(s)
+    assert d.says(goal_id()) == "Today's goal is met, text"
+}
+
+test "Back to work asks the desktop once, waits, and the overlay goes" {
+    let (s, world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    assert d.w.focused() == back_id()
+    d.press(mut s, back_id())
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].tag == "back"
+    assert s.out[0].ask is .Lockin { response } && response is .Back
+    assert s.overlay.waiting
+    d.show(s)
+    // Both buttons wait for the answer: a second press asks for nothing more.
+    assert dead(d, back_id()) && dead(d, allow_id())
+    d.press(mut s, back_id())
+    d.press(mut s, allow_id())
+    assert s.out.len() == 1
+    d.settle(mut s, mut world)
+    assert !s.overlay_on
+    assert !s.overlay.waiting && s.overlay.problem == "" && s.overlay.block_id == ""
+}
+
+test "Allow 5 min asks for the five minutes, and the overlay goes" {
+    let (s, world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    d.press(mut s, allow_id())
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].tag == "allow"
+    assert s.out[0].ask is .Lockin { response } && response is .Allow5
+    d.settle(mut s, mut world)
+    assert !s.overlay_on
+}
+
+test "the keyboard starts on Back to work, Tab goes to Allow 5 min and round, Enter and Space press" {
+    let (s, world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    assert d.w.focused() == back_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == allow_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == back_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == allow_id()
+    d.key(mut s, .Enter)
+    assert s.out.len() == 1 && s.out[0].tag == "allow"
+    d.settle(mut s, mut world)
+    assert !s.overlay_on
+
+    let (s2, _w2) = blocked()
+    let d2 = over(mut s2, 800.0, 600.0)
+    d2.key(mut s2, .Space)
+    assert s2.out.len() == 1 && s2.out[0].tag == "back"
+}
+
+test "a refusal is said under the buttons, which can be pressed again with the keyboard back on the first" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    d.key(mut s, .Tab)
+    d.key(mut s, .Enter)
+    let _ = s.take_asks()
+    told(mut s, "allow", .Bad("No session is open."))
+    assert s.overlay_on && !s.overlay.waiting && s.overlay.focus_owed
+    d.show(s)
+    d.own(mut s)
+    assert d.says(note_id()) == "No session is open., text"
+    assert !dead(d, back_id()) && !dead(d, allow_id())
+    assert d.w.focused() == back_id()
+    // The sheet is as tall as it was: the note has its room kept.
+    assert d.at(sheet_id()).h == 244.0 && d.at(back_id()).y == 373.0
+
+    // No reason given: the plain sentence.
+    d.press(mut s, back_id())
+    let _ = s.take_asks()
+    told(mut s, "back", .Bad(""))
+    assert s.overlay.problem == FAILED
+    d.show(s)
+    assert d.says(note_id()) == "That did not work., text"
+
+    // It went while the button was pressed: nothing is said, and the buttons stay as they are until the window is gone.
+    d.own(mut s)
+    d.press(mut s, back_id())
+    let _ = s.take_asks()
+    told(mut s, "back", .Bad(NOT_SHOWING))
+    assert s.overlay.problem == FAILED && s.overlay.waiting && s.overlay_on
+}
+
+test "a new blocked attempt is a page of its own: no note, buttons ready, the keyboard on Back to work" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    let shows = s.overlay.shows
+    d.press(mut s, allow_id())
+    let _ = s.take_asks()
+    told(mut s, "allow", .Bad("No session is open."))
+    d.own(mut s)
+    d.press(mut s, back_id())
+    assert s.overlay.waiting && s.overlay.problem != ""
+    let _ = s.take_asks()
+
+    // The same attempt told again changes nothing.
+    hears(mut s, .Lockin)
+    assert s.overlay.waiting && s.overlay.problem != "" && s.overlay.shows == shows
+
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-2", label: "Reddit", goal_left_s: 60 })
+    hears(mut s, .Lockin)
+    assert !s.overlay.waiting && s.overlay.problem == "" && s.overlay.shows == shows + 1 && s.overlay.focus_owed
+    d.show(s)
+    d.own(mut s)
+    assert d.says(rule_id()) == "Reddit is on the blocklist, text"
+    assert d.says(goal_id()) == "0:01 left of today's goal, text"
+    assert d.w.focused() == back_id()
+
+    // One that says the overlay is hidden does not change the words.
+    s.lockin = .Some(rules.LockinEvent { show: false, block_id: "block-3", label: "Steam", goal_left_s: 0 })
+    hears(mut s, .Lockin)
+    assert s.overlay.block_id == "block-2" && s.overlay.shows == shows + 1
+}
+
+test "locked to a link: one way back, the keys that unlock, and Stop focus in the corner" {
+    let (s, _world) = away()
+    let d = over(mut s, 800.0, 600.0)
+    assert s.overlay.for_link
+    assert d.says(rule_id()) == "This session is locked to your link., text"
+    assert d.says(goal_id()) == "Ctrl+Alt+Shift+U unlocks it., text"
+    assert d.says(back_id()) == "Back to your link, button"
+    assert d.says(stop_id()) == "Stop focus, button"
+    assert d.w.rect_of(allow_id()) is .None
+    // The one answer is as wide as one of two, at the sheet's left.
+    let back = d.at(back_id())
+    assert back.x == 198.0 && back.y == 373.0 && back.w == 197.0 && back.h == BUTTON_H
+    let stop = d.at(stop_id())
+    assert stop.y == CORNER_TOP && stop.x + stop.w == 800.0 - CORNER_RIGHT && stop.h == BUTTON_H
+    assert d.at(sheet_id()).y == 232.0 && d.at(sheet_id()).h == 244.0
+
+    // The keyboard starts on the way back; Stop focus comes before it.
+    assert d.w.focused() == back_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == stop_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == back_id()
+}
+
+test "locked to a link: Back to your link asks the lock, and the page stays to be answered again" {
+    let (s, world) = away()
+    let d = over(mut s, 800.0, 600.0)
+    d.press(mut s, back_id())
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].tag == "link"
+    assert s.out[0].ask is .LinkDo { action } && action is .Back
+    d.show(s)
+    assert dead(d, back_id()) && dead(d, stop_id())
+    d.settle(mut s, mut world)
+    // The lock tries for the front again. Where the system does not give it, the page is still there with its buttons.
+    assert s.overlay_on && !s.overlay.waiting && s.overlay.for_link
+    assert !dead(d, back_id()) && !dead(d, stop_id())
+    assert d.w.focused() == back_id()
+    d.key(mut s, .Enter)
+    assert s.out.len() == 1 && s.out[0].tag == "link"
+
+    // A refusal is said, as for a blocked app.
+    let _ = s.take_asks()
+    told(mut s, "link", .Bad("The browser closed."))
+    d.show(s)
+    assert d.says(note_id()) == "The browser closed., text"
+}
+
+test "locked to a link: Stop focus ends the session and the overlay" {
+    let (s, world) = away()
+    let d = over(mut s, 800.0, 600.0)
+    assert s.read is .Some(g) && g.open_session is .Some(_)
+    d.press(mut s, stop_id())
+    assert s.out.len() == 1 && s.out[0].who is .Overlay && s.out[0].tag == "stop"
+    assert s.out[0].ask is .Stop
+    d.settle(mut s, mut world)
+    assert !s.overlay_on
+    assert s.read is .Some(g) && g.open_session is .None
+}
+
+test "locked to a link: the form stays until the overlay goes, and each leaving is a page of its own" {
+    let (s, _world) = away()
+    let d = over(mut s, 800.0, 600.0)
+    // A blocked attempt told meanwhile does not take the page over.
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-9", label: "YouTube", goal_left_s: 60 })
+    hears(mut s, .Lockin)
+    d.show(s)
+    assert d.says(rule_id()) == "This session is locked to your link., text"
+
+    // Back on the link with the window still up: the form holds.
+    s.lockin = .None
+    s.link.away = false
+    hears(mut s, .Link)
+    assert s.overlay.for_link
+    d.press(mut s, back_id())
+    let _ = s.take_asks()
+    told(mut s, "link", .Bad("The browser closed."))
+    assert s.overlay.problem != ""
+
+    // Away again: no note from the last time.
+    let shows = s.overlay.shows
+    s.link.away = true
+    hears(mut s, .Link)
+    assert s.overlay.problem == "" && s.overlay.shows == shows + 1 && s.overlay.focus_owed
+
+    // The overlay goes: the next one is for whatever brings it.
+    s.link.away = false
+    s.overlay_on = false
+    hears(mut s, .Link)
+    assert !s.overlay.for_link
+    s.overlay_on = true
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-10", label: "Discord", goal_left_s: 600 })
+    hears(mut s, .Lockin)
+    d.show(s)
+    assert d.says(rule_id()) == "Discord is on the blocklist, text"
+    assert d.says(allow_id()) == "Allow 5 min, button"
+    assert d.w.rect_of(stop_id()) is .None
+}
+
+test "with no keys to unlock, the link form says nothing of them" {
+    let (s, world) = away()
+    world.link.keys = ""
+    world.show(mut s)
+    let d = over(mut s, 800.0, 600.0)
+    assert lines(s) == (rules.link_ui.OVERLAY_RULE, "")
+    assert d.says(rule_id()) == "This session is locked to your link., text"
+    assert d.at(back_id()).y == 373.0
+}
+
+test "every screen from 800 x 600 to 3840 x 2160: in the middle, on whole points, nothing over an edge" {
+    let sizes: [(f32, f32)] = [(800.0, 600.0), (1024.0, 768.0), (1280.0, 720.0), (1366.0, 768.0), (1367.0, 769.0), (1920.0, 1080.0), (2560.0, 1440.0), (3440.0, 1440.0), (3840.0, 2160.0)]
+    for (w, h) in sizes {
+        for link in [false, true] {
+            let (s, _world) = if link { away() } else { blocked() }
+            let d = over(mut s, w, h)
+            let sheet = d.at(sheet_id())
+            let banner = d.at(banner_id())
+            assert sheet.w == SHEET_W + 2.0 && sheet.h == 244.0
+            assert whole(sheet.x) && whole(sheet.y) && whole(banner.y)
+            // The middle, to the point a screen of odd length allows.
+            assert std.f32.abs(sheet.x - (w - (sheet.x + sheet.w))) <= 1.0
+            assert std.f32.abs(banner.y - (h - (sheet.y + sheet.h))) <= 1.0
+            let back = d.at(back_id())
+            assert whole(back.x) && whole(back.y) && back.w == 197.0 && back.h == BUTTON_H
+            assert back.y == sheet.y + 141.0
+            if link {
+                let stop = d.at(stop_id())
+                assert stop.y == CORNER_TOP && stop.x + stop.w == w - CORNER_RIGHT
+                // The corner is clear of the banner and the sheet.
+                assert stop.y + stop.h <= banner.y || stop.x >= sheet.x + sheet.w
+            } else {
+                let allow = d.at(allow_id())
+                assert allow.y == back.y && allow.x + allow.w == sheet.x + sheet.w - 29.0
+            }
+        }
+    }
+}
+
+test "a long name and a Vietnamese one: the line wraps inside the sheet and pushes the answers down" {
+    let (s, _world) = blocked()
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-1", label: "Một trang web có cái tên rất dài để xem nó xuống dòng ra sao trên tấm giấy này", goal_left_s: 4320 })
+    let d = over(mut s, 800.0, 600.0)
+    assert d.says(rule_id()) == "Một trang web có cái tên rất dài để xem nó xuống dòng ra sao trên tấm giấy này is on the blocklist, text"
+    let sheet = d.at(sheet_id())
+    let rule = d.at(rule_id())
+    assert rule.h >= 44.0
+    assert rule.x == sheet.x + 29.0 && rule.x + rule.w <= sheet.x + sheet.w - 29.0
+    let back = d.at(back_id())
+    assert back.y >= rule.y + rule.h + 6.0 + 21.0 + 29.0
+    assert back.y + back.h < sheet.y + sheet.h
+    assert sheet.y >= 0.0 && sheet.y + sheet.h <= 600.0
+    assert sheet.w == SHEET_W + 2.0
+
+    s.lockin = .Some(rules.LockinEvent { show: true, block_id: "block-1", label: "Kinh tế học", goal_left_s: 4320 })
+    d.show(s)
+    assert d.says(rule_id()) == "Kinh tế học is on the blocklist, text"
+    assert d.at(rule_id()).h == 22.0 && d.at(back_id()).y == 373.0
+}
+
+test "a narrow window: the sheet takes the width, and the two answers stand one over the other" {
+    assert side_by_side(800.0) && side_by_side(450.0) && !side_by_side(449.0)
+    let (s, _world) = blocked()
+    let d = over(mut s, 400.0, 600.0)
+    let sheet = d.at(sheet_id())
+    assert sheet.x == 23.0 && sheet.w == 354.0
+    let back = d.at(back_id())
+    let allow = d.at(allow_id())
+    assert back.x == sheet.x + 29.0 && back.w == sheet.w - 58.0 && allow.x == back.x && allow.w == back.w
+    assert allow.y == back.y + BUTTON_H + BUTTON_GAP
+    assert d.w.focused() == back_id()
+    d.key(mut s, .Tab)
+    assert d.w.focused() == allow_id()
+    d.press(mut s, allow_id())
+    assert s.out.len() == 1 && s.out[0].tag == "allow"
+}
+
+test "any size without a trap, down to nothing" {
+    let sizes: [(f32, f32)] = [(1.0, 1.0), (40.0, 30.0), (120.0, 600.0), (800.0, 60.0), (240.0, 200.0), (560.0, 300.0), (801.0, 601.0), (5000.0, 3000.0)]
+    for (w, h) in sizes {
+        for link in [false, true] {
+            let (s, world) = if link { away() } else { blocked() }
+            let d = over(mut s, w, h)
+            assert d.w.node_count() > 0
+            d.key(mut s, .Tab)
+            d.key(mut s, .Enter)
+            d.settle(mut s, mut world)
+            told(mut s, "back", .Bad("No session is open."))
+            d.show(s)
+        }
+    }
+    // A size that is none leaves what the overlay covers as it was.
+    let (s, _world) = blocked()
+    cover(mut s, 800.0, 600.0)
+    cover(mut s, 0.0, 600.0)
+    cover(mut s, 800.0, -4.0)
+    assert s.overlay.w == 800.0 && s.overlay.h == 600.0
+    cover_text(mut s, "1280x720")
+    assert s.overlay.w == 1280.0 && s.overlay.h == 720.0
+    cover_text(mut s, "wide")
+    cover_text(mut s, "0x0")
+    cover_text(mut s, "12x")
+    assert s.overlay.w == 1280.0 && s.overlay.h == 720.0
+}
+
+test "with nothing blocked and no link, the page has its name and its answers and no words of its own" {
+    let (s, _world) = app.sample.stage(.None)
+    s.overlay_on = true
+    let d = over(mut s, 800.0, 600.0)
+    assert lines(s) == ("", "")
+    assert d.says(back_id()) == "Back to work, button"
+    assert d.says(allow_id()) == "Allow 5 min, button"
+    assert d.at(back_id()).y == 373.0
+}
+
+test "another garden starts the page again" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    d.press(mut s, back_id())
+    let _ = s.take_asks()
+    told(mut s, "back", .Bad("The garden is not open."))
+    assert s.overlay.problem != ""
+    let shows = s.overlay.shows
+    hears(mut s, .Another)
+    assert s.overlay.problem == "" && !s.overlay.waiting && s.overlay.shows == shows + 1
+    assert s.overlay.w == 800.0 && s.overlay.h == 600.0
+}

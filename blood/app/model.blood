@@ -240,8 +240,6 @@ pub enum Msg {
     Open(Panel)
     Close
     Widget(bool)
-    /// The widget was taken hold of by its picture, or let go.
-    WidgetHeld(Option<ui.app.Point>)
     Overlay(bool)
     Still(bool)
     /// Time for the loop to do one of its own things: a look at what is in front, the minute's tick.

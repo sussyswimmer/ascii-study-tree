@@ -687,6 +687,7 @@ priv fn stopped(mut s: app.State, st: rules.Stopped, mut cmds: ui.Cmds<app.Msg>)
     s.composer.result_n += 1
     app.notes.say(mut s, text)
     cmds.after(std.time.millis(RESULT_MS), .Composer(.ResultOver(s.composer.result_n)))
+    if st.planted is .Some(p) { app.notes.planted(mut s, p, mut cmds) }
 }
 
 /// What came of an Ask made with `s.ask(.Composer, tag, …)`.

@@ -26,22 +26,9 @@ pub const GARDEN_FONT: str = "JetBrainsMono-Regular.ttf"
 pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     match w {
         .Garden => draw_window(s, mut v)
-        .Widget => {
-            v.scope("page", { (move m: app.widget.Msg) -> Msg => Msg.WidgetPage(move m) }, { mut c => app.widget.draw(s, mut c) })
-            // What the page leaves of a press takes hold of the window: it has no title bar to be dragged by.
-            v.on_input(hold)
-        }
+        // It has no title bar to be dragged by: its picture takes hold of the window.
+        .Widget => v.scope("page", { (move m: app.widget.Msg) -> Msg => Msg.WidgetPage(move m) }, { mut c => app.widget.draw(s, mut c) })
         .Overlay => v.scope("page", { (move m: app.overlay.Msg) -> Msg => Msg.OverlayPage(move m) }, { mut c => app.overlay.draw(s, mut c) })
-    }
-}
-
-/// A hand on the widget's picture moves the widget.
-priv fn hold(move e: ui.InputEvent) -> ui.Reply<Msg> {
-    match e.kind {
-        .Down { .. } => .Send(.WidgetHeld(.Some(ui.app.Point { x: e.x, y: e.y })))
-        .Up { .. } => .Send(.WidgetHeld(.None))
-        .Cancel => .Send(.WidgetHeld(.None))
-        _ => .Pass
     }
 }
 
@@ -104,6 +91,8 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             v.spacer("lead", .Fill, .Fixed(0.0))
             v.scope("notes", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw(s, mut c) })
         }
+        // The note under the top line and the result of a Stop over the composer, both under the cards.
+        v.scope("slips", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw_slips(s, mut c, push) })
         // The card at the top right. Its hairline lies outside its place, so it starts one point sooner.
         let top = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 15.0, top: s.card_top() - 1.0, right: 15.0, bottom: 0.0 } })
         v.row("top", ui.Box { style: top, w: .Fill, h: .Fill }) { mut v =>
@@ -193,7 +182,7 @@ pub fn strip(b: Beside, window_w: f32) -> bool {
 pub fn State.has_top_line(s: State) -> bool { if s.read is .Some(g) { g.subjects.len() > 0 } else { false } }
 
 /// Where the card's top is in the window: 16, or 42 where the top line keeps its strip above it. A card gives this to its panel.
-pub fn State.card_top(s: State) -> f32 { if s.has_top_line() && strip(s.beside(), s.room.w) { 42.0 } else { 16.0 } }
+pub fn State.card_top(s: State) -> f32 { if app.notes.showing(s) && strip(s.beside(), s.room.w) { 42.0 } else { 16.0 } }
 
 /// The card at the top right: the one screen that is open.
 priv fn draw_card(s: State, mut v: ui.View<Msg>) {
@@ -246,6 +235,7 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.garden.resize(room.w, room.h, room.scale, app.theme.COMPOSER_PX)
                 s.owed = true
             }
+            if w is .Widget { s.widget.scale = room.scale }
         }
         .Closed(w) => {
             match w {
@@ -268,10 +258,6 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Close => { s.panel = Panel.None }
         .Widget(on) => s.ask(.Shell, "", .SetWidget { on })
-        .WidgetHeld(at) => {
-            s.stand.held = at.is_some()
-            if at is .Some(p) { s.stand.held_at = p }
-        }
         .Overlay(on) => { s.overlay_on = on }
         .Still(on) => {
             pause_motion(mut s, on)

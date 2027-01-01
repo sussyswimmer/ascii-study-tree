@@ -49,6 +49,21 @@ pub fn dot<Msg>(mut v: ui.View<Msg>, key: str, color: str) {
     v.decorative()
 }
 
+/// A look whose ground answers the pointer alone. The engine gives the button the keyboard stands on its pressed ground; this keeps the
+/// resting one there, so the ring alone says where the keyboard is. `under` is whether the pointer is on the button.
+pub fn quiet_focus(look: ui.Style, under: bool) -> ui.Style {
+    if under { return look }
+    ui.Style { pressed_bg: .Some(look.bg ?? ui.Color.clear()), pressed_border: .Some(look.border ?? ui.Color.clear()), ..look }
+}
+
+/// The same dot at another size: the widget's is 9.
+pub fn dot_sized<Msg>(mut v: ui.View<Msg>, key: str, color: str, size: f32) {
+    let fill = if color == "" { app.theme.ink3() } else { app.theme.tint(color).fill() }
+    let st = v.style(ui.Style { bg: .Some(fill), corners: .Circle })
+    v.rect(key, ui.Box { style: st, w: .Fixed(size), h: .Fixed(size) })
+    v.decorative()
+}
+
 /// An empty ring: where a dot would be and none is picked.
 pub fn ring<Msg>(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { border_w: 1.0, border: .Some(app.theme.edge_line()), corners: .Circle })
@@ -658,6 +673,58 @@ pub fn note<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
         v.describe_live_polite()
     }
     solid(mut v)
+}
+
+/// How a slip stands: the room over and under its words (7, or 3 where it shares a strip), the widest it may be (0 for as wide as its
+/// words), whether it comes and goes softly, and how much of its light it has now (1, and less step by step as it goes).
+pub struct Slip {
+    pub pad_y: f32 = 7.0
+    pub max_w: f32 = 0.0
+    pub soft: bool = false
+    pub light: f32 = 1.0
+}
+
+/// A note that is only looked at: the same slip as `note` with nothing said and nothing taken, for words that are said elsewhere and a
+/// place the pointer passes through. Its hairline lies round the box the original has, so it stands 1 out from the place that box has on
+/// every side.
+pub fn slip<Msg>(mut v: ui.View<Msg>, key: str, words: str, how: Slip) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(13.0, how.pad_y + 1.0), radius: app.theme.R_CTL, opacity: if how.soft { how.light } else { 1.0 },
+        animate: how.soft, fade_enter: how.soft, ..app.theme.card()
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+        v.decorative()
+        text(mut v, "mark", "\u{25c6}", app.theme.text(app.theme.mono(10.0), app.theme.leaf()))
+        let font = ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }
+        let face = v.style(app.theme.text(font, app.theme.ink()))
+        let room = how.max_w - 24.0 - 9.0 - v.measure_text("\u{25c6}", app.theme.mono(10.0))
+        if how.max_w > 0.0 && v.measure_text(words, font) > room {
+            v.text_box("words", words, .Fixed(std.num.max<f32>(room, 40.0)), .Hug, face)
+        } else {
+            v.text("words", words, face)
+        }
+    }
+}
+
+/// Glyphs set one to a cell at a pitch of their own, where strokes have to meet from cell to cell (a bar of glyphs, a banner) or a mark is
+/// drawn closer than its face sets it. It is decoration: whatever holds it says what it stands for.
+pub fn cells<Msg>(mut v: ui.View<Msg>, key: str, glyphs: str, font: ui.Font, pitch: f32, ink: ui.Color) {
+    let b: [u8] = glyphs
+    let st = v.style(ui.Style { color: .Some(ink), font: app.theme.centered(font) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.decorative()
+        let i: u64 = 0
+        let n: u64 = 0
+        while i < b.len() {
+            let len: u64 = if b[i] < 0x80u8 { 1 } else if b[i] < 0xe0u8 { 2 } else if b[i] < 0xf0u8 { 3 } else { 4 }
+            let end = std.num.min(b.len(), i + len)
+            v.stack_ix(n, ui.Box { w: .Fixed(pitch), h: .Hug }) { mut v =>
+                if glyphs[i..end] != " " { v.text_box("g", glyphs[i..end], .Fixed(pitch), .Hug, st) }
+            }
+            i = end
+            n += 1
+        }
+    }
 }
 
 /// A banner slip: a line the shell says over the composer, with room for a button or two after it. It takes the pointer.

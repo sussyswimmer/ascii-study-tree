@@ -57,7 +57,6 @@ pub fn size(view: rules.visits.News, size: u8) -> rules.visits.Size {
 pub fn card_id() -> ui.Id { ui.key("root").child("news").child("place").child("card") }
 pub fn close_id() -> ui.Id { card_id().child("top").child("head").child("close").child("action") }
 pub fn inbox_id() -> ui.Id { card_id().child("inbox").child("action") }
-pub fn note_id() -> ui.Id { ui.key("root").child("news").child("waiting").child("note") }
 
 /// The mark before a line: a plant's, a new species' star, and a quiet one for the rest. A branch has its subject's dot instead.
 pub fn glyph(line: rules.visits.NewsLine) -> str {
@@ -161,15 +160,10 @@ priv fn card(mut v: ui.View<app.visits.Msg>, view: rules.visits.News, shape: rul
     }
 }
 
-/// The card in its corner, and the line that says it waits while it has none. Escape closes the card while no other card is open over
+/// The card in its corner; while it has none, a note says it waits. Escape closes the card while no other card is open over
 /// the garden, whose own Escape comes first.
 pub fn draw(s: app.State, mut v: ui.View<app.visits.Msg>) {
     let vp = v.vp()
-    if s.visits.note != "" {
-        let top: f32 = if s.has_top_line() { 42.0 } else { 10.0 }
-        let place = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top, right: 14.0, bottom: 0.0 } })
-        v.row("waiting", ui.Box { style: place, w: .Fill, h: .Fill, justify: .End }) { mut v => app.kit.note(mut v, "note", s.visits.note) }
-    }
     let .Some(n) = s.visits.news else { return }
     let .Some(found) = app.visits.find(s, vp.w.to_f64(), vp.h.to_f64()) else { return }
     if !s.card_open() { v.key(.Escape, ui.Mods {}, app.visits.Msg.CloseNews) }

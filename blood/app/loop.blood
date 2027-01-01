@@ -1,7 +1,12 @@
 /// The windows that are up, what the loop waits on, and the loop itself.
 namespace app
 
+priv fn widget_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Widget, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
+
 priv fn garden_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Garden, Room { w: i.w, h: i.h, scale: i.scale, focused: i.focused }) }
+
+/// Ten frames a second at most in the widget, and none at rest.
+const WIDGET_MS: i64 = 100
 
 /// The windows that are up and the timers that run, from the state alone.
 pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
@@ -22,6 +27,7 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
             kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h: WIDGET_H }, origin: s.stand.widget_at, focus: .NoKey, close: .Ask }
         })
         sh.on_close(.Closed(.Widget))
+        sh.on_change(widget_room)
     }
     if s.overlay_on {
         sh.window_with(.Overlay, "Tilth lock-in", ui.app.WindowSpec {
@@ -30,6 +36,7 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.on_close(.Closed(.Overlay))
     }
     if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
+    if s.widget_on && s.widget.moves { sh.every("widget", std.time.millis(WIDGET_MS), .Due(.System)) }
     // The sky follows the clock while nothing else moves, too.
     if s.in_sight() && s.held_still() { sh.every("sky", std.time.millis(SKY_MS), .Frame) }
     if s.wait.look { sh.every("look", std.time.millis(app.clock.paced(s.launch.step, 5000)), .Due(.Look)) }
@@ -57,7 +64,7 @@ priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
 
 /// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
 /// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
-/// --widget and --overlay put those windows up, and --open=stats and the like open a card. --data=<folder> keeps everything in that folder. For tests,
+/// --widget and --overlay put those windows up (--overlay=800x600 at that size), and --open=stats and the like open a card. --data=<folder> keeps everything in that folder. For tests,
 /// --do=<file> carries out the asks in it (script.blood), and --clock-step=<n> lets n minutes go by in every second.
 /// The garden's own are in app/garden_flags.blood (--points=600, --hour=22), and --shot is in app/shot.blood.
 pub fn State.with_flag(mut s: State, flag: str) {
@@ -80,6 +87,10 @@ pub fn State.with_flag(mut s: State, flag: str) {
     if (try flag.strip_prefix("--data=")).ok() is .Some(dir) { s.launch.data = dir.clone() }
     if (try flag.strip_prefix("--do=")).ok() is .Some(file) { s.launch.script = file.clone() }
     if (try flag.strip_prefix("--clock-step=")).ok() is .Some(n) { s.launch.step = (try std.num.parse_f64(n)).ok() ?? 0.0 }
+    if (try flag.strip_prefix("--overlay=")).ok() is .Some(size) {
+        s.overlay_on = true
+        app.overlay.cover_text(mut s, size)
+    }
     match flag {
         word if word == desk.login.HIDDEN_ARG => { s.stand.start_hidden = true }
         "--gallery" => { s.gallery_on = true }
@@ -239,7 +250,11 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
         }
     }
     if app.theme.font_dir() is .Some(dir) { s.stats.fonts = app.stats.fonts_from(dir) }
-    if garden_font() is .Some(f) { s.garden.set_font(move f) }
+    let small = WidgetView.new()
+    if garden_font() is .Some(f) {
+        small.set_font(f.clone())
+        s.garden.set_font(move f)
+    }
     s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
     let clock = app.clock.start(s.launch.step, std.sys.Clock.wall().ns / 1000000, (std.sys.Clock.now() / 1000000).to_i64())
     tell_time(mut s, mut clock)
@@ -258,6 +273,11 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
         if !settle(mut r, mut w, mut s, mut script, jobs, done) { r.wake_now() }
         w.see_windows(mut s, mut r)
         if s.quit { break }
+        // A new appearance of the overlay: its own window takes the message, so the keyboard starts on the way back to work.
+        if s.overlay.focus_owed && r.is_open(.Overlay) {
+            let _ = r.send(mut s, .Overlay, .OverlayPage(.Shown), on)
+            r.invalidate_all()
+        }
         if s.ask_open && r.is_open(.Garden) {
             s.ask_open = false
             let card = std.mem.replace(mut s.open_first, .None)
@@ -273,6 +293,12 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
             let _ = r.with_window(.Garden, { mut win => { id = win.replace_image(id, s.garden.pixels(), w, h) } })
             s.image = id
             r.invalidate(.Garden)
+        }
+        if small.turn(mut s, r.is_open(.Widget)) {
+            let id = s.widget.image
+            let _ = r.with_window(.Widget, { mut win => { id = win.replace_image(id, small.pixels(), small.width(), small.height()) } })
+            app.widget.picture(mut s, id)
+            r.invalidate(.Widget)
         }
         if app.stats.owes(s) {
             let shown = false

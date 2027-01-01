@@ -194,16 +194,10 @@ test "with no room its card waits out of sight, a line says so, and it shows onc
         let .Some(k) = stood(s) else { assert false; return }
         assert !k.shown && k.arrival is .Waiting && k.entered is .Waited && !k.took
         assert !d.there(news_card())
-        assert s.visits.note == k.waiting && k.waiting == "What's new: 8 things. They show when there is room."
-        assert s.notes.said == k.waiting
-        assert d.there(app.visits_news.note_id())
-        assert holds(rules.visits.Box { x: 0.0, y: 0.0, w: 600.0, h: 420.0 }, boxed_of(d.at(app.visits_news.note_id())))
+        assert s.notes.waiting == k.waiting && k.waiting == "What's new: 8 things. They show when there is room."
+        // The note waits in the one queue, and is read out from there.
+        assert s.notes.queue.len() == 1 && s.notes.queue[0].text == k.waiting
         assert !news_clear(s)
-        // The line goes after a while. An older line's end does not take a newer line away.
-        d.hand(mut s, app.Msg.Visits(.NoteOver(s.visits.note_n + 1)))
-        assert s.visits.note != ""
-        d.hand(mut s, app.Msg.Visits(.NoteOver(s.visits.note_n)))
-        assert s.visits.note == "" && !d.there(app.visits_news.note_id())
         // The window grows: at its next look the card shows and is told again, and it never takes the keyboard now.
         d.focus(mut s, rail("stats"))
         d.resize(mut s, 1100.0, 720.0)
@@ -220,7 +214,7 @@ test "with no room its card waits out of sight, a line says so, and it shows onc
         assert k3.shown
         d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
         let .Some(k4) = stood(s) else { assert false; return }
-        assert !k4.shown && s.visits.note == "" && s.notes.said == k2.said
+        assert !k4.shown && s.notes.waiting == "" && s.notes.said == k2.said
         d.resize(mut s, 1100.0, 720.0)
         d.hand(mut s, app.Msg.Visits(.Look(s.visits.look_n)))
         assert d.there(news_card())
@@ -234,10 +228,10 @@ test "with no room its card waits out of sight, a line says so, and it shows onc
 test "one thing that waits is said as one" {
     let (s, d) = here(300.0, 200.0)
     d.tell(mut s, .Another)
-    assert s.visits.news is .None && s.visits.note == ""
+    assert s.visits.news is .None && s.notes.waiting == ""
     let one = rules.WhatsNew { since: 5, plants: [rules.NewPlant { species: "clover", rarity: .Common, is_new: false }], branches: [], animals: [], decor: [], freezes_used: 0, streak_ended: .None, inbox: 0 }
     d.tell(mut s, .WhatsNew(move one))
-    assert s.visits.note == "What's new: 1 thing. It shows when there is room."
+    assert s.notes.waiting == "What's new: 1 thing. It shows when there is room."
 }
 
 test "the line about sessions to review opens the inbox, and the news has been read" {
