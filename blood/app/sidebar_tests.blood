@@ -741,3 +741,28 @@ test "a press on a rail button counts at every moment of the sidebar's slide, it
         assert r.s.panel is .Stats
     }
 }
+
+/// Gives a subject another name, as the garden then says it.
+fn Rig.rename(mut r: Rig, id: str, name: str) {
+    for i in 0..r.world.garden.subjects.len() {
+        if r.world.garden.subjects[i].id == id { r.world.garden.subjects[i].name = name.clone() }
+    }
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.settle()
+}
+
+test "a long name keeps to one line in its row, and is read out whole" {
+    let r = rig()
+    r.hover_open()
+    let named = row_id(r.s, "sub-2").child("main").child("face").child("name")
+    let .Some(short) = r.w.rect_of(named) else { assert false; return }
+    r.rename("sub-2", "Subject number 1 with a long name")
+    let .Some(name) = r.w.rect_of(named) else { assert false; return }
+    assert name.h == short.h && name.y == short.y
+    assert r.say(row_main_id(r.s, "sub-2")).starts_with("Subject number 1 with a long name, ")
+    // With the pointer on the row its tools take the figure's place, and the name keeps the room it had.
+    r.move_to(name.x + 4.0, name.y + name.h / 2.0)
+    let .Some(under) = r.w.rect_of(named) else { assert false; return }
+    assert under.w == name.w && under.h == name.h
+}

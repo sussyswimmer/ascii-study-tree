@@ -409,7 +409,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     if s.sidebar.menu_quiet { shown.at = NOWHERE }
     let at = shown.at
     app.kit.menu_with(mut v, "menu", label(s), title(s), shown, rows, { (m: app.kit.MenuMsg) -> app.sidebar.Msg => app.sidebar.Msg.MenuKey(m) },
-        app.kit.MenuMore { min_w: wide, extra_h: extra },
+        app.kit.MenuMore { min_w: wide, extra_h: extra, lead_w: if dots.len() > 0 { 18.0 } else { 0.0 } },
         { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
             let _ = w
             draw_note(mut v, "ask", asked, inside)

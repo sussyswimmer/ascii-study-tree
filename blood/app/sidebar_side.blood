@@ -4,10 +4,14 @@ namespace app.sidebar_side
 
 /// A small button in a row or a head is 28 across; a section's head is 30 tall in a line of 32.
 pub const MORE: f32 = 28.0
+/// How far the "..." stands off its row's right end.
+priv const MORE_PAD: f32 = 4.0
 pub const HEAD_MAIN_H: f32 = 30.0
 /// The room a subject's dot takes with its ring, and the air between the two.
 pub const DOT_ROOM: f32 = 16.0
 pub const DOT_AIR: f32 = 3.0
+/// The room beside the lists, at each side.
+priv const LIST_PAD: f32 = 8.0
 /// The focus ring of a field: its width, and how far its outer edge stands off the field (a gap of 1 and the ring).
 pub const RING_W: f32 = 2.0
 pub const RING_OUT: f32 = 3.0
@@ -36,6 +40,9 @@ pub fn add_label(g: rules.Garden, section: Option<str>) -> str {
 }
 
 // ---- small parts ----
+
+/// How wide the lists' rows are.
+priv fn list_w(mut v: ui.View<app.sidebar.Msg>) -> f32 { app.sidebar.side_w(v.vp().w) - 2.0 * LIST_PAD }
 
 /// Words in one of the sidebar's small hands.
 priv fn small(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, font: ui.Font, ink: ui.Color) {
@@ -139,15 +146,16 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
             dot(mut v, x.color, studying)
             let ink = if x.archived { app.theme.ink3() } else { app.theme.ink() }
             let font = if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }
-            let fig = if studying { "now" } else { rules.shell.minutes_text(x.minutes7d) }
-            // Beside the name stands the figure, or the button that takes its place and reaches past the row's pad.
-            let beside = if tools { MORE + 4.0 - 10.0 } else if x.archived { 0.0 } else { v.measure_text(fig, app.theme.mono(12.0)) + 6.0 }
-            let name = app.kit.clipped(mut v, x.name, font, app.sidebar.side_w(s.room.w) - 16.0 - 20.0 - DOT_ROOM - 6.0 - beside - 1.0)
-            let st = v.style(app.faces.styled(app.theme.text(font, ink), name))
-            app.faces.write_name(mut v, "name", name, st)
-            if !x.archived && !tools { figure(mut v, "fig", fig, if studying { app.theme.ink() } else { app.theme.ink3() }) }
+            let fig = if x.archived { "" } else if studying { "now" } else { rules.shell.minutes_text(x.minutes7d) }
+            // The name keeps clear of the figure and of the "..." that takes its place, so it is cut at the same letter with either.
+            let fig_w: f32 = if fig == "" { 0.0 } else { spec.gap + v.measure_text(fig, app.theme.mono(12.0)) }
+            let beside = fig_w.max(MORE + MORE_PAD - spec.pad_right)
+            let room = list_w(mut v) - spec.pad_left - DOT_ROOM - spec.gap - beside - spec.pad_right
+            let name = app.kit.clipped(mut v, x.name, font, room)
+            app.faces.write_name(mut v, "name", name, v.style(app.faces.styled(app.theme.text(font, ink), name)))
+            if fig != "" { figure(mut v, "fig", fig, if tools { ui.Color.clear() } else if studying { app.theme.ink() } else { app.theme.ink3() }) }
         })
-        let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 }, opacity: shown(tools) })
+        let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: MORE_PAD, bottom: 0.0 }, opacity: shown(tools) })
         v.row("tail", ui.Box { style: at, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
             app.kit.icon_button_hooked(mut v, "more", "More for ${x.name}", .More, menu_open, MORE, MORE, app.sidebar.Msg.Menu { of: .Subject(x.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
@@ -200,8 +208,9 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
                 app.sidebar_rail.arrow(mut v, !shut, app.theme.ink3())
                 let lit = v.hover_within(here.child("main"))
                 let font = app.theme.semi(app.theme.T_SMALL)
-                // Past the arrow, and before the two buttons.
-                let name = app.kit.clipped(mut v, sec.name, font, app.sidebar.side_w(s.room.w) - 16.0 - 17.0 - 22.0 - 2.0 * MORE - 4.0 - 1.0)
+                // The head holds the arrow, the name and the two buttons after it.
+                let room = list_w(mut v) - spec.pad_left - app.kit.Icon.Chev.size() - spec.gap - spec.pad_right - 2.0 * (MORE + 2.0)
+                let name = app.kit.clipped(mut v, sec.name, font, room)
                 let st = v.style(app.faces.styled(app.theme.text(font, if lit { app.theme.ink() } else { app.theme.ink3() }), name))
                 app.faces.write_name(mut v, "name", name, st)
             })
@@ -320,7 +329,7 @@ priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, l
         }
         v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                let pad = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } })
+                let pad = v.style(ui.Style { pad: ui.Insets { left: LIST_PAD, top: 0.0, right: LIST_PAD, bottom: 12.0 } })
                 v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
                     v.col("nav", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         nav(mut v, "home", "Garden, back to the tree", "Garden", .Garden, .Home, false, h, "")

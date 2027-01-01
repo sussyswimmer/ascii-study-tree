@@ -1036,6 +1036,9 @@ pub fn menu_place(x: f32, y: f32, w: f32, h: f32, window_w: f32, window_h: f32) 
     (px.round(), py.round())
 }
 
+/// The room an entry's words have in a menu `w` wide.
+priv fn item_room(w: f32, it: MenuItem) -> f32 { w - 28.0 - (if it.checked { 22.0 } else { 0.0 }) }
+
 /// A popup menu named `label`, drawn over everything while `state.open`. Arrows, Home and End move through it, Enter chooses, Escape and Tab
 /// close it, and so does a press outside. Draw it last in the window's stack. Entry `i` is "frame" / "panel" / index `i` / "item".
 pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: MenuState, items: [MenuItem], send: |MenuMsg| -> Msg) {
@@ -1079,7 +1082,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                 if title != "" {
                     let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
                     v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
-                        text(mut v, "words", title, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
+                        text(mut v, "words", clipped(mut v, title, app.theme.semi(app.theme.T_SMALL), w - 32.0), app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
                     }
                 }
                 for i in 0..n {
@@ -1102,8 +1105,10 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                         let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { app.theme.faint(0.6) } else { 1.0 } })
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
-                            let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
-                            app.faces.write_box(mut v, "words", it.label, .Fill, .Hug, words)
+                            let face = if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }
+                            let name = clipped(mut v, it.label, face, item_room(w, it))
+                            let words = v.style(app.faces.styled(app.theme.text(face, if it.disabled { app.theme.ink3() } else { app.theme.ink() }), name))
+                            app.faces.write_box(mut v, "words", name, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
                     }
@@ -1116,7 +1121,8 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
 
 /// What a menu holds besides its entries: `min_w` is the least width of its inside, and `extra_h` the height `above` and `below` take,
 /// so the menu can be placed before it is drawn.
-pub struct MenuMore { pub min_w: f32 = 0.0, pub extra_h: f32 = 0.0 }
+/// `lead_w` is what `lead` takes with the gap after it.
+pub struct MenuMore { pub min_w: f32 = 0.0, pub extra_h: f32 = 0.0, pub lead_w: f32 = 0.0 }
 
 /// The same menu with more than entries in it: `above` draws between the title and the entries (a question, a grid of its own) and
 /// `below` under them (a note, what went wrong), each told the width it has; `lead` draws before entry `i`'s words (a dot).
@@ -1127,7 +1133,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
     let font = app.theme.sans(app.theme.T_ROW)
     let widest: f32 = 0.0
     for it in items {
-        let w = app.faces.width(mut v, it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        let w = app.faces.width(mut v, it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 }) + more.lead_w
         if w > widest { widest = w }
     }
     let w = (widest + 8.0).max(more.min_w + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
@@ -1161,7 +1167,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                 if title != "" {
                     let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
                     v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
-                        text(mut v, "words", title, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
+                        text(mut v, "words", clipped(mut v, title, app.theme.semi(app.theme.T_SMALL), w - 32.0), app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
                     }
                 }
                 above(mut v, w - 8.0)
@@ -1186,8 +1192,10 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
                             lead(mut v, i)
-                            let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
-                            app.faces.write_box(mut v, "words", it.label, .Fill, .Hug, words)
+                            let face = if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }
+                            let name = clipped(mut v, it.label, face, item_room(w, it) - more.lead_w)
+                            let words = v.style(app.faces.styled(app.theme.text(face, if it.disabled { app.theme.ink3() } else { app.theme.ink() }), name))
+                            app.faces.write_box(mut v, "words", name, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
                     }
