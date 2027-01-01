@@ -102,14 +102,38 @@ uint64_t tilth_desk_family(const uint8_t *letters, size_t len, uint8_t *out, siz
     return n;
 }
 
+// The system's monospace font. A run is laid into cells of one width, which Arabic in such a font fills as it should.
+static FcPattern *even_font(void) {
+    static FcPattern *font;
+    static bool asked;
+    if (asked || !FcInit()) return font;
+    asked = true;
+    FcPattern *want = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)"monospace", FC_SCALABLE, FcTypeBool, FcTrue, (char *)NULL);
+    if (!want) return NULL;
+    (void)FcConfigSubstitute(NULL, want, FcMatchPattern);
+    FcDefaultSubstitute(want);
+    FcResult how = FcResultNoMatch;
+    font = FcFontMatch(NULL, want, &how);
+    FcPatternDestroy(want);
+    FcBool scales = FcFalse;
+    if (font && (FcPatternGetBool(font, FC_SCALABLE, 0, &scales) != FcResultMatch || !scales)) {
+        FcPatternDestroy(font);
+        font = NULL;
+    }
+    return font;
+}
+
 // The font of the last run, kept because a name's letters mostly come from one. One thread.
 static FT_Library library;
 static FcPattern *kept;
 static FT_Face face;
 
 static bool open_font(const FcCharSet *letters) {
-    if (kept && holds(kept, letters)) return true;
-    FcPattern *font = match(letters);
+    FcPattern *font = even_font();
+    bool even = font && holds(font, letters);
+    if (kept && (even ? kept == font : holds(kept, letters))) return true;
+    if (even) FcPatternReference(font);
+    else font = match(letters);
     if (!font) return false;
     FcChar8 *file = NULL;
     int index = 0;
