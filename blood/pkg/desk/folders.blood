@@ -63,8 +63,9 @@ pub fn downloads() -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
     .None
 }
 
+/// A link to a folder counts as that folder: Downloads is often one, to a bigger disk.
 priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
-    let there = (try std.sys.Fs.stat(path)).ok()
+    let there = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
     if there is .Some(s) { s.kind is .Dir } else { false }
 }
 

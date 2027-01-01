@@ -195,7 +195,7 @@ pub fn file_name(path: str) -> str {
 /// Reads the file that was picked. One too big for an export is refused before any of it is read.
 pub fn read_picked(path: str) -> app.Answer needs { std.sys.Fs } {
     let name = file_name(path)
-    let too_big = try { std.sys.Fs.stat(path)?.len > rules.portable.MAX_BYTES } catch { _ => false }
+    let too_big = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len > rules.portable.MAX_BYTES } catch { _ => false }
     if too_big { return .Bad("$name: ${rules.portable.TOO_BIG}") }
     try {
         let bytes = std.sys.Fs.read_regular_bounded(path, rules.portable.MAX_BYTES)?

@@ -28,6 +28,26 @@ test "slow: a picked file is read, and one that is not there says so by its name
     }
 }
 
+test "slow: a picked link is read through, and the file it leads to is the one that can be too big" {
+    // Blood makes no links on Windows.
+    if std.path.host_flavor() is .Windows { return }
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let (path, link, big, to_big) = (temp.join("garden.json")?, temp.join("link.json")?, temp.join("big.json")?, temp.join("to-big.json")?)
+        std.sys.Fs.write(path, std.bytes.of_str("{}"))?
+        std.sys.Fs.symlink(path, link)?
+        assert read_picked(link) == app.Answer.Good(.File { name: "link.json", text: "{}" })
+        let fd = std.sys.Fs.open(big, .CreateNew)?
+        let grown = (try std.sys.Fs.truncate(fd, rules.portable.MAX_BYTES + 1)).is_ok()
+        std.sys.Fs.close(move fd)?
+        assert grown
+        std.sys.Fs.symlink(big, to_big)?
+        assert read_picked(big) == app.Answer.Bad("big.json: ${rules.portable.TOO_BIG}")
+        assert read_picked(to_big) == app.Answer.Bad("to-big.json: ${rules.portable.TOO_BIG}")
+    }
+}
+
 test "slow: which asks are a thread's, and which take the garden along" {
     let utc = base.zone.Zone.utc()
     std.test.assert_eq("stop", order_of(.Stop, utc).is_none(), true)

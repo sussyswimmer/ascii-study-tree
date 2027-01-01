@@ -244,7 +244,7 @@ priv fn program(command: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     } else {
         for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
             let path = desk.folders.under(dir, command)
-            let there = (try std.sys.Fs.stat(path)).ok()
+            let there = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
             if there is .Some(s) && s.kind is .File {
                 file = .Some(path)
                 break

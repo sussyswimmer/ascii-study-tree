@@ -109,6 +109,11 @@ test "only programs of this system stand for an app" {
         std.sys.Fs.write("/bin/tiny", std.bytes.of_str("\x7fE"))?
         assert program("zotero") == .Some("/bin/zotero")
         assert program("/bin/zotero") == .Some("/bin/zotero")
+        // Most programs in PATH are links to where they are installed.
+        std.sys.Fs.make_dir_all("/opt/reader")?
+        std.sys.Fs.write("/opt/reader/reader", std.bytes.of_str("\x7fELF and the rest"))?
+        std.sys.Fs.symlink("/opt/reader/reader", "/bin/reader")?
+        assert program("reader") == .Some("/opt/reader/reader")
         for other in ["env", "script", "tiny", "missing", "/bin/missing"] { assert program(other) is .None }
     }
 }
