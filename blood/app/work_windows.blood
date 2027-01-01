@@ -14,6 +14,8 @@ pub struct Stand {
     pub full: bool = false
     /// It was closed there, and is hidden once it is out: since when, on the clock that only goes on.
     pub leaving: Option<i64> = .None
+    /// When it was last asked out of there.
+    pub asked_out: Option<i64> = .None
     /// It is to fill its screen again, which a window that was hidden has forgotten.
     pub grow: bool = false
     /// The garden is to come to the front with the keyboard, as soon as it is on the screen.

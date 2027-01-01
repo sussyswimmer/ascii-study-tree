@@ -137,7 +137,7 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
     d.hear_system(mut s, mut w.news)
     s.wait.system_fd = desk.wait_fd() ?? -1
     s.close_hides = d.here.tray && s.read.is_some() && s.recovery is .None && closes_to_tray(s)
-    d.leave_full(mut s)
+    if s.stand.leaving.is_some() && s.way_out(desk.own().full) { desk.leave_full() }
     if s.stand.raise && s.shown && desk.raise() {
         s.stand.raise = false
         s.stand.minimized = false
@@ -186,19 +186,30 @@ pub fn State.close_garden(mut s: State) -> bool {
         s.quit = true
         return false
     }
+    // Closed twice.
+    if s.stand.leaving.is_some() { return true }
     // A Mac's window in full screen would leave a black screen behind, so it comes out of that first.
     if s.stand.full { s.stand.leaving = .Some(s.mono_real()) } else { s.shown = false }
     true
 }
 
-/// A window on its way out of full screen is hidden once it is out, or after 3 s.
-pub fn Outside.leave_full(d: Outside, mut s: State) needs { desk.Sys } {
-    let .Some(since) = s.stand.leaving else { return }
-    if s.stand.full { desk.leave_full() }
-    s.stand.full = false
-    if desk.own().full && s.mono_real() - since < 3000 { return }
+/// How long a window may take out of full screen, in ms.
+const OUT_WITHIN: i64 = 3000
+
+/// A window on its way out of full screen is hidden once it is out, or after 3 s. True when it is to be asked out now: once, because asking is a switch, and
+/// asked again on its way it would go back in. `full` is whether it is still there.
+pub fn State.way_out(mut s: State, full: bool) -> bool {
+    let .Some(since) = s.stand.leaving else { return false }
+    let now = s.mono_real()
+    if full && now - since < OUT_WITHIN {
+        if s.stand.asked_out is .Some(at) && now - at < OUT_WITHIN { return false }
+        s.stand.asked_out = .Some(now)
+        return true
+    }
     s.stand.leaving = .None
+    s.stand.full = false
     s.shown = false
+    false
 }
 
 /// Ends all of it, as Tilth quits: the lock lets go, the icon goes, and the garden's place is kept.

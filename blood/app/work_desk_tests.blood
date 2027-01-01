@@ -71,3 +71,35 @@ test "desktop: closed to the tray, or quit without one" {
     s.close_hides = false
     assert !s.close_garden() && s.quit
 }
+
+test "desktop: a window closed in full screen is asked out of it once, and hidden when it is out" {
+    let s = State.new()
+    s.close_hides = true
+    s.stand.full = true
+    s.now_ns = 1000000000
+    assert s.close_garden() && s.shown
+    assert s.way_out(true)
+    // On its way out it still counts as full: a second switch would send it back in.
+    s.now_ns = 1250000000
+    s.stand.full = true
+    assert !s.way_out(true) && s.shown
+    // Closed again meanwhile, and the 3 s are still those of the first time.
+    assert s.close_garden() && s.stand.leaving == .Some(1000)
+    assert !s.way_out(true)
+    s.now_ns = 1900000000
+    assert !s.way_out(false) && !s.shown && !s.stand.full && s.stand.leaving is .None
+
+    // Opened again while it goes, and closed once more: it is still on its way.
+    s.shown = true
+    s.stand.full = true
+    s.now_ns = 2000000000
+    assert s.close_garden() && !s.way_out(true)
+    // One that does not come out is hidden all the same.
+    s.now_ns = 5000000000
+    assert !s.way_out(true) && !s.shown
+    // In full screen another time, it is asked out again.
+    s.shown = true
+    s.stand.full = true
+    s.now_ns = 9000000000
+    assert s.close_garden() && s.way_out(true)
+}

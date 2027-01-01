@@ -74,7 +74,7 @@ enum {
     TILTH_OWN_THERE = 1,      // it is open and not hidden
     TILTH_OWN_MAXIMIZED = 2,  // also while it is minimized and comes back maximized (Windows, X11)
     TILTH_OWN_MINIMIZED = 4,
-    TILTH_OWN_FULL = 8,       // in a full screen of its own, on a Mac alone
+    TILTH_OWN_FULL = 8,       // in a full screen of its own, until it is all the way out of it; on a Mac alone
 };
 // How the one window of this program that the taskbar or the Dock shows stands: the flags above, or 0
 // when there is none. Panels are not it. A Mac window is never maximized.

@@ -117,7 +117,11 @@ static void push(int32_t kind, int32_t value) {
 // There is no descriptor to wait for: an event of its own wakes the run loop.
 int32_t tilth_desk_wait_fd(void) { return -1; }
 
-// What AppKit calls: the menus, the notifications and the Dock.
+// The window that is on its way out of full screen. Its style mask may say that it is out while the
+// way out still shows.
+static __weak NSWindow *leaves_full;
+
+// What AppKit calls: the menus, the notifications, the Dock and a window out of full screen.
 @interface TilthDeskListener : NSObject <NSUserNotificationCenterDelegate>
 @end
 
@@ -144,6 +148,18 @@ int32_t tilth_desk_wait_fd(void) { return -1; }
         (void)[delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:any];
     }
     push(TILTH_EVENT_SHOW, 0);
+}
+
+- (void)tilthLeavesFull:(NSNotification *)note {
+    leaves_full = note.object;
+    // One that never says it is out does not count as full for good.
+    later(3.0, ^{ leaves_full = nil; });
+}
+
+// A moment later, because a window hidden at once leaves its black screen behind all the same.
+- (void)tilthLeftFull:(NSNotification *)note {
+    (void)note;
+    later(0.1, ^{ leaves_full = nil; });
 }
 
 - (void)userNotificationCenter:(NSUserNotificationCenter *)center didActivateNotification:(NSUserNotification *)note {
@@ -393,7 +409,7 @@ int32_t tilth_desk_own(void) {
         if (!w) return 0;
         int32_t how = TILTH_OWN_THERE;
         if (w.miniaturized) how |= TILTH_OWN_MINIMIZED;
-        if (w.styleMask & NSWindowStyleMaskFullScreen) how |= TILTH_OWN_FULL;
+        if ((w.styleMask & NSWindowStyleMaskFullScreen) || w == leaves_full) how |= TILTH_OWN_FULL;
         return how;
     }
 }
@@ -402,7 +418,8 @@ int32_t tilth_desk_set_own(int32_t how) {
     @autoreleasepool {
         NSWindow *w = main_window();
         if (!w) return 0;
-        if ((how & TILTH_OWN_LEAVE_FULL) && (w.styleMask & NSWindowStyleMaskFullScreen)) [w toggleFullScreen:nil];
+        // It is a switch: one that is leaving already would be sent back in.
+        if ((how & TILTH_OWN_LEAVE_FULL) && (w.styleMask & NSWindowStyleMaskFullScreen) && w != leaves_full) [w toggleFullScreen:nil];
         if (how & TILTH_OWN_RAISE) {
             if (w.miniaturized) [w deminiaturize:nil];
             [w makeKeyAndOrderFront:nil];
@@ -1151,6 +1168,9 @@ static void settle(void) {
                                                          andSelector:@selector(tilthReopen:withReply:)
                                                        forEventClass:kCoreEventClass
                                                           andEventID:kAEReopenApplication];
+        NSNotificationCenter *told = NSNotificationCenter.defaultCenter;
+        [told addObserver:listener() selector:@selector(tilthLeavesFull:) name:NSWindowWillExitFullScreenNotification object:nil];
+        [told addObserver:listener() selector:@selector(tilthLeftFull:) name:NSWindowDidExitFullScreenNotification object:nil];
     }
     // Tilth's own panels, the widget and the overlay, which the window package puts on every desktop.
     // Closing the garden and Cmd+H hide the app; these stay. Cmd+` passes them by.
