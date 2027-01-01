@@ -77,3 +77,12 @@ test "order: a name by itself starts at the side its first letter asks for" {
     std.test.assert_eq("on Linux", laid_on("עב AB", .First, true), "עב B\u{200c}A")
     std.test.assert_eq("no letter", laid_on("12", .Left, true), "12")
 }
+
+test "order: Persian digits with no letter before them stay in order" {
+    // The window takes them for Arabic and sets them from right to left, so they are given from their last.
+    std.test.assert_eq("alone", laid_on("۱۲", .First, false), "۲${APART}۱")
+    std.test.assert_eq("before a word", laid_on("۱۲ Math", .First, false), "${TURN}h${APART}t${APART}a${APART}M ۲${APART}۱")
+    std.test.assert_eq("after a word", laid_on("Math ۱۲", .First, false), "Math ۱۲")
+    std.test.assert_eq("Arabic's digits", laid_on("٣٤", .First, false), "٤${APART}٣")
+    std.test.assert_eq("windows", laid_on("۱۲ Math", .Left, false), "۱۲ Math")
+}

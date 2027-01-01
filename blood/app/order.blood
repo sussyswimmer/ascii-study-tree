@@ -74,6 +74,15 @@ fn any_rtl(words: str) -> bool {
     false
 }
 
+/// Persian's digits are numbers of no direction, yet with no letter before them they make the window's guess Arabic, and it would turn them round.
+fn digits_first(line: str) -> bool {
+    for cp: u32 in line.chars() {
+        if cp >= 0x06f0 && cp <= 0x06f9 { return true }
+        if ui.tokens.bidi_class(cp) == ui.tokens.BIDI_L { return false }
+    }
+    false
+}
+
 /// Whether the first letter that has a direction reads from right to left.
 fn starts_rtl(words: str) -> bool {
     for cp: u32 in words.chars() {
@@ -257,7 +266,7 @@ fn left_line(line: str, turn: bool) -> str {
 
 /// `own`: each line starts at the side that its own first letter asks for. Without it, every line starts at the left.
 fn laid_on(words: str, way: Way, own: bool) -> str {
-    if way == .Whole || !any_rtl(words) { return words.clone() }
+    if way == .Whole || !(any_rtl(words) || (way == .First && digits_first(words))) { return words.clone() }
     let lines: Vec<str> = []
     for line in words.split("\n") {
         let turn = own && starts_rtl(line)
