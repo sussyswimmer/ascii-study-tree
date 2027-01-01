@@ -1,9 +1,9 @@
 /// What Tilth asks of the computer it runs on. One set of functions for every system: each answers "not available" where the system cannot do a thing. All of them belong to the
-/// app's main thread, and a root provides `desk.Sys` beside `std.sys.Host`.
+/// app's main thread, but for `apps.list_with`, which a thread of its own may run. A root provides `desk.Sys` beside `std.sys.Host`.
 namespace desk
 
 /// The C functions of c/desk.h, which says what each of them does on each system.
-pub extern service Sys {
+pub shareable extern service Sys {
     @target(os = "macos", os = "linux", os = "windows")
     fn raw_front(mut out: desk.RawFront, mut app: [u8], mut title: [u8]) -> i32 = "tilth_desk_front"
 

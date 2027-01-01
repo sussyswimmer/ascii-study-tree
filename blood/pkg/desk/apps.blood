@@ -12,13 +12,12 @@ priv const APPS: u64 = 1000
 /// The longest pattern a rule holds, in characters.
 priv const LONGEST: u64 = 80
 
-/// The apps on this computer: those running with a window, then the rest, each by name. It can take `PATIENCE`, so ask off the window's thread.
-pub fn list() -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
-    let until = std.perf.now_ns() + PATIENCE
-    let running = running()
-    let installed = installed(until)
-    merge(running, installed)
-}
+/// The apps on this computer: those running with a window, then the rest, each by name.
+pub fn list() -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } { list_with(running()) }
+
+/// The same with the running ones already asked for. Those come at once but only from the app's main thread; the rest can take `PATIENCE`, and any thread may look
+/// for them.
+pub fn list_with(running: Vec<rules.App>) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } { merge(running, installed(std.perf.now_ns() + PATIENCE)) }
 
 /// `file` is what the tracker would read for the app.
 priv fn app_of(name: str, file: str) -> rules.App {
@@ -58,7 +57,8 @@ priv fn whole(running: bool) -> Vec<u8> needs { desk.Sys } {
     []
 }
 
-priv fn running() -> Vec<rules.App> needs { desk.Sys } { parsed(whole(true)) }
+/// The apps that have a window. For the app's main thread.
+pub fn running() -> Vec<rules.App> needs { desk.Sys } { parsed(whole(true)) }
 
 priv fn installed(until: u64) -> Vec<rules.App> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
     match std.os.target() {

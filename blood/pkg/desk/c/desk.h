@@ -2,7 +2,8 @@
 // file per system: desk_linux.c (with bus_linux.c and tray_linux.c), desk_win.c and desk_mac.m.
 //
 // Rules for every function:
-// - All of them are called from one thread, the app's main thread. None calls back into Blood:
+// - All of them are called from one thread, the app's main thread, except
+//   tilth_desk_installed and tilth_desk_folder, which any thread may call. None calls back into Blood:
 //   what the system has to say waits in one queue, read with tilth_desk_next.
 // - Text is UTF-8. Text in is (pointer, length) and not terminated. Text out is (buffer, room): at
 //   most `room` bytes are written, never terminated, and the length of the whole text is returned
