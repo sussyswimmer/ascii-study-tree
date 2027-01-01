@@ -77,6 +77,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
 
         let left = v.style(arriving(ui.Style {}, come.rail))
         v.row("left", ui.Box { style: left, w: .Fill, h: .Fill }) { mut v =>
+            from_left(mut v, come.rail)
             v.scope("nav", { (move m: app.sidebar.Msg) -> Msg => Msg.Sidebar(move m) }, { mut c => app.sidebar.draw(s, mut c) })
         }
         // The top line, pushed left by a card beside it, or in its own strip above the card where there is no room beside it.

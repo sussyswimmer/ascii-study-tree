@@ -206,3 +206,65 @@ test "with the window to itself, onboarding hears every key and the opening ends
         }
     }
 }
+
+test "the shell's parts come in from where each belongs: the rail and the sidebar from the left, the line from above, the composer from below" {
+    provide { std.sys.Host } {
+        for pinned in [false, true] {
+            let (s, t) = turned()
+            s.sidebar.pinned = pinned
+            if pinned {
+                s.sidebar.slide = 1.0
+                s.sidebar.slide_to = 1.0
+            }
+            t.shell_in(mut s)
+            let seen = false
+            for _ in 0..12 {
+                let come = s.garden.shares()
+                let .Some(r) = t.w.rect_of(app.sidebar.rail_id()) else { assert false; return }
+                assert r.w == app.theme.RAIL && (r.x + short_of(come.rail, 10.0)).abs() < 0.51
+                if come.rail > 0.0 && come.rail < 1.0 {
+                    seen = true
+                    assert r.x < 0.0
+                }
+                if pinned {
+                    let .Some(side) = t.w.rect_of(app.sidebar.side_id()) else { assert false; return }
+                    assert (side.x - r.x).abs() < 0.01
+                }
+                let .Some(c) = t.w.rect_of(app.composer.bar_id()) else { assert false; return }
+                assert (c.y + c.h - (720.0 - app.theme.COMPOSER_GAP) - short_of(come.composer, 12.0)).abs() < 0.51
+                t.frame(mut s)
+            }
+            assert seen && !s.garden.in_opening()
+            let .Some(r) = t.w.rect_of(app.sidebar.rail_id()) else { assert false; return }
+            assert r.x == 0.0
+        }
+    }
+}
+
+test "onboarding comes in where the shell would: its card fades in with the rail's share and rises to its place, and is simply there with motion paused" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        welcome(mut s)
+        t.shell_in(mut s)
+        let card = app.onboarding_draw.card_id()
+        let low: Vec<f32> = []
+        for _ in 0..12 {
+            let .Some(r) = t.w.rect_of(card) else { assert false; return }
+            low.push(r.y - short_of(s.garden.shares().rail, 10.0))
+            t.frame(mut s)
+        }
+        let .Some(r) = t.w.rect_of(card) else { assert false; return }
+        assert s.garden.shares().rail == 1.0
+        for y in low { assert (y - r.y).abs() < 0.51 }
+        // With less motion asked for there is no opening: it stands in its place from the first frame.
+        let (s2, t2) = turned()
+        s2.calm = true
+        s2.garden.still(true)
+        welcome(mut s2)
+        t2.frame(mut s2)
+        t2.frame(mut s2)
+        assert !(s2.garden.opening() is .Wait)
+        let .Some(still) = t2.w.rect_of(card) else { assert false; return }
+        assert (still.y - r.y).abs() < 0.51
+    }
+}

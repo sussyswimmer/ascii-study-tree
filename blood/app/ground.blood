@@ -158,10 +158,16 @@ priv fn draw_name(s: State, lead: f32, mut v: ui.View<Msg>) {
 }
 
 /// How far a part of the shell still is from its place, of `way` points, when it has arrived by this share.
-priv fn short_of(share: f64, way: f32) -> f32 { (1.0 - share.to_f32()) * way }
+pub fn short_of(share: f64, way: f32) -> f32 { (1.0 - share.to_f32()) * way }
+
+/// The rail and the sidebar come in from the left: the open container stands off the window's edge by what it still has to go.
+pub fn from_left<M>(mut v: ui.View<M>, share: f64) {
+    let off = short_of(share, 10.0)
+    if off > 0.0 { v.margin_x(-off, off) }
+}
 
 /// A part of the shell that has arrived by this share: it fades in as one.
-priv fn arriving(s: ui.Style, share: f64) -> ui.Style {
+pub fn arriving(s: ui.Style, share: f64) -> ui.Style {
     if share >= 1.0 { return s }
     ui.Style { opacity: share.to_f32(), group_opacity: true, ..s }
 }

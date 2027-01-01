@@ -382,8 +382,11 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         v.rect("stop", ui.Box { style: stop, w: .Fixed(width), h: .Fill })
         v.decorative()
     }
-    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    // On the way in it comes with the rail, from the left.
+    let come = s.garden.shares().rail
+    let over = v.style(app.arriving(ui.Style { overlay: true, blocks_input: false }, come))
     v.stack("side", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        app.from_left(mut v, come)
         if open {
             if s.sidebar.dragging() {
                 v.key(.Escape, ui.Mods {}, app.sidebar.Msg.DragOff)
