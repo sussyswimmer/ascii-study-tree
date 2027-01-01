@@ -8,7 +8,11 @@ if ($env:GITHUB_ACTIONS -ne "true") {
   throw "This removes the Tilth (Blood) installed on this computer. It runs on GitHub Actions only."
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-Add-Type -Namespace Tilth -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint count);'
+Add-Type -Namespace Tilth -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint count);
+[DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int id);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll", EntryPoint = "SendMessageW")] public static extern IntPtr Send(IntPtr window, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll", EntryPoint = "PostMessageW")] public static extern bool Post(IntPtr window, uint message, IntPtr w, IntPtr l);'
 
 $name = "Tilth (Blood)"
 $data = Join-Path $env:APPDATA "com.tilth.app.blood"
@@ -23,6 +27,7 @@ $look = Join-Path $PSScriptRoot "..\look.py"
 New-Item -ItemType Directory -Force $Shots | Out-Null
 $Shots = (Resolve-Path $Shots).Path
 
+trap { Shot "failed"; break }
 function Ok([string]$what) { Write-Host "ok  $what" }
 function Shot([string]$to) {
   try {
@@ -171,11 +176,18 @@ Until "the uninstaller asks" 30 {
   $script:box = if ($page) { Find $page "NameProperty" "Delete my garden and its backups too" "Descendants" }
   $null -ne $box
 }
-$tick = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-if ($tick.Current.ToggleState -ne "Off") { Fail "The box that deletes the garden is ticked before anyone ticked it." }
-$tick.Toggle()
+# The box and the button are Windows' own, and PowerShell's side of UI Automation finds them and cannot press them. So they get the message for a click.
+$click = 0xF5
+$ticked = { [Tilth.Shell]::Send($script:tick, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() -eq 1 }
+$tick = [IntPtr]$box.Current.NativeWindowHandle
+$window = [IntPtr]$page.Current.NativeWindowHandle
+if (& $ticked) { Fail "The box that deletes the garden is ticked before anyone ticked it." }
+$null = [Tilth.Shell]::SetForegroundWindow($window)
+$null = [Tilth.Shell]::Post($tick, $click, [IntPtr]::Zero, [IntPtr]::Zero)
+Until "its box can be ticked" 10 $ticked
 Shot "uninstall"
-(Find $page "NameProperty" "Uninstall" "Descendants").GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+# 1 is the button that goes on.
+$null = [Tilth.Shell]::Post([Tilth.Shell]::GetDlgItem($window, 1), $click, [IntPtr]::Zero, [IntPtr]::Zero)
 Uninstalled
 if (Test-Path $data) { Fail "The box was ticked and the garden is still there." }
 Ok "uninstalled with the box ticked, and the garden is gone"
