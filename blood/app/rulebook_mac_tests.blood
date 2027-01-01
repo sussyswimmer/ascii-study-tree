@@ -100,6 +100,9 @@ test "rules card: the blocklist says whether blocking works as things stand" {
     d.press(mut r, lockin_switch())
     d.see(mut r, status_says())
     assert d.said(status_says()).contains(rules.blocking.BLOCKING_LOCKIN_OFF)
+    // Its mark is drawn, so it is a whole ring and not the font's broken one.
+    let .Some(mark) = d.w.rect_of(status_says().child("first").child("mark")) else { assert false; return }
+    assert mark.w == mark.h && mark.w > 0.0
     d.see(mut r, lockin_switch())
     d.press(mut r, lockin_switch())
     // Tracking off.

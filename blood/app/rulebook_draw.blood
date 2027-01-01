@@ -310,7 +310,8 @@ priv fn status_box(mut v: ui.View<Msg>, key: str, b: rules.blocking.Blocking, ro
         v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
             let size = app.theme.T_SMALL
             app.rulebook_parts.led(mut v, "says", app.rulebook_parts.Led {
-                lead: if whole { "\u{25cf}" } else { "\u{25cb}" }
+                lead: ""
+                mark: if whole { .Full } else { .Hollow }
                 rest: b.text.clone()
                 said: b.text.clone()
                 lead_font: app.theme.mono(9.0)

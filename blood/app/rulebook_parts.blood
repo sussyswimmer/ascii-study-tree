@@ -289,7 +289,15 @@ pub struct Led {
     /// Between the two.
     pub gap: f32
     pub room: f32
+    /// A round mark drawn in the lead's place, in its ink.
+    pub mark: Mark = .None
 }
+
+/// A full mark or a hollow one. They are drawn, because a ring as small as this one comes out of the font with a gap in it.
+@derive(Copy, Eq)
+pub enum Mark { None, Full, Hollow }
+
+const MARK_D: f32 = 7.0
 
 /// The words as they are broken: what stands beside the lead on the first line, and what wraps under it.
 pub fn led_break<Msg>(mut v: ui.View<Msg>, rest: str, font: ui.Font, left: f32) -> (str, str) {
@@ -308,14 +316,21 @@ pub fn led_break<Msg>(mut v: ui.View<Msg>, rest: str, font: ui.Font, left: f32) 
 }
 
 pub fn led<Msg>(mut v: ui.View<Msg>, key: str, spec: Led) {
-    let left = spec.room - v.measure_text(spec.lead, spec.lead_font) - spec.gap
+    let lead_w = if spec.mark is .None { v.measure_text(spec.lead, spec.lead_font) } else { MARK_D }
+    let left = spec.room - lead_w - spec.gap
     let (first, after) = led_break(mut v, spec.rest, spec.rest_font, left)
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.describe_label(spec.said)
         v.describe_live_polite()
         v.row("first", ui.Box { w: .Fill, h: .Hug, gap: spec.gap, align: .Center }) { mut v =>
             v.decorative()
-            app.kit.text(mut v, "lead", spec.lead, app.theme.text(spec.lead_font, spec.lead_ink))
+            if spec.mark is .None {
+                app.kit.text(mut v, "lead", spec.lead, app.theme.text(spec.lead_font, spec.lead_ink))
+            } else {
+                let full = spec.mark is .Full
+                let st = v.style(ui.Style { bg: .Some(if full { spec.lead_ink } else { ui.Color.clear() }), border_w: if full { 0.0 } else { 1.0 }, border: .Some(spec.lead_ink), corners: .Circle })
+                v.rect("mark", ui.Box { style: st, w: .Fixed(MARK_D), h: .Fixed(MARK_D) })
+            }
             if first != "" { app.kit.text(mut v, "rest", first, app.theme.text(spec.rest_font, spec.rest_ink)) }
         }
         if after != "" {
