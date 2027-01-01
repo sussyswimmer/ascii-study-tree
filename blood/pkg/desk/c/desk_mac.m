@@ -730,12 +730,11 @@ int32_t tilth_desk_notify(const uint8_t *title, size_t title_len, const uint8_t 
 // Blood keeps the launch agent. The user may have turned it off under Login Items in System
 // Settings: macOS keeps that to itself and leaves the file there. Any other answer is no: a file it
 // has not looked at yet still works.
-int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len) {
-    (void)exe;
-    (void)exe_len;
+int32_t tilth_desk_login(const uint8_t *name, size_t name_len) {
     @autoreleasepool {
         if (@available(macOS 13.0, *)) {
-            NSString *file = [home_folder() stringByAppendingPathComponent:@"Library/LaunchAgents/Tilth.plist"];
+            NSString *entry = [NSString stringWithFormat:@"Library/LaunchAgents/%@.plist", text_of(name, name_len)];
+            NSString *file = [home_folder() stringByAppendingPathComponent:entry];
             if ([SMAppService statusForLegacyURL:[NSURL fileURLWithPath:file]] == SMAppServiceStatusRequiresApproval) return TILTH_LOGIN_ASK;
         }
         return TILTH_LOGIN_FILE;
@@ -743,8 +742,10 @@ int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len) {
 }
 
 // Only Windows needs it: here turning it on or off is writing the file.
-int32_t tilth_desk_set_login(int32_t on, const uint8_t *exe, size_t exe_len) {
+int32_t tilth_desk_set_login(int32_t on, const uint8_t *name, size_t name_len, const uint8_t *exe, size_t exe_len) {
     (void)on;
+    (void)name;
+    (void)name_len;
     (void)exe;
     (void)exe_len;
     return 0;

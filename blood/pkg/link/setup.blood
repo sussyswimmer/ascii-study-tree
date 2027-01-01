@@ -2,6 +2,8 @@
 /// which program answers the extension (`link.host`).
 ///
 /// - Nothing is written until the user asks for it (`set_up`). After that each launch puts right what a new version or a moved app has made old (`refresh`).
+/// - A browser has room for one host of this name. A note that another Tilth put there is left alone until the user asks here: ours are known by a copy of what
+///   was last written, kept in the data folder.
 /// - All of it is the user's own: the extension in Tilth's data folder, and the notes where browsers look for those of one user. On a Mac and Linux that is a file in
 ///   the folder of each browser that has one; on Windows a registry key for each browser, all naming one file. The uninstaller removes the keys.
 /// - Chrome, Edge, Brave and Chromium. Safari and Firefox have no such extension.
@@ -121,21 +123,30 @@ pub fn keys() -> Vec<str> {
     ]
 }
 
-// Tells the browsers about the host: with `all` every browser there is, else only those told before. Says whether there was one.
+// Tells the browsers about the host: with `all` every browser there is, else only those whose note is ours. Says whether there was one.
 priv fn register(dir: str, note: str, all: bool) -> bool needs { desk.Sys, link.Sys, std.sys.Env, std.sys.Fs } fails { Unwritten } {
     if std.os.target() is .Windows { return register_keys(dir, note, all)? }
     let mac = std.os.target() is .MacOs
     let place = if mac { desk.folders.home().map({ move h => desk.folders.under(h, "Library/Application Support") }) } else { desk.folders.config() }
     let .Some(there) = place else { fail Unwritten { why: "the system names no folder for the browsers" } }
+    let copy = desk.folders.under(dir, "$HOST_NAME.json")
+    let last = (try std.sys.Fs.read(copy)).ok()
     let any = false
-    for browser in browsers(mac) { if tell(desk.folders.under(there, browser), note, all)? { any = true } }
+    for browser in browsers(mac) { if tell(desk.folders.under(there, browser), note, last, all)? { any = true } }
+    if any { write(copy, bytes_of(note))? }
     any
 }
 
-priv fn tell(browser: str, note: str, all: bool) -> bool needs { std.sys.Fs } fails { Unwritten } {
+// `last` is the note we wrote before this one. Without `all`, a note that is neither stays as it is.
+priv fn tell(browser: str, note: str, last: Option<Vec<u8>>, all: bool) -> bool needs { std.sys.Fs } fails { Unwritten } {
     let hosts = desk.folders.under(browser, "NativeMessagingHosts")
     let file = desk.folders.under(hosts, "$HOST_NAME.json")
-    if kind(file) is .None && !(all && kind(browser) is .Some(.Dir)) { return false }
+    if all {
+        if kind(file) is .None && !(kind(browser) is .Some(.Dir)) { return false }
+    } else {
+        let .Some(there) = (try std.sys.Fs.read(file)).ok() else { return false }
+        if there != bytes_of(note) && !(last is .Some(l) && l == there) { return false }
+    }
     make(hosts)?
     write(file, bytes_of(note))?
     true
@@ -146,10 +157,19 @@ priv fn register_keys(dir: str, note: str, all: bool) -> bool needs { link.Sys, 
     if !all && kind(file) is .None { return false }
     write(file, bytes_of(note))?
     for key in keys() {
+        if !all && !ours("$key\\$HOST_NAME", file) { continue }
         let said = link.Sys.raw_register("$key\\$HOST_NAME", file)
         if said != 0 { fail Unwritten { why: link.pipe.why(said) } }
     }
     true
+}
+
+// Whether a browser's key on Windows names our note, and not another Tilth's. One that cannot be read is left alone.
+priv fn ours(key: str, file: str) -> bool needs { link.Sys } {
+    let room: [u8; 4096] = [0; 4096]
+    let n = link.Sys.raw_registered(key, mut room)
+    if n < 1 || n > 4096 { return false }
+    std.text.lower(std.text.from_utf8_lossy(room[..n.to_u64()])) == std.text.lower(file)
 }
 
 /// Shows the folder in Finder, or whatever shows folders here, to be dragged into the browser. Nobody waits for it.

@@ -187,10 +187,10 @@ test "only this user may call, and a socket left by a crash is in nobody's way" 
 }
 
 test "each user has a pipe of their own" {
-    let one = name_for(true, r"C:\Users\Ann\AppData\Roaming\com.tilth.app")
-    assert one.starts_with(r"\\.\pipe\com.tilth.app.")
-    assert one == name_for(true, r"c:\users\ann\AppData\Roaming\com.tilth.app")
-    assert one != name_for(true, r"C:\Users\Bo\AppData\Roaming\com.tilth.app")
+    let one = name_for(true, r"C:\Users\Ann\AppData\Roaming\com.tilth.app.blood")
+    assert one.starts_with(r"\\.\pipe\com.tilth.app.blood.")
+    assert one == name_for(true, r"c:\users\ann\AppData\Roaming\com.tilth.app.blood")
+    assert one != name_for(true, r"C:\Users\Bo\AppData\Roaming\com.tilth.app.blood")
     // FNV-1a of the folder's name in small letters, as every Tilth before this one made it.
     assert hash("") == 0xcbf29ce484222325
     assert hash("a") == 0xaf63dc4c8601ec8c

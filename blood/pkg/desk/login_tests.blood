@@ -1,7 +1,7 @@
 namespace desk.login
 
 test "the program a login entry starts is read back" {
-    let entry = "<dict>\n  <key>Label</key>\n  <string>Tilth</string>\n  <key>AssociatedBundleIdentifiers</key>\n  <array><string>com.tilth.app</string></array>\n  <key>ProgramArguments</key>\n  <array><string>/Users/a/R&amp;D &lt;1&gt;/Tilth.app/Contents/MacOS/tilth</string><string>--hidden</string></array>\n  <key>RunAtLoad</key>\n  <true/>\n  </dict>"
+    let entry = "<dict>\n  <key>Label</key>\n  <string>Tilth Blood</string>\n  <key>AssociatedBundleIdentifiers</key>\n  <array><string>com.tilth.app.blood</string></array>\n  <key>ProgramArguments</key>\n  <array><string>/Users/a/R&amp;D &lt;1&gt;/Tilth.app/Contents/MacOS/tilth</string><string>--hidden</string></array>\n  <key>RunAtLoad</key>\n  <true/>\n  </dict>"
     assert program_of(entry) == .Some("/Users/a/R&D <1>/Tilth.app/Contents/MacOS/tilth")
     assert program_of("<dict></dict>") is .None
     assert program_of("") is .None
@@ -11,14 +11,14 @@ test "a Mac's launch agent names Tilth and comes back hidden" {
     let path = "/Users/a/R&D <1>/Tilth.app/Contents/MacOS/tilth"
     let text = entry_text(path, true)
     assert text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-    assert text.contains("<array><string>com.tilth.app</string></array>")
+    assert text.contains("<array><string>com.tilth.app.blood</string></array>")
     assert text.contains("</string><string>--hidden</string></array>")
     assert program_of(text) == .Some(path)
 }
 
 test "an autostart file holds the program and the word that hides it" {
     assert entry_text("/opt/tilth/tilth", false)
-        == "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Tilth\nComment=Tilth startup script\nExec=/opt/tilth/tilth --hidden\nStartupNotify=false\nTerminal=false\n"
+        == "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Tilth Blood\nComment=Tilth Blood startup script\nExec=/opt/tilth/tilth --hidden\nStartupNotify=false\nTerminal=false\n"
 }
 
 test "a path with marks in it is one word of the Exec line" {
@@ -32,7 +32,7 @@ test "a path with marks in it is one word of the Exec line" {
 
 test "the entry is written, seen and taken away" {
     provide { std.sys.MemFs } {
-        let file = "/home/a/.config/autostart/Tilth.desktop"
+        let file = "/home/a/.config/autostart/Tilth Blood.desktop"
         assert write_entry(file, true, "/opt/tilth", false) is .None
         assert std.sys.Fs.read_text(file)?.contains("Exec=/opt/tilth --hidden\n")
         // Once more changes nothing, and the folder may be there already.
@@ -40,11 +40,11 @@ test "the entry is written, seen and taken away" {
         assert write_entry(file, false, "/opt/tilth", false) is .None
         assert !std.sys.Fs.exists(file)?
         assert write_entry(file, false, "/opt/tilth", false) is .None
-        let agent = "/Users/a/Library/LaunchAgents/Tilth.plist"
+        let agent = "/Users/a/Library/LaunchAgents/Tilth Blood.plist"
         assert write_entry(agent, true, "/Applications/Tilth.app/Contents/MacOS/tilth", true) is .None
         assert program_of(std.sys.Fs.read_text(agent)?) == .Some("/Applications/Tilth.app/Contents/MacOS/tilth")
         // A file stands where the folder should be.
         std.sys.Fs.write("/home/b", std.bytes.of_str(""))?
-        assert write_entry("/home/b/autostart/Tilth.desktop", true, "/opt/tilth", false) is .Some
+        assert write_entry("/home/b/autostart/Tilth Blood.desktop", true, "/opt/tilth", false) is .Some
     }
 }

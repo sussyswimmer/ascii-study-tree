@@ -1,6 +1,6 @@
 # Tilth in Blood
 
-The same study garden as the app in `../src` and `../src-tauri`, written in [Blood](https://github.com/anomalyco/blood) as one native program: no web view, no JavaScript, no Rust. Both read and write the same `garden.db` and the same exports. What Tilth does is in `../CLAUDE.md`; how this half is laid out is in `ARCHITECTURE.md`.
+The same study garden as the app in `../src` and `../src-tauri`, written in [Blood](https://github.com/anomalyco/blood) as one native program: no web view, no JavaScript, no Rust. It reads and writes the same exports, and keeps a garden database of the same form in a folder of its own, `com.tilth.app.blood`, so it never opens the garden of the Tilth you have installed. What Tilth does is in `../CLAUDE.md`; how this half is laid out is in `ARCHITECTURE.md`.
 
 It is not finished. Use the Tauri app for your own garden until it is.
 

@@ -59,10 +59,10 @@ pub extern service Sys {
     fn raw_notify(title: [u8], body: [u8]) -> i32 = "tilth_desk_notify"
 
     @target(os = "macos", os = "linux", os = "windows")
-    fn raw_login(exe: [u8]) -> i32 = "tilth_desk_login"
+    fn raw_login(name: [u8]) -> i32 = "tilth_desk_login"
 
     @target(os = "macos", os = "linux", os = "windows")
-    fn raw_set_login(on: i32, exe: [u8]) -> i32 = "tilth_desk_set_login"
+    fn raw_set_login(on: i32, name: [u8], exe: [u8]) -> i32 = "tilth_desk_set_login"
 
     @target(os = "macos", os = "linux", os = "windows")
     fn raw_first(dir: [u8]) -> i32 = "tilth_desk_first"

@@ -2,7 +2,7 @@
 /// LaunchAgents on a Mac, both written here, and a value in the user's registry on Windows.
 namespace desk.login
 
-priv const NAME: str = "Tilth"
+priv const NAME: str = desk.folders.APP_NAME
 /// Started with this, Tilth keeps its window hidden and shows only its icon in the tray.
 pub const HIDDEN_ARG: str = "--hidden"
 /// A Mac: the user turned Tilth off in Login Items, which only they can take back.
@@ -15,8 +15,7 @@ priv const FILE: i32 = -1
 /// Whether Tilth starts at login: the entry is there, and a Mac's Login Items have not turned it off. The caller decides whether this copy may say so at all
 /// (`rules.desktop.desktop_from`).
 pub fn at_login() -> bool needs { desk.Sys, std.sys.Env, std.sys.Fs } {
-    let program = program()
-    let said = desk.Sys.raw_login(program)
+    let said = desk.Sys.raw_login(NAME)
     if said != FILE { return said == ON }
     if entry_file() is .Some(f) { (try std.sys.Fs.exists(f)).ok() ?? false } else { false }
 }
@@ -25,14 +24,14 @@ pub fn at_login() -> bool needs { desk.Sys, std.sys.Env, std.sys.Fs } {
 pub fn set(on: bool) -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
     let program = program()
     if program.len == 0 { return .Some("Launch at login was not changed: this program's own file is not known.") }
-    if desk.Sys.raw_login(program) == FILE || entry_file() is .Some {
+    if desk.Sys.raw_login(NAME) == FILE || entry_file() is .Some {
         let file = entry_file() ?? return .Some("Launch at login was not changed: there is no home folder.")
         if write_entry(file, on, program, std.os.target() is .MacOs) is .Some(why) { return .Some("Launch at login was not changed: $why.") }
-    } else if desk.Sys.raw_set_login(if on { 1 } else { 0 }, program) != 1 {
+    } else if desk.Sys.raw_set_login(if on { 1 } else { 0 }, NAME, program) != 1 {
         return .Some("Launch at login was not changed.")
     }
     // The entry is there now, so allowing it is all that is left.
-    if on && desk.Sys.raw_login(program) == ASK { .Some(ALLOW_FIRST) } else { .None }
+    if on && desk.Sys.raw_login(NAME) == ASK { .Some(ALLOW_FIRST) } else { .None }
 }
 
 /// On a Mac that Tilth was moved on since this was turned on, the entry starts a program that is not there: it is written again for this one. Call it once at

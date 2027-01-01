@@ -617,7 +617,7 @@ int32_t tilth_desk_notify(const uint8_t *title, size_t title_len, const uint8_t 
     BusArray hints = out_array(&b, 8u);
     out_align(&b, 8u);
     out_text(&b, "desktop-entry");
-    out_v_text(&b, "s", "com.tilth.app");
+    out_v_text(&b, "s", TILTH_APP_ID);
     if (tray.argb) {
         // Tilth's own mark, as (iiibiiay): width, height, row, alpha, bits, channels, RGBA.
         out_align(&b, 8u);

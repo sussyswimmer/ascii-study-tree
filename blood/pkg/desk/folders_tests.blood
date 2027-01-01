@@ -1,5 +1,10 @@
 namespace desk.folders
 
+test "C calls this Tilth what Blood does, and it is not the other one's name" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("pkg/desk/c/desk.h")?.contains("#define TILTH_APP_ID \"$APP_ID\"\n") }
+    assert APP_ID != "com.tilth.app" && APP_NAME != "Tilth"
+}
+
 test "the folder for downloads is read from the user's list" {
     let text = """
         # This file is written by xdg-user-dirs-update

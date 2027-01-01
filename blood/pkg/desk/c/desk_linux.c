@@ -741,12 +741,12 @@ size_t tilth_desk_exe(uint8_t *out, size_t room) {
 int64_t tilth_desk_pid(void) { return getpid(); }
 
 // Launch at login is a file in the user's autostart folder, which Blood writes.
-int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len) {
-    (void)exe, (void)exe_len;
+int32_t tilth_desk_login(const uint8_t *name, size_t name_len) {
+    (void)name, (void)name_len;
     return TILTH_LOGIN_FILE;
 }
-int32_t tilth_desk_set_login(int32_t on, const uint8_t *exe, size_t exe_len) {
-    (void)on, (void)exe, (void)exe_len;
+int32_t tilth_desk_set_login(int32_t on, const uint8_t *name, size_t name_len, const uint8_t *exe, size_t exe_len) {
+    (void)on, (void)name, (void)name_len, (void)exe, (void)exe_len;
     return 0;
 }
 

@@ -24,6 +24,9 @@
 extern "C" {
 #endif
 
+// This Tilth's name among programs, the same as desk.folders.APP_ID.
+#define TILTH_APP_ID "com.tilth.app.blood"
+
 // ---- the app in front ----
 
 enum {
@@ -195,13 +198,13 @@ enum {
     TILTH_LOGIN_FILE = -1, // it is a file that Blood reads and writes itself (Linux, Mac)
 };
 
-// Whether the system starts this program at login, for this user. `exe` is its path.
+// Whether the system starts this program at login, for this user. `name` is what its entry is called.
 // Windows: the Run key of the current user, and its switch in StartupApproved.
-// Mac: Blood keeps the launch agent, ~/Library/LaunchAgents/Tilth.plist. This says ASK when Login Items turned that file off (SMAppService's
+// Mac: Blood keeps the launch agent, ~/Library/LaunchAgents/<name>.plist. This says ASK when Login Items turned that file off (SMAppService's
 // statusForLegacyURL asks for approval), else FILE.
-int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len);
-// Turns it on, started with `--hidden`, or off. Returns 1 when that is done. Called on Windows only.
-int32_t tilth_desk_set_login(int32_t on, const uint8_t *exe, size_t exe_len);
+int32_t tilth_desk_login(const uint8_t *name, size_t name_len);
+// Turns it on for the program at `exe`, started with `--hidden`, or off. Returns 1 when that is done. Called on Windows only.
+int32_t tilth_desk_set_login(int32_t on, const uint8_t *name, size_t name_len, const uint8_t *exe, size_t exe_len);
 
 // ---- one copy ----
 

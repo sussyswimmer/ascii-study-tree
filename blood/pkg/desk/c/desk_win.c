@@ -909,11 +909,18 @@ int32_t tilth_desk_notify(const uint8_t *title, size_t title_len, const uint8_t 
 // The current user's own, never the computer's, so it asks for no administrator. The installer knows these names too.
 static const WCHAR run_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const WCHAR approved_key[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-static const WCHAR login_name[] = L"Tilth";
+enum { LOGIN_ROOM = 64 };
 
-int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len) {
-    (void)exe;
-    (void)exe_len;
+// The entry's name as Windows writes names. False when it is none that fits.
+static bool login_name_of(const uint8_t *name, size_t len, WCHAR out[LOGIN_ROOM]) {
+    int n = len && len < LOGIN_ROOM ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)name, (int)len, out, LOGIN_ROOM - 1) : 0;
+    out[n > 0 ? n : 0] = 0;
+    return n > 0;
+}
+
+int32_t tilth_desk_login(const uint8_t *name, size_t name_len) {
+    WCHAR login_name[LOGIN_ROOM];
+    if (!login_name_of(name, name_len, login_name)) return TILTH_LOGIN_OFF;
     if (RegGetValueW(HKEY_CURRENT_USER, run_key, login_name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, NULL, NULL, NULL)) return TILTH_LOGIN_OFF;
     // The switch in Task Manager and in Settings: 12 bytes, the first one odd when the user turned it off. Without any it is on.
     BYTE mark[32] = { 0 };
@@ -922,7 +929,9 @@ int32_t tilth_desk_login(const uint8_t *exe, size_t exe_len) {
     return !said && n > 0u && mark[0] & 1u ? TILTH_LOGIN_OFF : TILTH_LOGIN_ON;
 }
 
-int32_t tilth_desk_set_login(int32_t on, const uint8_t *exe, size_t exe_len) {
+int32_t tilth_desk_set_login(int32_t on, const uint8_t *name, size_t name_len, const uint8_t *exe, size_t exe_len) {
+    WCHAR login_name[LOGIN_ROOM];
+    if (!login_name_of(name, name_len, login_name)) return 0;
     if (!on) {
         LSTATUS said = RegDeleteKeyValueW(HKEY_CURRENT_USER, run_key, login_name);
         return !said || said == ERROR_FILE_NOT_FOUND ? 1 : 0;

@@ -38,18 +38,26 @@ test "only a browser that is there is told" {
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let chrome = temp.join("Google/Chrome")?
         // No such browser.
-        assert !tell(chrome, "{}", true)?
+        assert !tell(chrome, "{}", .None, true)?
         assert kind(chrome) is .None
         std.sys.Fs.make_dir_all(chrome)?
         // Never set up, so a launch writes nothing.
-        assert !tell(chrome, "{}", false)?
-        assert tell(chrome, "{}", true)?
+        assert !tell(chrome, "{}", .None, false)?
+        assert tell(chrome, "{}", .None, true)?
         let file = desk.folders.under(chrome, "NativeMessagingHosts/com.tilth.app.json")
-        assert tell(chrome, "{\"path\":\"moved\"}", false)?
+        let ours: Option<Vec<u8>> = .Some(b"{}".to_vec())
+        assert tell(chrome, "{\"path\":\"moved\"}", ours, false)?
         assert std.sys.Fs.read_text(file)? == "{\"path\":\"moved\"}"
+        // Another Tilth has put its own there: a launch leaves it, and the user asking here does not.
+        std.sys.Fs.write(file, b"{\"path\":\"other\"}".to_vec())?
+        assert !tell(chrome, "{}", ours, false)?
+        assert !tell(chrome, "{}", .None, false)?
+        assert std.sys.Fs.read_text(file)? == "{\"path\":\"other\"}"
+        assert tell(chrome, "{}", ours, true)?
+        assert std.sys.Fs.read_text(file)? == "{}"
         // Taken away by the user: a launch does not bring it back.
         std.sys.Fs.remove(file)?
-        assert !tell(chrome, "{}", false)?
+        assert !tell(chrome, "{}", ours, false)?
     }
 }
 
@@ -59,7 +67,7 @@ test "setting up writes for the browsers of this user, and a launch puts right w
         let temp = std.test.TempDir.with_prefix("link")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let config = temp.join("config")?
-        let dir = temp.join("com.tilth.app")?
+        let dir = temp.join(desk.folders.APP_ID)?
         let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", config.clone())])?
         provide { desk.Sys, link.Sys, std.sys.Env.Fixed(move env) } {
             // Nothing was set up, so a launch writes nothing.
@@ -74,11 +82,18 @@ test "setting up writes for the browsers of this user, and a launch puts right w
             assert kind(desk.folders.under(config, "google-chrome")) is .None
             // Tilth is somewhere else now, and the extension is an older one.
             std.sys.Fs.write(file, b"{}".to_vec())?
+            std.sys.Fs.write(desk.folders.under(dir, "$HOST_NAME.json"), b"{}".to_vec())?
             let worker = desk.folders.under(dir, "$FOLDER/worker.js")
             std.sys.Fs.write(worker, b"old".to_vec())?
             refresh(dir)
             assert std.sys.Fs.read_text(file)? == note(desk.exe())
             assert std.sys.Fs.read_text(worker)? == assets.LINK_WORKER
+            // The other Tilth's note stays as it is until the user asks for the lock here.
+            std.sys.Fs.write(file, b"{\"path\":\"other\"}".to_vec())?
+            refresh(dir)
+            assert std.sys.Fs.read_text(file)? == "{\"path\":\"other\"}"
+            let _ = set_up(dir)?
+            assert std.sys.Fs.read_text(file)? == note(desk.exe())
         }
         // A folder that cannot be made.
         let blocked = temp.join("blocked")?
@@ -120,7 +135,8 @@ test "the extension and the app agree" {
     }
     std.test.assert_eq("the id", std.text.from_utf8_lossy(id), EXTENSION)
     assert assets.LINK_WORKER.contains("\"$HOST_NAME\"")
-    assert HOST_NAME == desk.folders.APP_ID
+    // Ours follows the folder, and the browser's does not.
+    assert HOST_NAME == "com.tilth.app"
 
     let asked: Vec<str> = []
     let list = manifest.get("permissions")?
