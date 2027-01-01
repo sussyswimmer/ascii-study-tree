@@ -644,3 +644,39 @@ test "the sidebar's bare ground takes no keyboard stop, and a press or the wheel
     r.wait(rules.shell.CLOSE_AFTER_MS + 300)
     assert !r.s.sidebar.is_open()
 }
+
+test "a sidebar the mouse was used in shuts without a focus ring or a tip on the mark, and the keyboard's own shuts with its ring" {
+    let r = rig()
+    r.hover_open()
+    r.wait(rules.shell.THROUGH_MS + 40)
+    r.press(nav_id("rules"))
+    assert r.s.panel is .Rules
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + WATCH_MS + 200)
+    assert !r.s.sidebar.is_open()
+    assert !r.w.focus_visible()
+    assert !r.there(app.over_at("nav-over").child("tip"))
+    // The keyboard goes on from the mark all the same, and its next key shows where it is.
+    assert r.w.focused() == opener_id()
+    let k = rig()
+    k.key_open()
+    k.turn()
+    k.key(.Escape)
+    k.turn()
+    assert !k.s.sidebar.is_open()
+    assert k.w.focused() == opener_id() && k.w.focus_visible()
+}
+
+test "a press on a rail button counts at every moment of the sidebar's slide, its first and still clear picture included" {
+    for ms in 0..20 {
+        let r = rig()
+        r.s.still = false
+        let (x, y) = r.mid(rail_button("stats"))
+        r.move_to(x, y)
+        r.wait(rules.shell.OPEN_AFTER_MS - 4 + ms.to_i64() * (if ms < 12 { 1 } else { 24 }))
+        r.input(.Down { x, y })
+        r.wait(16)
+        r.input(.Up { x, y })
+        assert r.s.panel is .Stats
+    }
+}

@@ -129,6 +129,8 @@ pub struct State {
     pub pulled: bool = false
     /// The control the keyboard is being sent to, until it has it: one that is only drawn in the next frame cannot take it at once.
     pub wish: ui.Id = ui.Id.none()
+    /// The pointer, not the keyboard, had put the focus where it is sent from: it shows no ring where it comes to.
+    pub wish_quiet: bool = false
     pub wish_n: u64 = 0
     /// Where the window last had the pointer, and whether the watch that looks there runs.
     pub ptr_x: f32 = -1.0
@@ -434,7 +436,10 @@ priv fn feed(mut s: app.State, e: rules.shell.IntentEvent, t: i64, mut cmds: ui.
     }
     if was && !is && !s.sidebar.pinned {
         // Shut while focus was in it: the focus goes back to the opener and is not lost to the window.
-        if s.sidebar.focus_in { focus_to(mut s, opener_id(), mut cmds) }
+        if s.sidebar.focus_in {
+            focus_to(mut s, opener_id(), mut cmds)
+            s.sidebar.wish_quiet = !s.sidebar.keys_seen
+        }
         s.sidebar.menu = .None
     }
     schedule(mut s, t, mut cmds)
@@ -496,6 +501,7 @@ pub fn focus_to(mut s: app.State, id: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
     cmds.focus(id)
     if id.is_none() { return }
     s.sidebar.wish = id
+    s.sidebar.wish_quiet = false
     s.sidebar.wish_n += 1
     cmds.after(std.time.millis(WISH_MS), app.Msg.Sidebar(.Wish { n: s.sidebar.wish_n, tries: 1 }))
 }

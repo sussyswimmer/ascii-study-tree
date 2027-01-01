@@ -46,9 +46,15 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
 
     // The focus. While the keyboard is on its way to a control that is not drawn yet, it is nowhere, and that is no leaving.
     let at = w.focused()
+    if !s.sidebar.wish.is_none() && at == s.sidebar.wish {
+        s.sidebar.wish = ui.Id.none()
+        if s.sidebar.wish_quiet {
+            w.eph.pointer_focus = true
+            again = true
+        }
+    }
     let keys = w.focus_visible()
     s.sidebar.keys_seen = keys
-    if !s.sidebar.wish.is_none() && at == s.sidebar.wish { s.sidebar.wish = ui.Id.none() }
     // What the keyboard is sent to may be scrolled out of the lists: it is brought into sight, where it can take it.
     if open && !s.sidebar.wish.is_none() {
         if app.kit.inside(w, s.sidebar.wish, app.sidebar.scroll_id()) {
