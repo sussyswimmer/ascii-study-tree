@@ -1,0 +1,118 @@
+# Builds and tests Tilth in Blood (blood/) on Linux, macOS and Windows.
+#
+# Blood's own installer comes from the release's tag and is held to a checksum here; it checks the
+# toolchain's. The tests are each package's own; the build is the whole app.
+name: Blood
+
+on:
+  pull_request:
+    paths: ["blood/**", "assets/**", "extension/**", ".github/workflows/blood.yml"]
+  push:
+    branches: [main]
+    paths: ["blood/**", "assets/**", "extension/**", ".github/workflows/blood.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD: 0.0.30
+  INSTALL_SH: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
+  INSTALL_PS1: 65312de2da87419dd4a60c38e50d41441c3e292e21a97235ced05e5b0eee9c50
+
+jobs:
+  unix:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux, on: ubuntu-24.04 }
+          - { name: macOS, on: macos-15 }
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the window needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 mesa-vulkan-drivers xvfb openbox \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxcb1-dev libxcb-icccm4-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-screensaver0-dev libxcb-shm0-dev libxcb-xkb-dev
+          echo "BLOOD_CC=$(sh tools/linux-wgpu.sh "$HOME/wgpu")" >> "$GITHUB_ENV"
+      - name: Blood
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD/tools/install/install.sh"
+          echo "$INSTALL_SH  $RUNNER_TEMP/install.sh" | shasum -a 256 -c -
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Test
+        run: |
+          failed=""
+          for p in pkg/*/ app; do
+            grep -rqs '^test "' --include='*.blood' "$p" || { echo "$p has no tests yet"; continue; }
+            echo "::group::$p"
+            blood test "${p%/}" || failed="$failed $p"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+      - name: Build
+        if: success() || failure()
+        run: blood build app --release -o "$RUNNER_TEMP/tilth"
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: blood
+    steps:
+      - name: Keep line ends as they are
+        working-directory: ${{ runner.temp }}
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Visual Studio's compiler and the Windows SDK
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+          Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          foreach ($v in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+            "$v=$([Environment]::GetEnvironmentVariable($v))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+          & "$env:ProgramFiles\LLVM\bin\clang.exe" --version
+      - name: Blood
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD/tools/install/install.ps1" -OutFile $script
+          if ((Get-FileHash $script -Algorithm SHA256).Hash -ne $env:INSTALL_PS1) { throw 'install.ps1 is not the one that was checked' }
+          $root = Join-Path $env:RUNNER_TEMP 'blood-toolchain'
+          & $script -Version $env:BLOOD -InstallRoot $root -NoPathUpdate
+          Join-Path $root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Test
+        run: |
+          $failed = @()
+          foreach ($p in @(Get-ChildItem pkg -Directory | ForEach-Object { "pkg/$($_.Name)" }) + 'app') {
+            if (-not (Get-ChildItem $p -Recurse -Filter *.blood | Select-String '^test "' -List)) { Write-Output "$p has no tests yet"; continue }
+            Write-Output "::group::$p"
+            blood test $p
+            if ($LASTEXITCODE -ne 0) { $failed += $p }
+            Write-Output '::endgroup::'
+          }
+          if ($failed) { Write-Output "::error::failed: $failed"; exit 1 }
+      - name: Build
+        if: success() || failure()
+        run: blood build app --release -o "$env:RUNNER_TEMP\tilth.exe"
