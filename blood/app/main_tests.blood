@@ -190,19 +190,23 @@ test "the wheel zooms the garden beside the shell, scrolls a card over it and do
 
 test "the arrow keys and Home reach the garden, but not while something is typed" {
     let s = fresh()
+    // A garden to move about in, and paused, so the view is where it is going at once.
+    s.garden.show(sample(1, 0), s.wall_ms)
+    s.still = true
+    s.garden.still(true)
     s.gallery_on = true
     let d = open(s)
     d.key(mut s, .Right)
     let (x, y, _, _) = s.garden.view()
-    assert (x - 4.8).abs() < 0.000001 && y == 0.0
+    assert x > 0.5 && y.abs() < x
     d.key(mut s, .Up)
     let (_, y1, _, _) = s.garden.view()
-    assert (y1 + 4.8).abs() < 0.000001
+    assert y1 < y - 0.5
     d.key(mut s, .Down)
     d.key(mut s, .Left)
     d.key(mut s, .Left)
     let (x2, y2, _, _) = s.garden.view()
-    assert (x2 + 4.8).abs() < 0.000001 && y2.abs() < 0.000001
+    assert (x2 + x).abs() < 0.000001 && (y2 + y).abs() < 0.000001
     d.key(mut s, .Home)
     let (x3, y3, _, _) = s.garden.view()
     assert x3 == 0.0 && y3 == 0.0 && s.garden.heard() == 6
@@ -362,6 +366,7 @@ test "a frame is painted only while the window is up, and with motion paused onl
     let s = fresh()
     let cmds = ui.Cmds.new<Msg>()
     assert s.ticking()
+    s.garden.show(app.sample.World.new(0, base.zone.Zone.utc()).garden.clone(), 0)
     s.now_ns = 1000000000
     app.on(mut s, .Frame, mut cmds)
     assert s.paint && !s.owed
@@ -376,9 +381,14 @@ test "a frame is painted only while the window is up, and with motion paused onl
     // Paused: the timer stops once nothing is owed, and a tick that slips through paints nothing.
     app.on(mut s, .Still(true), mut cmds)
     assert s.ticking()
-    app.on(mut s, .Frame, mut cmds)
-    s.paint = false
-    s.garden.paint()
+    // The land is built a few milliseconds a frame, so the finished garden takes some frames.
+    for _ in 0..200 {
+        if !s.ticking() { break }
+        s.now_ns += 33000000
+        app.on(mut s, .Frame, mut cmds)
+        if s.paint { s.garden.paint() }
+        s.paint = false
+    }
     assert !s.ticking()
     app.on(mut s, .Frame, mut cmds)
     assert !s.paint

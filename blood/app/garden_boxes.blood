@@ -1,0 +1,111 @@
+/// Where the tree, its labels and the ground at its foot stand in the window, in points, so a card can keep off them. And the letters of
+/// the labels that the garden's font lacks.
+namespace app.garden
+
+/// The camera's idle swing, sampled at these shares of it.
+const SWEEP: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0]
+/// A part of the tree is at least this far to each side, in points.
+const MARK_MIN: f64 = 4.0
+/// The ring round the trunk where the first plants stand, and how tall they are.
+const FOOT_RING: f64 = 2.8
+const FOOT_TALL: f64 = 0.9
+
+/// A place on the grid, in points from the picture's corner.
+priv fn x_of(p: Picture, col: f64) -> f64 { (p.raster.origin_x.to_f64() + col * p.cw) / p.scale.to_f64() }
+priv fn y_of(p: Picture, row: f64) -> f64 { (p.raster.origin_y.to_f64() + row * p.ch) / p.scale.to_f64() }
+
+priv fn nothing_drawn(p: Picture) -> bool { !p.there || p.closed || p.w == 0u32 || p.raster.cols == 0 }
+
+/// Boxes that cover the tree and its labels, `swept` over the view's idle swing. Nothing while it is not drawn.
+pub fn Picture.tree_boxes(p: Picture, swept: bool) -> Vec<rules.visits.Box> {
+    let out: Vec<rules.visits.Box> = []
+    if nothing_drawn(p) { return out }
+    let .Some(shape) = p.shape else { return out }
+    let yaws: Vec<f64> = []
+    if swept && !p.paused { for k in SWEEP { yaws.push(p.rig.heading + scene.camera.DRIFT * k) } } else { yaws.push(p.rig.cam.yaw) }
+    let wide = p.w.to_f64() / p.scale.to_f64()
+    let high = p.h.to_f64() / p.scale.to_f64()
+    for yaw in yaws {
+        let cam = scene.Camera { yaw, ..p.rig.cam }
+        let view = scene.camera.view_of(cam)
+        for n in shape.trunk { mark(p, cam, view, n.p, n.r, wide, high, mut out) }
+        for limb in shape.limbs {
+            for n in limb.nodes { mark(p, cam, view, n.p, n.r, wide, high, mut out) }
+            mark(p, cam, view, limb.pad.c, limb.pad.r, wide, high, mut out)
+        }
+        if shape.sprout is .Some(s) { mark(p, cam, view, s.c, s.r, wide, high, mut out) }
+        // A label stands over its anchor, about centred; where exactly is the layout's choice, so it gets a cell of slack each way.
+        for a in shape.anchors {
+            if a.subject.to_u64() >= p.branches.len() { continue }
+            let .Some((col, row, _)) = p.raster.cell_from(cam, view, a.at.x, a.at.y, a.at.z) else { continue }
+            let cells = cells_about(words_of(p, a.subject.to_u64())) + 2.0
+            out.push(.{ x: x_of(p, col - cells / 2.0), y: y_of(p, row.floor() - 1.0), w: x_of(p, cells) - x_of(p, 0.0), h: y_of(p, 3.0) - y_of(p, 0.0) })
+        }
+    }
+    // The labels as the last frame placed them.
+    for l in p.placed {
+        out.push(.{ x: x_of(p, (l.col - 1).to_f64()), y: y_of(p, l.row.to_f64()), w: x_of(p, (l.cells + 2).to_f64()) - x_of(p, 0.0), h: y_of(p, 1.0) - y_of(p, 0.0) })
+    }
+    out
+}
+
+/// A label's cells before it is drawn: a cell a letter, and two for the wide ones.
+priv fn cells_about(text: str) -> f64 {
+    let n: f64 = 0.0
+    for cp in text.chars() { n += if cp >= 0x1100 { 2.0 } else { 1.0 } }
+    n
+}
+
+/// A round part of the tree, as a box in the window if any of it is in sight.
+priv fn mark(p: Picture, cam: scene.Camera, view: scene.View, at: base.V3, r: f64, wide: f64, high: f64, mut out: Vec<rules.visits.Box>) {
+    let .Some((col, row, depth)) = p.raster.cell_from(cam, view, at.x, at.y, at.z) else { return }
+    let x = x_of(p, col)
+    let y = y_of(p, row)
+    let half = MARK_MIN.max(r * cam.focal / depth / p.scale.to_f64())
+    if x + half < 0.0 || x - half > wide || y + half < 0.0 || y - half > high { return }
+    out.push(.{ x: x - half, y: y - half, w: 2.0 * half, h: 2.0 * half })
+}
+
+/// The ground round the trunk's foot, where the first base plants stand. Nothing while it cannot be seen.
+pub fn Picture.foot_box(p: Picture) -> Option<rules.visits.Box> {
+    if nothing_drawn(p) { return .None }
+    let view = scene.camera.view_of(p.rig.cam)
+    let ground = scene.mesh.ground_at(FOOT_RING)
+    let (x0, y0, x1, y1) = (std.f64.INFINITY, std.f64.INFINITY, std.f64.NEG_INFINITY, std.f64.NEG_INFINITY)
+    for i in 0..12u64 {
+        let a = i.to_f64() / 12.0 * std.f64.PI * 2.0
+        for y in [ground, ground + FOOT_TALL] {
+            let .Some((col, row, _)) = p.raster.cell_from(p.rig.cam, view, a.cos() * FOOT_RING, y, a.sin() * FOOT_RING) else { continue }
+            x0 = x0.min(col)
+            y0 = y0.min(row)
+            x1 = x1.max(col)
+            y1 = y1.max(row)
+        }
+    }
+    if x0 > x1 { return .None }
+    let x = x_of(p, x0)
+    let y = y_of(p, y0)
+    .Some(.{ x, y, w: x_of(p, x1) - x, h: y_of(p, y1) - y })
+}
+
+/// World units one glyph cell spans at the opening view. 0 before the picture has a size.
+pub fn Picture.cell_units(p: Picture) -> f64 {
+    if p.raster.cols == 0 || p.rig.cam.focal <= 0.0 { return 0.0 }
+    (p.cw * p.ch).sqrt() * p.rig.cam.home / p.rig.cam.focal
+}
+
+/// The letters of the last frame's labels that the garden's font lacks: the window lays them over the picture, each centred in its box.
+pub fn Picture.words(p: Picture) -> Vec<app.garden_labels.Word> {
+    let out: Vec<app.garden_labels.Word> = []
+    if nothing_drawn(p) { return out }
+    let k = p.scale.to_f64()
+    for r in p.raster.runs {
+        let x = x_of(p, r.col.to_f64())
+        let y = y_of(p, r.row.to_f64())
+        out.push(.{
+            text: r.text.clone(), x: x.to_f32(), y: y.to_f32(), w: (r.cells.to_f64() * p.cw / k).to_f32(), h: (p.ch / k).to_f32(),
+            size: (r.px / k).to_f32(), r: (r.rgb & 255u32).to_u8(), g: ((r.rgb >> 8) & 255u32).to_u8(), b: ((r.rgb >> 16) & 255u32).to_u8(), light: r.light,
+        })
+    }
+    out
+}

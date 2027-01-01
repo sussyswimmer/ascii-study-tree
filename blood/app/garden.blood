@@ -3,22 +3,43 @@
 ///
 ///   resize(w, h, scale, covered)   the room it has, in points, and how much of its foot the composer covers
 ///   tick(dt, moving) -> bool       time passing; true when a new frame is owed
+///   owes() -> bool                 whether it has more to draw though nothing moves: land still to build, a flash dying away
 ///   paint()                        fills the pixels
 ///   width(), height(), pixels()    the frame, RGBA, 8 bits a channel, rows from the top
 ///   click, turn, zoom, pan, home,  the user's hands, in points from the picture's top left corner
 ///   escape
+///   point_at(x, y), leave()        where the pointer rests: a label under it shows its hours
+///   hold(x, y), let_go()           a button held down and where the pointer is meanwhile: nothing lights up under a drag
+///   over_label()                   the pointer is on a label, so the window can show a hand
+///   label_at(x, y), pin(key)       the subject whose label is there; a placeholder's label keeps its hours after a click
 ///   heard()                        how many hands it has been given, so a test can tell
+///   words(), notes()               letters its font lacks and --fps's line, for the window to lay over the picture
 ///
-/// And what the cards, the notes and the tour ask of it, in the same points:
+/// What the cards, the notes and the tour ask of it, in the same points:
 ///
 ///   tree_boxes(swept), foot_box()  where the tree and the first plants are drawn, so a card can keep off them
 ///   cell_units()                   world units one glyph cell spans at the opening view
 ///   frame_tree()                   back to the tree, no closer than the opening view
-///   show(garden, wall_ms)          the garden as the store reads it, each time it is read
-///   celebrate(), rain()            a session ended; today's goal was met
-///   replay(), opening(), skip()    the opening: play it again, where it stands for the shell, end it now
+///   take_rest()                    true once, when the view has come to rest after it moved
 ///
-/// Until the renderer draws the garden here, the picture is a test pattern of glyph cells that moves and answers every hand.
+/// And what it is told:
+///
+///   set_font(font), flag(flag),    the font its glyphs are cut from; what the command line asks of it, a flag at a time or all at once.
+///   wish(wish), asked_still()      Before the first garden. Without a font the picture is black and no opening plays
+///   show(garden, wall_ms)          the garden as the store reads it, each time it is read
+///   another()                      the next garden shown is another one (an import, a recovery)
+///   shut()                         the garden cannot be opened: the picture is black
+///   time(hour)                     the clock, for the sky
+///   still(on)                      motion paused or going
+///   away()                         the window was hidden
+///   celebrate(), rain()            a session ended; today's goal was met
+///   replay(), opening(), skip(),   the opening: play it again, where it stands for the shell, end it now, how far the shell has arrived,
+///   shares(), greeting(),          the words under the name, and whether anything of it still plays (Replay growth leaves the shell
+///   in_opening()                   alone, so opening() says nothing of it)
+///   said()                         the subjects and their hours, for a screen reader
+///
+/// The frame is drawn in garden_draw.blood, where things stand in the window is worked out in garden_boxes.blood, and what a read of the
+/// garden changes is in garden_read.blood.
 namespace app.garden
 
 /// A glyph's cell, in points.
@@ -29,280 +50,564 @@ priv const MAX_SIDE: u32 = 8192u32
 /// How far the view may come and go: 0.3 to 1.4 of its home distance.
 pub const NEAR: f64 = 0.3
 pub const FAR: f64 = 1.4
-/// An arrow key moves the view by this share of its distance, over a pattern this many cells deep.
+/// An arrow key moves the view by this share of its distance.
 pub const KEY_STEP: f64 = 0.12
-priv const STEP_CELLS: f64 = 40.0
 /// A ring spreads from a click for this long.
 pub const RIPPLE_S: f64 = 0.6
 
-/// The house ramp's twelve glyphs, lightest to heaviest, each five dots wide and seven tall.
-priv const GLYPHS: [[u8; 7]; 12] = [
-    [8u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8],
-    [4u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8],
-    [0u8, 0u8, 9u8, 22u8, 0u8, 0u8, 0u8],
-    [1u8, 2u8, 2u8, 4u8, 8u8, 8u8, 16u8],
-    [16u8, 8u8, 8u8, 4u8, 2u8, 2u8, 1u8],
-    [0u8, 0u8, 17u8, 17u8, 10u8, 10u8, 4u8],
-    [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8],
-    [15u8, 16u8, 16u8, 14u8, 1u8, 1u8, 30u8],
-    [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8],
-    [25u8, 26u8, 2u8, 4u8, 8u8, 11u8, 19u8],
-    [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8],
-    [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8],
-]
+/// The newest growth lights up for this long, by this much, each time the tree has gained this much wood.
+const GLINT_MS: f64 = 1600.0
+const GLINT_LIGHT: f64 = 0.9
+const GLINT_EVERY: f64 = 0.13
+/// The most of a gap between two frames that the wind, the drift and a glide go on by, in ms.
+const GAP_MS: f64 = 100.0
+/// A frame after a rest counts as one frame of the timer, in ms.
+const FRAME_MS: f64 = 34.0
+/// The sky follows the clock this often, in hours.
+const SKY_HOURS: f64 = 15.0 / 3600.0
+/// The view has come to rest when it has not moved for this long, in ms.
+const REST_MS: f64 = 300.0
+/// --live lets the garden grow this often, in ms.
+const LIVE_MS: f64 = 500.0
 
 pub struct Picture {
+    // ---- the room ----
     priv w: u32 = 0u32
     priv h: u32 = 0u32
     priv scale: f32 = 1.0
     priv covered: f32 = 0.0
     priv px: Vec<u8> = []
-    /// Seconds of motion so far.
-    priv t: f64 = 0.0
-    /// Where the view looks, in cells of the pattern, its turn in radians and its distance, 1 at home.
-    priv cx: f64 = 0.0
-    priv cy: f64 = 0.0
-    priv yaw: f64 = 0.0
-    priv dist: f64 = 1.0
-    /// The last click, in cells of the pattern, and its age in seconds. Past RIPPLE_S there is none.
-    priv ring_x: f64 = 0.0
-    priv ring_y: f64 = 0.0
-    priv ring_age: f64 = 1000.0
+    priv font: Option<scene.font.Font> = .None
+    priv raster: scene.raster.Raster
+    /// A glyph's cell in pixels.
+    priv cw: f64 = 1.0
+    priv ch: f64 = 1.0
+    /// Rows the tree was fitted into, which the sun's size follows.
+    priv fitted: f64 = 0.0
+    priv asked: app.garden_flags.Wish
+
+    // ---- time, in ms since the picture was made, counted only while the window draws ----
+    priv now: f64 = 0.0
+    /// The wind's and the animals' clock: it stands while motion is paused.
+    priv clock: f64 = 0.0
+    priv gap: f64 = 0.0
+    priv paused: bool = false
+    /// The last tick left nothing to do, so the time since is not time a frame took.
+    priv resting: bool = false
+    /// Something changed that the last frame does not show.
     priv stale: bool = true
     priv heard: u64 = 0
+    /// When a hand last moved the view, and since when it has been at rest without that being told.
+    priv hand_at: f64 = -1000.0
+    priv moved_at: Option<f64> = .None
+    priv rested: bool = false
+
+    // ---- the garden ----
+    /// Whether a garden has been shown, and whether it is shut (then nothing is drawn).
+    priv there: bool = false
+    priv closed: bool = false
+    /// The next garden shown is another one.
+    priv swapped: bool = false
+    priv seed: u32 = 0u32
+    /// The seed the world is drawn from: the garden's own, unless the command line gives one.
+    priv world: u32 = 0u32
+    priv total: f64 = 0.0
+    priv land: f64 = 0.0
+    priv branches: Vec<app.garden_flags.Branch> = []
+    priv plants: Vec<scene.plants.Plant> = []
+    priv decorations: Vec<str> = []
+    /// The visit last shown, as its visitor and when it came.
+    priv visit: str = ""
+    /// The open session of the last read, so its end is seen.
+    priv session: bool = false
+    priv pal: scene.Palette
+    priv isle: Option<scene.Mesh> = .None
+    priv over: Option<scene.land.Overhang> = .None
+    priv zoo: Option<scene.animals.Zoo> = .None
+    priv shape: Option<scene.tree.TreeShape> = .None
+    priv tree: scene.skin.TreeMeshes
+    /// The tree as it was when it last glinted, the limbs lit then, and when that was.
+    priv glinted: Option<scene.tree.TreeShape> = .None
+    priv lit: Set<u32> = Set.new()
+    priv lit_at: Option<f64> = .None
+    priv terrain: scene.terrain.Terrain
+    priv bed: scene.plants.PlantBed
+    priv decor: scene.decor.DecorBed
+    priv herd: scene.herd.Herd
+    priv live_at: f64 = 0.0
+
+    // ---- the view ----
+    priv rig: scene.camera.Rig
+    /// The camera the last frame was drawn through.
+    priv eye: Option<scene.Camera> = .None
+    priv ring: Option<base.V3> = .None
+    priv ring_at: f64 = 0.0
+    priv rain_at: Option<f64> = .None
+    priv showers: u32 = 0u32
+    priv hour: f64 = 12.0
+    priv sky: Option<scene.Backdrop> = .None
+    priv sky_hour: f64 = -1.0
+    priv night: bool = false
+    priv playing: Option<app.garden_opening.Playing> = .None
+    /// What the opening asks of this frame. At rest when none plays.
+    priv seen: scene.opening.OpeningFrame
+
+    // ---- the labels ----
+    priv held: Map<u32, scene.labels.Held> = Map.new()
+    priv placed: Vec<scene.labels.Placed> = []
+    priv pointer: Option<(f32, f32)> = .None
+    /// A button is held down on the picture: the labels stay as they are until it is let go.
+    priv pressed: bool = false
+    /// The labels that show their hours: the one pointed at, and a placeholder's that was clicked. -1 for none.
+    priv hot: i64 = -1
+    priv pinned: i64 = -1
+
+    priv gauge: app.garden_gauge.Gauge
+    priv note: str = ""
 }
 
-pub fn Picture.new() -> Picture { Picture {} }
+pub fn Picture.new() -> Picture {
+    Picture {
+        raster: scene.raster.Raster.new()
+        asked: app.garden_flags.Wish {}
+        pal: scene.mesh.palette()
+        tree: scene.skin.TreeMeshes.new()
+        terrain: scene.terrain.Terrain.new(0u32, 0.0)
+        bed: scene.plants.PlantBed.new(0u32)
+        decor: scene.decor.DecorBed.new(0u32)
+        herd: scene.herd.Herd.new(0u32)
+        rig: scene.camera.Rig.new(.{ top: 1.0, floor: -1.0, head: .None, edge: .None })
+        seen: scene.opening.rest()
+        gauge: app.garden_gauge.none()
+    }
+}
 
-/// Gives the picture its room: points wide and tall, the screen's pixels to a point, and how many points at its foot the composer covers.
+/// A side of the picture in pixels: whole, never negative, never more than MAX_SIDE.
+pub fn side(v: f32) -> u32 {
+    if !(v >= 1.0) { return 0u32 }
+    std.num.min((v + 0.5).floor().min(MAX_SIDE.to_f32()).to_u32(), MAX_SIDE)
+}
+
+/// The font the glyphs are cut from. Without one the picture stays black.
+pub fn Picture.set_font(mut p: Picture, move font: scene.font.Font) {
+    p.font = .Some(move font)
+    p.lay_out()
+}
+
+/// What the command line asks of the picture. Before the first garden.
+pub fn Picture.wish(mut p: Picture, move w: app.garden_flags.Wish) {
+    p.asked = move w
+    if p.asked.stands() { p.paused = true }
+    p.lay_out()
+}
+
+/// Takes a flag of the command line, if it is one of the garden's (app/garden_flags.blood lists them).
+pub fn Picture.flag(mut p: Picture, flag: str) -> bool {
+    if !p.asked.read(flag) { return false }
+    if p.asked.stands() { p.paused = true }
+    p.lay_out()
+    true
+}
+
+/// Whether the command line asked for paused motion, whatever the setting says.
+pub fn Picture.asked_still(p: Picture) -> bool { p.asked.still }
+
+/// Gives the picture its room, in points, at the screen's scale. `covered` points at its foot lie under the composer.
 pub fn Picture.resize(mut p: Picture, w_pt: f32, h_pt: f32, scale: f32, covered_pt: f32) {
-    let k = if scale > 0.0 { scale } else { 1.0 }
+    let k: f32 = if scale > 0.0 { scale } else { 1.0 }
     let w = side(w_pt * k)
     let h = side(h_pt * k)
     if w == p.w && h == p.h && k == p.scale && covered_pt == p.covered { return }
-    p.w = w
-    p.h = h
+    p.w = if h == 0u32 { 0u32 } else { w }
+    p.h = if w == 0u32 { 0u32 } else { h }
     p.scale = k
     p.covered = covered_pt
-    p.px = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
-    p.stale = true
+    p.px = Vec.filled(p.w.to_u64() * p.h.to_u64() * 4, 0u8)
+    p.lay_out()
 }
 
-priv fn side(v: f32) -> u32 {
-    if !(v >= 1.0) { return 0u32 }
-    let n = (v + 0.5).floor()
-    if n >= MAX_SIDE.to_f32() { MAX_SIDE } else { n.to_u32() }
+/// The grid and its glyphs for the room there is, the view fitted to it, and the sky.
+fn Picture.lay_out(mut p: Picture) {
+    p.stale = true
+    if p.w == 0u32 || p.h == 0u32 { return }
+    let .Some(font) = p.font.clone() else { return }
+    let k = p.scale.to_f64()
+    let wide = base.round_up(p.asked.cell * k).max(1.0).to_u32()
+    let tall = base.round_up(p.cell_tall() * k).max(1.0).to_u32()
+    p.raster.resize(p.w, p.h, wide, tall, font)
+    p.cw = wide.to_f64()
+    p.ch = tall.to_f64()
+    p.raster.glow = p.asked.glow
+    p.fit()
+    p.sky_hour = -1.0
+    p.skies()
+    p.moved()
+}
+
+/// A glyph's height in points: it keeps the cell's shape.
+fn Picture.cell_tall(p: Picture) -> f64 { p.asked.cell * CELL_H.to_f64() / CELL_W.to_f64() }
+
+/// Fits the view to the room above the composer.
+fn Picture.fit(mut p: Picture) {
+    if p.w == 0u32 || p.raster.cols == 0 { return }
+    p.fitted = p.rig.fit(p.w.to_f64(), p.h.to_f64(), (p.covered.to_f64() + p.cell_tall()) * p.scale.to_f64())
 }
 
 pub fn Picture.width(p: Picture) -> u32 { p.w }
 pub fn Picture.height(p: Picture) -> u32 { p.h }
-/// Pixels to a point.
 pub fn Picture.scale(p: Picture) -> f32 { p.scale }
-/// The frame last painted: RGBA, rows from the top.
 pub fn Picture.pixels(p: Picture) -> [u8] from { p } { p.px.view_of() }
-/// How many hands the picture has been given.
 pub fn Picture.heard(p: Picture) -> u64 { p.heard }
-/// Where the view looks and how: for tests of the hands.
-pub fn Picture.view(p: Picture) -> (f64, f64, f64, f64) { (p.cx, p.cy, p.yaw, p.dist) }
 
-/// Time passing. With `moving` the pattern drifts on; without it only a hand changes the picture. True when a new frame is owed.
+/// Where the view looks on the ground, its turn in radians, and its distance, 1 at home.
+pub fn Picture.view(p: Picture) -> (f64, f64, f64, f64) { (p.rig.cam.target.x, p.rig.cam.target.z, p.rig.heading, p.rig.cam.dist / p.rig.cam.home) }
+
+// ---- Time ----
+
+/// The hour of the day on the wall, 0 to 24. The sky is drawn again when the sun or the moon has gone on.
+pub fn Picture.time(mut p: Picture, hour: f64) {
+    p.hour = hour
+    p.skies()
+}
+
+fn Picture.skies(mut p: Picture) {
+    if p.raster.cols == 0 { return }
+    let hour = p.asked.hour ?? p.hour
+    if p.sky_hour >= 0.0 && (hour - p.sky_hour).abs() < SKY_HOURS { return }
+    let first = p.sky_hour < 0.0
+    p.sky_hour = hour
+    let made = scene.sky.build_sky(hour, p.raster.cols.to_i32(), p.raster.rows.to_i32(), p.cw, p.ch, p.fitted)
+    let night = scene.sky.is_night(hour)
+    let same = if p.sky is .Some(s) { s.level == made.level && s.rgb == made.rgb } else { false }
+    if first || !same || night != p.night { p.stale = true }
+    p.night = night
+    p.raster.night = night
+    p.sky = .Some(move made)
+}
+
+/// Motion paused, or going again. Whatever was under way stands finished at once.
+pub fn Picture.still(mut p: Picture, on: bool) {
+    let next = on || p.asked.stands()
+    if next == p.paused { return }
+    p.paused = next
+    p.end_opening()
+    p.rig.settle()
+    p.ring = .None
+    p.lit_at = .None
+    p.lit = Set.new()
+    p.rain_at = .None
+    p.bed.settle()
+    p.decor.settle()
+    p.herd.settle()
+    p.view_moved()
+    p.stale = true
+}
+
+/// Time passes. True when a frame is owed.
 pub fn Picture.tick(mut p: Picture, dt_s: f64, moving: bool) -> bool {
-    if moving && dt_s > 0.0 {
-        p.t += dt_s
-        p.ring_age += dt_s
+    if moving == p.paused && !p.asked.stands() { p.still(!moving) }
+    let ms = (dt_s * 1000.0).max(0.0)
+    if p.resting { ms = ms.min(FRAME_MS) }
+    p.now += ms
+    p.gap = ms
+    if p.there && !p.closed && p.w > 0u32 { p.go_on(ms.min(GAP_MS)) }
+    if p.w == 0u32 || p.h == 0u32 { return false }
+    // With no garden (before the first read, or while it is shut) the picture is black and stays so: only a new size is painted.
+    let owed = p.stale || (p.there && !p.paused && !p.closed) || p.unfinished()
+    p.resting = !owed && p.moved_at is .None
+    owed
+}
+
+/// What goes on by itself: the wind's clock, the drift, a glide, the opening, --live's study.
+fn Picture.go_on(mut p: Picture, gap: f64) {
+    if !p.paused { p.clock += gap }
+    if p.asked.live > 0.0 {
+        if p.live_at == 0.0 { p.live_at = p.now }
+        if p.now - p.live_at >= LIVE_MS {
+            // Time the window was hidden is no study: at most two turns' worth is taken at once.
+            let points = p.asked.live * (p.now - p.live_at).min(2.0 * LIVE_MS) / 1000.0
+            p.live_at = p.now
+            study(mut p, points)
+        }
+    }
+    if p.playing is .Some(o) {
+        let begun = if o.from is .None { app.garden_opening.Playing { heart: heart_of(p, o.replay), ..o } } else { o }
+        let (next, f) = begun.at(p.now)
+        p.seen = f
+        p.playing = .Some(next)
+        if f.done { p.end_opening() }
+    }
+    p.rig.aim(p.clock)
+    if p.rig.gliding() {
+        p.rig.step(gap)
+        p.moved_at = .Some(p.now)
+    }
+    if p.ring is .Some(_) && p.now - p.ring_at >= RIPPLE_S * 1000.0 {
+        p.ring = .None
         p.stale = true
     }
-    p.stale && p.w > 0u32 && p.h > 0u32
+    if p.lit_at is .Some(at) && p.now - at >= GLINT_MS {
+        p.lit_at = .None
+        p.stale = true
+    }
+    if p.rain_at is .Some(at) && p.now - at >= scene.rain.shower_end(p.raster.rows.to_i32()) {
+        p.rain_at = .None
+        p.stale = true
+    }
+    if p.moved_at is .Some(at) && p.now - at >= REST_MS && !p.rig.gliding() {
+        p.moved_at = .None
+        p.rested = true
+    }
 }
 
-/// A click at a place: the view goes there and a ring spreads from it.
+/// Whether the last frame left something to do by itself.
+fn Picture.unfinished(p: Picture) -> bool {
+    if !p.there || p.closed || p.raster.cols == 0 { return false }
+    if p.terrain.waiting || p.bed.waiting || p.decor.waiting || p.bed.busy() || p.decor.busy() { return true }
+    if p.rig.gliding() || !(p.ring is .None) || !(p.lit_at is .None) || !(p.rain_at is .None) { return true }
+    if p.playing is .Some(o) { o.held is .None } else { false }
+}
+
+/// Whether time must go on passing though nothing moves: there is more to draw, or the view has only just come to rest.
+pub fn Picture.owes(p: Picture) -> bool {
+    if !p.there || p.closed || p.w == 0u32 { return p.stale && p.w > 0u32 }
+    // --live studies with motion paused too, so time must pass for it.
+    p.stale || p.unfinished() || !(p.moved_at is .None) || p.asked.live > 0.0
+}
+
+/// True once, after the view has moved and come to rest.
+pub fn Picture.take_rest(mut p: Picture) -> bool { std.mem.replace(mut p.rested, false) }
+
+fn Picture.view_moved(mut p: Picture) { p.moved_at = .Some(p.now) }
+
+/// The view has been moved: the next frame shows it, and the finished land waits until it is at rest.
+fn Picture.moved(mut p: Picture) {
+    p.hand_at = p.now
+    p.view_moved()
+    p.stale = true
+}
+
+// ---- The user's hands ----
+
+/// What was drawn at a place, in cells of the grid.
+fn Picture.cell_at(p: Picture, x: f32, y: f32) -> (f64, f64) {
+    let k = p.scale.to_f64()
+    ((x.to_f64() * k - p.raster.origin_x.to_f64()) / p.cw, (y.to_f64() * k - p.raster.origin_y.to_f64()) / p.ch)
+}
+
+/// A click: the view goes to what is drawn there, or to the ground behind it, and a ring spreads from it.
 pub fn Picture.click(mut p: Picture, x: f32, y: f32) {
-    let (wx, wy) = p.world(x, y)
-    p.cx = wx
-    p.cy = wy
-    p.ring_x = wx
-    p.ring_y = wy
-    p.ring_age = 0.0
-    p.touched()
+    p.heard += 1
+    let .Some(eye) = p.eye else { return }
+    if p.raster.cols == 0 { return }
+    let (col, row) = p.cell_at(x, y)
+    let depth = p.raster.depth_at(col.floor().to_i32(), row.floor().to_i32())
+    let right = col * p.cw - (p.raster.cols.to_f64() * p.cw) / 2.0
+    let up = (p.raster.rows.to_f64() * p.ch) / 2.0 - row * p.ch
+    let .Some(spot) = scene.camera.point_under(eye, scene.camera.view_of(eye), right, up, depth) else { return }
+    p.rig.travel(spot.x, spot.z, !p.paused)
+    if !p.paused {
+        p.ring = .Some(spot)
+        p.ring_at = p.now
+    }
+    p.moved()
 }
 
-/// A drag of dx, dy points turns the view.
+/// A drag of so many points turns the view.
 pub fn Picture.turn(mut p: Picture, dx: f32, dy: f32) {
-    let _ = dy
-    p.yaw -= dx.to_f64() * 0.008
-    p.touched()
+    p.heard += 1
+    p.rig.turn(dx.to_f64(), dy.to_f64())
+    p.moved()
 }
 
-/// Comes closer or goes further: the distance is multiplied by `factor` and kept between NEAR and FAR.
+/// The wheel: the view comes `factor` times as far.
 pub fn Picture.zoom(mut p: Picture, factor: f64) {
-    if factor > 0.0 { p.dist = (p.dist * factor).max(NEAR).min(FAR) }
-    p.touched()
+    p.heard += 1
+    if !(factor > 0.0) || !factor.is_finite() { return }
+    p.rig.zoom_to(p.rig.cam.dist * factor)
+    p.moved()
 }
 
-/// A step of the arrow keys: `right` across the screen and `ahead` into the view, -1, 0 or 1 each, 0.12 of the distance long.
+/// An arrow key: a step right across the screen, or ahead into the view.
 pub fn Picture.pan(mut p: Picture, right: f64, ahead: f64) {
-    let step = STEP_CELLS * KEY_STEP * p.dist
-    let c = p.yaw.cos()
-    let s = p.yaw.sin()
-    p.cx += (right * c + ahead * s) * step
-    p.cy += (right * s - ahead * c) * step
-    p.touched()
+    p.heard += 1
+    let step = p.rig.cam.dist * KEY_STEP
+    p.rig.pan(right * step, ahead * step, !p.paused)
+    p.moved()
 }
 
 /// Back to the tree.
 pub fn Picture.home(mut p: Picture) {
-    p.cx = 0.0
-    p.cy = 0.0
-    p.touched()
-}
-
-/// Escape: what the picture is in the middle of ends at once.
-pub fn Picture.escape(mut p: Picture) {
-    p.ring_age = 1000.0
-    p.touched()
-}
-
-/// Where the tree is drawn, as small boxes: trunk, limbs, leaves and labels. `swept`: over the whole idle drift, so a card placed once stays clear.
-/// None before the picture has a size.
-pub fn Picture.tree_boxes(p: Picture, swept: bool) -> Vec<rules.visits.Box> {
-    let out: Vec<rules.visits.Box> = []
-    if p.w == 0 || p.h == 0 { return out }
-    let (w, h) = (p.w.to_f64() / p.scale.to_f64(), p.h.to_f64() / p.scale.to_f64())
-    let slack = if swept { 16.0 } else { 0.0 }
-    out.push(rules.visits.Box { x: w * 0.5 - 8.0, y: h * 0.35, w: 16.0, h: h * 0.3 })
-    out.push(rules.visits.Box { x: w * 0.5 - h * 0.22 - slack, y: h * 0.14, w: h * 0.44 + 2.0 * slack, h: h * 0.28 })
-    out
-}
-
-/// The ground round the trunk's foot, where the first plants stand.
-pub fn Picture.foot_box(p: Picture) -> Option<rules.visits.Box> {
-    if p.w == 0 || p.h == 0 { return .None }
-    let (w, h) = (p.w.to_f64() / p.scale.to_f64(), p.h.to_f64() / p.scale.to_f64())
-    .Some(rules.visits.Box { x: w * 0.5 - h * 0.25, y: h * 0.6, w: h * 0.5, h: h * 0.14 })
-}
-
-/// World units one glyph cell spans at the opening view, for a branch's growth in cells. 0 before the picture has a size.
-pub fn Picture.cell_units(p: Picture) -> f64 { if p.w == 0 { 0.0 } else { 0.18 } }
-
-/// The tree as a garden opens with it: back at the tree, and no closer than the opening view. The turn the user chose is kept.
-pub fn Picture.frame_tree(mut p: Picture) {
-    if p.dist < 1.0 { p.dist = 1.0 }
-    p.home()
-}
-
-/// The garden as the store reads it, and the wall clock in ms. Called after every reading.
-pub fn Picture.show(mut p: Picture, g: rules.Garden, wall_ms: i64) {
-    let _ = (g.seed, wall_ms)
-    p.stale = true
-}
-
-/// A session ended: the animals run a little way and come back.
-pub fn Picture.celebrate(mut p: Picture) { p.stale = true }
-/// Today's goal was met: a light rain.
-pub fn Picture.rain(mut p: Picture) { p.stale = true }
-/// Shows the garden growing in again.
-pub fn Picture.replay(mut p: Picture) { p.stale = true }
-/// Where the shell stands in the garden's opening.
-pub fn Picture.opening(p: Picture) -> rules.host.OpeningState {
-    let _ = p.stale
-    .Done
-}
-/// Ends the opening now.
-pub fn Picture.skip(mut p: Picture) { p.stale = true }
-
-priv fn Picture.touched(mut p: Picture) {
     p.heard += 1
+    p.go_home()
+}
+
+fn Picture.go_home(mut p: Picture) {
+    p.rig.travel(0.0, 0.0, !p.paused)
+    p.moved()
+}
+
+/// Escape, when nothing over the garden took it: a label kept open closes.
+pub fn Picture.escape(mut p: Picture) {
+    p.heard += 1
+    if p.pinned >= 0 {
+        p.pinned = -1
+        p.stale = true
+    }
+}
+
+/// Back to the tree, and no closer than the opening view: for the cards and the tour, which point at it.
+pub fn Picture.frame_tree(mut p: Picture) {
+    if p.rig.cam.dist < p.rig.cam.home { p.rig.zoom_to(p.rig.cam.home) }
+    p.go_home()
+}
+
+/// The pointer rests over the picture at a place, or has left it. A label under it shows its subject's hours.
+pub fn Picture.point_at(mut p: Picture, x: f32, y: f32) {
+    p.pointer = .Some((x, y))
+    p.hover()
+}
+
+pub fn Picture.leave(mut p: Picture) {
+    p.pointer = .None
+    p.hover()
+}
+
+/// A button is held down on the picture, with the pointer at a place. What is lit stays lit, and nothing new lights up.
+pub fn Picture.hold(mut p: Picture, x: f32, y: f32) {
+    p.pressed = true
+    p.pointer = .Some((x, y))
+}
+
+pub fn Picture.let_go(mut p: Picture) {
+    p.pressed = false
+    p.hover()
+}
+
+/// Whether the pointer is on a label.
+pub fn Picture.over_label(p: Picture) -> bool { p.hot >= 0 }
+
+fn Picture.hover(mut p: Picture) {
+    if p.pressed { return }
+    let on = if p.pointer is .Some((x, y)) { p.label_under(x, y) } else { -1 }
+    if on == p.hot { return }
+    p.hot = on
     p.stale = true
 }
 
-/// The pattern's cell under a place in the picture, in points.
-priv fn Picture.world(p: Picture, x: f32, y: f32) -> (f64, f64) {
-    let k = p.scale.to_f64()
-    let mx = p.w.to_f64() / k / 2.0
-    let my = (p.h.to_f64() / k - p.covered.to_f64()) / 2.0
-    let dx = (x.to_f64() - mx) / CELL_W.to_f64() * p.dist
-    let dy = (y.to_f64() - my) / CELL_H.to_f64() * p.dist * 2.0
-    let c = p.yaw.cos()
-    let s = p.yaw.sin()
-    (p.cx + dx * c - dy * s, p.cy + dx * s + dy * c)
+/// The subject whose label is at a place, by its number, or -1.
+fn Picture.label_under(p: Picture, x: f32, y: f32) -> i64 {
+    if p.raster.cols == 0 { return -1 }
+    let (col, row) = p.cell_at(x, y)
+    if scene.labels.label_at(p.placed, col.floor().to_i32(), row.floor().to_i32()) is .Some(id) { id.to_i64() } else { -1 }
 }
 
-/// How bright the pattern is at a cell, 0 to 1, and which of its three colours it wears.
-priv fn Picture.light(p: Picture, wx: f64, wy: f64) -> (f64, u8) {
-    let r = (wx * wx + wy * wy).sqrt()
-    // An island of rings round the middle, fading out to black, with a slow wind through it.
-    let land = 1.0 - (r / 46.0)
-    if land <= 0.0 { return (0.0, 0u8) }
-    let rings = 0.5 + 0.5 * (r * 0.55 - p.t * 1.1).sin()
-    let wind = 0.5 + 0.5 * (wx * 0.21 + wy * 0.13 + p.t * 0.7).sin()
-    let v = land.min(1.0) * (0.25 + 0.5 * rings + 0.25 * wind)
-    let kind: u8 = if r < 6.0 { 2u8 } else if ((wx * 0.5).floor() + (wy * 0.5).floor()).abs() % 5.0 < 1.0 { 1u8 } else { 0u8 }
-    if p.ring_age < RIPPLE_S {
-        let rx = wx - p.ring_x
-        let ry = wy - p.ring_y
-        let edge = p.ring_age / RIPPLE_S * 14.0
-        let off = ((rx * rx + ry * ry).sqrt() - edge).abs()
-        if off < 1.2 { return ((v + 0.6 * (1.0 - off / 1.2)).min(1.0), kind) }
+/// The subject whose label is at a place.
+pub fn Picture.label_at(p: Picture, x: f32, y: f32) -> Option<str> {
+    let on = p.label_under(x, y)
+    if on < 0 || on.to_u64() >= p.branches.len() { return .None }
+    .Some(p.branches[on.to_u64()].key.clone())
+}
+
+/// Whether the subjects are placeholders, which have no card of their own to open.
+pub fn Picture.placeholder(p: Picture) -> bool { p.asked.placeholder }
+
+/// Keeps a label's hours showing, or lets them go again.
+pub fn Picture.pin(mut p: Picture, key: str) {
+    p.heard += 1
+    for i in 0..p.branches.len() {
+        if p.branches[i].key == key { p.pinned = if p.pinned == i.to_i64() { -1 } else { i.to_i64() } }
     }
-    (v, kind)
+    p.stale = true
 }
 
-/// Fills the pixels with the pattern as it is now: black, with one glyph of the ramp in each cell, brighter and heavier where it is lit.
+// ---- What happens in the garden ----
+
+/// A session ended: the animals run a little way off and come back.
+pub fn Picture.celebrate(mut p: Picture) {
+    if p.paused || !p.there { return }
+    p.herd.celebrate(p.clock / 1000.0, p.raster)
+}
+
+/// Today's goal is met: a light rain falls.
+pub fn Picture.rain(mut p: Picture) {
+    if p.paused || !p.there { return }
+    p.showers += 1
+    p.rain_at = .Some(p.now)
+}
+
+/// Whether Replay growth can play: not with motion paused.
+pub fn Picture.can_replay(p: Picture) -> bool { !p.paused && p.there && !p.closed }
+
+/// Replay growth: the garden grows again from its seed, under the shell.
+pub fn Picture.replay(mut p: Picture) { if p.can_replay() { p.play(true) } }
+
+fn Picture.play(mut p: Picture, replay: bool) {
+    p.end_opening()
+    let held = p.asked.held()
+    // With no font there is nothing to see, so the shell does not wait for it.
+    if p.font is .None && held is .None { return }
+    if (p.paused && held is .None) || !(p.asked.grow is .None) { return }
+    if !replay && held is .None && !(p.asked.opening is .None) { return }
+    p.playing = .Some(app.garden_opening.Playing.new(replay, held, tree_size(p)))
+    p.stale = true
+}
+
+/// Where the shell stands in the opening.
+pub fn Picture.opening(p: Picture) -> rules.host.OpeningState { if p.playing is .Some(o) { o.state } else { .Done } }
+
+/// Whether an opening or a Replay growth is owed or under way: a key, a press or the wheel ends either.
+pub fn Picture.in_opening(p: Picture) -> bool { !(p.playing is .None) }
+
+/// How far the shell's parts and the garden's name have arrived.
+pub fn Picture.shares(p: Picture) -> app.garden_opening.Shares {
+    let .Some(o) = p.playing else { return app.garden_opening.Shares {} }
+    if o.state is .Done { return app.garden_opening.Shares {} }
+    if o.from is .None { return app.garden_opening.Shares { rail: 0.0, top: 0.0, composer: 0.0, title: 0.0 } }
+    app.garden_opening.Shares { rail: p.seen.rail, top: p.seen.top, composer: p.seen.composer, title: p.seen.title }
+}
+
+/// The words under the garden's name: a greeting by the hour.
+pub fn Picture.greeting(p: Picture) -> str { scene.opening.greeting_at(p.asked.hour ?? p.hour) }
+
+/// Ends the opening: whatever is left of it settles within a moment.
+pub fn Picture.skip(mut p: Picture) {
+    let .Some(o) = p.playing else { return }
+    match o.ended(p.now) {
+        .Some(next) => { p.playing = .Some(next) }
+        .None => p.end_opening()
+    }
+}
+
+/// The window was hidden: an opening that had begun is over when it comes back. One that had not begun waits for it.
+pub fn Picture.away(mut p: Picture) { if p.playing is .Some(o) && !(o.from is .None) { p.end_opening() } }
+
+fn Picture.end_opening(mut p: Picture) {
+    p.seen = scene.opening.rest()
+    if p.playing is .None { return }
+    p.playing = .None
+    p.view_moved()
+    p.stale = true
+}
+
+/// Fills the pixels with the garden as it is now.
 pub fn Picture.paint(mut p: Picture) {
     p.stale = false
     if p.w == 0u32 || p.h == 0u32 { return }
-    let w = p.w.to_u64()
-    let h = p.h.to_u64()
-    for i in 0..(w * h) {
-        p.px[i * 4] = 0u8
-        p.px[i * 4 + 1] = 0u8
-        p.px[i * 4 + 2] = 0u8
-        p.px[i * 4 + 3] = 255u8
+    if !p.there || p.closed || p.raster.cols == 0 || p.raster.rows == 0 {
+        for i in 0..p.px.len() { p.px[i] = if i % 4 == 3 { 255u8 } else { 0u8 } }
+        return
     }
-    let k = p.scale.to_f64()
-    let cw = (CELL_W.to_f64() * k + 0.5).floor().max(1.0).to_u64()
-    let ch = (CELL_H.to_f64() * k + 0.5).floor().max(1.0).to_u64()
-    // A glyph's dot, in pixels, and where the glyph sits in its cell.
-    let dot: u64 = if cw / 7 < 1 { 1 } else { cw / 7 }
-    let ox = (cw - dot * 5) / 2
-    let oy = (ch - dot * 7) / 2
-    let cols = w / cw + 1
-    let rows = h / ch + 1
-    for row in 0..rows {
-        for col in 0..cols {
-            let (wx, wy) = p.world(((col * cw).to_f64() / k + CELL_W.to_f64() / 2.0).to_f32(), ((row * ch).to_f64() / k + CELL_H.to_f64() / 2.0).to_f32())
-            let (v, kind) = p.light(wx, wy)
-            if v <= 0.04 { continue }
-            let level = (v * 12.0).floor().min(11.0).to_u64()
-            let shade = 0.35 + 0.65 * v
-            let (r, g, b): (f64, f64, f64) = match kind {
-                2u8 => (236.0, 229.0, 214.0)
-                1u8 => (255.0, 172.0, 53.0)
-                _ => (92.0, 255.0, 201.0)
-            }
-            let cr = (r * shade).to_u8()
-            let cg = (g * shade).to_u8()
-            let cb = (b * shade).to_u8()
-            let glyph = GLYPHS[level]
-            for gy in 0u64..7 {
-                let bits = glyph[gy]
-                if bits == 0u8 { continue }
-                for gx in 0u64..5 {
-                    if (bits >> (4 - gx).to_u8()) & 1u8 == 0u8 { continue }
-                    for py in 0..dot {
-                        let y = row * ch + oy + gy * dot + py
-                        if y >= h { continue }
-                        for qx in 0..dot {
-                            let x = col * cw + ox + gx * dot + qx
-                            if x >= w { continue }
-                            let at = (y * w + x) * 4
-                            p.px[at] = cr
-                            p.px[at + 1] = cg
-                            p.px[at + 2] = cb
-                        }
-                    }
-                }
-            }
-        }
-    }
+    draw(mut p)
 }
+
+/// The subjects and their hours in words, for a screen reader: what the labels say to the eye.
+pub fn Picture.said(p: Picture) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.closed { return out }
+    for b in p.branches { out.push("${b.name}: ${scene.labels.hours_text(b.minutes)}") }
+    out
+}
+
+/// --fps's line, or nothing.
+pub fn Picture.notes(p: Picture) -> str { p.note.clone() }

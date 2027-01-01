@@ -372,7 +372,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     let vp = v.vp()
     let wide = app.sidebar.side_w(vp.w)
     // With motion paused it opens and closes without sliding.
-    let t: f32 = if s.still { if open { 1.0 } else { 0.0 } } else { s.sidebar.slide }
+    let t: f32 = if s.held_still() { if open { 1.0 } else { 0.0 } } else { s.sidebar.slide }
     if !open && t <= 0.002 { return }
     let .Some(g) = s.read else { return }
     let width = (app.theme.RAIL + (wide - app.theme.RAIL) * t).round()

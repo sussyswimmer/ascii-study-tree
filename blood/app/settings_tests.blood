@@ -226,6 +226,7 @@ test "settings garden section steps the animals and pauses motion" {
     assert b.s.panel is .Settings
     // The system asks for reduced motion: the switch is on, cannot be changed, and the note says why.
     b.s.calm = true
+    b.s.garden.still(b.s.held_still())
     d.show(mut b)
     assert said(d, motion) == "Pause motion, switch, checked, dimmed"
     assert reads(d, note_of(1, "motion"), "Motion is paused because your system asks for reduced motion.")

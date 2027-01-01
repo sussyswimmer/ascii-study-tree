@@ -56,6 +56,10 @@ pub enum Hand {
     Pan { right: f32, ahead: f32 }
     Home
     Escape
+    /// The pointer left the picture.
+    Leave
+    /// A key that does nothing in the garden but end its opening.
+    Wake
 }
 
 /// What the loop waits on besides the windows, as the last turn's work left it.

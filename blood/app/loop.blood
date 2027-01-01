@@ -29,6 +29,8 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.on_close(.Closed(.Overlay))
     }
     if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
+    // The sky follows the clock while nothing else moves, too.
+    if s.shown && s.held_still() { sh.every("sky", std.time.millis(SKY_MS), .Frame) }
     if s.wait.look { sh.every("look", std.time.millis(5000), .Due(.Look)) }
     if s.wait.tick { sh.every("tick", std.time.millis(60000), .Due(.Tick)) }
     if s.wait.system_fd >= 0 { sh.fd(s.wait.system_fd, .Due(.System)) }
@@ -51,7 +53,9 @@ priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
 /// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
 /// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
 /// --widget and --overlay put those windows up, and --open=stats and the like open a card.
+/// The garden's own are in app/garden_flags.blood (--points=600, --hour=22), and --shot is in app/shot.blood.
 pub fn State.with_flag(mut s: State, flag: str) {
+    let _ = s.garden.flag(flag)
     if (try flag.strip_prefix("--sample=")).ok() is .Some(moment) {
         s.sample_on = true
         s.sample_moment = moment.clone()
@@ -113,7 +117,18 @@ priv fn tell_time(mut s: State) needs { std.sys.Clock } {
     }
 }
 
+/// The font the garden's glyphs are cut from. Without it the garden stays black, and the shell works on.
+pub fn garden_font() -> Option<scene.font.Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let Some(dir) = app.theme.font_dir() else { return .None }
+    let file = std.path.join_in(std.path.host_flavor(), dir, GARDEN_FONT)
+    try {
+        let bytes = std.sys.Fs.read(file)?
+        .Some(scene.font.Font.parse(bytes)?)
+    } catch { _ => .None }
+}
+
 priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+    if app.shot.asked() is .Some(code) { return code }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -126,6 +141,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     let s = State.new()
     if app.theme.font_dir() is .Some(dir) { s.stats.fonts = app.stats.fonts_from(dir) }
+    if garden_font() is .Some(f) { s.garden.set_font(move f) }
     let i: u64 = 0
     while std.sys.Env.arg(i) is .Some(flag) {
         s.with_flag(flag)
@@ -134,6 +150,9 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
     tell_time(mut s)
     let w = Work.open(mut s)
+    // The picture takes the garden before the window is first drawn, so the shell waits for its opening from the first frame and never
+    // shows for a moment before it.
+    show_garden(mut s)
     if !(s.open_first is .None) { s.ask_open = true }
     while r.next(mut s, windows, draw, on) {
         s.now_ns = r.now_ns()

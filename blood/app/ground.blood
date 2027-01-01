@@ -1,0 +1,158 @@
+/// The ground everything stands on: the garden's picture in its window. What the app hears is told to the picture here (a garden read
+/// again, the clock, motion paused, the goal met, the window hidden), and what the picture has to say comes back from here: where its
+/// opening stands, that the view has come to rest, which subject's label was clicked. What lies right on the picture is drawn here too:
+/// letters its own font lacks, the garden's name as it opens, and how far the shell has arrived.
+///
+/// Each place that changes the picture ends with `settle_ground`, so the screens hear of it in the same turn.
+namespace app
+
+/// The setting that keeps the Pause motion switch, and its two values.
+pub const MOTION_KEY: str = "motion"
+pub const MOTION_ON: str = "on"
+pub const MOTION_PAUSED: str = "paused"
+
+/// Motion is paused, by the switch or by the system's own wish.
+pub fn State.held_still(s: State) -> bool { s.still || s.calm }
+
+/// The hour of the local day, with its fraction, for the sky.
+pub fn State.hour(s: State) -> f64 {
+    std.i64.rem_floor(s.wall_ms + s.zone.offset_s(s.wall_ms) * 1000, 86400000).to_f64() / 3600000.0
+}
+
+// ---- what the picture is told ----
+
+/// What news means for the picture. It hears before the screens do, so they can ask it where things stand.
+priv fn ground_hears(mut s: State, n: News) {
+    match n {
+        .Read => show_garden(mut s)
+        .Another => {
+            s.garden.another()
+            s.press = .None
+            s.garden.let_go()
+            // Another garden has its own wish for motion, and one that holds none moves.
+            if !s.garden.asked_still() { s.still = false }
+            show_garden(mut s)
+        }
+        .Goal(_) => s.garden.rain()
+        .Compose => s.garden.skip()
+        .Settings => s.garden.skip()
+        .Shown => { if !s.shown { s.garden.away() } }
+        _ => {}
+    }
+    s.owed = true
+}
+
+/// The garden as it was last read, or black while it is shut.
+priv fn show_garden(mut s: State) {
+    let Some(g) = s.read else {
+        if s.recovery is .Some(_) { s.garden.shut() }
+        return
+    }
+    if !s.garden.asked_still() && g.settings.lookup(MOTION_KEY) is .Some(m) { s.still = m == MOTION_PAUSED }
+    s.garden.still(s.held_still())
+    s.garden.time(s.hour())
+    s.garden.show(g, s.wall_ms)
+}
+
+/// The switch: motion is paused or goes on, and that is kept. While the system asks for less motion it stays paused and nothing is kept.
+priv fn pause_motion(mut s: State, on: bool) {
+    if s.calm { return }
+    s.still = on
+    s.garden.still(s.held_still())
+    s.owed = true
+    s.ask(.Shell, "", .Set { key: MOTION_KEY, value: if on { MOTION_PAUSED } else { MOTION_ON } })
+}
+
+/// Tells the screens what the picture has come to: the opening has moved on, the view is at rest somewhere new.
+priv fn settle_ground(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let at = s.garden.opening()
+    if at != s.opening {
+        s.opening = at
+        heard(mut s, .Opening, mut cmds)
+    }
+    if s.garden.take_rest() { heard(mut s, .View, mut cmds) }
+}
+
+/// A click on a subject's label: its card opens. A placeholder has none, so its hours stay in sight. False where there is no label.
+priv fn press_label(mut s: State, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) -> bool {
+    let Some(key) = s.garden.label_at(x, y) else { return false }
+    if s.garden.placeholder() {
+        s.garden.pin(key)
+    } else {
+        heard(mut s, .Pointed(key), mut cmds)
+    }
+    true
+}
+
+// ---- what lies on the picture ----
+
+/// What a screen reader says of the picture: what it is, and each subject with the time studied.
+priv fn garden_words(s: State) -> str {
+    let out = "Tilth garden drawn in 3D characters. Drag to turn it, scroll to zoom, click the ground to travel there. Arrow keys move the view and the Home key returns to the tree."
+    let said = s.garden.said()
+    if said.is_empty() { return out }
+    out = "$out Branches of the tree and time studied."
+    for one in said { out = "$out $one." }
+    out
+}
+
+/// Letters the garden's font lacks, each in the middle of its cells.
+priv fn draw_words(s: State, mut v: ui.View<Msg>) {
+    let i: u64 = 0
+    for w in s.garden.words() {
+        let at = v.style(ui.Style { pad: ui.Insets { left: w.x, top: w.y, right: 0.0, bottom: 0.0 } })
+        v.stack_ix(i, ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+            let ink = ui.Color.srgb(w.r, w.g, w.b, w.light.to_f32())
+            v.row("cells", ui.Box { w: .Fixed(w.w), h: .Fixed(w.h), align: .Center, justify: .Center }) { mut v =>
+                app.kit.text(mut v, "word", w.text, app.theme.text(ui.Font.sized(w.size, 0u8), ink))
+                v.decorative()
+            }
+        }
+        i += 1
+    }
+}
+
+/// What a frame costs, with --fps.
+priv fn draw_cost(s: State, mut v: ui.View<Msg>) {
+    let words = s.garden.notes()
+    if words == "" { return }
+    let at = v.style(ui.Style { pad: ui.Insets { left: 64.0, top: 12.0, right: 12.0, bottom: 0.0 } })
+    v.row("cost", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+        app.kit.text(mut v, "words", words, app.theme.text(app.theme.mono(12.0), app.theme.ink2()))
+        v.decorative()
+    }
+}
+
+/// The garden's name and a greeting by the time of day, for a moment at the opening: a slip lying where the composer is about to arrive.
+/// It is not read out, for the wait is short.
+priv fn draw_name(s: State, lead: f32, mut v: ui.View<Msg>) {
+    let share = s.garden.shares().title.to_f32()
+    if share <= 0.0 { return }
+    let foot = v.style(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 15.0 - (1.0 - share) * 10.0 }, opacity: share })
+    v.col("name", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("lead", .Fixed(0.0), .Fill)
+        let slip = v.style(ui.Style { pad: ui.Insets { left: 21.0, top: 1.0, right: 25.0, bottom: 1.0 }, ..app.theme.card() })
+        v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(54.0), gap: 11.0, align: .Center }) { mut v =>
+            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(15.0), app.theme.ink()))
+            v.decorative()
+            app.kit.text(mut v, "title", "Tilth", app.theme.text(app.theme.mono(17.0), app.theme.ink()))
+            v.decorative()
+            v.row("greeting", ui.Box { w: .Hug, h: .Hug, gap: 13.0, align: .Center }) { mut v =>
+                let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fixed(20.0) })
+                v.decorative()
+                app.kit.text(mut v, "words", s.garden.greeting(), app.theme.text(app.theme.sans(15.0), app.theme.ink2()))
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// How far a part of the shell still is from its place, of `way` points, when it has arrived by this share.
+priv fn short_of(share: f64, way: f32) -> f32 { (1.0 - share.to_f32()) * way }
+
+/// A part of the shell that has arrived by this share: it fades in as one.
+priv fn arriving(s: ui.Style, share: f64) -> ui.Style {
+    if share >= 1.0 { return s }
+    ui.Style { opacity: share.to_f32(), group_opacity: true, ..s }
+}

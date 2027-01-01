@@ -473,9 +473,9 @@ priv fn garden(s: app.State, mut v: ui.View<Msg>) {
     }
     let why = if s.calm { "Motion is paused because your system asks for reduced motion." } else { "Leaves, animals and the camera hold still." }
     row(mut v, "motion", "Pause motion", why, "") { mut v =>
-        app.kit.switch(mut v, "switch", "Pause motion", s.still || s.calm, s.calm, Msg.Motion)
+        app.kit.switch(mut v, "switch", "Pause motion", s.held_still(), s.calm, Msg.Motion)
     }
-    if !s.still && !s.calm {
+    if s.garden.can_replay() {
         row(mut v, "replay", "Replay growth", "Watch the garden grow in again.", "") { mut v =>
             app.kit.button(mut v, "go", "Replay", app.kit.Btn { small: true }, Msg.Replay)
         }
@@ -522,7 +522,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             }
         }
         .Motion => { if !s.calm { cmds.send(app.Msg.Still(!s.still)) } }
-        .Replay => { if !s.still && !s.calm { s.garden.replay() } }
+        .Replay => { if s.garden.can_replay() { s.garden.replay() } }
         .Hot(h) => app.settings_hotkeys.on(mut s, move h, mut cmds)
         .Flip(w) => app.settings_desk.flip(mut s, w, mut cmds)
         .Quiet(q) => app.settings_desk.on_quiet(mut s, move q, mut cmds)
@@ -659,7 +659,7 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         s.settings.glide_ns = t_ns
         let rest = goal - now
         // It eases most of the way in a fifth of a second, and goes straight there when nothing may move.
-        let share = if s.still || s.calm { 1.0 } else { (1.0 - (0.0 - dt * 18.0).exp()).to_f32() }
+        let share = if s.held_still() { 1.0 } else { (1.0 - (0.0 - dt * 18.0).exp()).to_f32() }
         to = if rest.abs() <= 0.75 || share >= 1.0 { goal } else { now + rest * share }
         if to == goal { s.settings.glide = .None }
     }

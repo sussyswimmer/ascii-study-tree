@@ -1,0 +1,119 @@
+/// The garden's picture with no window: to look at, to hold against the original's, and to time. With --shot=FILE Tilth draws the garden the flags
+/// ask for, writes the last frame there as a PPM picture, prints what the frames cost and ends:
+///
+///   tilth --shot=garden.ppm --size=1100x720 --points=600 --seed=7 --hour=14 --still
+///
+/// Every flag of app/garden_flags.blood is read, and these:
+///   --size=WxH         the window, in points
+///   --scale=2          pixels to a point
+///   --frames=200       how many frames, at 30 a second
+///   --do=STEPS         what hands do before the last frame, one after another with a + between them:
+///                      click:X,Y  point:X,Y  turn:DX,DY  zoom:F  pan:RIGHT,AHEAD  home  rain  wait:SECONDS
+namespace app.shot
+
+priv fn number(s: str) -> f64 { (try std.json.decode<f64>(s)).ok() ?? 0.0 }
+
+priv fn pair(s: str, mark: str) -> (f64, f64) {
+    let Some(i) = (try s.find(mark)).ok() else { return (number(s), 0.0) }
+    (number(s[0..i]), number(s[i + 1..s.len()]))
+}
+
+priv fn value(args: [str], name: str) -> Option<str> {
+    for a in args { if (try a.strip_prefix("--$name=")).ok() is .Some(v) { return .Some(v.clone()) } }
+    .None
+}
+
+/// A garden with nothing in it: the flags give the subjects, the plants and the rest.
+priv fn bare() -> rules.Garden {
+    rules.Garden {
+        seed: 20261221u32, total_points: 0, sections: [], subjects: [], open_session: .None, start_subject_id: .None, settings: Map.new()
+        today: rules.Today { date: "2026-12-21", focused_s: 0, goal_s: 0, streak_day: false }
+        streak: rules.Streak { current: 0, best: 0, freeze_left: 1 }
+        goals: rules.streak.default_goals(), plants: [], unlocks: [], animals_max: 3, visit: .None, stretch_s: 0, inbox_count: 0
+        tracker: rules.Tracker { on: false, available: false, titles: .On }
+    }
+}
+
+struct Times { all: Vec<f64> = [], ticks: Vec<f64> = [] }
+
+/// One frame, if one is due.
+priv fn frame(mut p: app.garden.Picture, dt: f64, mut t: Times) -> bool needs { std.sys.Clock } {
+    let a = std.sys.Clock.now()
+    if !p.tick(dt, !p.asked_still()) { return false }
+    let b = std.sys.Clock.now()
+    p.paint()
+    let c = std.sys.Clock.now()
+    t.all.push((c - a).to_f64() / 1000000.0)
+    t.ticks.push((b - a).to_f64() / 1000000.0)
+    true
+}
+
+priv fn ppm(p: app.garden.Picture) -> Vec<u8> {
+    let out = std.bytes.of_str("P6\n${p.width()} ${p.height()}\n255\n")
+    let px = p.pixels()
+    let i: u64 = 0
+    while i < px.len() {
+        out.push(px[i])
+        out.push(px[i + 1])
+        out.push(px[i + 2])
+        i += 4
+    }
+    out
+}
+
+/// Draws what --shot asks for and says how it went, as a program's exit code. None when the command line does not ask.
+pub fn asked() -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
+    let .Some(file) = value(args, "shot") else { return .None }
+    let .Some(f) = app.garden_font() else {
+        std.sys.Stdio.eprintln("Tilth: the garden's typeface was not found.")
+        return .Some(1u8)
+    }
+    let p = app.garden.Picture.new()
+    p.set_font(move f)
+    for a in args { let _ = p.flag(a) }
+    let (w, h) = pair(value(args, "size") ?? "1100x720", "x")
+    let scale = number(value(args, "scale") ?? "1")
+    p.resize(w.to_f32(), h.to_f32(), scale.to_f32(), app.theme.COMPOSER_PX)
+    p.time(14.0)
+    p.still(p.asked_still())
+    p.show(bare(), 1782050000000)
+    let t = Times {}
+    let frames = number(value(args, "frames") ?? "40").to_i64()
+    for _ in 0..frames { let _ = frame(mut p, 0.0334, mut t) }
+    for step in (value(args, "do") ?? "").split("+") {
+        let (verb, rest) = match (try step.find(":")).ok() { .Some(i) => (step[0..i].clone(), step[i + 1..step.len()].clone()), .None => (step.clone(), "") }
+        let (x, y) = pair(rest, ",")
+        let secs: f64 = 0.0
+        match verb {
+            "click" => p.click(x.to_f32(), y.to_f32())
+            "point" => p.point_at(x.to_f32(), y.to_f32())
+            "turn" => p.turn(x.to_f32(), y.to_f32())
+            "zoom" => p.zoom(x)
+            "pan" => p.pan(x, y)
+            "home" => p.home()
+            "rain" => p.rain()
+            "wait" => { secs = x }
+            _ => {}
+        }
+        let left = (secs * 30.0).ceil().to_i64()
+        for _ in 0..std.num.max(left, if p.asked_still() { 12 } else { 1 }) { let _ = frame(mut p, 0.0334, mut t) }
+    }
+    try { std.sys.Fs.write_atomic(file, ppm(p))? } catch { _ => {
+        std.sys.Stdio.eprintln("Tilth: the picture could not be written.")
+        return .Some(1u8)
+    } }
+    let sum: f64 = 0.0
+    let worst: f64 = 0.0
+    let at: u64 = 0
+    for i in 0..t.all.len() {
+        sum += t.all[i]
+        if t.all[i] > worst { worst = t.all[i]; at = i }
+    }
+    let last: f64 = 0.0
+    let from = t.all.len() - std.num.min(t.all.len(), 60)
+    for i in from..t.all.len() { last += t.all[i] }
+    let _ = try std.sys.Stdio.write_out("${t.all.len()} frames, mean ${sum / t.all.len().to_f64()} ms, slowest $worst ms (frame $at), the last ${t.all.len() - from} ${last / (t.all.len() - from).to_f64()} ms\n")
+    .Some(0u8)
+}

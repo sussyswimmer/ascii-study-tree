@@ -1,0 +1,53 @@
+/// The garden's opening as it plays (spec 3.4): when it began, how it was ended, and what a frame of it shows. What the story is lives in
+/// scene.opening; this keeps its clock.
+namespace app.garden_opening
+
+/// One opening, or one Replay growth.
+@derive(Copy)
+pub struct Playing {
+    /// Under the shell, as Replay growth: it touches neither the shell nor the name.
+    pub replay: bool
+    /// The second it is held still at, if it is.
+    pub held: Option<f64> = .None
+    /// The tree it grows, as it was when the opening was owed.
+    pub size: scene.opening.OpeningIn
+    /// When its first frame was drawn, in the picture's own ms. Its clock starts there, not when the garden was read.
+    pub from: Option<f64> = .None
+    /// The second it was asked to end at.
+    pub skip_at: Option<f64> = .None
+    /// Where the seed lands: fixed with the first frame.
+    pub heart: base.V3 = base.v3(0.0, 0.0, 0.0)
+    pub state: rules.host.OpeningState = .Wait
+}
+
+/// A new one. A replay never hides the shell.
+pub fn Playing.new(replay: bool, held: Option<f64>, size: scene.opening.OpeningIn) -> Playing {
+    Playing { replay, held, size, state: if replay { .Done } else { .Wait } }
+}
+
+/// The frame it shows at a time, and itself as it is from then on.
+pub fn Playing.at(o: Playing, now: f64) -> (Playing, scene.opening.OpeningFrame) {
+    let from = o.from ?? now
+    let t = o.held ?? ((now - from) / 1000.0)
+    let f = scene.opening.opening_at(t, o.size, .{ skip_at: o.skip_at, replay: o.replay })
+    let state: rules.host.OpeningState = if f.shell && o.state is .Wait { .In } else { o.state }
+    (Playing { from: .Some(from), state, ..o }, f)
+}
+
+/// Asked to end: one that has not begun or is held is over at once (None), another settles within a moment.
+pub fn Playing.ended(o: Playing, now: f64) -> Option<Playing> {
+    if !(o.skip_at is .None) { return .Some(o) }
+    let .Some(from) = o.from else { return .None }
+    if !(o.held is .None) { return .None }
+    let state: rules.host.OpeningState = if o.state is .Wait { .In } else { o.state }
+    .Some(Playing { skip_at: .Some((now - from) / 1000.0), state, ..o })
+}
+
+/// How far the shell's parts have arrived, and the name over the garden: 0 unseen, 1 there.
+@derive(Copy, Eq, Show)
+pub struct Shares {
+    pub rail: f64 = 1.0
+    pub top: f64 = 1.0
+    pub composer: f64 = 1.0
+    pub title: f64 = 0.0
+}

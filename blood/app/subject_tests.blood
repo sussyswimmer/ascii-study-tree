@@ -421,6 +421,8 @@ test "the whole card works from the keyboard: Tab goes through it in order, Esca
         assert d.w.focused() == id
     }
     // The arrows move the garden, as they do with no card: the card has no list of its own.
+    // With motion paused the view is there at once.
+    r.s.garden.still(true)
     let view = r.s.garden.view()
     d.key(mut r, .Right)
     assert r.s.garden.view() != view

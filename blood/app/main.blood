@@ -16,6 +16,10 @@ pub const WIDGET_W: f32 = 240.0
 pub const WIDGET_H: f32 = 200.0
 /// A frame every 33 ms: 30 a second at most.
 pub const FRAME_MS: i64 = 33
+/// How often the sky is looked at when nothing moves.
+pub const SKY_MS: i64 = 15000
+/// The garden's glyphs are cut from this file, one of the shell's own typefaces.
+pub const GARDEN_FONT: str = "JetBrainsMono-Regular.ttf"
 
 // ---- drawing ----
 
@@ -39,8 +43,9 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         } else {
             v.image("picture", ui.Size { w: vp.w, h: vp.h }, s.image)
         }
-        v.describe_image("The garden")
+        v.describe_image(garden_words(s))
         v.on_input(hand)
+        if s.garden.over_label() { v.cursor(.Pointer) }
         // The garden's keys. A field that is being typed in and a menu that is open take theirs first, and so does an open card its Escape.
         // With the keyboard in Settings the arrows scroll that card.
         if !s.settings.keys {
@@ -48,14 +53,32 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             garden_keys(mut v, ui.Mods { shift: true })
         }
         if !s.card_open() { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
+        // The composer stands in the middle of what the sidebar leaves, and the name on the way in stands where the composer will.
+        let lead = app.sidebar.foot_lead(s, vp.w)
+        draw_words(s, mut v)
+        draw_cost(s, mut v)
+        draw_name(s, lead, mut v)
+        // Until the opening lets the shell in there is none to see or to press. Then each part arrives on its own.
+        if s.garden.opening() is .Wait {
+            waking_keys(mut v, ui.Mods {})
+            waking_keys(mut v, ui.Mods { shift: true })
+            return
+        }
+        // The shell is in but the garden still settles, or grows again under it: a letter ends that too.
+        if s.garden.in_opening() {
+            ending_keys(mut v, ui.Mods {})
+            ending_keys(mut v, ui.Mods { shift: true })
+        }
+        let come = s.garden.shares()
 
-        v.row("left", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let left = v.style(arriving(ui.Style {}, come.rail))
+        v.row("left", ui.Box { style: left, w: .Fill, h: .Fill }) { mut v =>
             v.scope("nav", { (move m: app.sidebar.Msg) -> Msg => Msg.Sidebar(move m) }, { mut c => app.sidebar.draw(s, mut c) })
         }
         // The top line, pushed left by a card beside it, or in its own strip above the card where there is no room beside it.
         let beside = s.beside()
         let push: f32 = if beside is .None || strip(beside, vp.w) { 0.0 } else { beside_w(beside, vp.w) + 16.0 }
-        let line = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: 10.0, right: 14.0 + push, bottom: 0.0 } })
+        let line = v.style(arriving(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: 10.0 - short_of(come.top, 8.0), right: 14.0 + push, bottom: 0.0 } }, come.top))
         v.row("line", ui.Box { style: line, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
             v.scope("notes", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw(s, mut c) })
@@ -66,7 +89,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             v.spacer("lead", .Fill, .Fixed(0.0))
             draw_card(s, mut v)
         }
-        let foot = v.style(ui.Style { pad: ui.Insets { left: app.sidebar.foot_lead(s, vp.w), top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP } })
+        let foot = v.style(arriving(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come.composer, 12.0) } }, come.composer))
         v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.spacer("lead", .Fixed(0.0), .Fill)
             v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
@@ -189,7 +212,10 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     match move m {
-        .Frame => frame(mut s)
+        .Frame => {
+            frame(mut s)
+            settle_ground(mut s, mut cmds)
+        }
         .Room(w, room) => {
             if w is .Garden {
                 s.room = room
@@ -200,7 +226,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Closed(w) => {
             match w {
                 .Garden => {
-                    if s.close_hides { s.shown = false } else {
+                    if s.close_hides {
+                        s.shown = false
+                        s.garden.away()
+                    } else {
                         s.quit = true
                         cmds.quit()
                     }
@@ -209,7 +238,10 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
                 .Overlay => { s.overlay_on = false }
             }
         }
-        .Hand(h) => touch(mut s, h)
+        .Hand(h) => {
+            touch(mut s, h, mut cmds)
+            settle_ground(mut s, mut cmds)
+        }
         .Open(p) => {
             if s.panel == p { s.panel = Panel.None } else {
                 s.panel = move p
@@ -220,12 +252,16 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Widget(on) => { s.widget_on = on }
         .Overlay(on) => { s.overlay_on = on }
         .Still(on) => {
-            s.still = on
-            s.owed = true
+            pause_motion(mut s, on)
+            settle_ground(mut s, mut cmds)
         }
         .Due(ask) => s.ask(.Shell, "", move ask)
         .Answered { who, tag, answer } => answered(mut s, who, tag, move answer, mut cmds)
-        .News(n) => heard(mut s, n, mut cmds)
+        .News(n) => {
+            ground_hears(mut s, n)
+            heard(mut s, n, mut cmds)
+            settle_ground(mut s, mut cmds)
+        }
         .Gallery(g) => app.gallery.on(mut s, move g, mut cmds)
         .Sidebar(m) => app.sidebar.on(mut s, move m, mut cmds)
         .Notes(m) => app.notes.on(mut s, move m, mut cmds)

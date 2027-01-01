@@ -234,7 +234,7 @@ pub fn side_shift(open: bool, window_w: f32) -> f32 {
 /// The room kept clear at the left of the window's foot, so that the composer, which stands in the middle of the rest, is clear of the
 /// sidebar once it is no wider than `composer_room`. It grows as the sidebar slides out.
 pub fn foot_lead(s: app.State, window_w: f32) -> f32 {
-    let out: f32 = if s.still { if s.sidebar.is_open() { 1.0 } else { 0.0 } } else { s.sidebar.slide }
+    let out: f32 = if s.held_still() { if s.sidebar.is_open() { 1.0 } else { 0.0 } } else { s.sidebar.slide }
     (2.0 * side_shift(true, window_w) * out).round()
 }
 
@@ -513,7 +513,7 @@ priv fn slide_toward(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         s.sidebar.watch_on = true
         cmds.after(std.time.millis(WATCH_MS), app.Msg.Sidebar(.Watch))
     }
-    if s.still {
+    if s.held_still() {
         s.sidebar.slide = to
         s.sidebar.slide_to = to
         return
