@@ -196,6 +196,37 @@ test "work: while a thread has the garden, asks wait and are answered after it" 
     }
 }
 
+test "work: a file is written by a thread, and the garden is there for others meanwhile" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        w.carry(mut s, Asked { who: .Stats, tag: "bad", ask: .SaveCsv { name: "no name", text: "" } })
+        for r in w.take_replies() { std.test.assert_eq("refused at once", r.answer == Answer.Bad(store.stats.BAD_FILE_NAME), true) }
+        std.test.assert_eq("nothing to write", w.busy(), false)
+        for ask in [Ask.SaveCsv { name: "tilth-a.csv", text: "a,b" }, Ask.ExportJson] {
+            w.carry(mut s, Asked { who: .Stats, tag: "save", ask: ask.clone() })
+            std.test.assert_eq("not yet answered", w.take_replies().len(), 0)
+            std.test.assert_eq("the garden stays", w.busy() && !w.garden_away(), true)
+            w.carry(mut s, Asked { who: .Sidebar, tag: "trash", ask: .Trash })
+            for r in w.take_replies() { std.test.assert_eq("others are served", r.tag == "trash" && r.answer is .Good(.Trash(_)), true) }
+            if move (w.next_job(s)) is .Some(j) {
+                // Into this test's own folder, not into the user's.
+                let jobs = app.slow.jobs()
+                let done = app.slow.results()
+                w.finish(mut s, app.slow.work(j.into_folder(temp.path()), jobs))
+                app.slow.clear(move jobs, move done)
+            }
+            let paths: u64 = 0
+            for r in w.take_replies() { if r.answer is .Good(.Path(p)) { paths += 1; std.test.assert_eq("there", (try { std.sys.Fs.exists(p)? } catch { _ => false }), true) } }
+            std.test.assert_eq("then it says where", paths, 1)
+        }
+        std.test.assert_eq("at rest", w.busy(), false)
+        w.close(s)
+    }
+}
+
 test "work: an export comes back as another garden" {
     provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?

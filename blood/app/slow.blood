@@ -1,5 +1,5 @@
-/// What takes long enough to hold the window still: the list of apps, a big import, a garden's recovery, a file dialog that is a program of its own. Each is a job that a thread of
-/// its own does, and the loop goes on meanwhile. A job that needs the garden takes it along and brings it back, so nobody else can touch it in between.
+/// What takes long enough to hold the window still: the list of apps, a big import, a garden's recovery, a file dialog that is a program of its own, a file on its way
+/// to the disk. Each is a job that a thread of its own does, and the loop goes on meanwhile. A job that needs the garden takes it along and brings it back, so nobody else can touch it in between.
 namespace app.slow
 
 /// How often a dialog is looked at, in ms.
@@ -16,6 +16,8 @@ pub enum What {
     Check { text: str, zone: base.zone.Zone }
     Import { text: str }
     Recover { choice: rules.Recover }
+    /// A new file in the first of the folders that is there.
+    Save { folders: Vec<Option<str>>, name: str, bytes: Vec<u8> }
 }
 
 /// The job behind an ask, when it is a thread's to do.
@@ -148,6 +150,9 @@ pub fn work(move j: Job, until: std.sync.Channel<Job>) -> Done needs { std.sys.E
         .Read { path } => { answer = read_picked(path) }
         .Check { text, zone } => {
             answer = try { .Good(.Import(store.import.look(text, zone, now.ms)?)) } catch { e => .Bad(e.message) }
+        }
+        .Save { folders, name, bytes } => {
+            answer = try { .Good(.Path(store.stats.save_new(store.stats.first_folder(folders)?, name, bytes)?)) } catch { e => .Bad(e.message) }
         }
         _ => {}
     }

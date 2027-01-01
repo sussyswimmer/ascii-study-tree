@@ -3,6 +3,13 @@ namespace app.slow
 
 priv fn now() -> app.keeper.Now { app.keeper.Now { ms: 1800000000000, mono_ms: 1000 } }
 
+/// The same job, with the file it saves going to this folder.
+pub fn Job.into_folder(move j: Job, dir: str) -> Job {
+    let Job { who, tag, what, keeper, now } = move j
+    let what: What = if what is .Save { name, bytes, .. } { .Save { folders: [.Some(dir.clone())], name: name.clone(), bytes: bytes.clone() } } else { what }
+    Job { who, tag, what, keeper: move keeper, now }
+}
+
 test "slow: a file's name, whichever way the slashes lean" {
     std.test.assert_eq("unix", file_name("/a/b/garden.json"), "garden.json")
     std.test.assert_eq("windows", file_name("C:\\a\\garden.json"), "garden.json")
@@ -53,6 +60,31 @@ test "slow: a job goes over, is done and comes back with the garden" {
         std.test.assert_eq("with the garden", came, 1)
         stop(there)
         std.test.assert_eq("after stop", give(there, job(.Shell, "", .Apps { running: [] }, .None, now())), false)
+        clear(move there, move back)
+    }
+}
+
+test "slow: a file is saved in the first folder that is there, and never over another" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let there = jobs()
+        let back = results()
+        let gone = std.path.join(temp.path(), "gone")
+        let said: Vec<str> = []
+        let text: Vec<u8> = []
+        for ch in std.bytes.of_str("a,b") { text.push(ch) }
+        for folders in [[Option.Some(gone.clone()), .Some(temp.path())], [Option.Some(temp.path()), .Some(gone.clone())], [Option.Some(gone.clone()), .None]] {
+            let d = work(job(.Stats, "save", .Save { folders: [folders[0].clone(), folders[1].clone()], name: "tilth-a.csv", bytes: text.clone() }, .None, now()), there)
+            said.push(match d.end().answer {
+                .Good(.Path(p)) => "${file_name(p)}: ${try { std.text.from_utf8_lossy(std.sys.Fs.read(p)?) } catch { _ => "not there" }}"
+                .Bad(why) => why.clone()
+                _ => "something else"
+            })
+        }
+        std.test.assert_eq("first", said[0], "tilth-a.csv: a,b")
+        std.test.assert_eq("again", said[1], "tilth-a (2).csv: a,b")
+        std.test.assert_eq("nowhere", said[2], store.stats.NO_FOLDER)
         clear(move there, move back)
     }
 }

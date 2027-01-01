@@ -11,8 +11,6 @@ priv fn reads_only(ask: Ask) -> bool {
         .WhatsNew => true
         .MarkSeen => true
         .CheckImport { .. } => true
-        .SaveCsv { .. } => true
-        .ExportJson => true
         _ => false
     }
 }
@@ -44,15 +42,28 @@ priv fn from_garden(mut k: app.keeper.Keeper, ask: Ask, now: app.keeper.Now) -> 
         .Resolve { id, action, subject_id, split_at } => .Resolved(store.inbox.resolve_inbox(mut k.home.garden, id, action, subject_id, split_at, now.ms)?)
         .Lockin { response } => { store.detect.lockin_respond(mut k.home.garden, response, now.ms)?; .Done }
         .Stats => .Stats(store.stats.read(mut k.home.garden, now.ms)?)
-        .SaveCsv { name, text } => .Path(saved(name, store.stats.csv_file(name, text)?)?)
-        .ExportJson => .Path(saved(store.stats.export_name(k.home.garden.zone.day(now.ms)), store.stats.export(mut k.home.garden, now.ms)?)?)
         .WhatsNew => .WhatsNew(store.seen.whats_new(mut k.home.garden, now.ms)?)
         .MarkSeen => { store.seen.mark(mut k.home.garden, now.ms)?; .Done }
         _ => .Done
     }
 }
 
-/// Writes a new file into Downloads, or into the home folder when there is none, and says where it went.
-priv fn saved(name: str, bytes: [u8]) -> str needs { std.sys.Env, std.sys.Fs, desk.Sys } fails { rules.names.Refused } {
-    store.stats.save_new(store.stats.first_folder([desk.folders.downloads(), desk.folders.home()])?, name, bytes)?
+/// The file an ask wants in Downloads, when it wants one. What is in it is read here, in no time; a thread writes it, because a slow disk would hold the window.
+priv fn file_of(mut k: app.keeper.Keeper, ask: Ask, now: app.keeper.Now) -> Option<app.slow.What> needs { std.sys.Env, std.sys.Fs, desk.Sys } fails { rules.names.Refused } {
+    match ask {
+        .SaveCsv { name, text } => {
+            k.home.ready()?
+            .Some(saving(name, store.stats.csv_file(name, text)?))
+        }
+        .ExportJson => {
+            k.home.ready()?
+            .Some(saving(store.stats.export_name(k.home.garden.zone.day(now.ms)), store.stats.export(mut k.home.garden, now.ms)?))
+        }
+        _ => .None
+    }
+}
+
+/// Into Downloads, or into the home folder when there is none.
+priv fn saving(name: str, move bytes: Vec<u8>) -> app.slow.What needs { std.sys.Env, std.sys.Fs, desk.Sys } {
+    .Save { folders: [desk.folders.downloads(), desk.folders.home()], name: name.clone(), bytes: move bytes }
 }

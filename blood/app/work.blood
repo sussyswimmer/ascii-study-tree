@@ -178,7 +178,15 @@ pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env,
     }
     let kept = std.mem.replace(mut w.keeper, .None)
     if move kept is .Some(k) {
-        let answer = w.with_garden(mut k, mut s, a.ask)
+        let file: Option<app.slow.What> = .None
+        let refused: Option<str> = .None
+        try { file = file_of(mut k, a.ask, now_of(s))? } catch { e => { refused = .Some(e.message) } }
+        if file is .Some(what) {
+            w.put(move k)
+            w.orders.push(Order { who: a.who, tag: a.tag.clone(), what: move what })
+            return
+        }
+        let answer: Answer = if refused is .Some(why) { .Bad(why) } else { w.with_garden(mut k, mut s, a.ask) }
         w.put(move k)
         w.reply(a.who, a.tag, move answer)
     } else {
