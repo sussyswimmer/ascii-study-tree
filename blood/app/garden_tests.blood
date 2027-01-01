@@ -1,0 +1,114 @@
+namespace app.garden
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
+
+test "the picture is as many pixels as its room has, at the screen's scale" {
+    let p = Picture.new()
+    assert p.width() == 0u32 && p.height() == 0u32 && p.pixels().len() == 0
+    p.resize(1100.0, 720.0, 1.0, 68.0)
+    assert p.width() == 1100u32 && p.height() == 720u32 && p.pixels().len() == 1100 * 720 * 4
+    p.resize(800.0, 600.0, 2.0, 68.0)
+    assert p.width() == 1600u32 && p.height() == 1200u32 && p.scale() == 2.0 && p.pixels().len() == 1600 * 1200 * 4
+    p.resize(400.5, 300.25, 1.5, 68.0)
+    assert p.width() == 601u32 && p.height() == 450u32
+    p.resize(0.0, 300.0, 1.0, 68.0)
+    assert p.width() == 0u32 && p.pixels().len() == 0
+    p.resize(100000.0, 10.0, 1.0, 0.0)
+    assert p.width() == 8192u32
+    p.resize(20.0, 10.0, 0.0, 0.0)
+    assert p.scale() == 1.0 && p.width() == 20u32
+}
+
+test "a frame is owed while time moves, and with motion paused only after a hand or a new size" {
+    let p = Picture.new()
+    assert !p.tick(0.033, true)
+    p.resize(70.0, 50.0, 1.0, 0.0)
+    assert p.tick(0.033, true)
+    p.paint()
+    assert !p.tick(0.033, false)
+    assert p.tick(0.033, true)
+    p.paint()
+    p.turn(10.0, 0.0)
+    assert p.tick(0.0, false)
+    p.paint()
+    assert !p.tick(0.0, false)
+    p.resize(80.0, 50.0, 1.0, 0.0)
+    assert p.tick(0.0, false)
+}
+
+test "the hands move the view: a click goes there, a drag turns, the wheel comes and goes within its limits" {
+    let p = Picture.new()
+    p.resize(700.0, 568.0, 1.0, 68.0)
+    // The middle of what the composer leaves uncovered is where the view looks.
+    p.click(350.0, 250.0)
+    let (x0, y0, yaw0, d0) = p.view()
+    assert near(x0, 0.0) && near(y0, 0.0) && yaw0 == 0.0 && d0 == 1.0
+    p.click(420.0, 250.0)
+    let (x1, y1, _, _) = p.view()
+    assert near(x1, 10.0) && near(y1, 0.0)
+    p.home()
+    let (x2, y2, _, _) = p.view()
+    assert x2 == 0.0 && y2 == 0.0
+    p.turn(100.0, 40.0)
+    let (_, _, yaw, _) = p.view()
+    assert near(yaw, -0.8)
+    p.turn(-100.0, 0.0)
+    p.zoom(0.5)
+    let (_, _, _, d1) = p.view()
+    assert near(d1, 0.5)
+    p.zoom(0.1)
+    let (_, _, _, d2) = p.view()
+    assert d2 == NEAR
+    p.zoom(100.0)
+    let (_, _, _, d3) = p.view()
+    assert d3 == FAR
+    p.zoom(0.0)
+    let (_, _, _, d4) = p.view()
+    assert d4 == FAR
+    assert p.heard() == 9
+}
+
+test "an arrow key is a step of 0.12 of the distance, right across the screen or ahead into the view" {
+    let p = Picture.new()
+    p.resize(700.0, 500.0, 1.0, 0.0)
+    p.pan(1.0, 0.0)
+    let (x, y, _, _) = p.view()
+    assert near(x, 40.0 * KEY_STEP) && near(y, 0.0)
+    p.pan(0.0, 1.0)
+    let (_, y1, _, _) = p.view()
+    assert near(y1, -40.0 * KEY_STEP)
+    p.home()
+    p.zoom(0.5)
+    p.pan(-1.0, 0.0)
+    let (x2, _, _, _) = p.view()
+    assert near(x2, -40.0 * KEY_STEP * 0.5)
+}
+
+test "a painted frame is opaque, lit in the middle and dark at the rim, and the same for the same state" {
+    let p = Picture.new()
+    p.resize(1100.0, 720.0, 1.0, 68.0)
+    let _ = p.tick(0.5, true)
+    p.paint()
+    let px = p.pixels()
+    let lit: u64 = 0
+    for i in 0..(1100u64 * 720) {
+        assert px[i * 4 + 3] == 255u8
+        if px[i * 4] != 0u8 || px[i * 4 + 1] != 0u8 || px[i * 4 + 2] != 0u8 { lit += 1 }
+    }
+    assert lit > 5000 && lit < 400000
+    // The corner is far from the island: black.
+    assert px[0] == 0u8 && px[1] == 0u8 && px[2] == 0u8
+    let sum: u64 = 0
+    for b in px { sum += b.to_u64() }
+    p.paint()
+    let again: u64 = 0
+    for b in p.pixels() { again += b.to_u64() }
+    assert sum == again
+    // A click's ring lights cells that were dimmer.
+    p.click(300.0, 300.0)
+    let _ = p.tick(0.2, true)
+    p.paint()
+    let ringed: u64 = 0
+    for b in p.pixels() { ringed += b.to_u64() }
+    assert ringed != sum
+}

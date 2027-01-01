@@ -1,0 +1,77 @@
+namespace app.theme
+
+@derive(std.Json)
+priv struct ColorCase { hex: str, rgb: Vec<u32>, ink: str, contrast: f64 }
+@derive(std.Json)
+priv struct InkCase { ink: str, on: f64 }
+@derive(std.Json)
+priv struct Vectors { ground: str, least: f64, badgeInks: Vec<str>, colors: Vec<ColorCase>, inks: Vec<InkCase> }
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000000001 }
+
+test "a subject's colour and its ink match the original" {
+    provide { std.sys.Host } {
+        let v = std.json.decode<Vectors>(std.sys.Fs.read_text("app/vectors/theme.json")?)?
+        assert v.colors.len() > 180
+        assert parse_hex(v.ground) is .Some(g) && g == GROUND_RGB
+        assert v.least == BADGE_LEAST
+        for i in 0u64..3 { assert parse_hex(v.badgeInks[i]) is .Some(ink) && ink == BADGE_INKS[i] }
+        for c in v.colors {
+            let t = tint(c.hex)
+            assert t.rgb[0].to_u32() == c.rgb[0] && t.rgb[1].to_u32() == c.rgb[1] && t.rgb[2].to_u32() == c.rgb[2]
+            let .Some(ink) = parse_hex(c.ink) else { assert false; return }
+            assert t.ink_rgb == ink
+            assert near(contrast(t.rgb, t.ink_rgb), c.contrast)
+            assert contrast(t.rgb, t.ink_rgb) >= 4.5
+            assert contrast(t.rgb, GROUND_RGB) >= 3.0
+        }
+        for c in v.inks {
+            let .Some(ink) = parse_hex(c.ink) else { assert false; return }
+            assert near(contrast(ink, GROUND_RGB), c.on)
+        }
+    }
+}
+
+test "the Night tokens keep their contrast" {
+    let ground: [u8; 3] = [14u8, 13u8, 11u8]
+    // Text keeps 4.5 to 1 on the ground, control edges 3 to 1.
+    assert contrast([236u8, 229u8, 214u8], ground) >= 4.5
+    assert contrast([190u8, 182u8, 166u8], ground) >= 4.5
+    assert contrast([164u8, 156u8, 141u8], ground) >= 4.5
+    assert contrast([227u8, 154u8, 99u8], ground) >= 4.5
+    assert contrast([122u8, 115u8, 102u8], ground) >= 3.0
+    assert contrast([236u8, 229u8, 214u8], [42u8, 28u8, 18u8]) >= 4.5
+    assert bone().ink_rgb == ground && contrast(bone().rgb, bone().ink_rgb) >= 4.5
+}
+
+test "tokens are the page's own colours" {
+    let g = ground()
+    assert ui.linear_to_srgb_u8(g.r) == 14u8 && ui.linear_to_srgb_u8(g.g) == 13u8 && ui.linear_to_srgb_u8(g.b) == 11u8
+    // rgba(236, 229, 214, 0.1) on the ground is what a rule between rows shows.
+    let l = line()
+    assert ui.linear_to_srgb_u8(l.r) == 36u8 && ui.linear_to_srgb_u8(l.g) == 35u8 && ui.linear_to_srgb_u8(l.b) == 31u8
+    let h = hover()
+    assert ui.linear_to_srgb_u8(h.r) == 30u8 && ui.linear_to_srgb_u8(h.g) == 28u8 && ui.linear_to_srgb_u8(h.b) == 25u8
+    assert R_CTL == 2.0 && R_CARD == 3.0
+    assert T_SMALL == 12.5 && T_BODY == 14.0 && T_ROW == 14.0 && T_TITLE == 16.0 && T_CLOCK == 22.0
+    assert nav_h(720.0) == 44.0 && nav_h(600.0) == 38.0
+    assert panel_w(1100.0, false) == 340.0 && panel_w(1100.0, true) == 384.0 && panel_w(1000.0, false) == 320.0 && panel_w(1000.0, true) == 340.0
+}
+
+test "a colour that cannot be read is grey" {
+    assert shown("") == NO_COLOR && shown("#12345") == NO_COLOR && shown("#12345g") == NO_COLOR && shown("123456x") == NO_COLOR
+    assert parse_hex("#AbCdEf") is .Some(c) && c == [171u8, 205u8, 239u8]
+}
+
+test "the typefaces are looked for where the program is" {
+    let dirs = font_dirs(.Some("/opt/faces"), .Some("/usr/lib/tilth/tilth"))
+    assert dirs.len() == 4 && dirs[0] == "/opt/faces" && dirs[1] == "/usr/lib/tilth/fonts" && dirs[2] == "app/fonts" && dirs[3] == "fonts"
+    let plain = font_dirs(.None, .None)
+    assert plain.len() == 2 && plain[0] == "app/fonts"
+    assert font_dirs(.Some(""), .None).len() == 2
+    provide { std.sys.Host } {
+        let .Some(dir) = font_dir() else { assert false; return }
+        let set = font_set(dir)
+        assert set.len() == 4
+    }
+}

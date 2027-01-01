@@ -1,0 +1,987 @@
+/// The small parts every screen is built from, in the Night look. Each works from the keyboard, shows focus and carries its role and name.
+/// A part is a function that draws into the view it is given. It keeps no state: what it shows comes in, and what the user does goes out as the
+/// caller's own message.
+namespace app.kit
+
+// ---- layering ----
+
+/// Makes the container just closed take the pointer, so a press or the wheel on the shell never reaches the garden under it.
+/// Buttons and fields inside it still hear their own.
+pub fn solid<Msg>(mut v: ui.View<Msg>) {
+    v.on_input({ (move e: ui.InputEvent) -> ui.Reply<Msg> =>
+        match e.kind {
+            .Down { button: _, clicks: _ } => .Take
+            .Up { button: _ } => .Take
+            _ => .Pass
+        }
+    })
+}
+
+// ---- words and rules ----
+
+/// Words in a style of the theme.
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
+    let st = v.style(style)
+    v.text(key, words, st)
+}
+
+/// The rule between rows.
+pub fn rule<Msg>(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(app.theme.line()) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed(1.0) })
+    v.decorative()
+}
+
+/// The stronger rule between parts.
+pub fn rule2<Msg>(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed(1.0) })
+    v.decorative()
+}
+
+// ---- dot and badge ----
+
+/// A subject's colour dot. An empty or unreadable colour gives the quiet grey.
+pub fn dot<Msg>(mut v: ui.View<Msg>, key: str, color: str) {
+    let fill = if color == "" { app.theme.ink3() } else { app.theme.tint(color).fill() }
+    let st = v.style(ui.Style { bg: .Some(fill), corners: .Circle })
+    v.rect(key, ui.Box { style: st, w: .Fixed(10.0), h: .Fixed(10.0) })
+    v.decorative()
+}
+
+/// An empty ring: where a dot would be and none is picked.
+pub fn ring<Msg>(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(app.theme.edge_line()), corners: .Circle })
+    v.rect(key, ui.Box { style: st, w: .Fixed(10.0), h: .Fixed(10.0) })
+    v.decorative()
+}
+
+/// The room a badge takes: its disc and, round it, the ring of the current one.
+pub const DISC: f32 = 34.0
+
+/// A subject's round badge: a disc in its colour with its short name on it, in the ink that reads there. The current one wears a ring.
+/// It is decoration: whatever holds it names the subject.
+pub fn disc<Msg>(mut v: ui.View<Msg>, key: str, short: str, color: str, current: bool) {
+    let t = app.theme.tint(color)
+    let outer = v.style(ui.Style {
+        pad: ui.Insets.all(3.0)
+        corners: .Circle
+        border_w: if current { 1.0 } else { 0.0 }
+        border: .Some(if current { app.theme.ink() } else { ui.Color.clear() })
+    })
+    v.stack(key, ui.Box { style: outer, w: .Fixed(DISC), h: .Fixed(DISC) }) { mut v =>
+        v.decorative()
+        let face = v.style(ui.Style { bg: .Some(t.fill()), corners: .Circle })
+        v.col("face", ui.Box { style: face, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style { color: .Some(t.ink()), font: ui.Font { letter_spacing: -0.2, ..app.theme.centered(app.theme.mono(11.0)) } })
+            v.text("name", short, st)
+        }
+    }
+}
+
+// ---- icons ----
+
+/// The shell's pictures, each one line drawing on a 24 by 24 field.
+@derive(Copy, Eq, Show)
+pub enum Icon { Garden, Collection, Settings, Pin, Close, Plus, More, Chev, Link, Side, Inbox, Stats, Rules, Grip }
+
+/// An icon's strokes, as a path on the 24 by 24 field.
+pub fn Icon.path(i: Icon) -> str {
+    match i {
+        .Garden => "M5 20h14M12 20v-8M12 12c0-3-2-5-6-5 0 3 2 5 6 5zM12 9c0-3 2-5 6-5 0 3-2 5-6 5z"
+        .Collection => "M5 4h14v16H5zM9 16c0-5 2.5-8 7-8 0 4.5-2.5 8-7 8zM9 16l4-4"
+        .Settings => "M4 7h8M18 7h2M4 17h2M12 17h8M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"
+        .Pin => "M9 4h6M10 4v5l-3 4h10l-3-4V4M12 13v7"
+        .Close => "M6 6l12 12M18 6L6 18"
+        .Plus => "M12 5v14M5 12h14"
+        .More => "M5 12h.01M12 12h.01M19 12h.01"
+        .Chev => "M9 6l6 6-6 6"
+        .Link => "M10 13.5a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10.5a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1-1"
+        .Side => "M4 5h16v14H4zM9 5v14"
+        .Inbox => "M4 13l2.5-8h11L20 13v6H4zM4 13h5l1.5 2.5h3L15 13h5"
+        .Stats => "M4 20h16M7 20v-6M12 20V5M17 20v-9"
+        .Rules => "M12 3l7 3v5c0 4.5-3 7.8-7 10-4-2.2-7-5.5-7-10V6zM9 12l2 2 4-4"
+        .Grip => "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"
+    }
+}
+
+/// How wide an icon's line is on the 24 by 24 field.
+pub fn Icon.stroke(i: Icon) -> f32 {
+    match i { .More => 2.8, .Grip => 2.8, .Chev => 2.0, _ => 1.7 }
+}
+
+/// How large an icon is drawn.
+pub fn Icon.size(i: Icon) -> f32 { if i is .Chev { 14.0 } else { app.theme.ICON } }
+
+priv fn is_letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+
+/// Reads the number at `i` and steps past it. A minus or a second point starts the next number.
+priv fn number(b: [u8], mut i: u64) -> f64 {
+    while i < b.len() && (b[i] == 32u8 || b[i] == 44u8) { i += 1 }
+    let sign: f64 = 1.0
+    if i < b.len() && b[i] == 45u8 { sign = -1.0; i += 1 }
+    let whole: f64 = 0.0
+    while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 { whole = whole * 10.0 + (b[i] - 48u8).to_f64(); i += 1 }
+    let part: f64 = 0.0
+    let unit: f64 = 0.1
+    if i < b.len() && b[i] == 46u8 {
+        i += 1
+        while i < b.len() && b[i] >= 48u8 && b[i] <= 57u8 { part += (b[i] - 48u8).to_f64() * unit; unit = unit * 0.1; i += 1 }
+    }
+    sign * (whole + part)
+}
+
+/// One stroke of a path, in the field's own units.
+@derive(Copy, Eq, Show)
+pub enum Stroke {
+    Line { x0: f64, y0: f64, x1: f64, y1: f64 }
+    Curve { x0: f64, y0: f64, ax: f64, ay: f64, bx: f64, by: f64, x1: f64, y1: f64 }
+    /// Part of a circle from angle `from` to angle `to`, in radians, y downward.
+    Arc { cx: f64, cy: f64, r: f64, from: f64, to: f64 }
+}
+
+/// A path's strokes: move, line, horizontal, vertical, curve, arc of a circle and close, absolute or from the pen.
+pub fn strokes(d: str) -> Vec<Stroke> {
+    let out: Vec<Stroke> = []
+    let b: [u8] = d
+    let i: u64 = 0
+    let cmd: u8 = 0u8
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let sx: f64 = 0.0
+    let sy: f64 = 0.0
+    while i < b.len() {
+        let ch = b[i]
+        if ch == 32u8 || ch == 44u8 { i += 1; continue }
+        if is_letter(ch) {
+            cmd = ch
+            i += 1
+            if cmd == 122u8 || cmd == 90u8 {
+                if x != sx || y != sy { out.push(Stroke.Line { x0: x, y0: y, x1: sx, y1: sy }) }
+                x = sx
+                y = sy
+            }
+            continue
+        }
+        let rel = cmd >= 97u8
+        let ox: f64 = if rel { x } else { 0.0 }
+        let oy: f64 = if rel { y } else { 0.0 }
+        if cmd == 77u8 || cmd == 109u8 {
+            x = ox + number(b, mut i)
+            y = oy + number(b, mut i)
+            sx = x
+            sy = y
+            // Further pairs after a move are lines.
+            cmd = if rel { 108u8 } else { 76u8 }
+        } else if cmd == 76u8 || cmd == 108u8 {
+            let nx = ox + number(b, mut i)
+            let ny = oy + number(b, mut i)
+            out.push(Stroke.Line { x0: x, y0: y, x1: nx, y1: ny })
+            x = nx
+            y = ny
+        } else if cmd == 72u8 || cmd == 104u8 {
+            let nx = ox + number(b, mut i)
+            out.push(Stroke.Line { x0: x, y0: y, x1: nx, y1: y })
+            x = nx
+        } else if cmd == 86u8 || cmd == 118u8 {
+            let ny = oy + number(b, mut i)
+            out.push(Stroke.Line { x0: x, y0: y, x1: x, y1: ny })
+            y = ny
+        } else if cmd == 67u8 || cmd == 99u8 {
+            let ax = ox + number(b, mut i)
+            let ay = oy + number(b, mut i)
+            let bx = ox + number(b, mut i)
+            let by = oy + number(b, mut i)
+            let nx = ox + number(b, mut i)
+            let ny = oy + number(b, mut i)
+            out.push(Stroke.Curve { x0: x, y0: y, ax, ay, bx, by, x1: nx, y1: ny })
+            x = nx
+            y = ny
+        } else if cmd == 65u8 || cmd == 97u8 {
+            let r0 = number(b, mut i)
+            let _ry = number(b, mut i)
+            let _turn = number(b, mut i)
+            let large = number(b, mut i) != 0.0
+            let sweep = number(b, mut i) != 0.0
+            let nx = ox + number(b, mut i)
+            let ny = oy + number(b, mut i)
+            let hx = (x - nx) / 2.0
+            let hy = (y - ny) / 2.0
+            let d2 = hx * hx + hy * hy
+            if d2 > 0.0 {
+                // A radius too short to reach is stretched until it does.
+                let r = if r0 * r0 < d2 { d2.sqrt() } else { r0 }
+                let k = ((r * r - d2).max(0.0) / d2).sqrt() * (if large != sweep { 1.0 } else { -1.0 })
+                let cx = k * hy + (x + nx) / 2.0
+                let cy = -k * hx + (y + ny) / 2.0
+                let from = (y - cy).atan2(x - cx)
+                let to = (ny - cy).atan2(nx - cx)
+                let turn = to - from
+                if sweep && turn < 0.0 { turn += std.f64.TAU }
+                if !sweep && turn > 0.0 { turn -= std.f64.TAU }
+                out.push(Stroke.Arc { cx, cy, r, from, to: from + turn })
+            }
+            x = nx
+            y = ny
+        } else {
+            // A letter this reader does not know: skip what follows it.
+            i += 1
+        }
+    }
+    out
+}
+
+/// Draws a path's strokes into a canvas, the field's unit being `k` points, with round ends and corners.
+pub fn paint_path(mut c: ui.canvas.Ctx, d: str, k: f32, width: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+    for s in strokes(d) {
+        match s {
+            .Line { x0, y0, x1, y1 } => c.line(ui.canvas.Pt.new(x0.to_f32() * k, y0.to_f32() * k), ui.canvas.Pt.new(x1.to_f32() * k, y1.to_f32() * k), st)
+            .Curve { x0, y0, ax, ay, bx, by, x1, y1 } => c.cubic_bezier(
+                ui.canvas.Pt.new(x0.to_f32() * k, y0.to_f32() * k),
+                ui.canvas.Pt.new(ax.to_f32() * k, ay.to_f32() * k),
+                ui.canvas.Pt.new(bx.to_f32() * k, by.to_f32() * k),
+                ui.canvas.Pt.new(x1.to_f32() * k, y1.to_f32() * k),
+                st,
+            )
+            .Arc { cx, cy, r, from, to } => c.arc(ui.canvas.Pt.new(cx.to_f32() * k, cy.to_f32() * k), r.to_f32() * k, from.to_f32(), to.to_f32(), st)
+        }
+    }
+}
+
+/// An icon in an ink. It is decoration: the button that holds it has the name.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
+    let size = which.size()
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_path(mut c, which.path(), size / 24.0, which.stroke() * size / 24.0, ink) }
+    v.decorative()
+}
+
+/// A square button that holds one icon and is named by `label`. `on` shows it held down (a pin that is set).
+/// Its focus and its action are on the child "action".
+pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, move msg: Msg) {
+    icon_button_sized(mut v, key, label, which, on, app.theme.ICON_BTN, app.theme.ICON_BTN, move msg)
+}
+
+/// The same in a box of another size: the rail's entries are 44 wide and as tall as a nav row.
+pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, w: f32, h: f32, move msg: Msg) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        let lit = on || v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink3() })
+        }
+    }
+}
+
+// ---- the glyph meter ----
+
+/// How many of a meter's cells are lit.
+pub fn meter_lit(on: f64, cells: u64) -> u64 {
+    if !(on > 0.0) { return 0 }
+    let whole = on.floor()
+    if whole >= cells.to_f64() { cells } else { whole.to_u64() }
+}
+
+/// A meter drawn in characters, as the garden is: heavy cells for the part done, light ones for the rest. It is decoration: the figure it
+/// stands for is written beside it or named by whatever holds it.
+pub fn meter<Msg>(mut v: ui.View<Msg>, key: str, on: f64, cells: u64) {
+    let lit = meter_lit(on, cells)
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.decorative()
+        let font = ui.Font { letter_spacing: -0.6, ..app.theme.mono(11.0) }
+        if lit > 0 { text(mut v, "on", "\u{2501}".repeat(lit), app.theme.text(font, app.theme.leaf())) }
+        if cells > lit { text(mut v, "off", "\u{2500}".repeat(cells - lit), app.theme.text(font, app.theme.ink4())) }
+    }
+}
+
+// ---- buttons ----
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A ruled box with its word.
+    Plain
+    /// The one filled button of a screen: it grows the tree or carries the screen forward.
+    Primary
+    /// A choice that takes something away: a bright edge.
+    Strong
+    /// The quiet way out.
+    Quiet
+}
+
+/// How a button is drawn.
+@derive(Copy)
+pub struct Btn {
+    pub kind: Kind = .Plain
+    /// 30 tall with small words, for a row or a card's foot.
+    pub small: bool = false
+    /// A primary button's colour and ink: the subject it is about to start. None is plain bone with black words.
+    pub tint: Option<app.theme.Tint> = .None
+    pub disabled: bool = false
+    pub w: ui.Sizing = .Hug
+}
+
+/// A button with its word. A disabled one keeps its role and name and does nothing. The press, the focus and the name are the child
+/// "action", as in every control of the kit.
+pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg) {
+    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
+    let look = match spec.kind {
+        .Plain => app.theme.button(h)
+        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
+        .Strong => app.theme.button_strong(h)
+        .Quiet => app.theme.button_quiet(h)
+    }
+    word_button(mut v, key, label, label, spec.w, h, look, spec.disabled, move msg)
+}
+
+/// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
+priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, move msg: Msg) {
+    let hugs = w is .Hug
+    v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let none = ui.Insets.zero()
+        let st = if dead {
+            v.style(ui.Style { pad: none, opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+        } else {
+            v.style(ui.Style { pad: none, focus_for: id, ..look })
+        }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        if dead { v.describe(ui.DISABLED, "") }
+        let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
+        // A ruled box keeps its words inside its rule.
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
+        let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
+        v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: .Some(ink), font: look.font, opacity: if dead { 0.45 } else { 1.0 } })
+            v.text("word", word, t)
+        }
+    }
+}
+
+// ---- a settings row ----
+
+/// One setting: its name and an optional note on the left, its control on the right. Every setting in a panel is one of these, so a panel
+/// reads as one column of names and one of controls.
+pub fn set_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, note: str, control: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 44.0, gap: 14.0, align: .Center }) { mut v =>
+        v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            text(mut v, "label", label, app.theme.label())
+            if note != "" { text(mut v, "note", note, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3())) }
+        }
+        v.row("ctl", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
+    }
+}
+
+/// A value shown where a control would be: a figure, a time, a key.
+pub fn set_value<Msg>(mut v: ui.View<Msg>, key: str, words: str) { text(mut v, key, words, app.theme.figure()) }
+
+// ---- the switch ----
+
+pub const SWITCH_W: f32 = 78.0
+pub const SWITCH_H: f32 = 32.0
+
+/// An on/off switch: a track and a knob, with its state in a word beside it, so colour and place are never the only cue.
+/// `label` names it for a screen reader. Its focus and its action are on the child "action".
+pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, disabled: bool, move msg: Msg) {
+    let fade = v.style(ui.Style { opacity: if disabled { 0.55 } else { 1.0 } })
+    v.stack(key, ui.Box { style: fade, w: .Fixed(SWITCH_W), h: .Fixed(SWITCH_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style {
+            radius: app.theme.R_CTL
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(if disabled { ui.Color.clear() } else { app.theme.hover() })
+            pressed_bg: .Some(if disabled { ui.Color.clear() } else { app.theme.hover() })
+            pad: ui.Insets.zero()
+            focus_for: id
+        })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_switch(on)
+        v.describe_label(label)
+        if disabled { v.describe(ui.DISABLED, "") }
+        let face = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+        v.row("face", ui.Box { style: face, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            let word = v.style(app.theme.text(app.theme.righted(app.theme.medium(app.theme.T_SMALL)), if on { app.theme.ink() } else { app.theme.ink3() }))
+            v.text_box("word", if on { "On" } else { "Off" }, .Fixed(22.0), .Hug, word)
+            let track = v.style(ui.Style {
+                pad: ui.Insets { left: if on { 20.0 } else { 4.0 }, top: 4.0, right: 0.0, bottom: 0.0 }
+                radius: app.theme.R_CTL
+                border_w: 1.0
+                border: .Some(if on { app.theme.ink() } else { app.theme.edge_line() })
+                bg: .Some(if on { app.theme.ink() } else { app.theme.well() })
+            })
+            v.row("track", ui.Box { style: track, w: .Fixed(36.0), h: .Fixed(20.0) }) { mut v =>
+                let knob = v.style(ui.Style { radius: 1.0, bg: .Some(if on { app.theme.ground() } else { app.theme.edge_line() }) })
+                v.rect("knob", ui.Box { style: knob, w: .Fixed(12.0), h: .Fixed(12.0) })
+            }
+        }
+    }
+}
+
+// ---- steps and the stepper ----
+
+/// "Step 1 of 2".
+pub fn steps_text(at: u64, of: u64) -> str { "Step $at of $of" }
+
+/// A step's mark: filled up to the current one.
+pub fn steps_mark(i: u64, at: u64) -> str { if i + 1 <= at { "\u{25cf}" } else { "\u{25cb}" } }
+
+/// Where a short sequence stands: one mark a step, the current one lit, with the same in words for everyone. The marks are decoration.
+pub fn steps<Msg>(mut v: ui.View<Msg>, key: str, at: u64, of: u64) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        v.row("marks", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.decorative()
+            for i in 0..of {
+                let ink = if i + 1 == at { app.theme.ink() } else if i + 1 < at { app.theme.ink3() } else { app.theme.ink4() }
+                let st = v.style(app.theme.text(app.theme.mono(10.0), ink))
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v => v.text("mark", steps_mark(i, at), st) }
+            }
+        }
+        text(mut v, "text", steps_text(at, of), app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink3()))
+    }
+}
+
+/// What a stepper shows and says.
+pub struct Stepper {
+    /// The value between the two buttons.
+    pub value: str
+    /// The value's name for a screen reader ("Animals on screen: 3").
+    pub value_label: str
+    /// The names of the two buttons ("One animal fewer", "One animal more").
+    pub less_label: str
+    pub more_label: str
+    /// Whether each way is still open. At its limit a button keeps its place and its name, and does nothing.
+    pub can_less: bool = true
+    pub can_more: bool = true
+}
+
+/// A stepper: less, the value, more. The buttons are the children "less" and "more".
+pub fn stepper<Msg>(mut v: ui.View<Msg>, key: str, spec: Stepper, move less: Msg, move more: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        step(mut v, "less", "-", spec.less_label, spec.can_less, move less)
+        let st = v.style(app.theme.text(app.theme.centered(app.theme.mono(13.0)), app.theme.ink()))
+        v.text_box("value", spec.value, .Hug, .Hug, st)
+        v.describe_label(spec.value_label)
+        v.describe_live_polite()
+        step(mut v, "more", "+", spec.more_label, spec.can_more, move more)
+    }
+}
+
+priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, move msg: Msg) {
+    let look = ui.Style {
+        radius: app.theme.R_CTL
+        border_w: 1.0
+        border: .Some(app.theme.edge_line())
+        hover_border: .Some(app.theme.ink2())
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(app.theme.hover())
+        pressed_bg: .Some(app.theme.press())
+        color: .Some(app.theme.ink())
+        font: app.theme.centered(app.theme.mono(16.0))
+        pad: ui.Insets.zero()
+    }
+    word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, move msg)
+}
+
+// ---- segments ----
+
+/// One choice out of a few, side by side in one ruled box: the picked one in inverse video. A group of radio buttons named `label`.
+/// Left and Right move the pick. Choice `i` is the child at index `i`, and its button is "cell"/"b" in it.
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], picked: u64, send: |u64| -> Msg) {
+    let n = options.len()
+    let frame = v.style(ui.Style { radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), clip_children: true, pad: ui.Insets.all(1.0) })
+    v.row(key, ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
+        v.describe_label(label)
+        for i in 0..n {
+            let on = i == picked
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                if i > 0 {
+                    let bar = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                    v.rect("bar", ui.Box { style: bar, w: .Fixed(1.0), h: .Fixed(26.0) })
+                    v.decorative()
+                }
+                let id = v.scope_id().child("cell").child("b")
+                let st = v.style(ui.Style {
+                    focus_for: id
+                    pad: ui.Insets.zero()
+                    bg: .Some(if on { app.theme.accent() } else { ui.Color.clear() })
+                    hover_bg: .Some(if on { app.theme.accent() } else { app.theme.hover() })
+                    pressed_bg: .Some(if on { app.theme.accent() } else { app.theme.press() })
+                })
+                v.stack("cell", ui.Box { w: .Hug, h: .Fixed(26.0) }) { mut v =>
+                    v.button_box("b", "", .Fill, .Fill, st, send(i))
+                    v.describe_label(options[i])
+                    v.describe_radio(on)
+                    if n > 0 {
+                        v.on_key(.Right, ui.Mods {}, send((picked + 1) % n))
+                        v.on_key(.Left, ui.Mods {}, send((picked + n - 1) % n))
+                    }
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+                    v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.decorative()
+                        let font = if on { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
+                        let lit = on || v.is_hovered(id)
+                        text(mut v, "word", options[i], app.theme.text(font, if on { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink2() }))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- the text field ----
+
+/// Where something is typed, with a name for a screen reader and a hint shown while it is empty. Every change sends the whole text.
+/// The field itself is the child "in": give it focus with `cmds.focus(...child(key).child("in"))`.
+pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, w: ui.Sizing, send: |move str| -> Msg) {
+    field_keys(mut v, key, label, value, hint, w, send, .None, .None)
+}
+
+/// The same with Enter and Escape of its own: Enter saves, Escape cancels, while the field has the keyboard.
+pub fn field_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, w: ui.Sizing, send: |move str| -> Msg, move enter: Option<Msg>, move escape: Option<Msg>) {
+    v.stack(key, ui.Box { w, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
+        let st = v.style(app.theme.field())
+        // The field shows the words it is declared with while it is empty, and is named apart from them.
+        v.field("in", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, send)
+        v.describe_label(label)
+        if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }
+        if move escape is .Some(msg) { v.on_key(.Escape, ui.Mods {}, move msg) }
+    }
+}
+
+// ---- chips, tags and counts ----
+
+/// A word a rule looks for, or a key: mono on a pressed ground.
+pub fn chip<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 1.0), radius: app.theme.R_CTL, bg: .Some(app.theme.press()) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        text(mut v, "words", words, app.theme.text(ui.Font { line_height: 18.0, trim_line_height: false, ..app.theme.mono(12.0) }, app.theme.ink()))
+    }
+}
+
+/// A chip that can be taken away: its words, then a small button named `remove_label` ("Remove macro"). The button is the child "x".
+pub fn chip_x<Msg>(mut v: ui.View<Msg>, key: str, words: str, remove_label: str, move remove: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 1.0, right: 1.0, bottom: 1.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.press()) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        text(mut v, "words", words, app.theme.text(ui.Font { line_height: 18.0, trim_line_height: false, ..app.theme.mono(12.0) }, app.theme.ink()))
+        v.stack("x", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0) }) { mut v =>
+            let id = v.scope_id().child("action")
+            let b = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.over(app.theme.press(), app.theme.PRESS)), pressed_bg: .Some(app.theme.over(app.theme.press(), app.theme.LINE_2)), pad: ui.Insets.zero() })
+            v.button_box("action", "", .Fill, .Fill, b, move remove)
+            v.describe_label(remove_label)
+            let lit = v.is_hovered(id)
+            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                v.canvas_static("icon", ui.Size { w: 10.0, h: 10.0 }) { mut c => paint_path(mut c, Icon.Close.path(), 10.0 / 24.0, 1.3, if lit { app.theme.ink() } else { app.theme.ink2() }) }
+            }
+        }
+    }
+}
+
+/// A quiet word in a ruled box: what kind of thing a row is.
+pub fn tag<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 1.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line2()) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        text(mut v, "words", words, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_SMALL) }, app.theme.ink2()))
+    }
+}
+
+/// A count in inverse video: how many wait.
+pub fn count<Msg>(mut v: ui.View<Msg>, key: str, n: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0), radius: app.theme.R_CTL, bg: .Some(app.theme.accent()) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed(18.0), min_w: 18.0, align: .Center, justify: .Center }) { mut v =>
+        text(mut v, "n", n, app.theme.text(app.theme.centered(app.theme.mono(12.0)), app.theme.on_accent()))
+    }
+}
+
+// ---- slips ----
+
+/// A problem said in place: a warm ground with a warm line at its left, in plain ink.
+pub fn problem<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
+    let st = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
+        v.decorative()
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+        v.col("body", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+            text(mut v, "words", words, app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink()))
+            v.describe_live_polite()
+        }
+    }
+}
+
+/// A note over the garden: one line on the ground, ruled round, after the garden's own mark. It takes the pointer.
+pub fn note<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), radius: app.theme.R_CTL, ..app.theme.card() })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        text(mut v, "mark", "\u{25c6}", app.theme.text(app.theme.mono(10.0), app.theme.leaf()))
+        v.decorative()
+        text(mut v, "words", words, app.theme.body())
+        v.describe_live_polite()
+    }
+    solid(mut v)
+}
+
+/// A banner slip: a line the shell says over the composer, with room for a button or two after it. It takes the pointer.
+pub fn banner<Msg>(mut v: ui.View<Msg>, key: str, words: str, actions: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 6.0, right: 6.0, bottom: 6.0 }, ..app.theme.card() })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        text(mut v, "words", words, app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink2()))
+        actions(mut v)
+    }
+    solid(mut v)
+}
+
+// ---- cards ----
+
+/// A part that lies on the garden: the ground, ruled round with the one hairline. It takes the pointer, so nothing under it hears a press.
+pub fn card<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, pad: ui.Insets, body: |mut ui.View<Msg>| -> ()) {
+    let inside = ui.Insets { left: pad.left + 1.0, top: pad.top + 1.0, right: pad.right + 1.0, bottom: pad.bottom + 1.0 }
+    let st = v.style(ui.Style { pad: inside, ..app.theme.card() })
+    v.col(key, ui.Box { style: st, ..b }) { mut v => body(mut v) }
+    solid(mut v)
+}
+
+/// How a card beside the garden is named and sized.
+pub struct PanelSpec {
+    pub label: str
+    /// A count beside the name: "4 of 24", "2 waiting".
+    pub count: str = ""
+    /// The Rules and Review inbox cards are wider.
+    pub wide: bool = false
+    /// A width of the card's own, such as the Stats card's 840. 0 for the theme's.
+    pub width: f32 = 0.0
+    /// Where the card's top is in the window: 16, or 42 under the top line's own strip in a narrow window.
+    pub top: f32 = 16.0
+    /// What is kept free under the card, so it is never over the composer.
+    pub foot: f32 = 88.0
+}
+
+/// A card's head: its name, a count and Close, with the rule under it.
+pub const PANEL_HEAD_H: f32 = 52.0
+
+/// How tall a card's body may be in a window this tall before it scrolls.
+pub fn panel_body_max(window_h: f32, top: f32, foot: f32) -> f32 {
+    let room = window_h - top - foot - PANEL_HEAD_H
+    if room < 60.0 { 60.0 } else { room }
+}
+
+/// The card beside the garden: its name in the garden's hand, an optional count, a close button, and under a rule that runs from edge to
+/// edge a body that scrolls when it is taller than the window allows. A dialog named `spec.label`. Escape closes it while nothing inside
+/// takes the key. The close button is "head" / "close" / "action", and what `body` draws is under the scroll "body" / "in".
+/// A screen's card has the key "card", so the app finds it to bring a focused control into sight.
+/// The hairline round it lies outside its width, as the original's does: the box is 2 wider than the theme's panel width.
+pub fn panel<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, spec: PanelSpec, move close: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let vp = v.vp()
+    // Never wider than the window leaves beside the rail, 16 clear on each side.
+    let room = (vp.w - app.theme.RAIL - 32.0).max(120.0)
+    let w = (if spec.width > 0.0 { spec.width } else { app.theme.panel_w(vp.w, spec.wide) }).min(room)
+    let st = v.style(ui.Style { pad: ui.Insets.all(1.0), ..app.theme.card() })
+    v.col(key, ui.Box { style: st, w: .Fixed(w + 2.0), h: .Hug }) { mut v =>
+        v.describe_dialog()
+        v.describe_label(spec.label)
+        v.key(.Escape, ui.Mods {}, close.clone())
+        let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 6.0, right: 8.0, bottom: 0.0 } })
+        v.row("head", ui.Box { style: head, w: .Fill, h: .Fixed(PANEL_HEAD_H - 1.0), gap: 8.0, align: .Center }) { mut v =>
+            text(mut v, "title", spec.label, ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
+            v.describe_heading()
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            if spec.count != "" { text(mut v, "count", spec.count, app.theme.text(app.theme.mono(12.0), app.theme.ink2())) }
+            icon_button(mut v, "close", "Close ${spec.label}", .Close, false, move close)
+        }
+        rule2(mut v, "rule")
+        v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: panel_body_max(vp.h, spec.top, spec.foot) }) { mut v =>
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 16.0 } })
+            v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => body(mut v) }
+        }
+    }
+    solid(mut v)
+}
+
+/// How much of a card's body is kept clear above and below the control that has the keyboard: a third of it, 160 at most.
+/// Tab goes only to controls that are drawn, so the next one has to be in sight before it can be reached.
+pub fn reveal_lead(body_h: f32) -> f32 { (body_h / 3.0).min(160.0) }
+
+/// How far a card's body is to be scrolled so that a control the keyboard moved to is in sight with `reveal_lead` clear on the side it
+/// was near. `focus` and `body` are where the control and the body are drawn now, and `scroll` how far the body is scrolled. The body
+/// itself stops at its ends.
+pub fn reveal_to(focus: ui.Rect, body: ui.Rect, scroll: f32) -> f32 {
+    let lead = reveal_lead(body.h)
+    let above = body.y + lead - focus.y
+    if above > 0.0 { return (scroll - above).max(0.0) }
+    let below = focus.y + focus.h - (body.y + body.h - lead)
+    if below > 0.0 { return scroll + below }
+    scroll
+}
+
+/// Whether the node `id` is inside the node `within`, as a screen reader is told it.
+pub fn inside<Msg>(w: ui.Scene<Msg>, id: ui.Id, within: ui.Id) -> bool {
+    let at = id
+    for _ in 0..64 {
+        if at.is_none() { return false }
+        if at == within { return true }
+        let .Some(n) = w.a11y.node(at) else { return false }
+        at = n.parent
+    }
+    false
+}
+
+/// Brings the control that has the keyboard's focus into sight, when it is in the body of the panel `card` and scrolled out of it.
+/// Called when the focus has moved. True when the body was scrolled.
+pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, t_ns: u64) -> bool {
+    let at = w.focused()
+    if at.is_none() || !w.focus_visible() { return false }
+    let body = card.child("body")
+    if !inside(w, at, card) || at == card.child("head").child("close").child("action") { return false }
+    let .Some(f) = w.rect_of(at) else { return false }
+    let .Some(b) = w.rect_of(body) else { return false }
+    let now = w.scroll_of(body)
+    let to = reveal_to(f, b, now)
+    if to == now { return false }
+    w.set_host_scroll(body, to, .Settled, t_ns)
+}
+
+/// A part of a panel under its own small heading, ruled off from what is above it.
+pub fn block<Msg>(mut v: ui.View<Msg>, key: str, heading: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.spacer("lead", .Fill, .Fixed(18.0))
+        rule(mut v, "rule")
+        v.spacer("air", .Fill, .Fixed(14.0))
+        text(mut v, "heading", heading, app.theme.strong())
+        v.describe_heading()
+        v.spacer("under", .Fill, .Fixed(6.0))
+        body(mut v)
+    }
+}
+
+/// One fact of a panel: its name on the left, its figure on the right, under a rule.
+pub fn fact<Msg>(mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        rule(mut v, "rule")
+        let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 9.0) })
+        v.row("row", ui.Box { style: st, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            text(mut v, "name", name, app.theme.body2())
+            v.spacer("gap", .Fill, .Fixed(0.0))
+            text(mut v, "value", value, app.theme.figure())
+        }
+    }
+}
+
+// ---- rows of a list ----
+
+/// How a list row is laid out.
+@derive(Copy)
+pub struct Row {
+    pub h: f32 = 34.0
+    pub gap: f32 = 9.0
+    pub pad_left: f32 = 13.0
+    pub pad_right: f32 = 10.0
+    /// The one that is open or picked: a pressed ground and heavier words.
+    pub current: bool = false
+}
+
+/// A nav entry's row: taller, with its icon further from its name.
+pub fn nav_row(h: f32, current: bool) -> Row { Row { h, gap: 13.0, pad_left: 9.0, pad_right: 12.0, current } }
+
+/// A row that can be picked, named `label`. `face` draws what it shows (a dot, the name, a figure), which is decoration: the name is the
+/// row's. Its focus and its action are on the child "action".
+pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(spec.h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: spec.pad_left, top: 0.0, right: spec.pad_right, bottom: 0.0 } })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: spec.gap, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v)
+        }
+    }
+}
+
+/// The words of a row, in the weight its state asks for. They give way to what stands beside them.
+pub fn row_name<Msg>(mut v: ui.View<Msg>, key: str, words: str, current: bool) {
+    let st = v.style(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, app.theme.ink()))
+    v.text_box(key, words, .Fill, .Hug, st)
+}
+
+// ---- the popup menu ----
+
+/// One entry of a menu.
+pub struct MenuItem {
+    pub label: str
+    pub disabled: bool = false
+    /// A choice that takes something away, in heavier words.
+    pub strong: bool = false
+    /// The one of a set that is on: it carries a mark at its right.
+    pub checked: bool = false
+}
+
+/// Where a menu is and which entry the keys are on. Closed when `open` is false.
+@derive(Copy, Eq, Show)
+pub struct MenuState {
+    pub open: bool = false
+    /// Where it opens, in points: by a button, or where the pointer right-clicked.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub at: u64 = 0
+}
+
+/// What the user did in a menu.
+@derive(Copy, Eq, Show)
+pub enum MenuMsg {
+    /// The keys moved by this many entries.
+    Move(i64)
+    First
+    Last
+    /// An entry was chosen.
+    Pick(u64)
+    /// Enter or Space on the entry the keys are on.
+    PickAt
+    /// Escape, Tab or a press outside. `refocus` says whether focus goes back to what opened the menu (not after a press elsewhere).
+    Close { refocus: bool }
+}
+
+pub const MENU_ITEM_H: f32 = 34.0
+pub const MENU_MIN_W: f32 = 204.0
+pub const MENU_MAX_W: f32 = 280.0
+
+/// Opens the menu at a place with the keys on the first entry that can be chosen.
+pub fn MenuState.open_at(x: f32, y: f32, items: [MenuItem]) -> MenuState {
+    let s = MenuState { open: true, x, y, at: 0 }
+    s.at = menu_next(items, items.len(), 1)
+    s
+}
+
+/// The entry `step` away from `from` that can be chosen, going round. `from` may be one past the end, to start from outside.
+priv fn menu_next(items: [MenuItem], from: u64, step: i64) -> u64 {
+    let n = items.len()
+    if n == 0 { return 0 }
+    let at = if from >= n { if step > 0 { n - 1 } else { 0 } } else { from }
+    for _ in 0..n {
+        at = if step > 0 { (at + 1) % n } else { (at + n - 1) % n }
+        if !items[at].disabled { return at }
+    }
+    if from >= n { 0 } else { from }
+}
+
+/// Takes what the user did. Gives the entry that was chosen, if one was, and closes the menu then and on Close.
+pub fn MenuState.on(mut s: MenuState, m: MenuMsg, items: [MenuItem]) -> Option<u64> {
+    let n = items.len()
+    match m {
+        .Move(step) => { if step != 0 { s.at = menu_next(items, s.at, step) } }
+        .First => { s.at = menu_next(items, n, 1) }
+        .Last => { s.at = menu_next(items, n, -1) }
+        .Pick(i) => {
+            if i < n && !items[i].disabled {
+                s.open = false
+                return .Some(i)
+            }
+        }
+        .PickAt => {
+            if s.at < n && !items[s.at].disabled {
+                s.open = false
+                return .Some(s.at)
+            }
+        }
+        .Close { refocus: _ } => { s.open = false }
+    }
+    .None
+}
+
+/// Where a menu of this size stands in a window, from where it was asked for: kept 8 from the edges, and above the place when there is no
+/// room below it.
+pub fn menu_place(x: f32, y: f32, w: f32, h: f32, window_w: f32, window_h: f32) -> (f32, f32) {
+    let right = window_w - w - 8.0
+    let px = if x > right { right } else { x }
+    let px = if px < 8.0 { 8.0 } else { px }
+    let below = y + h <= window_h - 8.0
+    let py = if below { y } else if y - h < 8.0 { 8.0 } else { y - h }
+    (px.round(), py.round())
+}
+
+/// A popup menu named `label`, drawn over everything while `state.open`. Arrows, Home and End move through it, Enter chooses, Escape and Tab
+/// close it, and so does a press outside. Draw it last in the window's stack. Entry `i` is "frame" / "panel" / index `i` / "item".
+pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: MenuState, items: [MenuItem], send: |MenuMsg| -> Msg) {
+    if !state.open { return }
+    let n = items.len()
+    let vp = v.vp()
+    let font = app.theme.sans(app.theme.T_ROW)
+    let widest: f32 = 0.0
+    for it in items {
+        let w = v.measure_text(it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        if w > widest { widest = w }
+    }
+    let w = (widest + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
+    let title_h: f32 = if title == "" { 0.0 } else { 30.0 }
+    let h = n.to_f32() * MENU_ITEM_H + 8.0 + title_h + 2.0
+    let (px, py) = menu_place(state.x - 1.0, state.y - 1.0, w + 2.0, h, vp.w, vp.h)
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, send(.Close { refocus: true }))
+        v.key(.Tab, ui.Mods {}, send(.Close { refocus: true }))
+        v.key(.Tab, ui.Mods { shift: true }, send(.Close { refocus: true }))
+        v.key(.Down, ui.Mods {}, send(.Move(1)))
+        v.key(.Right, ui.Mods {}, send(.Move(1)))
+        v.key(.Up, ui.Mods {}, send(.Move(-1)))
+        v.key(.Left, ui.Mods {}, send(.Move(-1)))
+        v.key(.Home, ui.Mods {}, send(.First))
+        v.key(.End, ui.Mods {}, send(.Last))
+        v.key(.Enter, ui.Mods {}, send(.PickAt))
+        v.key(.Space, ui.Mods {}, send(.PickAt))
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("outside", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(send(.Close { refocus: false }))
+        v.decorative()
+        let frame = v.style(ui.Style { pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 } })
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
+            // Its hairline lies outside its own width, as a card's does.
+            let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), radius: app.theme.R_CARD, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            v.col("panel", ui.Box { style: panel, w: .Fixed(w + 2.0), h: .Hug }) { mut v =>
+                v.describe_label(label)
+                v.describe(ui.EXPANDED, "menu")
+                if title != "" {
+                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
+                    v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
+                        text(mut v, "words", title, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
+                    }
+                }
+                for i in 0..n {
+                    let it = items[i]
+                    let here = i == state.at && !it.disabled
+                    v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed(MENU_ITEM_H) }) { mut v =>
+                        let id = v.scope_id().child("item")
+                        let st = v.style(ui.Style {
+                            focus_for: id
+                            pad: ui.Insets.zero()
+                            radius: app.theme.R_CTL
+                            bg: .Some(if here { app.theme.hover() } else { ui.Color.clear() })
+                            hover_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.hover() })
+                            pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.press() })
+                        })
+                        v.button_box("item", "", .Fill, .Fill, st, send(.Pick(i)))
+                        v.describe_label(it.label)
+                        let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
+                        v.describe(flags, "")
+                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { 0.6 } else { 1.0 } })
+                        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.decorative()
+                            let words = v.style(app.theme.text(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
+                            v.text_box("words", it.label, .Fill, .Hug, words)
+                            if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
+                        }
+                    }
+                }
+            }
+            solid(mut v)
+        }
+    }
+}

@@ -1,0 +1,528 @@
+namespace app.kit
+
+// One page with every control of the kit, over a ground that counts the presses that reach it.
+
+@derive(Eq, Show)
+enum M { Press, Toggle, Less, More, Pick(u64), Text(str), Enter, Escape, Remove, Row, Close, Under, Open, Menu(MenuMsg) }
+
+struct T {
+    pressed: u64 = 0
+    on: bool = false
+    n: i64 = 3
+    pick: u64 = 1
+    text: str = ""
+    entered: u64 = 0
+    escaped: u64 = 0
+    removed: u64 = 0
+    row: bool = false
+    closed: u64 = 0
+    under: u64 = 0
+    panel: bool = false
+    menu: MenuState = MenuState {}
+    chosen: Option<u64> = .None
+}
+
+const RANGES: [str; 3] = ["Today", "7 days", "All"]
+
+fn entries() -> Vec<MenuItem> {
+    [MenuItem { label: "Rename" }, MenuItem { label: "Merge", disabled: true }, MenuItem { label: "Colour", checked: true }, MenuItem { label: "Delete", strong: true }]
+}
+
+fn pick(i: u64) -> M { M.Pick(i) }
+fn typed(move t: str) -> M { M.Text(move t) }
+fn in_menu(m: MenuMsg) -> M { M.Menu(m) }
+
+fn under(move e: ui.InputEvent) -> ui.Reply<M> {
+    match e.kind {
+        .Down { button: _, clicks: _ } => .Send(M.Under)
+        _ => .Pass
+    }
+}
+
+fn draw(t: T, mut v: ui.View<M>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let dark = v.style(ui.Style { bg: .Some(app.theme.black()) })
+        v.rect("under", ui.Box { style: dark, w: .Fill, h: .Fill })
+        v.on_input(under)
+        if t.panel {
+            v.row("side", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                panel(mut v, "panel", PanelSpec { label: "Settings", count: "3 of 24" }, M.Close) { mut v =>
+                    for i in 0u64..40 {
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Fixed(30.0) }) { mut v => text(mut v, "line", "Line $i", app.theme.body()) }
+                    }
+                }
+            }
+        } else {
+            v.row("side", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                card(mut v, "c", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 6.0 }, ui.Insets.all(10.0)) { mut v =>
+                    button(mut v, "go", "Plant", Btn {}, M.Press)
+                    button(mut v, "start", "Start", Btn { kind: .Primary, tint: .Some(app.theme.tint("#2F4A8A")) }, M.Press)
+                    button(mut v, "off", "Split", Btn { small: true, disabled: true }, M.Press)
+                    icon_button(mut v, "pin", "Pin the sidebar", .Pin, false, M.Press)
+                    icon_button(mut v, "more", "More", .More, false, M.Open)
+                    switch(mut v, "sw", "Pause motion", t.on, false, M.Toggle)
+                    switch(mut v, "sw-off", "Launch at login", false, true, M.Toggle)
+                    stepper(mut v, "st", Stepper {
+                        value: "${t.n}"
+                        value_label: "Animals on screen: ${t.n}"
+                        less_label: "One animal fewer"
+                        more_label: "One animal more"
+                        can_less: t.n > 0
+                        can_more: t.n < 5
+                    }, M.Less, M.More)
+                    segments(mut v, "seg", "Range", RANGES, t.pick, pick)
+                    field_keys(mut v, "f", "Subject name", t.text, "Type a name", .Fixed(220.0), typed, .Some(M.Enter), .Some(M.Escape))
+                    chip_x(mut v, "chip", "macro", "Remove macro", M.Remove)
+                    list_row(mut v, "row", "Reading", Row { current: t.row }, M.Row) { mut v =>
+                        dot(mut v, "dot", "#2F4A8A")
+                        row_name(mut v, "name", "Reading", t.row)
+                    }
+                    set_row(mut v, "set", "Minimum session", "Shorter ones do not count.") { mut v => set_value(mut v, "value", "10 minutes") }
+                    v.row("small", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        meter(mut v, "meter", 2.0, 5)
+                        steps(mut v, "steps", 1, 2)
+                        disc(mut v, "disc", "RE", "#2F4A8A", true)
+                        ring(mut v, "ring")
+                        chip(mut v, "key", "Ctrl+Alt+G")
+                        tag(mut v, "tag", "Title")
+                        count(mut v, "count", "9+")
+                    }
+                    rule(mut v, "rule")
+                    problem(mut v, "problem", "Another app is using it.")
+                    note(mut v, "note", "Planted a clover.")
+                    banner(mut v, "banner", "Sites cannot be blocked yet.") { mut v => button(mut v, "fix", "Fix in Rules", Btn { small: true }, M.Press) }
+                }
+            }
+        }
+        menu(mut v, "menu", "Subject", "Reading", t.menu, entries(), in_menu)
+    }
+}
+
+fn on(mut t: T, move m: M, move cmds: ui.Cmds<M>) -> ui.Cmds<M> {
+    match move m {
+        .Press => { t.pressed += 1 }
+        .Toggle => { t.on = !t.on }
+        .Less => { t.n -= 1 }
+        .More => { t.n += 1 }
+        .Pick(i) => { t.pick = i }
+        .Text(s) => { t.text = move s }
+        .Enter => { t.entered += 1 }
+        .Escape => { t.escaped += 1 }
+        .Remove => { t.removed += 1 }
+        .Row => { t.row = !t.row }
+        .Close => { t.closed += 1 }
+        .Under => { t.under += 1 }
+        .Open => { t.menu = MenuState.open_at(430.0, 40.0, entries()) }
+        .Menu(mm) => { if t.menu.on(mm, entries()) is .Some(i) { t.chosen = .Some(i) } }
+    }
+    move cmds
+}
+
+struct Page { w: ui.Scene<M>, sh: ui.FakeShell }
+
+fn open(t: T) -> Page {
+    let w = ui.Scene.open<M>(1024, 640.0, 760.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, draw)
+    Page { w, sh }
+}
+
+fn Page.show(mut p: Page, t: T) { let _ = p.w.step_with(t, mut p.sh, ui.OutlineText {}, draw) }
+
+fn Page.press(mut p: Page, mut t: T, id: ui.Id) {
+    let .Some(r) = p.w.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    p.w.input_with(mut t, .Down { x, y }, draw, on)
+    p.w.input_with(mut t, .Up { x, y }, draw, on)
+    p.show(t)
+}
+
+fn Page.key(mut p: Page, mut t: T, key: ui.KeyIn) {
+    p.w.input_with(mut t, .Key { key }, draw, on)
+    p.show(t)
+}
+
+fn Page.focus(mut p: Page, mut t: T, id: ui.Id) {
+    p.w.input_with(mut t, .Focus { id }, draw, on)
+    p.show(t)
+}
+
+fn at(name: str) -> ui.Id { ui.key("root").child("side").child("c").child(name) }
+fn act(name: str) -> ui.Id { at(name).child("action") }
+fn cell(i: u64) -> ui.Id { at("seg").index(i).child("cell").child("b") }
+fn item(i: u64) -> ui.Id { ui.key("root").child("menu").child("frame").child("panel").index(i).child("item") }
+
+test "a button says its name, and a press, Space and Enter each press it once" {
+    let t = T {}
+    let p = open(t)
+    let id = act("go")
+    let .Some(n) = p.w.a11y.node(id) else { assert false; return }
+    assert n.role is .Button
+    assert p.w.a11y.speak(id) == "Plant, button"
+    p.press(mut t, id)
+    assert t.pressed == 1 && t.under == 0
+    p.focus(mut t, id)
+    assert p.w.focused() == id && p.w.focus_visible()
+    p.key(mut t, .Space)
+    p.key(mut t, .Enter)
+    assert t.pressed == 3
+    p.w.input_with(mut t, .Activate { id }, draw, on)
+    assert t.pressed == 4
+    assert p.w.a11y.speak(act("start")) == "Start, button"
+    assert p.w.a11y.speak(act("pin")) == "Pin the sidebar, button"
+    p.press(mut t, act("pin"))
+    assert t.pressed == 5
+}
+
+test "a button that can do nothing keeps its name, says it is dimmed and is not pressed" {
+    let t = T {}
+    let p = open(t)
+    let id = act("off")
+    assert p.w.a11y.speak(id) == "Split, button, dimmed"
+    p.press(mut t, id)
+    p.w.input_with(mut t, .Activate { id }, draw, on)
+    assert t.pressed == 0 && t.under == 0
+}
+
+test "a button's word stands in the middle of its box, and a small one is 30 tall" {
+    let t = T {}
+    let p = open(t)
+    let .Some(b) = p.w.rect_of(act("go")) else { assert false; return }
+    let .Some(word) = p.w.rect_of(at("go").child("face").child("word")) else { assert false; return }
+    assert b.h == app.theme.BTN_H
+    assert ((word.y + word.h / 2.0) - (b.y + b.h / 2.0)).abs() <= 0.5
+    assert ((word.x + word.w / 2.0) - (b.x + b.w / 2.0)).abs() <= 0.5
+    assert word.x - b.x >= 14.0
+    let .Some(s) = p.w.rect_of(act("off")) else { assert false; return }
+    assert s.h == app.theme.BTN_SMALL_H
+}
+
+test "a switch is a switch with its name and state, and Space turns it" {
+    let t = T {}
+    let p = open(t)
+    let id = act("sw")
+    let .Some(off) = p.w.a11y.node(id) else { assert false; return }
+    assert off.role is .Switch && (off.flags & ui.CHECKED) == 0u8
+    assert p.w.a11y.speak(id) == "Pause motion, switch"
+    p.focus(mut t, id)
+    assert p.w.focus_visible()
+    p.key(mut t, .Space)
+    assert t.on
+    let .Some(on_now) = p.w.a11y.node(id) else { assert false; return }
+    assert (on_now.flags & ui.CHECKED) != 0u8
+    assert p.w.a11y.speak(id) == "Pause motion, switch, checked"
+    p.press(mut t, id)
+    assert !t.on && t.under == 0
+    let .Some(r) = p.w.rect_of(id) else { assert false; return }
+    assert r.w == SWITCH_W && r.h == SWITCH_H
+}
+
+test "a switch the system cannot turn says so and stays" {
+    let t = T {}
+    let p = open(t)
+    let id = act("sw-off")
+    let .Some(n) = p.w.a11y.node(id) else { assert false; return }
+    assert n.role is .Switch && (n.flags & ui.DISABLED) != 0u8
+    p.press(mut t, id)
+    p.w.input_with(mut t, .Activate { id }, draw, on)
+    assert !t.on
+}
+
+test "a stepper's buttons are named for what they do, its value is read out, and a limit stops it" {
+    let t = T {}
+    let p = open(t)
+    let less = at("st").child("less").child("action")
+    let more = at("st").child("more").child("action")
+    assert p.w.a11y.speak(less) == "One animal fewer, button"
+    assert p.w.a11y.speak(more) == "One animal more, button"
+    assert p.w.a11y.speak(at("st").child("value")).starts_with("Animals on screen: 3")
+    p.press(mut t, more)
+    p.focus(mut t, more)
+    p.key(mut t, .Enter)
+    assert t.n == 5
+    assert p.w.a11y.speak(more) == "One animal more, button, dimmed"
+    p.press(mut t, more)
+    p.w.input_with(mut t, .Activate { id: more }, draw, on)
+    assert t.n == 5
+    p.press(mut t, less)
+    assert t.n == 4
+    assert p.w.a11y.speak(at("st").child("value")).starts_with("Animals on screen: 4")
+    let .Some(r) = p.w.rect_of(less) else { assert false; return }
+    assert r.w == 30.0 && r.h == 30.0
+}
+
+test "segments are radio buttons: one is picked, a press picks another, Left and Right go round" {
+    let t = T {}
+    let p = open(t)
+    let .Some(a) = p.w.a11y.node(cell(0)) else { assert false; return }
+    let .Some(b) = p.w.a11y.node(cell(1)) else { assert false; return }
+    assert a.role is .RadioButton && b.role is .RadioButton
+    assert (a.flags & ui.CHECKED) == 0u8 && (b.flags & ui.CHECKED) != 0u8
+    assert p.w.a11y.speak(cell(0)).starts_with("Today, radio button")
+    p.press(mut t, cell(2))
+    assert t.pick == 2
+    p.focus(mut t, cell(2))
+    assert p.w.focus_visible()
+    p.key(mut t, .Right)
+    assert t.pick == 0
+    p.focus(mut t, cell(0))
+    p.key(mut t, .Left)
+    assert t.pick == 2
+    p.focus(mut t, cell(1))
+    p.key(mut t, .Space)
+    assert t.pick == 1 && t.under == 0
+}
+
+test "a field has a name, takes what is typed, and gives Enter and Escape to its owner" {
+    let t = T {}
+    let p = open(t)
+    let id = at("f").child("in")
+    let .Some(n) = p.w.a11y.node(id) else { assert false; return }
+    assert n.role is .TextField
+    assert p.w.a11y.speak(id) == "Subject name, text field"
+    p.press(mut t, id)
+    assert p.w.focused() == id && t.under == 0
+    p.w.input_with(mut t, .Commit { text: "Ec" }, draw, on)
+    p.show(t)
+    assert t.text == "Ec"
+    p.key(mut t, .Enter)
+    assert t.entered == 1
+    p.key(mut t, .Escape)
+    assert t.escaped == 1
+    let .Some(r) = p.w.rect_of(id) else { assert false; return }
+    assert r.h == app.theme.FIELD_H && r.w == 220.0
+}
+
+test "a chip's remove button is named for its word and works from the keyboard" {
+    let t = T {}
+    let p = open(t)
+    let id = at("chip").child("x").child("action")
+    assert p.w.a11y.speak(id) == "Remove macro, button"
+    p.press(mut t, id)
+    p.focus(mut t, id)
+    assert p.w.focus_visible()
+    p.key(mut t, .Enter)
+    assert t.removed == 2
+}
+
+test "a list row is one button with the row's name, and says when it is the picked one" {
+    let t = T {}
+    let p = open(t)
+    let id = act("row")
+    assert p.w.a11y.speak(id) == "Reading, button"
+    p.focus(mut t, id)
+    assert p.w.focus_visible()
+    p.key(mut t, .Space)
+    assert t.row
+    let .Some(n) = p.w.a11y.node(id) else { assert false; return }
+    assert (n.flags & ui.SELECTED) != 0u8
+    p.press(mut t, id)
+    assert !t.row && t.under == 0
+    let .Some(r) = p.w.rect_of(id) else { assert false; return }
+    assert r.h == 34.0
+}
+
+test "a settings row has its name and note on the left and its control on the right" {
+    let t = T {}
+    let p = open(t)
+    let .Some(row) = p.w.rect_of(at("set")) else { assert false; return }
+    let .Some(name) = p.w.rect_of(at("set").child("text").child("label")) else { assert false; return }
+    let .Some(note_at) = p.w.rect_of(at("set").child("text").child("note")) else { assert false; return }
+    let .Some(value) = p.w.rect_of(at("set").child("ctl").child("value")) else { assert false; return }
+    assert name.x == row.x && note_at.y > name.y
+    assert value.x > name.x + name.w
+    assert (value.x + value.w - (row.x + row.w)).abs() <= 0.5
+}
+
+test "a press on a card stays on it, and a press beside it reaches what is under" {
+    let t = T {}
+    let p = open(t)
+    let .Some(c) = p.w.rect_of(at("rule")) else { assert false; return }
+    p.w.input_with(mut t, .Down { x: c.x + 100.0, y: c.y - 2.0 }, draw, on)
+    p.w.input_with(mut t, .Up { x: c.x + 100.0, y: c.y - 2.0 }, draw, on)
+    assert t.under == 0
+    p.w.input_with(mut t, .Down { x: 600.0, y: 300.0 }, draw, on)
+    p.w.input_with(mut t, .Up { x: 600.0, y: 300.0 }, draw, on)
+    assert t.under == 1
+}
+
+test "a meter lights whole cells and never more than it has" {
+    assert meter_lit(0.0, 5) == 0
+    assert meter_lit(2.0, 5) == 2
+    assert meter_lit(2.4, 5) == 2
+    assert meter_lit(2.99, 5) == 2
+    assert meter_lit(9.0, 5) == 5
+    assert meter_lit(-1.0, 5) == 0
+    let t = T {}
+    let p = open(t)
+    assert p.w.rect_of(at("small").child("meter")) is .Some(_)
+}
+
+test "steps say where a flow stands" {
+    assert steps_text(1, 2) == "Step 1 of 2"
+    assert steps_mark(0, 1) == "\u{25cf}" && steps_mark(1, 1) == "\u{25cb}"
+    let t = T {}
+    let p = open(t)
+    assert p.w.a11y.speak(at("small").child("steps").child("text")).starts_with("Step 1 of 2")
+}
+
+test "every icon's path reads into strokes a canvas can hold" {
+    let all: [Icon; 14] = [.Garden, .Collection, .Settings, .Pin, .Close, .Plus, .More, .Chev, .Link, .Side, .Inbox, .Stats, .Rules, .Grip]
+    for i in all {
+        let n = strokes(i.path()).len()
+        assert n > 0 && n <= 64
+        assert i.stroke() > 0.0 && i.size() >= 14.0
+    }
+    assert strokes(Icon.Close.path()).len() == 2
+    assert strokes(Icon.Plus.path()).len() == 2
+    let line = strokes("M2 3h4v5H1z")
+    assert line.len() == 4
+    assert line[0] == Stroke.Line { x0: 2.0, y0: 3.0, x1: 6.0, y1: 3.0 }
+    assert line[1] == Stroke.Line { x0: 6.0, y0: 3.0, x1: 6.0, y1: 8.0 }
+    assert line[2] == Stroke.Line { x0: 6.0, y0: 8.0, x1: 1.0, y1: 8.0 }
+    assert line[3] == Stroke.Line { x0: 1.0, y0: 8.0, x1: 2.0, y1: 3.0 }
+    let rel = strokes("m1 1l2 0 0 2")
+    assert rel.len() == 2 && rel[1] == Stroke.Line { x0: 3.0, y0: 1.0, x1: 3.0, y1: 3.0 }
+}
+
+test "the panel is a dialog with its name, a close button that says what it closes, and a body that scrolls under its head" {
+    let t = T { panel: true }
+    let p = open(t)
+    let root = ui.key("root").child("side").child("panel")
+    let .Some(n) = p.w.a11y.node(root) else { assert false; return }
+    assert n.role is .Dialog
+    let close = root.child("head").child("close").child("action")
+    assert p.w.a11y.speak(close) == "Close Settings, button"
+    let .Some(title) = p.w.a11y.node(root.child("head").child("title")) else { assert false; return }
+    assert title.role is .Heading
+    let .Some(frame) = p.w.rect_of(root) else { assert false; return }
+    // The hairline lies outside the card's own width.
+    assert frame.w == app.theme.panel_w(640.0, false) + 2.0
+    let body = root.child("body")
+    let .Some(b) = p.w.rect_of(body) else { assert false; return }
+    assert b.h == panel_body_max(760.0, 16.0, 88.0) && b.h == 604.0 && p.w.scroll_of(body) == 0.0
+    // The head is 52 with its rule, which runs from edge to edge; the close button is 8 from the card's edge.
+    let .Some(head) = p.w.rect_of(root.child("head")) else { assert false; return }
+    let .Some(line) = p.w.rect_of(root.child("rule")) else { assert false; return }
+    assert head.y == frame.y + 1.0 && head.h + line.h == PANEL_HEAD_H && b.y == frame.y + 1.0 + PANEL_HEAD_H
+    assert line.x == frame.x + 1.0 && line.w == frame.w - 2.0
+    let .Some(x) = p.w.rect_of(close) else { assert false; return }
+    assert x.x + x.w == frame.x + frame.w - 1.0 - 8.0 && x.w == app.theme.ICON_BTN
+    let .Some(name) = p.w.rect_of(root.child("head").child("title")) else { assert false; return }
+    assert name.x == frame.x + 1.0 + 16.0
+    let .Some(first) = p.w.rect_of(body.child("in").index(0)) else { assert false; return }
+    assert first.x == frame.x + 1.0 + 16.0 && first.y == b.y + 12.0 && first.w == frame.w - 2.0 - 32.0
+    p.w.input_with(mut t, .Wheel { x: b.x + 40.0, y: b.y + 40.0, dy: 120.0, dx: 0.0 }, draw, on)
+    p.show(t)
+    assert p.w.scroll_of(body) == 120.0
+    let .Some(still) = p.w.rect_of(root.child("head")) else { assert false; return }
+    assert still.y == head.y
+    p.press(mut t, close)
+    assert t.closed == 1 && t.under == 0
+    p.focus(mut t, close)
+    assert p.w.focus_visible()
+    p.key(mut t, .Enter)
+    assert t.closed == 2
+    p.key(mut t, .Escape)
+    assert t.closed == 3
+}
+
+test "the panel is as wide as the window allows, and its body as tall" {
+    assert app.theme.panel_w(1100.0, false) == 340.0 && app.theme.panel_w(1100.0, true) == 384.0
+    assert app.theme.panel_w(860.0, false) == 320.0 && app.theme.panel_w(860.0, true) == 340.0
+    assert panel_body_max(720.0, 16.0, 88.0) == 720.0 - 16.0 - 88.0 - 52.0
+    assert panel_body_max(720.0, 42.0, 108.0) == 720.0 - 42.0 - 108.0 - 52.0
+    assert panel_body_max(100.0, 16.0, 88.0) == 60.0
+    // A card with a width of its own keeps it, but never more than the window leaves beside the rail.
+    let w = ui.Scene.open<M>(1024, 1100.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(T {}, mut sh, ui.OutlineText {}, two_cards)
+    let .Some(a) = w.rect_of(ui.key("root").child("own")) else { assert false; return }
+    let .Some(b) = w.rect_of(ui.key("root").child("over")) else { assert false; return }
+    assert a.w == 842.0 && b.w == 1100.0 - 52.0 - 32.0 + 2.0
+}
+
+fn two_cards(t: T, mut v: ui.View<M>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        panel(mut v, "own", PanelSpec { label: "Stats", width: 840.0 }, M.Close) { mut v => text(mut v, "a", "a", app.theme.body()) }
+        panel(mut v, "over", PanelSpec { label: "Stats", width: 2000.0 }, M.Close) { mut v => text(mut v, "a", "a", app.theme.body()) }
+    }
+}
+
+test "a menu opens on its first entry that can be chosen and steps over the ones that cannot" {
+    let items = entries()
+    let m = MenuState.open_at(40.0, 50.0, items)
+    assert m.open && m.at == 0
+    assert m.on(.Move(1), items) is .None && m.at == 2
+    assert m.on(.Move(1), items) is .None && m.at == 3
+    assert m.on(.Move(1), items) is .None && m.at == 0
+    assert m.on(.Move(-1), items) is .None && m.at == 3
+    assert m.on(.First, items) is .None && m.at == 0
+    assert m.on(.Last, items) is .None && m.at == 3
+    assert m.on(.Pick(1), items) is .None && m.open
+    assert m.on(.PickAt, items) == .Some(3) && !m.open
+    let again = MenuState.open_at(0.0, 0.0, items)
+    assert again.on(.Close { refocus: true }, items) is .None && !again.open
+    let only: [MenuItem; 2] = [MenuItem { label: "A", disabled: true }, MenuItem { label: "B" }]
+    assert MenuState.open_at(0.0, 0.0, only).at == 1
+}
+
+test "a menu stays inside the window" {
+    assert menu_place(40.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 50.0)
+    assert menu_place(600.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (428.0, 50.0)
+    assert menu_place(-20.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (8.0, 50.0)
+    assert menu_place(40.0, 400.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 250.0)
+    assert menu_place(40.0, 100.0, 204.0, 460.0, 640.0, 480.0) == (8.0 + 32.0, 8.0)
+}
+
+test "an open menu takes the keys and the pointer: arrows move, Enter chooses, Escape and a press outside close it" {
+    let t = T {}
+    let p = open(t)
+    assert p.w.rect_of(item(0)) is .None
+    p.press(mut t, act("more"))
+    assert t.menu.open
+    let .Some(first) = p.w.a11y.node(item(0)) else { assert false; return }
+    assert first.role is .Button && (first.flags & ui.SELECTED) != 0u8
+    assert p.w.a11y.speak(item(0)).starts_with("Rename, button")
+    let .Some(dead) = p.w.a11y.node(item(1)) else { assert false; return }
+    assert (dead.flags & ui.DISABLED) != 0u8
+    let .Some(marked) = p.w.a11y.node(item(2)) else { assert false; return }
+    assert (marked.flags & ui.CHECKED) != 0u8
+    let .Some(r) = p.w.rect_of(item(0)) else { assert false; return }
+    assert r.h == MENU_ITEM_H && r.x >= 430.0 && r.x + r.w <= 632.0
+    p.key(mut t, .Down)
+    assert t.menu.at == 2
+    p.key(mut t, .End)
+    assert t.menu.at == 3
+    p.key(mut t, .Home)
+    p.key(mut t, .Up)
+    assert t.menu.at == 3
+    p.key(mut t, .Enter)
+    assert t.chosen == .Some(3) && !t.menu.open
+    assert p.w.rect_of(item(0)) is .None
+
+    // What is under the menu hears nothing while it is open: a press on a button of the card closes the menu and presses nothing.
+    t.chosen = .None
+    p.press(mut t, act("more"))
+    assert t.menu.open
+    p.press(mut t, act("go"))
+    assert !t.menu.open && t.pressed == 0 && t.under == 0 && t.chosen is .None
+
+    // An entry that cannot be chosen keeps the menu open; one that can closes it.
+    p.press(mut t, act("more"))
+    p.press(mut t, item(1))
+    assert t.menu.open && t.chosen is .None
+    p.press(mut t, item(0))
+    assert t.chosen == .Some(0) && !t.menu.open
+
+    // Escape closes the menu and goes no further: the field's owner and the card hear nothing.
+    p.press(mut t, act("more"))
+    p.key(mut t, .Escape)
+    assert !t.menu.open && t.escaped == 0 && t.closed == 0
+    p.press(mut t, act("more"))
+    p.key(mut t, .Tab)
+    assert !t.menu.open
+}

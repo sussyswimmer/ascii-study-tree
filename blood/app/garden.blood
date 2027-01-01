@@ -1,0 +1,251 @@
+/// The garden's picture under the shell. The window gives it a size and the user's hands and takes pixels back; it knows nothing of the
+/// shell over it. This is the whole of what the window asks of a picture:
+///
+///   resize(w, h, scale, covered)   the room it has, in points, and how much of its foot the composer covers
+///   tick(dt, moving) -> bool       time passing; true when a new frame is owed
+///   paint()                        fills the pixels
+///   width(), height(), pixels()    the frame, RGBA, 8 bits a channel, rows from the top
+///   click, turn, zoom, pan, home,  the user's hands, in points from the picture's top left corner
+///   escape
+///   heard()                        how many hands it has been given, so a test can tell
+///
+/// Until the renderer draws the garden here, the picture is a test pattern of glyph cells that moves and answers every hand.
+namespace app.garden
+
+/// A glyph's cell, in points.
+pub const CELL_W: f32 = 7.0
+pub const CELL_H: f32 = 10.0
+/// The most pixels a side may have.
+priv const MAX_SIDE: u32 = 8192u32
+/// How far the view may come and go: 0.3 to 1.4 of its home distance.
+pub const NEAR: f64 = 0.3
+pub const FAR: f64 = 1.4
+/// An arrow key moves the view by this share of its distance, over a pattern this many cells deep.
+pub const KEY_STEP: f64 = 0.12
+priv const STEP_CELLS: f64 = 40.0
+/// A ring spreads from a click for this long.
+pub const RIPPLE_S: f64 = 0.6
+
+/// The house ramp's twelve glyphs, lightest to heaviest, each five dots wide and seven tall.
+priv const GLYPHS: [[u8; 7]; 12] = [
+    [8u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [4u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8],
+    [0u8, 0u8, 9u8, 22u8, 0u8, 0u8, 0u8],
+    [1u8, 2u8, 2u8, 4u8, 8u8, 8u8, 16u8],
+    [16u8, 8u8, 8u8, 4u8, 2u8, 2u8, 1u8],
+    [0u8, 0u8, 17u8, 17u8, 10u8, 10u8, 4u8],
+    [14u8, 17u8, 16u8, 16u8, 16u8, 17u8, 14u8],
+    [15u8, 16u8, 16u8, 14u8, 1u8, 1u8, 30u8],
+    [14u8, 17u8, 17u8, 17u8, 21u8, 18u8, 13u8],
+    [25u8, 26u8, 2u8, 4u8, 8u8, 11u8, 19u8],
+    [17u8, 27u8, 21u8, 21u8, 17u8, 17u8, 17u8],
+    [17u8, 17u8, 17u8, 21u8, 21u8, 27u8, 17u8],
+]
+
+pub struct Picture {
+    priv w: u32 = 0u32
+    priv h: u32 = 0u32
+    priv scale: f32 = 1.0
+    priv covered: f32 = 0.0
+    priv px: Vec<u8> = []
+    /// Seconds of motion so far.
+    priv t: f64 = 0.0
+    /// Where the view looks, in cells of the pattern, its turn in radians and its distance, 1 at home.
+    priv cx: f64 = 0.0
+    priv cy: f64 = 0.0
+    priv yaw: f64 = 0.0
+    priv dist: f64 = 1.0
+    /// The last click, in cells of the pattern, and its age in seconds. Past RIPPLE_S there is none.
+    priv ring_x: f64 = 0.0
+    priv ring_y: f64 = 0.0
+    priv ring_age: f64 = 1000.0
+    priv stale: bool = true
+    priv heard: u64 = 0
+}
+
+pub fn Picture.new() -> Picture { Picture {} }
+
+/// Gives the picture its room: points wide and tall, the screen's pixels to a point, and how many points at its foot the composer covers.
+pub fn Picture.resize(mut p: Picture, w_pt: f32, h_pt: f32, scale: f32, covered_pt: f32) {
+    let k = if scale > 0.0 { scale } else { 1.0 }
+    let w = side(w_pt * k)
+    let h = side(h_pt * k)
+    if w == p.w && h == p.h && k == p.scale && covered_pt == p.covered { return }
+    p.w = w
+    p.h = h
+    p.scale = k
+    p.covered = covered_pt
+    p.px = Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8)
+    p.stale = true
+}
+
+priv fn side(v: f32) -> u32 {
+    if !(v >= 1.0) { return 0u32 }
+    let n = (v + 0.5).floor()
+    if n >= MAX_SIDE.to_f32() { MAX_SIDE } else { n.to_u32() }
+}
+
+pub fn Picture.width(p: Picture) -> u32 { p.w }
+pub fn Picture.height(p: Picture) -> u32 { p.h }
+/// Pixels to a point.
+pub fn Picture.scale(p: Picture) -> f32 { p.scale }
+/// The frame last painted: RGBA, rows from the top.
+pub fn Picture.pixels(p: Picture) -> [u8] from { p } { p.px.view_of() }
+/// How many hands the picture has been given.
+pub fn Picture.heard(p: Picture) -> u64 { p.heard }
+/// Where the view looks and how: for tests of the hands.
+pub fn Picture.view(p: Picture) -> (f64, f64, f64, f64) { (p.cx, p.cy, p.yaw, p.dist) }
+
+/// Time passing. With `moving` the pattern drifts on; without it only a hand changes the picture. True when a new frame is owed.
+pub fn Picture.tick(mut p: Picture, dt_s: f64, moving: bool) -> bool {
+    if moving && dt_s > 0.0 {
+        p.t += dt_s
+        p.ring_age += dt_s
+        p.stale = true
+    }
+    p.stale && p.w > 0u32 && p.h > 0u32
+}
+
+/// A click at a place: the view goes there and a ring spreads from it.
+pub fn Picture.click(mut p: Picture, x: f32, y: f32) {
+    let (wx, wy) = p.world(x, y)
+    p.cx = wx
+    p.cy = wy
+    p.ring_x = wx
+    p.ring_y = wy
+    p.ring_age = 0.0
+    p.touched()
+}
+
+/// A drag of dx, dy points turns the view.
+pub fn Picture.turn(mut p: Picture, dx: f32, dy: f32) {
+    let _ = dy
+    p.yaw -= dx.to_f64() * 0.008
+    p.touched()
+}
+
+/// Comes closer or goes further: the distance is multiplied by `factor` and kept between NEAR and FAR.
+pub fn Picture.zoom(mut p: Picture, factor: f64) {
+    if factor > 0.0 { p.dist = (p.dist * factor).max(NEAR).min(FAR) }
+    p.touched()
+}
+
+/// A step of the arrow keys: `right` across the screen and `ahead` into the view, -1, 0 or 1 each, 0.12 of the distance long.
+pub fn Picture.pan(mut p: Picture, right: f64, ahead: f64) {
+    let step = STEP_CELLS * KEY_STEP * p.dist
+    let c = p.yaw.cos()
+    let s = p.yaw.sin()
+    p.cx += (right * c + ahead * s) * step
+    p.cy += (right * s - ahead * c) * step
+    p.touched()
+}
+
+/// Back to the tree.
+pub fn Picture.home(mut p: Picture) {
+    p.cx = 0.0
+    p.cy = 0.0
+    p.touched()
+}
+
+/// Escape: what the picture is in the middle of ends at once.
+pub fn Picture.escape(mut p: Picture) {
+    p.ring_age = 1000.0
+    p.touched()
+}
+
+priv fn Picture.touched(mut p: Picture) {
+    p.heard += 1
+    p.stale = true
+}
+
+/// The pattern's cell under a place in the picture, in points.
+priv fn Picture.world(p: Picture, x: f32, y: f32) -> (f64, f64) {
+    let k = p.scale.to_f64()
+    let mx = p.w.to_f64() / k / 2.0
+    let my = (p.h.to_f64() / k - p.covered.to_f64()) / 2.0
+    let dx = (x.to_f64() - mx) / CELL_W.to_f64() * p.dist
+    let dy = (y.to_f64() - my) / CELL_H.to_f64() * p.dist * 2.0
+    let c = p.yaw.cos()
+    let s = p.yaw.sin()
+    (p.cx + dx * c - dy * s, p.cy + dx * s + dy * c)
+}
+
+/// How bright the pattern is at a cell, 0 to 1, and which of its three colours it wears.
+priv fn Picture.light(p: Picture, wx: f64, wy: f64) -> (f64, u8) {
+    let r = (wx * wx + wy * wy).sqrt()
+    // An island of rings round the middle, fading out to black, with a slow wind through it.
+    let land = 1.0 - (r / 46.0)
+    if land <= 0.0 { return (0.0, 0u8) }
+    let rings = 0.5 + 0.5 * (r * 0.55 - p.t * 1.1).sin()
+    let wind = 0.5 + 0.5 * (wx * 0.21 + wy * 0.13 + p.t * 0.7).sin()
+    let v = land.min(1.0) * (0.25 + 0.5 * rings + 0.25 * wind)
+    let kind: u8 = if r < 6.0 { 2u8 } else if ((wx * 0.5).floor() + (wy * 0.5).floor()).abs() % 5.0 < 1.0 { 1u8 } else { 0u8 }
+    if p.ring_age < RIPPLE_S {
+        let rx = wx - p.ring_x
+        let ry = wy - p.ring_y
+        let edge = p.ring_age / RIPPLE_S * 14.0
+        let off = ((rx * rx + ry * ry).sqrt() - edge).abs()
+        if off < 1.2 { return ((v + 0.6 * (1.0 - off / 1.2)).min(1.0), kind) }
+    }
+    (v, kind)
+}
+
+/// Fills the pixels with the pattern as it is now: black, with one glyph of the ramp in each cell, brighter and heavier where it is lit.
+pub fn Picture.paint(mut p: Picture) {
+    p.stale = false
+    if p.w == 0u32 || p.h == 0u32 { return }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    for i in 0..(w * h) {
+        p.px[i * 4] = 0u8
+        p.px[i * 4 + 1] = 0u8
+        p.px[i * 4 + 2] = 0u8
+        p.px[i * 4 + 3] = 255u8
+    }
+    let k = p.scale.to_f64()
+    let cw = (CELL_W.to_f64() * k + 0.5).floor().max(1.0).to_u64()
+    let ch = (CELL_H.to_f64() * k + 0.5).floor().max(1.0).to_u64()
+    // A glyph's dot, in pixels, and where the glyph sits in its cell.
+    let dot: u64 = if cw / 7 < 1 { 1 } else { cw / 7 }
+    let ox = (cw - dot * 5) / 2
+    let oy = (ch - dot * 7) / 2
+    let cols = w / cw + 1
+    let rows = h / ch + 1
+    for row in 0..rows {
+        for col in 0..cols {
+            let (wx, wy) = p.world(((col * cw).to_f64() / k + CELL_W.to_f64() / 2.0).to_f32(), ((row * ch).to_f64() / k + CELL_H.to_f64() / 2.0).to_f32())
+            let (v, kind) = p.light(wx, wy)
+            if v <= 0.04 { continue }
+            let level = (v * 12.0).floor().min(11.0).to_u64()
+            let shade = 0.35 + 0.65 * v
+            let (r, g, b): (f64, f64, f64) = match kind {
+                2u8 => (236.0, 229.0, 214.0)
+                1u8 => (255.0, 172.0, 53.0)
+                _ => (92.0, 255.0, 201.0)
+            }
+            let cr = (r * shade).to_u8()
+            let cg = (g * shade).to_u8()
+            let cb = (b * shade).to_u8()
+            let glyph = GLYPHS[level]
+            for gy in 0u64..7 {
+                let bits = glyph[gy]
+                if bits == 0u8 { continue }
+                for gx in 0u64..5 {
+                    if (bits >> (4 - gx).to_u8()) & 1u8 == 0u8 { continue }
+                    for py in 0..dot {
+                        let y = row * ch + oy + gy * dot + py
+                        if y >= h { continue }
+                        for qx in 0..dot {
+                            let x = col * cw + ox + gx * dot + qx
+                            if x >= w { continue }
+                            let at = (y * w + x) * 4
+                            p.px[at] = cr
+                            p.px[at + 1] = cg
+                            p.px[at + 2] = cb
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
