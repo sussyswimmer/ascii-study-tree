@@ -328,21 +328,22 @@ async function drive(): Promise<void> {
   // ---- minimizing ----
   const SHOW = { maximize: 3, minimize: 6, restore: 9 };
   const show = async (how: keyof typeof SHOW): Promise<unknown> => ask({ do: "show", hwnd: (await mainWindow()).hwnd, how: SHOW[how] });
-  // The page draws by asking for frames, so frames asked for in 3 s are frames drawn.
-  await main.run(`(() => { window.__asked = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (f) => (window.__asked++, raf(f)); })()`);
-  const asked = async (): Promise<number> => {
-    const from = await main.run<number>("window.__asked");
+  // A frame is drawn when the garden puts its picture on the canvas. Frames asked for are not counted: Preact asks for one after it draws a panel
+  // anew, so two samples from the tracker would pass for two frames of a garden that stands still.
+  await main.run(`(() => { window.__drawn = 0; const c = CanvasRenderingContext2D.prototype, put = c.putImageData; c.putImageData = function (...a) { window.__drawn++; return put.apply(this, a); }; })()`);
+  const drawn = async (): Promise<number> => {
+    const from = await main.run<number>("window.__drawn");
     await sleep(3000);
-    return (await main.run<number>("window.__asked")) - from;
+    return (await main.run<number>("window.__drawn")) - from;
   };
   assert.equal(await main.run(`matchMedia("(prefers-reduced-motion: reduce)").matches`), false, "Windows asks for no reduced motion");
   await show("maximize");
   await sleep(1500);
-  const moving = await asked();
+  const moving = await drawn();
   assert.ok(moving > 10, `the garden moves while it is up: ${moving} frames in 3 s`);
   await show("minimize");
   await sleep(1500);
-  const still = await asked();
+  const still = await drawn();
   assert.ok(still <= 1, `nothing is drawn while it is minimized: ${still} frames in 3 s`);
   ok(`the garden stops drawing while minimized (${moving} frames in 3 s, then ${still})`);
 
@@ -373,7 +374,7 @@ async function drive(): Promise<void> {
   ok(`the tray icon reads "${icon.name}" and a click on it opens the garden`);
   const place = JSON.parse(readFileSync(join(process.env.APPDATA!, "com.tilth.app", ".window-state.json"), "utf8")) as { main: { maximized: boolean } };
   assert.equal(place.main.maximized, true, "closed while minimized, the window is kept as maximized");
-  assert.ok((await asked()) > 10, "the garden moves again");
+  assert.ok((await drawn()) > 10, "the garden moves again");
   await show("restore");
   ok("a window closed while minimized comes back, and is remembered as maximized");
 
