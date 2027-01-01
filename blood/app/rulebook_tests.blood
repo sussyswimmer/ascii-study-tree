@@ -314,6 +314,8 @@ test "rules card: idle after steps by 30 seconds and takes m:ss" {
     d.press(mut r, idle_less())
     assert setting(r, rules.settings.IDLE_KEY) == "30"
     assert d.said(idle_less()) == "30 seconds less, button, dimmed"
+    // The button at its end keeps the keyboard, so the next Tab goes on from it.
+    assert d.w.focused() == idle_less()
     d.press(mut r, idle_less())
     assert setting(r, rules.settings.IDLE_KEY) == "30"
     // With nothing typed, Escape in the field closes the card.

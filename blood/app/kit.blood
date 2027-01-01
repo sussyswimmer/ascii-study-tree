@@ -359,6 +359,9 @@ pub struct Btn {
     /// A primary button's colour and ink: the subject it is about to start. None is plain bone with black words.
     pub tint: Option<app.theme.Tint> = .None
     pub disabled: bool = false
+    /// Its press is being answered: it looks as a disabled one does and its owner turns presses away, but the keyboard stays on it, so a
+    /// failure is said with the keyboard still there.
+    pub waits: bool = false
     pub w: ui.Sizing = .Hug
     /// A height of its own, beside a taller field. 0 is the kind's own.
     pub h: f32 = 0.0
@@ -377,11 +380,15 @@ pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, s
         .Strong => app.theme.button_strong(h)
         .Quiet => app.theme.button_quiet(h)
     }
-    word_button(mut v, key, word, label, spec.w, h, look, spec.disabled, move msg)
+    word_button(mut v, key, word, label, spec.w, h, look, spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg)
 }
 
+/// Said of a control that can do nothing now and still has the keyboard, in the word a screen reader has for a disabled one.
+pub const DIMMED: str = "dimmed"
+
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
-priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, move msg: Msg) {
+/// A `dead` one that `keeps` the keyboard is not marked as disabled, because a control that is marked so loses the keyboard at once.
+priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg) {
     let hugs = w is .Hug
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
@@ -394,7 +401,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
-        if dead { v.describe(ui.DISABLED, "") }
+        if dead { if keeps { v.describe(0u8, DIMMED) } else { v.describe(ui.DISABLED, "") } }
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
         // A ruled box keeps its words inside its rule.
         let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
@@ -508,16 +515,16 @@ pub struct Stepper {
 /// A stepper: less, the value, more. The buttons are the children "less" and "more".
 pub fn stepper<Msg>(mut v: ui.View<Msg>, key: str, spec: Stepper, move less: Msg, move more: Msg) {
     v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-        step(mut v, "less", "-", spec.less_label, spec.can_less, move less)
+        step(mut v, "less", "-", spec.less_label, spec.can_less, ui.Id.none(), move less)
         let st = v.style(app.theme.text(app.theme.centered(app.theme.mono(13.0)), app.theme.ink()))
         v.text_box("value", spec.value, .Hug, .Hug, st)
         v.describe_label(spec.value_label)
         v.describe_live_polite()
-        step(mut v, "more", "+", spec.more_label, spec.can_more, move more)
+        step(mut v, "more", "+", spec.more_label, spec.can_more, ui.Id.none(), move more)
     }
 }
 
-priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, move msg: Msg) {
+priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, focus: ui.Id, move msg: Msg) {
     let look = ui.Style {
         radius: app.theme.R_CTL
         border_w: 1.0
@@ -530,11 +537,12 @@ priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: boo
         font: app.theme.centered(app.theme.mono(16.0))
         pad: ui.Insets.zero()
     }
-    word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, move msg)
+    word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, v.scope_id().child(key).child("action") == focus, move msg)
 }
 
-/// One button of a stepper on its own, for a stepper with a field between its buttons.
-pub fn step_button<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, move msg: Msg) { step(mut v, key, sign, label, can, move msg) }
+/// One button of a stepper on its own, for a stepper with a field between its buttons. `focus` is what has the keyboard: a button that
+/// the last press brought to its limit keeps it, and does nothing.
+pub fn step_button<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, focus: ui.Id, move msg: Msg) { step(mut v, key, sign, label, can, focus, move msg) }
 
 // ---- segments ----
 

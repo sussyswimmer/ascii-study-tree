@@ -83,7 +83,7 @@ priv fn day_row(s: app.State, mut v: ui.View<app.settings.Msg>, day: u64, today:
                 v.decorative()
             }
             v.spacer("gap", .Fill, .Fixed(0.0))
-            app.kit.step_button(mut v, "less", "-", "15 minutes less on ${long}", rules.shell_onboard.can_step(minutes, -STEP_MIN), app.settings.Msg.Goals(.Step(day, -STEP_MIN)))
+            app.kit.step_button(mut v, "less", "-", "15 minutes less on ${long}", rules.shell_onboard.can_step(minutes, -STEP_MIN), s.focus_seen, app.settings.Msg.Goals(.Step(day, -STEP_MIN)))
             let st = v.style(ui.Style {
                 pad: ui.Insets.xy(6.0, 0.0)
                 font: app.theme.centered(app.theme.mono(13.0))
@@ -100,7 +100,7 @@ priv fn day_row(s: app.State, mut v: ui.View<app.settings.Msg>, day: u64, today:
             v.on_input_masked(ui.InputMask.of(.Blur)) { move ev =>
                 if ev.kind is .Blur && edited { .Send(app.settings.Msg.Goals(.Commit(day))) } else { .Pass }
             }
-            app.kit.step_button(mut v, "more", "+", "15 minutes more on ${long}", rules.shell_onboard.can_step(minutes, STEP_MIN), app.settings.Msg.Goals(.Step(day, STEP_MIN)))
+            app.kit.step_button(mut v, "more", "+", "15 minutes more on ${long}", rules.shell_onboard.can_step(minutes, STEP_MIN), s.focus_seen, app.settings.Msg.Goals(.Step(day, STEP_MIN)))
         }
         if wrong != "" {
             v.spacer("air", .Fill, .Fixed(2.0))

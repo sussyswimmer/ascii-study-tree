@@ -239,7 +239,8 @@ pub fn named_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, q
 }
 
 /// One end of a stepper: a ruled square with its sign, named `label`. At its limit it keeps its place and its name, and does nothing.
-pub fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, move msg: Msg) {
+/// `focus` is what has the keyboard: a control marked as disabled loses it, so the button that the last press brought to its limit is not.
+pub fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool, focus: ui.Id, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0) }) { mut v =>
         let id = v.scope_id().child("action")
         let clear = ui.Color.clear()
@@ -257,7 +258,7 @@ pub fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
-        if !can { v.describe(ui.DISABLED, "") }
+        if !can { if id == focus { v.describe(0u8, app.kit.DIMMED) } else { v.describe(ui.DISABLED, "") } }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(app.theme.ink()), font: app.theme.centered(app.theme.mono(16.0)), opacity: if can { 1.0 } else { app.theme.faint(app.theme.DEAD) } })

@@ -128,7 +128,7 @@ priv fn detection(mut v: ui.View<Msg>, s: app.State, room: f32) {
             let open: Option<rules.Source> = match g.open_session { .Some(o) => .Some(o.source), .None => .None }
             v.scope("titles", in_titles) { mut v => app.rulebook_titles.draw(mut v, "row", s.rulebook.titles, g.tracker.titles, titles_list(s), open) }
         }
-        idle_row(mut v, s.rulebook.idle, room)
+        idle_row(mut v, s.rulebook.idle, s.focus_seen, room)
         app.kit.set_row(mut v, "lockin", LOCKIN, LOCKIN_NOTE) { mut v => app.kit.switch(mut v, "switch", LOCKIN, lockin, false, Msg.Lockin) }
         app.kit.set_row(mut v, "min", MINIMUM, MINIMUM_NOTE) { mut v => app.kit.set_value(mut v, "value", MINIMUM_VALUE) }
         if s.rulebook.set_error != "" {
@@ -140,9 +140,9 @@ priv fn detection(mut v: ui.View<Msg>, s: app.State, room: f32) {
 
 /// Idle after: m:ss typed, or - and + by 30 s. What was sent shows while it is on its way. The field is "idle" / "ctl" / "col" / "step" / "in".
 /// In a card too narrow for the words and the control side by side, the control goes under the words, at the right.
-priv fn idle_row(mut v: ui.View<Msg>, idle: Idle, room: f32) {
+priv fn idle_row(mut v: ui.View<Msg>, idle: Idle, focus: ui.Id, room: f32) {
     if room >= SET_WORDS + 14.0 + IDLE_W {
-        app.kit.set_row(mut v, "idle", IDLE, IDLE_NOTE) { mut v => idle_ctl(mut v, idle) }
+        app.kit.set_row(mut v, "idle", IDLE, IDLE_NOTE) { mut v => idle_ctl(mut v, idle, focus) }
         return
     }
     let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
@@ -151,15 +151,15 @@ priv fn idle_row(mut v: ui.View<Msg>, idle: Idle, room: f32) {
             app.kit.text(mut v, "label", IDLE, app.theme.label())
             app.kit.text(mut v, "note", IDLE_NOTE, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
         }
-        v.row("ctl", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => idle_ctl(mut v, idle) }
+        v.row("ctl", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => idle_ctl(mut v, idle, focus) }
     }
 }
 
-priv fn idle_ctl(mut v: ui.View<Msg>, idle: Idle) {
+priv fn idle_ctl(mut v: ui.View<Msg>, idle: Idle, focus: ui.Id) {
     let shown = idle.shown
     v.col("col", ui.Box { w: .Fixed(IDLE_W), h: .Hug, gap: 2.0, align: .End }) { mut v =>
         v.row("step", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-            app.rulebook_parts.step(mut v, "less", "-", IDLE_LESS, rules.shell_detect.step_idle(shown, -1).is_some(), Msg.IdleStep(-1))
+            app.rulebook_parts.step(mut v, "less", "-", IDLE_LESS, rules.shell_detect.step_idle(shown, -1).is_some(), focus, Msg.IdleStep(-1))
             let bad = idle.error != ""
             let st = v.style(ui.Style {
                 pad: ui.Insets.xy(6.0, 0.0)
@@ -173,7 +173,7 @@ priv fn idle_ctl(mut v: ui.View<Msg>, idle: Idle) {
             v.on_key(.Enter, ui.Mods {}, Msg.IdleEnter)
             // With nothing typed and nothing wrong, Escape is the card's.
             if idle.typed.is_some() || bad { v.on_key(.Escape, ui.Mods {}, Msg.IdleEscape) }
-            app.rulebook_parts.step(mut v, "more", "+", IDLE_MORE, rules.shell_detect.step_idle(shown, 1).is_some(), Msg.IdleStep(1))
+            app.rulebook_parts.step(mut v, "more", "+", IDLE_MORE, rules.shell_detect.step_idle(shown, 1).is_some(), focus, Msg.IdleStep(1))
         }
         let aside = v.style(app.theme.text(app.theme.righted(app.theme.sans(app.theme.T_SMALL)), app.theme.ink3()))
         v.text("aside", rules.shell_detect.idle_text(shown), aside)

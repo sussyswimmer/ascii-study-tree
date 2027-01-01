@@ -101,7 +101,7 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             }
             v.spacer("gap3", .Fixed(0.0), .Fixed(12.0))
             v.row("do", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
-                app.kit.button(mut v, "show", rules.link_ui.SET_UP_BUTTON, app.kit.Btn { small: true, disabled: s.composer.busy }, .SetUp)
+                app.kit.button(mut v, "show", rules.link_ui.SET_UP_BUTTON, app.kit.Btn { small: true, waits: s.composer.busy }, .SetUp)
                 if text != "" { app.kit.button(mut v, "remove", rules.link_ui.REMOVE_LINK, app.kit.Btn { small: true }, .LinkRemove) }
                 let problem = s.composer.set_up_problem
                 let words: str = if problem != "" { problem.clone() } else if error != "" { error.clone() } else if s.composer.set_up_shown { rules.link_ui.SET_UP_WAITS } else { "" }
@@ -145,7 +145,7 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
         if s.composer.link_error != "" { v.describe_live_polite() }
         if line.button is .Some(b) {
             v.spacer("gap", .Fixed(2.0), .Fixed(0.0))
-            app.composer_slips.slip_button(mut v, "do", b.text, s.composer.busy, .LinkDo(b.action))
+            app.composer_slips.slip_button(mut v, "do", b.text, .LinkDo(b.action))
         }
     }
 }

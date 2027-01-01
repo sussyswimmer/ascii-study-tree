@@ -294,7 +294,7 @@ priv fn range_at(s: app.State) -> u64 {
 }
 
 priv fn export_button(s: app.State, mut v: ui.View<app.stats.Msg>) {
-    app.kit.button(mut v, "export", EXPORT, app.kit.Btn { small: true, disabled: s.stats.busy }, app.stats.Msg.Export)
+    app.kit.button(mut v, "export", EXPORT, app.kit.Btn { small: true, waits: s.stats.busy }, app.stats.Msg.Export)
 }
 
 priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {

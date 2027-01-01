@@ -466,12 +466,12 @@ priv fn garden(s: app.State, mut v: ui.View<Msg>) {
     let n = s.settings.animals.shown(g.animals_max)
     row(mut v, "animals", "Animals on screen", "At most this many roam at once, up to ${limit}. 0 shows none.", s.settings.animals.error) { mut v =>
         v.row("n", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-            app.kit.step_button(mut v, "less", "-", "One animal fewer", rules.shell_collection.can_step_animals(n, -1, limit), Msg.Animals(-1))
+            app.kit.step_button(mut v, "less", "-", "One animal fewer", rules.shell_collection.can_step_animals(n, -1, limit), s.focus_seen, Msg.Animals(-1))
             let figure = v.style(app.theme.text(app.theme.centered(app.theme.mono(13.0)), app.theme.ink()))
             v.text_box("value", "${n}", .Fixed(28.0), .Hug, figure)
             v.describe_label("Animals on screen: ${n}")
             v.describe_live_polite()
-            app.kit.step_button(mut v, "more", "+", "One animal more", rules.shell_collection.can_step_animals(n, 1, limit), Msg.Animals(1))
+            app.kit.step_button(mut v, "more", "+", "One animal more", rules.shell_collection.can_step_animals(n, 1, limit), s.focus_seen, Msg.Animals(1))
         }
     }
     let why = if s.calm { "Motion is paused because your system asks for reduced motion." } else { "Leaves, animals and the camera hold still." }

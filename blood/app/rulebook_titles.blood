@@ -89,8 +89,8 @@ pub fn draw(mut v: ui.View<Msg>, key: str, t: State, titles: rules.Titles, list:
             words(mut v, titles, list)
             let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } })
             v.row("ctl", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                app.kit.button(mut v, "ask", rules.mac.TITLES_OPEN, app.kit.Btn { small: true, disabled: t.busy }, Msg.Ask)
-                if t.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { small: true, disabled: t.busy }, Msg.Restart) }
+                app.kit.button(mut v, "ask", rules.mac.TITLES_OPEN, app.kit.Btn { small: true, waits: t.busy }, Msg.Ask)
+                if t.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { small: true, waits: t.busy }, Msg.Restart) }
             }
         }
         if says != "" {

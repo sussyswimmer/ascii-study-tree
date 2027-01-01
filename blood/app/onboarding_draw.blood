@@ -185,9 +185,9 @@ priv fn foot(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, dead
     let busy = s.onboarding.busy
     gap(mut v, "g-foot", (if short { 10.0 } else { 16.0 }) + 6.0)
     v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-        app.kit.button(mut v, "skip", "Skip", app.kit.Btn { kind: .Quiet, disabled: busy }, app.onboarding.Msg.Skip)
+        app.kit.button(mut v, "skip", "Skip", app.kit.Btn { kind: .Quiet, waits: busy }, app.onboarding.Msg.Skip)
         let word = rules.settings_ui.forward_word(app.onboarding.steps(s), s.onboarding.step)
-        app.kit.button(mut v, "forward", word, app.kit.Btn { kind: .Primary, disabled: dead || busy, w: .Fixed(FORWARD_W) }, app.onboarding.Msg.Forward)
+        app.kit.button(mut v, "forward", word, app.kit.Btn { kind: .Primary, disabled: dead, waits: busy, w: .Fixed(FORWARD_W) }, app.onboarding.Msg.Forward)
     }
 }
 
@@ -481,8 +481,8 @@ priv fn titles(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool) {
             app.kit.button(mut v, "forward", "Done", app.kit.Btn { kind: .Primary, w: .Fixed(FORWARD_W) }, app.onboarding.Msg.Forward)
         } else {
             app.kit.button(mut v, "skip", "Not now", app.kit.Btn { kind: .Quiet }, app.onboarding.Msg.Forward)
-            if s.onboarding.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { disabled: busy }, app.onboarding.Msg.Restart) }
-            app.kit.button(mut v, "forward", rules.mac.TITLES_OPEN, app.kit.Btn { kind: .Primary, disabled: busy }, app.onboarding.Msg.AskTitles)
+            if s.onboarding.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { waits: busy }, app.onboarding.Msg.Restart) }
+            app.kit.button(mut v, "forward", rules.mac.TITLES_OPEN, app.kit.Btn { kind: .Primary, waits: busy }, app.onboarding.Msg.AskTitles)
         }
     }
 }
