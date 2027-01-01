@@ -43,3 +43,6 @@ pub fn family(samples: Vec<str>) -> Option<str> needs { desk.Sys } {
     }
     .None
 }
+
+/// Whether the semibold of an installed family holds these letters too. Many families have bold letters for a few of their scripts only.
+pub fn heavy(family: str, letters: str) -> bool needs { desk.Sys } { desk.Sys.raw_heavy(std.bytes.of_str(family), std.bytes.of_str(letters)) == 1 }

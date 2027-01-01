@@ -31,5 +31,7 @@ test "words: what no font can hold is not drawn, and nothing is no run" {
         assert draw("\u{10fffd}") is .None
         assert family(["\u{10fffd}"]) is .None
         assert family([]) is .None
+        assert !heavy("", "")
+        assert !heavy("no such family", "\u{10fffd}")
     }
 }

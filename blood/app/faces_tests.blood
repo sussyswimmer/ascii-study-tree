@@ -61,6 +61,12 @@ test "faces: every script gets a typeface, whatever is installed" {
             .Linux => assert fonts.len() == own + 2 * SCRIPTS.len()
             _ => assert fonts.len() == own
         }
-        for f in fonts.items { assert f.spec != "" }
+        for f in fonts.items {
+            assert f.spec != ""
+            // A heavier typeface is asked for only where it holds the script, as many fonts' bold letters are Latin alone.
+            if f.face < FIRST || f.weight == 0 { continue }
+            let of = SCRIPTS[((f.face - FIRST) / 2).to_u64()]
+            std.test.assert_eq("${f.spec}, ${of.letters[1]}", desk.words.heavy(f.spec, of.letters[0]) || desk.words.heavy(f.spec, of.letters[1]), true)
+        }
     }
 }

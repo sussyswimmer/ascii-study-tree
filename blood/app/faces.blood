@@ -125,11 +125,16 @@ pub fn add(mut fonts: ui.app.FontSet) needs { desk.Sys } {
     }
     for i in 0..SCRIPTS.len() {
         let face = FIRST + (i * 2).to_u8()
-        let family = desk.words.family([SCRIPTS[i].letters[0].clone(), SCRIPTS[i].letters[1].clone()])
-        if family is .Some(name) {
+        let found = false
+        for letters in SCRIPTS[i].letters {
+            let .Some(name) = desk.words.family([letters.clone()]) else { continue }
             fonts.add(face, name, 0u8)
-            fonts.add(face + 1, name, 2u8)
-        } else {
+            // Bold letters of this script may be missing where the family has others: the regular ones then stand in, and no name is a row of boxes.
+            fonts.add(face + 1, name, if desk.words.heavy(name, letters) { 2u8 } else { 0u8 })
+            found = true
+            break
+        }
+        if !found {
             fonts.add(face, own, 0u8)
             fonts.add(face + 1, own_semi, 0u8)
         }

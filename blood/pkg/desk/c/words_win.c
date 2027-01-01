@@ -70,6 +70,11 @@ uint64_t tilth_desk_family(const uint8_t *letters, size_t letters_len, uint8_t *
     return 0;
 }
 
+int32_t tilth_desk_heavy(const uint8_t *family, size_t family_len, const uint8_t *letters, size_t letters_len) {
+    (void)family, (void)family_len, (void)letters, (void)letters_len;
+    return 0;
+}
+
 // Sets the run into `dc` with its pen's start at (x, base), or only measures it when there is no `bits`.
 static int32_t set_run(HDC dc, const wchar_t *text, int n, int em, int x, int base, bool draw, double *width) {
     HGDIOBJ was = NULL;

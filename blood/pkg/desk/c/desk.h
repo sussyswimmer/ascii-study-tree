@@ -299,6 +299,8 @@ void tilth_desk_dialog_drop(void);
 // The installed family to draw these letters in, as the system would pick it for the user. 0 where no one
 // font holds them all, and on Windows and a Mac, whose own text finds such letters by itself.
 uint64_t tilth_desk_family(const uint8_t *letters, size_t letters_len, uint8_t *out, size_t out_cap);
+// Whether that family's semibold holds these letters as well: 1, or 0 where it does not (a family may have bold letters for some of its scripts only).
+int32_t tilth_desk_heavy(const uint8_t *family, size_t family_len, const uint8_t *letters, size_t letters_len);
 // Draws a run as the system would in a plain sans, `em` pixels to the em, its first letter's origin at
 // (x, base) of a mask of w * h bytes (at most `cap`) that comes cleared. A byte is how much of its pixel
 // is covered. What falls outside is cut, so a mask of no size only measures. `width` is the run's advance

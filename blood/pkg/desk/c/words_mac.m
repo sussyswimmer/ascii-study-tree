@@ -14,6 +14,11 @@ uint64_t tilth_desk_family(const uint8_t *letters, size_t letters_len, uint8_t *
     return 0;
 }
 
+int32_t tilth_desk_heavy(const uint8_t *family, size_t family_len, const uint8_t *letters, size_t letters_len) {
+    (void)family, (void)family_len, (void)letters, (void)letters_len;
+    return 0;
+}
+
 // Whether a run has letters of its own. Where no font holds a letter, Core Text draws it from a font of last resort: a box.
 static bool has_letters(CTLineRef line) {
     for (id each in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {

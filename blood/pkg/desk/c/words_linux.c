@@ -102,6 +102,28 @@ uint64_t tilth_desk_family(const uint8_t *letters, size_t len, uint8_t *out, siz
     return n;
 }
 
+// The semibold that the window finds under the family's name, asked for as the window asks.
+int32_t tilth_desk_heavy(const uint8_t *family, size_t family_len, const uint8_t *letters, size_t letters_len) {
+    char name[512];
+    if (family_len >= sizeof name || !FcInit()) return 0;
+    memcpy(name, family, family_len);
+    name[family_len] = 0;
+    FcPattern *want = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)name, FC_WEIGHT, FcTypeInteger, FC_WEIGHT_SEMIBOLD, (char *)NULL);
+    FcCharSet *set = letters_of(letters, letters_len);
+    FcPattern *font = NULL;
+    if (want && set) {
+        (void)FcConfigSubstitute(NULL, want, FcMatchPattern);
+        FcDefaultSubstitute(want);
+        FcResult how = FcResultNoMatch;
+        font = FcFontMatch(NULL, want, &how);
+    }
+    bool has = font && FcCharSetCount(set) > 0u && holds(font, set);
+    if (font) FcPatternDestroy(font);
+    if (set) FcCharSetDestroy(set);
+    if (want) FcPatternDestroy(want);
+    return has ? 1 : 0;
+}
+
 // The system's monospace font. A run is laid into cells of one width, which Arabic in such a font fills as it should.
 static FcPattern *even_font(void) {
     static FcPattern *font;
@@ -208,6 +230,11 @@ int32_t tilth_desk_words(const uint8_t *text, size_t len, uint32_t em, uint32_t 
 
 uint64_t tilth_desk_family(const uint8_t *letters, size_t len, uint8_t *out, size_t room) {
     (void)letters, (void)len, (void)out, (void)room;
+    return 0;
+}
+
+int32_t tilth_desk_heavy(const uint8_t *family, size_t family_len, const uint8_t *letters, size_t letters_len) {
+    (void)family, (void)family_len, (void)letters, (void)letters_len;
     return 0;
 }
 
