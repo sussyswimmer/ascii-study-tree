@@ -186,6 +186,9 @@ pub struct State {
     pub focus_given: ui.Id = ui.Id.none()
     /// Whether that control is typed in, or is in the open card: news that comes then leaves the keyboard where it is.
     pub focus_busy: bool = false
+    /// Where Tab and Shift+Tab go from it, where the window's own order would stop at something that is no control.
+    pub tab_on: ui.Id = ui.Id.none()
+    pub tab_back: ui.Id = ui.Id.none()
 
     // ---- the screens ----
     /// The kit's gallery, shown with --gallery.
@@ -249,6 +252,8 @@ pub enum Msg {
     /// The shell's own: open a card (the same one again closes it), close it, show or put away the widget and the overlay.
     Open(Panel)
     Close
+    /// Tab, to the control after things that are none.
+    TabTo(ui.Id)
     Widget(bool)
     Overlay(bool)
     Still(bool)

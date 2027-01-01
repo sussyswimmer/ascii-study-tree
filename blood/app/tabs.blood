@@ -1,0 +1,56 @@
+/// Where Tab goes in the garden's window. The window stops at everything that hears the pointer: the picture, a card's ground and the
+/// composer's groups too. Those are no controls, so Tab passes them by. They still take the keyboard when they are given it: a card that
+/// opens has it until the first Tab.
+namespace app.tabs
+
+/// Whether the window's stop `k` is a button or a field.
+priv fn is_control(w: ui.Scene<app.Msg>, k: u64) -> bool {
+    let t = w.routing.displayed.tabs[k]
+    if t.action == ui.engine.Action.Field.to_u32() { return true }
+    let .Some(i) = w.slab.shown.find(ui.Id { bits: t.owner.key }) else { return false }
+    w.slab.shown.kind[i] is .Button
+}
+
+/// Where Tab must be told to go, on or back, from what has the keyboard. None where the window goes there by itself.
+/// A sidebar over the garden closes when the keyboard leaves it, so from there Tab stops at anything outside before it goes round.
+priv fn told(s: app.State, w: ui.Scene<app.Msg>, back: bool) -> ui.Id {
+    let n = w.routing.displayed.tabs.len()
+    if n == 0 { return ui.Id.none() }
+    let at = w.focused()
+    let from: Option<u64> = .None
+    for i in 0..n { if w.routing.displayed.tabs[i].owner.key == at.bits { from = .Some(i) } }
+    let side = app.sidebar.side_id()
+    let held = s.sidebar.is_open() && !s.sidebar.pinned && app.kit.inside(w, at, side)
+    let out: ui.Id = ui.Id.none()
+    for k in 0..n {
+        let i = match from {
+            .Some(f) => if back { (f + n - 1 - k) % n } else { (f + 1 + k) % n }
+            .None => if back { n - 1 - k } else { k }
+        }
+        let id = ui.Id { bits: w.routing.displayed.tabs[i].owner.key }
+        if w.control(id) is .None { continue }
+        if !is_control(w, i) {
+            if held && out.is_none() && !app.kit.inside(w, id, side) { out = id }
+            continue
+        }
+        if !out.is_none() && app.kit.inside(w, id, side) { return out }
+        return if k == 0 { ui.Id.none() } else { id }
+    }
+    ui.Id.none()
+}
+
+/// After a turn of the window: notes where Tab is to be told to go. True when that changed, and the window has to be drawn again.
+pub fn look(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
+    let on = told(s, w, false)
+    let back = told(s, w, true)
+    if on == s.tab_on && back == s.tab_back { return false }
+    s.tab_on = on
+    s.tab_back = back
+    true
+}
+
+/// Takes Tab where it must be told. Drawn last in the window: a part that takes Tab itself is asked first.
+pub fn keys(s: app.State, mut v: ui.View<app.Msg>) {
+    if !s.tab_on.is_none() { v.key(.Tab, ui.Mods {}, app.Msg.TabTo(s.tab_on)) }
+    if !s.tab_back.is_none() { v.key(.Tab, ui.Mods { shift: true }, app.Msg.TabTo(s.tab_back)) }
+}

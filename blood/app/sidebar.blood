@@ -324,6 +324,7 @@ pub fn pin_id() -> ui.Id { side_id().child("in").child("top").child("pin").child
 pub fn close_id() -> ui.Id { side_id().child("in").child("top").child("close").child("action") }
 pub fn scroll_id() -> ui.Id { side_id().child("in").child("body").child("scroll") }
 pub fn lists_id() -> ui.Id { scroll_id().child("in") }
+pub fn nav_id(name: str) -> ui.Id { lists_id().child("nav").child(name).child("action") }
 pub fn group_id(section: str) -> ui.Id { lists_id().child("g:${section}") }
 pub fn head_id(section: str) -> ui.Id { group_id(section).child("head").child("main").child("action") }
 pub fn head_more_id(section: str) -> ui.Id { group_id(section).child("head").child("tools").child("more").child("action") }

@@ -208,8 +208,6 @@ pub fn Rig.order(r: Rig, section: str) -> Vec<str> {
     out
 }
 
-pub fn nav_id(name: str) -> ui.Id { lists_id().child("nav").child(name).child("action") }
-
 // ---- the rail ----
 
 test "the rail names the opener and each subject, and shows a subject's short name on its badge" {
@@ -629,6 +627,29 @@ test "the room the sidebar takes: the composer narrows, and shifts right only wh
     assert side_shift(true, 1400.0) == 0.0
 }
 
+test "Tab stops at the window's controls alone, from Open sidebar to Start, and goes round" {
+    let r = rig()
+    r.settle()
+    let heard: Vec<str> = []
+    for _ in 0..40 {
+        r.key(.Tab)
+        r.show()
+        let said = r.say(r.w.focused())
+        if heard.len() > 0 && said == heard[0] { break }
+        heard.push(said)
+    }
+    assert heard[0].contains("Open sidebar")
+    assert heard.len() == 7 + live_count(r) + 3
+    assert heard[7 + live_count(r)].contains("What are you studying?")
+    assert heard[heard.len() - 1].contains("Start")
+    // And back, from the first to the last.
+    r.key_with(.Tab, ui.Mods { shift: true })
+    r.show()
+    assert r.say(r.w.focused()) == heard[heard.len() - 1]
+}
+
+priv fn live_count(r: Rig) -> u64 { rules.shell.lists(r.world.garden.sections, r.world.garden.subjects).live.len() }
+
 test "Tab goes through every badge of the rail, and back, scrolling the list as it goes" {
     let r = rig()
     let like = r.world.garden.subjects[0].clone()
@@ -659,7 +680,6 @@ test "Tab goes through every badge of the rail, and back, scrolling the list as 
 
 test "the keyboard comes to the rail once, at its head, and a press on the rail's bare ground presses nothing" {
     let r = rig()
-    r.key(.Tab)
     r.key(.Tab)
     assert r.w.focused() == opener_id()
     assert r.say(r.w.focused()) == "Open sidebar, button"

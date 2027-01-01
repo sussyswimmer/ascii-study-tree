@@ -102,6 +102,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         }
         if over { draw_foot(s, mut v, lead, come.composer) }
         draw_over(s, mut v)
+        app.tabs.keys(s, mut v)
         // The shell is in but the garden still settles, or grows again under it: a key that nothing else has a use for ends that too.
         if s.garden.can_end() {
             paging_keys(s, mut v)
@@ -138,6 +139,7 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
         if w.scroll_of(body) != 0.0 && w.set_host_scroll(body, 0.0, .Settled, t_ns) { side = true }
     }
     if s.follow_menu(mut w, t_ns) { side = true }
+    if app.tabs.look(mut s, w) { side = true }
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
     if app.inbox.follow(mut s, mut w, t_ns) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) { return true }
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }
@@ -261,8 +263,9 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     let had = cmds.len()
     if !(m is .Due(_)) { s.wait.stirred = true }
+    let tab = m is .TabTo(_)
     take_in(mut s, move m, mut cmds)
-    if cmds.len() > had { note_given(mut s, mut cmds) }
+    if cmds.len() > had && !tab { note_given(mut s, mut cmds) }
 }
 
 /// Keeps which control the app itself gives the keyboard, so that its card is not scrolled as it is for Tab.
@@ -310,6 +313,7 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Close => { s.panel = Panel.None }
+        .TabTo(id) => cmds.focus(id)
         .Widget(on) => s.ask(.Shell, "", .SetWidget { on })
         .Overlay(on) => { s.overlay_on = on }
         .Still(on) => {

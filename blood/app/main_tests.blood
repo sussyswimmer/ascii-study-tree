@@ -376,7 +376,8 @@ test "a control the keyboard moves to is scrolled into sight in its card, so Tab
         if d.w.a11y.speak(at).starts_with("Numbers") { last = true }
     }
     assert moved > 0 && last && d.w.scroll_of(body) > 0.0
-    // The focus has not moved since: the body stays where the wheel puts it.
+    // The last Tab left the card, which the app is told once. The focus has not moved since: the body stays where the wheel puts it.
+    let _ = s.follow_focus(mut d.w, 0)
     let was = d.w.scroll_of(body)
     d.w.input_with(mut s, .Wheel { x: b.x + 40.0, y: b.y + 40.0, dy: -240.0, dx: 0.0 }, garden_draw, drive)
     assert d.w.scroll_of(body) < was
