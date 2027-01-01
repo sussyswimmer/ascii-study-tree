@@ -286,30 +286,30 @@ priv fn distract(rule: str) -> rules.classify.Class {
     c.rule_id = .Some(rule.clone())
     c
 }
-priv fn over(id: str) -> Option<Showing> { .Some(Showing { block_id: id.clone(), rule_id: "a" }) }
+priv fn over(id: str, rule: str = "a") -> Showing { Showing { block_id: id.clone(), rule_id: rule.clone(), label: "Rule $rule" } }
 
 test "only distracting samples bring the overlay, and each rule is quiet after an answer" {
     let (idle, study) = (rules.classify.Class.of(.Idle), rules.classify.Class.of(.Study))
     let l = Lockin.new()
     assert l.on_sample(distract("a"), 0, true) == .Show("a")
-    l.shown("b1", "a")
+    l.shown(over("b1"))
     assert l.on_sample(distract("b"), 5000, true) == .Nothing
-    assert l.respond(.Back, 6000) == over("b1")
+    assert l.respond(.Back, 6000) == .Some(over("b1"))
     assert l.on_sample(distract("a"), 15999, true) == .Nothing
     assert l.on_sample(distract("a"), 16000, true) == .Show("a")
     assert l.on_sample(distract("a"), 16000, false) == .Nothing
-    l.shown("b2", "a")
-    assert l.on_sample(study, 17000, true) == .Hide(Showing { block_id: "b2", rule_id: "a" })
+    l.shown(over("b2"))
+    assert l.on_sample(study, 17000, true) == .Hide(over("b2"))
     assert l.respond(.Back, 17500) is .None
     assert l.on_sample(idle, 18000, true) == .Nothing
     assert l.on_sample(distract("a"), 18500, true) == .Show("a")
     // Idle in front of a blocked app is still in front of it.
     assert l.on_sample(idle, 19000, true) == .Show("a")
-    l.shown("b2b", "a")
+    l.shown(over("b2b"))
     assert l.on_sample(idle, 19500, true) == .Nothing
-    assert l.on_sample(idle, 19600, false) == .Hide(Showing { block_id: "b2b", rule_id: "a" })
-    l.shown("b3", "a")
-    assert l.respond(.Allow5, 20000) == over("b3")
+    assert l.on_sample(idle, 19600, false) == .Hide(over("b2b"))
+    l.shown(over("b3"))
+    assert l.respond(.Allow5, 20000) == .Some(over("b3"))
     assert l.on_sample(distract("a"), 319999, true) == .Nothing
     assert l.on_sample(distract("a"), 320000, true) == .Show("a")
     let new = Lockin.new()
@@ -322,7 +322,7 @@ test "letting go of the overlay keeps the quiet times" {
     let l = Lockin.new()
     let c = distract("a")
     let _ = l.on_sample(c, 0, true)
-    l.shown("b1", "a")
+    l.shown(over("b1"))
     let _ = l.respond(.Allow5, 0)
     l.let_go()
     assert l.on_sample(rules.classify.Class.of(.Idle), 5000, true) == .Nothing
@@ -652,7 +652,7 @@ test "shares and lock-in agree with src/state/engine-rules.ts" {
                     .Nothing => said.push(""),
                     .Show(id) => {
                         said.push("show $id")
-                        l.shown("b$i", id.clone())
+                        l.shown(over("b$i", id))
                     },
                     .Hide(o) => said.push("hide ${o.block_id} ${o.rule_id}"),
                 }

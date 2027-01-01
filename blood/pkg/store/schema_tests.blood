@@ -1,0 +1,190 @@
+namespace store.schema
+
+const START: i64 = 1800000000000
+
+priv fn fresh() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { open_in_memory(base.zone.Zone.utc(), START)? }
+
+priv fn words(mut s: store.Store, sql: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(sql, [])?
+    let out = ""
+    for i in 0..rows.len() { out = "${out}${if i > 0 { "," } else { "" }}${rows.opt_text(i, 0)? ?? "-"}" }
+    out
+}
+
+priv fn open_error(path: str) -> str needs { std.sys.Fs, std.sys.Random } {
+    let s = open(path, base.zone.Zone.utc(), START) catch { rules.names.Refused { message } => { return message } }
+    store.Store.close(move s)
+    "opened"
+}
+
+// An empty database that a later Tilth has marked.
+priv fn newer_file(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA user_version = ${SCHEMA + 1}")?
+}
+
+const TABLES: str = "blocks,daily,events,plants,rules,runs,sections,session_days,sessions,settings,subjects,tree,unlocks"
+
+test "a new garden has the whole schema" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        defer store.Store.close(move s)
+        assert version(mut s)? == SCHEMA
+        assert words(mut s, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")? == TABLES
+        assert s.number("PRAGMA foreign_keys", [])? == 1
+        assert words(mut s, "SELECT value FROM settings WHERE key = 'device_id'")? == s.device_id
+        assert words(mut s, "SELECT label FROM rules ORDER BY sort")? == "Google Docs,RevisionDojo,Google Classroom,Google Slides,Google Sheets,Google Search,YouTube,Instagram,Discord,Discord website,Reddit,X,Steam"
+        // Made ready again, it is as it was.
+        let device = s.device_id.clone()
+        prepare(mut s, START + 1)?
+        assert version(mut s)? == SCHEMA && s.device_id == device && s.number("SELECT COUNT(*) FROM rules", [])? == 13
+    }
+}
+
+test "no column holds a window title or an address" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        defer store.Store.close(move s)
+        let seen: i64 = 0
+        for table in TABLES.split(",") {
+            let rows = s.rows("PRAGMA table_info(${table})", [])?
+            for i in 0..rows.len() {
+                let name = rules.classify.lower(rows.text(i, 1)?)
+                for bad in ["title", "url", "window", "uri", "href"] { assert !name.contains(bad) }
+                seen = seen + 1
+            }
+        }
+        assert seen > 50
+    }
+}
+
+test "the second migration settles a garden with several open sessions" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        let s = store.over(move db, base.zone.Zone.utc(), 5)
+        defer store.Store.close(move s)
+        migrate_to(mut s, 1)?
+        assert version(mut s)? == 1
+        s.script("
+            INSERT INTO settings VALUES ('device_id', 'dev-1', 0);
+            INSERT INTO subjects (id, name, color, sort, updated_at, device_id) VALUES ('s', 'Econ', '#A63A2B', 0, 0, 'old');
+            INSERT INTO sessions (id, subject_id, source, started_at, focused_s, points, status, updated_at, device_id)
+              VALUES ('a', 's', 'manual', 1000, 700, 11, 'open', 0, 'old'), ('b', 's', 'manual', 2000, 700, 11, 'open', 0, 'old'),
+                     ('c', 's', 'manual', 3000, 100, 0, 'open', 0, 'old'), ('d', 's', 'manual', 500, 900, 15, 'planted', 0, 'old');")?
+        prepare(mut s, START)?
+        assert version(mut s)? == SCHEMA && s.device_id == "dev-1"
+        assert words(mut s, "SELECT id || ' ' || status || ' ' || COALESCE(ended_at, '-') || ' ' || device_id FROM sessions ORDER BY id")? == "a open - old,b planted 702000 dev-1,c discarded 103000 dev-1,d planted - old"
+        let refused = false
+        s.run("INSERT INTO sessions (id, subject_id, source, started_at, status, updated_at, device_id) VALUES ('e', 's', 'manual', 0, 'open', 0, 'x')", []) catch { _ => refused = true }
+        assert refused
+    }
+}
+
+// Makes a garden with one subject, and gives its device and its tree's seed.
+priv fn first_visit(path: str) -> (str, u32) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = open(path, base.zone.Zone.utc(), START)?
+    defer store.Store.close(move s)
+    s.run("INSERT INTO subjects (id, name, color, sort, updated_at, device_id) VALUES ('s', 'Économie', '#A63A2B', 0, 0, 'd')", [])?
+    assert words(mut s, "PRAGMA journal_mode")? == "wal"
+    (s.device_id.clone(), store.read.get_garden(mut s, .None, START)?.seed)
+}
+
+test "a file keeps its data, its device and its seed" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let (device, seed) = first_visit(path)?
+        let s = open(path, base.zone.Zone.utc(), START + 1)?
+        defer store.Store.close(move s)
+        let g = store.read.get_garden(mut s, .Some(9.0), START + 1)?
+        assert s.device_id == device && g.seed == seed && g.subjects.len() == 1 && g.subjects[0].name == "Économie"
+        to_one_file(mut s)?
+        assert words(mut s, "PRAGMA journal_mode")? == "delete" && !std.sys.Fs.exists("${path}-wal")?
+    }
+}
+
+test "a garden of a newer Tilth is refused and left alone" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        newer_file(path)?
+        let before = std.sys.Fs.read(path)?
+        assert open_error(path) == "Could not open the garden: ${store.NEWER}"
+        assert std.sys.Fs.read(path)? == before
+        assert std.sys.Fs.list(temp.path())?.len() == 1
+    }
+}
+
+test "a file that is no garden fails in plain words and is kept" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let junk: Vec<u8> = []
+        for _ in 0u64..4096 { junk.push(120) }
+        std.sys.Fs.write(path, junk)?
+        assert open_error(path) == "Could not open the garden: file is not a database."
+        assert std.sys.Fs.read(path)? == junk
+        assert std.sys.Fs.list(temp.path())?.len() == 1
+        // A place no file can be made in.
+        assert open_error("${path}/garden.db").starts_with("Could not open the garden: ")
+    }
+}
+
+// The live rules' patterns by label in a garden that had the first seeds, after `edit` by its user, two launches, and `then` between them.
+priv fn upgraded(edit: str, then: str) -> Map<str, str> needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = fresh()?
+    defer store.Store.close(move s)
+    s.script("UPDATE settings SET value = '1' WHERE key = 'rules.seeded'; DELETE FROM rules WHERE label = 'Discord website'; UPDATE rules SET pattern = 'reddit' WHERE label = 'Reddit';")?
+    if edit != "" { s.script(edit)? }
+    prepare(mut s, START + 1)?
+    if then != "" { s.script(then)? }
+    prepare(mut s, START + 2)?
+    let out: Map<str, str> = Map.new()
+    let rows = s.rows("SELECT label, pattern FROM rules WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    for i in 0..rows.len() { out.insert(rows.text(i, 0)?, rows.text(i, 1)?) }
+    assert store.settings.value(mut s, "rules.seeded")? == .Some("2")
+    out
+}
+
+priv fn rule_after(edit: str, label: str) -> str needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } { upgraded(edit, "")?.get_cloned_str(label) ?? "none" }
+
+test "a garden with the first seeds gets the later ones once" {
+    let web = "Discord website"
+    let page = "- Discord|\u{2022} Discord"
+    provide { std.sys.Host } {
+        let plain = upgraded("", "")?
+        assert plain.len() == 13 && (plain.get_cloned_str("Reddit") ?? "") == "reddit|: r/" && (plain.get_cloned_str(web) ?? "") == page
+        assert rule_after("UPDATE rules SET pattern = 'reddit|imgur' WHERE label = 'Reddit'", "Reddit")? == "reddit|imgur"
+        assert rule_after("UPDATE rules SET enabled = 0 WHERE label = 'Reddit'", "Reddit")? == "reddit"
+        assert rule_after("UPDATE rules SET label = 'Time sink' WHERE label = 'Reddit'", "Time sink")? == "reddit"
+        assert rule_after("UPDATE rules SET deleted_at = 5 WHERE label = 'Reddit'", "Reddit")? == "none"
+        assert rule_after("UPDATE rules SET enabled = 0 WHERE label = 'Discord'", web)? == "none"
+        assert rule_after("UPDATE rules SET deleted_at = 5 WHERE label = 'Discord'", web)? == "none"
+        assert rule_after("UPDATE rules SET pattern = 'discord|slack' WHERE label = 'Discord'", web)? == page
+        for state in ["1, NULL", "0, NULL", "1, 5"] {
+            let own = "INSERT INTO rules (id, kind, match_on, pattern, label, enabled, deleted_at, updated_at, device_id, sort) VALUES ('own', 'block', 'title', 'Discord', 'Chat', ${state}, 1, 'd', 90)"
+            assert rule_after(own, web)? == "none"
+        }
+        assert !upgraded("", "UPDATE rules SET deleted_at = 5 WHERE label = 'Discord website'")?.contains_str(web)
+    }
+}
+
+test "ids are in the order they were made, and a test can name them" {
+    provide { std.sys.Host } {
+        let s = fresh()?
+        defer store.Store.close(move s)
+        let last = ""
+        for n: i64 in 0..3000 {
+            // The clock may stand still or go back.
+            let id = s.new_id(START - n % 3)
+            assert id.len() == 36 && id > last
+            last = id
+        }
+        s.next_ids = ["one", "two"]
+        assert s.new_id(START) == "one" && s.new_id(START) == "two" && s.new_id(START).len() == 36
+    }
+}

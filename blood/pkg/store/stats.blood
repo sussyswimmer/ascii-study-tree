@@ -1,0 +1,426 @@
+/// The Stats screen's rows, and exports.
+///
+/// This file only reads: which rows count is decided here, and every sum, bin and average is worked out in `rules.stats` from what `read` gives.
+///
+/// - Counted sessions: planted ones, and the open manual one once its row has 10 focused minutes. Sessions in the inbox, discarded, soft-deleted or auto and still
+///   open are left out, with their days, runs and blocked attempts.
+/// - The open session is as its last save (tick) left it: its focused, idle and distracted time and its days are written together, so its days still add up to
+///   `daily`. Its `ended_at` is that save's moment, or its last run's end if later.
+/// - A session's days are its `session_days` rows. One with none (from before migration 003) is laid out on `[started_at, started_at + focused_s)` and split at
+///   local midnights, as a subject's week is, in whole seconds that add up to its focused time.
+/// - Deleted sections, subjects and rules are given too, marked, so their time keeps its name.
+/// - The export holds every table of the database, every row and column, soft-deleted rows included. No window title is in it, because none is stored.
+/// - A saved file is always a new one, so saving never overwrites one, however two saves race.
+namespace store.stats
+
+pub const BAD_FILE_NAME: str = "Not a valid file name."
+pub const NO_FOLDER: str = "There is no folder to save to."
+
+/// Every row the Stats screen needs, as of `now`. Seven queries whatever the garden's size: runs, days and blocked attempts are each read once and handed to their
+/// sessions here. Nothing is written.
+pub fn read(mut s: store.Store, now: i64) -> rules.StatsData needs { std.sys.Fs } fails { rules.names.Refused } {
+    let found = sessions(mut s)?
+    let list = std.mem.take(mut found.list)
+    let by_id: Map<str, u64> = Map.new()
+    for i in 0..list.len() { by_id.insert(list[i].id.clone(), i) }
+
+    let rows = s.rows("SELECT session_id, date, focused_s FROM session_days ORDER BY date", [])?
+    for i in 0..rows.len() {
+        if owner(rows, i, by_id)? is .Some(at) { list[at].days.push(rules.StatsDay { date: rows.text(i, 1)?, focused_s: rows.int(i, 2)? }) }
+    }
+
+    let rows = s.rows("SELECT session_id, started_at, ended_at, ended_by FROM runs ORDER BY started_at, id", [])?
+    for i in 0..rows.len() {
+        if owner(rows, i, by_id)? is .Some(at) {
+            list[at].runs.push(rules.StatsRun { started_at: rows.int(i, 1)?, ended_at: rows.int(i, 2)?, ended_by: rows.opt_text(i, 3)? })
+        }
+    }
+
+    let rows = s.rows("SELECT session_id, rule_id, at, response, responded_at FROM blocks ORDER BY at, id", [])?
+    for i in 0..rows.len() {
+        if owner(rows, i, by_id)? is .Some(at) {
+            let response: Option<rules.BlockResponse> = .None
+            if rows.opt_text(i, 3)? is .Some(word) { response = rules.parse_block_response(word) }
+            list[at].blocks.push(rules.StatsBlock { rule_id: rows.text(i, 1)?, at: rows.int(i, 2)?, response, responded_at: rows.opt_int(i, 4)? })
+        }
+    }
+
+    for i in 0..list.len() {
+        if list[i].days.len() == 0 {
+            let started = list[i].started_at
+            let focused = list[i].focused_s
+            let span: Vec<rules.Run> = [rules.Run { started_at: started, ended_at: started + focused * 1000 }]
+            for d in rules.engine.seconds_by_day(span, focused, started, s.zone) { list[i].days.push(rules.StatsDay { date: d.date.clone(), focused_s: d.s }) }
+        }
+        if list[i].open {
+            let started = list[i].started_at
+            let spent = started + (list[i].focused_s + list[i].idle_s + list[i].distracted_s) * 1000
+            let last_run = started
+            let found_run = false
+            for r in list[i].runs {
+                last_run = if found_run { std.num.max(last_run, r.ended_at) } else { r.ended_at }
+                found_run = true
+            }
+            list[i].ended_at = std.num.max(std.num.max(found.saved_at ?? started, spent), last_run)
+        }
+    }
+
+    let today = s.zone.day(now)
+    rules.StatsData {
+        now,
+        today,
+        sections: sections(mut s)?,
+        subjects: subjects(mut s)?,
+        rules: block_rules(mut s)?,
+        sessions: list,
+        daily: daily(mut s, now)?,
+    }
+}
+
+// The place of the session a row belongs to, when that session counts. The first column is the session's id, which may be NULL.
+priv fn owner(rows: store.Rows, i: u64, by_id: Map<str, u64>) -> Option<u64> fails { rules.names.Refused } {
+    let .Some(id) = rows.opt_text(i, 0)? else { return .None }
+    by_id.get_cloned_str(id)
+}
+
+// The counted sessions, with no days, runs or blocks yet, and when the open one was last saved (each tick stamps its row's `updated_at`).
+priv struct Counted { list: Vec<rules.StatsSession>, saved_at: Option<i64> }
+
+priv fn sessions(mut s: store.Store) -> Counted needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT x.id, COALESCE(x.subject_id, ''), x.source, x.status = 'open', x.started_at,
+           COALESCE(x.ended_at, x.started_at + x.focused_s * 1000), x.focused_s, x.idle_s, x.distracted_s, x.updated_at
+         FROM sessions x WHERE ${store.days.COUNTED_SESSION} ORDER BY x.started_at, x.id",
+        [],
+    )?
+    let saved_at: Option<i64> = .None
+    let list: Vec<rules.StatsSession> = []
+    for i in 0..rows.len() {
+        let source = rules.parse_source(rows.opt_text(i, 2)? ?? "") ?? .Manual
+        let open = rows.flag(i, 3)?
+        if open { saved_at = .Some(rows.int(i, 9)?) }
+        list.push(rules.StatsSession {
+            id: rows.text(i, 0)?,
+            subject_id: rows.text(i, 1)?,
+            source,
+            open,
+            started_at: rows.int(i, 4)?,
+            ended_at: rows.int(i, 5)?,
+            focused_s: rows.int(i, 6)?,
+            idle_s: rows.int(i, 7)?,
+            distracted_s: rows.int(i, 8)?,
+            days: [],
+            runs: [],
+            blocks: [],
+        })
+    }
+    Counted { list, saved_at }
+}
+
+// Every section in its order, deleted ones last.
+priv fn sections(mut s: store.Store) -> Vec<rules.StatsSection> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, name, sort, deleted_at IS NOT NULL AS gone FROM sections ORDER BY gone, sort, id", [])?
+    let out: Vec<rules.StatsSection> = []
+    for i in 0..rows.len() { out.push(rules.StatsSection { id: rows.text(i, 0)?, name: rows.text(i, 1)?, sort: rows.int(i, 2)?, deleted: rows.flag(i, 3)? }) }
+    out
+}
+
+// Every subject by its place in its own section, deleted ones last.
+priv fn subjects(mut s: store.Store) -> Vec<rules.StatsSubject> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT id, section_id, name, color, sort, archived <> 0, deleted_at IS NOT NULL AS gone, points FROM subjects ORDER BY gone, sort, id",
+        [],
+    )?
+    let out: Vec<rules.StatsSubject> = []
+    for i in 0..rows.len() {
+        out.push(rules.StatsSubject {
+            id: rows.text(i, 0)?,
+            section_id: rows.opt_text(i, 1)?,
+            name: rows.text(i, 2)?,
+            color: rows.text(i, 3)?,
+            sort: rows.int(i, 4)?,
+            archived: rows.flag(i, 5)?,
+            deleted: rows.flag(i, 6)?,
+            points: rows.int(i, 7)?,
+        })
+    }
+    out
+}
+
+// Every block rule in rule order, deleted ones last. A rule since changed to another kind is kept while a blocked attempt points to it, so the attempt has a label.
+priv fn block_rules(mut s: store.Store) -> Vec<rules.StatsRule> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT id, label, deleted_at IS NOT NULL AS gone FROM rules WHERE kind = 'block' OR id IN (SELECT rule_id FROM blocks) ORDER BY gone, sort, id",
+        [],
+    )?
+    let out: Vec<rules.StatsRule> = []
+    for i in 0..rows.len() { out.push(rules.StatsRule { id: rows.text(i, 0)?, label: rows.text(i, 1)?, deleted: rows.flag(i, 2)? }) }
+    out
+}
+
+// The `daily` rows, as reading the garden would leave them, with nothing written: a past day with no row yet has the goal of its weekday now, and a missed day the
+// streak spends a freeze on has it. So the streak here is the garden's, however long the garden has not been read.
+priv fn daily(mut s: store.Store, now: i64) -> Vec<rules.StatsDaily> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let days = store.days.all_days(mut s)?
+    let today = s.zone.day(now)
+    let goals = store.days.goals_of(mut s)?
+    for date in rules.streak.unrowed(days, today) {
+        let goal_s = rules.streak.goal_seconds_on(date, goals)
+        days.push(rules.streak.Day { date: date.clone(), focused_s: 0, goal_s, streak_day: false, freeze_used: false })
+    }
+    let frozen: Set<str> = Set.new()
+    for date in rules.streak.walk(days, goals, today).freezes { frozen.insert(date.clone()) }
+    let has_today = false
+    let out: Vec<rules.StatsDaily> = []
+    for d in days {
+        if d.date == today { has_today = true }
+        out.push(rules.StatsDaily {
+            date: d.date.clone(), focused_s: d.focused_s, goal_s: d.goal_s, streak_day: d.streak_day, freeze_used: d.freeze_used || frozen.contains(d.date),
+        })
+    }
+    if !has_today {
+        let t = store.days.today(mut s, now)?
+        out.push(rules.StatsDaily { date: today.clone(), focused_s: t.focused_s, goal_s: t.goal_s, streak_day: t.streak_day, freeze_used: false })
+    }
+    out.sort_by({ a, b => std.text.cmp(a.date, b.date) })
+    out
+}
+
+/// `stats.term` as it may be kept: a real date written `YYYY-MM-DD`, not after `today`, or "" for none.
+pub fn parse_term(value: str, today: str) -> Option<str> {
+    if rules.settings.is_term(value, today) { .Some(value.clone()) } else { .None }
+}
+
+// ---- the export ----
+
+/// The whole dataset as JSON: `{ app, exportedAt, schema, tables: { name: [{ column: value }] } }`, every object's keys in byte order.
+pub fn export(mut s: store.Store, now: i64) -> Vec<u8> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let schema = store.schema.version(mut s)?
+    // SQLite keeps names that start with sqlite_ for its own tables.
+    let names = s.rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name", [])?
+    let out: Vec<u8> = []
+    push_raw(mut out, "{\"app\":\"tilth\",\"exportedAt\":${now},\"schema\":${schema},\"tables\":{")
+    for t in 0..names.len() {
+        let name = names.text(t, 0)?
+        if t > 0 { out.push(',') }
+        push_string(mut out, std.bytes.of_str(name).view_of())
+        push_raw(mut out, ":[")
+        push_table(mut s, mut out, name)?
+        out.push(']')
+    }
+    push_raw(mut out, "}}")
+    out
+}
+
+// The rows of one table, each an object of its columns in byte order of their names.
+priv fn push_table(mut s: store.Store, mut out: Vec<u8>, name: str) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let set = s.db.query_params("SELECT * FROM \"${std.text.replace(name, "\"", "\"\"")}\"", []) catch { e => fail store.db_failed(e) }
+    let order: Vec<u64> = []
+    for i in 0..set.columns.len() { order.push(i) }
+    order.sort_by({ a, b => std.text.cmp(set.columns[a].name, set.columns[b].name) })
+    let keys: Vec<Vec<u8>> = []
+    for i in order {
+        let key: Vec<u8> = []
+        push_string(mut key, std.bytes.of_str(set.columns[i].name).view_of())
+        key.push(':')
+        keys.push(key)
+    }
+    for r in 0..set.rows.len() {
+        if r > 0 { out.push(',') }
+        out.push('{')
+        for k in 0..order.len() {
+            if k > 0 { out.push(',') }
+            for b in keys[k] { out.push(b) }
+            let .Some(cell) = set.cell(r, order[k]) else { fail store.refused("The garden could not be exported (a value is missing).") }
+            push_value(mut out, cell)
+        }
+        out.push('}')
+    }
+}
+
+priv fn push_value(mut out: Vec<u8>, v: bsqlite.OwnedVal) {
+    match v {
+        .Null => push_raw(mut out, "null"),
+        .Int(n) => push_raw(mut out, "${n}"),
+        .Real(x) => push_real(mut out, x),
+        // No column holds a blob; one would be kept as text.
+        .Text(b) | .Blob(b) => push_string(mut out, b.view_of()),
+    }
+}
+
+// A number with a fraction, written as the export has always written one: a plus sign on a large power of ten, and from 0.00001 up to 0.0001 in full. No column
+// holds one unless the file was changed by hand.
+priv fn push_real(mut out: Vec<u8>, x: f64) {
+    if !x.is_finite() {
+        push_raw(mut out, "null")
+        return
+    }
+    let text = "${x}"
+    if text.ends_with("e-5") {
+        let digits = std.text.replace(std.text.replace(std.text.replace(text, "e-5", ""), "-", ""), ".", "")
+        push_raw(mut out, "${if x < 0.0 { "-" } else { "" }}0.0000${digits}")
+        return
+    }
+    let bytes: [u8] = text
+    for i in 0..bytes.len {
+        out.push(bytes[i])
+        if bytes[i] == 'e' && i + 1 < bytes.len && bytes[i + 1] != '-' { out.push('+') }
+    }
+}
+
+priv fn push_raw(mut out: Vec<u8>, text: str) {
+    let bytes: [u8] = text
+    for b in bytes { out.push(b) }
+}
+
+// A JSON string of these bytes. What is not UTF-8 is replaced, as reading it as text does.
+priv fn push_string(mut out: Vec<u8>, bytes: [u8]) {
+    if !std.bytes.is_valid_utf8(bytes) {
+        let copy: Vec<u8> = []
+        for b in bytes { copy.push(b) }
+        let text = std.sys.decode_utf8_lossy(copy)
+        push_valid(mut out, std.bytes.of_str(text).view_of())
+        return
+    }
+    push_valid(mut out, bytes)
+}
+
+priv fn push_valid(mut out: Vec<u8>, bytes: [u8]) {
+    let hex: [u8] = "0123456789abcdef"
+    out.push('"')
+    for b in bytes {
+        if b == '"' || b == '\\' {
+            out.push('\\')
+            out.push(b)
+        } else if b >= 32 {
+            out.push(b)
+        } else {
+            out.push('\\')
+            match b {
+                8 => out.push('b'),
+                9 => out.push('t'),
+                10 => out.push('n'),
+                12 => out.push('f'),
+                13 => out.push('r'),
+                _ => {
+                    push_raw(mut out, "u00")
+                    out.push(hex[(b / 16).to_u64()])
+                    out.push(hex[(b % 16).to_u64()])
+                }
+            }
+        }
+    }
+    out.push('"')
+}
+
+/// The name the export is saved under on a local date.
+pub fn export_name(date: str) -> str { "tilth-export-${date}.json" }
+
+// ---- files ----
+
+// Whether `name` is `tilth-`, then one or more of a-z, 0-9 and `-`, then `.csv`. No folder, no other dot and no capital can pass, so it names one file in the
+// folder it is saved to.
+priv fn is_csv_name(name: str) -> bool {
+    let bytes: [u8] = name
+    let n = bytes.len
+    if n <= 10 || !name.starts_with("tilth-") || !name.ends_with(".csv") { return false }
+    for i in 6..n - 4 {
+        let b = bytes[i]
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+/// A CSV file's bytes: a UTF-8 byte order mark (one, should `text` carry its own), then `text`. Refuses a name that is not a bare `tilth-*.csv`.
+pub fn csv_file(name: str, text: str) -> Vec<u8> fails { rules.names.Refused } {
+    if !is_csv_name(name) { fail store.refused(BAD_FILE_NAME) }
+    let all: [u8] = text
+    let marked = all.len >= 3 && all[0] == 0xEF && all[1] == 0xBB && all[2] == 0xBF
+    let out: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    for i in (if marked { 3u64 } else { 0u64 })..all.len { out.push(all[i]) }
+    out
+}
+
+/// The first of `folders` that is there.
+pub fn first_folder(folders: [Option<str>]) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    for f in folders {
+        if f is .Some(dir) {
+            if is_dir(dir) { return dir.clone() }
+        }
+    }
+    fail store.refused(NO_FOLDER)
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+// The system's words for a failed file, with its number where that is the same on every Unix.
+priv fn io_words(kind: std.sys.IoKind) -> str {
+    let number: Option<i32> = match kind {
+        .NotPermitted => .Some(1i32),
+        .NotFound => .Some(2),
+        .Denied => .Some(13),
+        .Exists => .Some(17),
+        .NotDir => .Some(20),
+        .IsDir => .Some(21),
+        .Invalid => .Some(22),
+        .Other { code } => .Some(code),
+        _ => .None,
+    }
+    if number is .Some(n) { "${kind.message()} (os error ${n})" } else { kind.message() }
+}
+
+priv fn not_saved(e: std.sys.IoError) -> rules.names.Refused { store.refused("The file could not be saved (${io_words(e.kind)}).") }
+
+/// Saves `bytes` as a new file `name` in `dir`, or as "name (2).ext", "name (3).ext" and on when that is taken. Returns its path. A file that could not be written
+/// whole is removed.
+pub fn save_new(dir: str, name: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    save_with(dir, name, |fd| {
+        try {
+            std.sys.Fs.write_all(fd, bytes)?
+            // Synced, so a full disk is reported here and not lost at close.
+            std.sys.Fs.sync(fd, .Stable)?
+            .None
+        } catch { e => .Some(e) }
+    })?
+}
+
+// `save_new` with the writing given, which gives what failed, so a test can have it fail partway.
+priv fn save_with(dir: str, name: str, write: |std.os.Fd| -> Option<std.sys.IoError>) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let stem = name.clone()
+    let ext = ""
+    let bytes: [u8] = name
+    for i in 0..bytes.len {
+        if bytes[i] == '.' {
+            stem = name[0..i].clone()
+            ext = name[i + 1..name.len].clone()
+        }
+    }
+    let path = std.path.join(dir, name)
+    let n: i64 = 1
+    loop {
+        try {
+            let fd = std.sys.Fs.open(path, .CreateNew)?
+            let failed = write(fd)
+            try { std.sys.Fs.close(move fd)? } catch {
+                e => { if failed is .None { failed = .Some(e) } }
+            }
+            if failed is .Some(e) {
+                // What could not be removed stays; the save has failed either way.
+                let _ = (try { std.sys.Fs.remove(path)? }).ok()
+                fail not_saved(e)
+            }
+            return path
+        } catch {
+            std.sys.IoError { kind, path: at } => {
+                // Windows says "access is denied", not "already exists", when the name is a folder's.
+                let taken = kind == .Exists || (kind == .Denied && is_dir(path))
+                if !taken { fail not_saved(std.sys.IoError { kind, path: at.clone() }) }
+            }
+            _ => ?,
+        }
+        n = n + 1
+        path = std.path.join(dir, "${stem} (${n}).${ext}")
+    }
+}

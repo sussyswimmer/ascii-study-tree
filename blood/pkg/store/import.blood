@@ -1,0 +1,186 @@
+/// Bringing in the garden that an export holds.
+///
+/// The file is untrusted. `rules.portable` reads it and checks every value; here it becomes a whole database of its own, made in `tilth-incoming.db` while the
+/// garden is still in use. Nothing in the file is ever put into SQL: tables and columns are named by `rules.portable.tables`, and every value is bound. The new
+/// garden is brought up by the same migrations as any other, opened as a launch opens it, and everything the window asks for is read once. Only then is the
+/// garden there is backed up, and the new file takes its place in one rename. A file that fails any of this changes nothing.
+///
+/// Not taken from the file: the settings of the device it was made on, and when the garden was last seen there.
+namespace store.import
+
+pub const STOP_FIRST: str = "Stop the session first."
+pub const WAIT_FIRST: str = "Wait for the tracked session to end."
+pub const NO_COPY: str = "The backup failed, so nothing was changed."
+
+/// The device whose id a garden gets that is only looked at.
+const LOOKER: str = "import"
+
+priv fn note(words: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("tilth: $words") }
+
+priv fn not_imported(why: str) -> rules.names.Refused { store.refused("The file could not be imported ($why).") }
+
+// ---- building ----
+
+/// Makes the garden the file holds in `s`, an empty database, and opens it as `device`'s. It has been read through once, so what the window asks for next will
+/// not fail.
+priv fn build(mut s: store.Store, mut file: rules.portable.Import, device: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    // The rows come in the alphabet's order of tables; foreign keys are checked at the end.
+    s.script("PRAGMA foreign_keys = OFF")?
+    store.schema.migrate_to(mut s, file.schema)?
+    file.leave_behind()
+    s.write(|mut w: store.Store| {
+        for t in file.tables { if t.shape.since <= file.schema { insert_tx(mut w, t, file.schema)? } }
+        store.settings.put_tx(mut w, store.DEVICE_KEY, device, now)?
+    })?
+    // A row that points to one that is not there: its table comes with it.
+    let broken = s.rows("PRAGMA foreign_key_check", [])?
+    if !broken.is_empty() { fail store.refused(rules.portable.bad_row(broken.text(0, 0)?)) }
+    store.schema.prepare(mut s, now)?
+    if s.rows("PRAGMA integrity_check", [])?.text(0, 0)? != "ok" { fail store.refused(rules.portable.NOT_WHOLE) }
+    let _ = store.sessions.close_open_sessions(mut s, now)?
+    read_through(mut s, now) catch { _ => fail store.refused(rules.portable.NOT_WHOLE) }
+}
+
+/// Puts in a table's rows, as the schema of the file has its columns.
+priv fn insert_tx(mut s: store.Store, t: rules.portable.Table, schema: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let places: Vec<u64> = []
+    let names: Vec<str> = []
+    let marks: Vec<str> = []
+    for i in 0..t.shape.columns.len() {
+        if t.shape.columns[i].since > schema { continue }
+        places.push(i)
+        names.push("\"${t.shape.columns[i].name}\"")
+        marks.push("?")
+    }
+    let sql = "INSERT INTO \"${t.shape.name}\" (${std.text.join(names, ", ")}) VALUES (${std.text.join(marks, ", ")})"
+    for row in t.rows {
+        let values: Vec<bsqlite.OwnedVal> = []
+        for i in places { values.push(match row[i] { .Null => .Null, .Int(n) => .Int(n), .Text(words) => store.text(words) }) }
+        let _ = s.db.exec_params(sql, values) catch {
+            bsqlite.Error.Constraint => fail store.refused(rules.portable.bad_row(t.shape.name))
+            e => fail store.db_failed(e)
+        }
+    }
+}
+
+/// Reads all that the window reads on opening, and what its panels ask for.
+priv fn read_through(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let _ = store.read.get_garden(mut s, .None, now)?
+    let _ = store.rulebook.list_rules(mut s)?
+    let _ = store.inbox.list_inbox(mut s)?
+    let _ = store.subjects.list_trash(mut s, now)?
+    let _ = store.stats.read(mut s, now)?
+}
+
+// ---- looking ----
+
+/// What is in an export's text. Checks the whole file and changes nothing. Fails, in plain words, on one that could not be imported.
+pub fn look(text: str, zone: base.zone.Zone, now: i64) -> rules.ImportSummary needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let file = rules.portable.read_import(text, store.schema.SCHEMA)?
+    let exported_on = zone.day(file.exported_at)
+    let start = store.schema.random_start()?
+    let db = bsqlite.Database.open_memory_rw() catch { e => fail store.db_failed(e) }
+    let s = store.over(move db, zone, start)
+    defer store.Store.close(move s)
+    build(mut s, mut file, LOOKER, now)?
+    rules.ImportSummary {
+        exported_on,
+        subjects: s.number("SELECT COUNT(*) FROM subjects WHERE deleted_at IS NULL", [])?,
+        sessions: s.number("SELECT COUNT(*) FROM sessions WHERE status = 'planted' AND deleted_at IS NULL", [])?,
+        focused_s: store.days.total_s(mut s)?,
+    }
+}
+
+/// Checks an export for the panel and says what is in it. Changes nothing.
+pub fn check_import(h: store.backup.Home, text: str, now: i64) -> rules.ImportSummary needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    h.ready()?
+    look(text, h.garden.zone, now)?
+}
+
+// ---- importing ----
+
+/// An import waits until no session is open, manual or detected.
+priv fn no_session(mut s: store.Store) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(open) = store.live.open_session(mut s)? else { return }
+    fail store.refused(if open.source is .Manual { STOP_FIRST } else { WAIT_FIRST })
+}
+
+/// Gives a new garden this device's own settings from the one it replaces, and marks it seen, so no what's-new card tells of it.
+priv fn settle_in(mut new: store.Store, mut old: store.Store, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let own = store.settings.all(mut old)?
+    new.write(|mut w: store.Store| {
+        for (key, value) in own.entries() { if rules.portable.is_device_setting(key) { store.settings.put_tx(mut w, key, value, now)? } }
+    })?
+    store.seen.mark(mut new, now)?
+}
+
+/// Replaces the garden with the one an export holds. Refused while a session is open. The new garden is made whole in a file of its own first; then the one
+/// there is is backed up, and the new file takes its place in one rename.
+pub fn import(mut h: store.backup.Home, text: str, now: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    h.ready()?
+    no_session(mut h.garden)?
+    let file = rules.portable.read_import(text, store.schema.SCHEMA)?
+    let path = store.backup.incoming(h.dir) catch { e => fail not_imported(e.kind.message()) }
+    try {
+        make_new(mut h.garden, path, mut file, now)?
+        take_in(mut h, now)?
+    } catch {
+        e => {
+            let _ = store.backup.incoming(h.dir) catch { left => { note("a half-made garden could not be cleared away: ${left.kind.message()}"); "" } }
+            fail e
+        }
+    }
+}
+
+/// Makes the new garden at `path`, closed and whole in that one file.
+priv fn make_new(mut old: store.Store, path: str, mut file: rules.portable.Import, now: i64) needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let start = store.schema.random_start()?
+    let db = bsqlite.Database.open_rw(path) catch { e => fail store.schema.open_failed(e) }
+    let new = store.over(move db, old.zone, start)
+    defer store.Store.close(move new)
+    build(mut new, mut file, old.device_id, now)?
+    settle_in(mut new, mut old, now)?
+    store.schema.to_one_file(mut new)?
+}
+
+/// The end of an import: the garden in `tilth-incoming.db` becomes the one the app works on.
+priv fn take_in(mut h: store.backup.Home, now: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    let _ = store.backup.make(mut h.garden, h.dir, .Import, now) catch {
+        rules.names.Refused { message } => {
+            note("no backup was made before the import: $message")
+            fail store.refused(NO_COPY)
+        }
+    }
+    let swapped = try swap(mut h, now)
+    if swapped is .Ok(_) {
+        // A moment later than the old garden's, so it is the newest.
+        let _ = store.backup.make(mut h.garden, h.dir, .Daily, now + 1) catch {
+            rules.names.Refused { message } => { note("no backup was made of the imported garden: $message"); "" }
+        }
+    }
+    // Told whether or not the new garden took its place: either way the garden open now is not the one the app last heard from.
+    let count = store.rows.inbox_count(mut h.garden) catch { _ => -1 }
+    if count >= 0 { h.garden.tell(.Inbox(rules.InboxEvent { count })) }
+    if swapped is .Err(e) { fail e }
+}
+
+/// Closes the garden, puts `tilth-incoming.db` in its place and opens that. When the rename fails, the garden that was there is opened again.
+priv fn swap(mut h: store.backup.Home, now: i64) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.names.Refused } {
+    let zone = h.garden.zone.clone()
+    store.schema.to_one_file(mut h.garden)?
+    // The file is closed before it is replaced: Windows would refuse otherwise.
+    let empty = store.schema.open_in_memory(zone, now)?
+    empty.take_over(h.garden)
+    let old = std.mem.replace(mut h.garden, move empty)
+    store.Store.close(move old)
+    let swapped = try store.backup.swap_in(h.dir)
+    match move (try store.backup.look_again(h.dir, zone, now)) {
+        .Ok(s) => h.replace(move s)
+        .Err(why) => {
+            let said = why.reason.clone()
+            h.shut = .Some(why)
+            fail store.refused(said)
+        }
+    }
+    if swapped is .Err(e) { fail not_imported(e.kind.message()) }
+}

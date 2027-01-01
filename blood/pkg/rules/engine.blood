@@ -450,9 +450,9 @@ priv fn half(started_at: i64, ended_at: i64, focused_s: i64, idle_s: i64, distra
     Half { started_at, ended_at, focused_s, idle_s, distracted_s, longest_run_s: longest / 1000, status: auto_status(focused_s), runs }
 }
 
-/// An appearance of the lock-in overlay: its row, and the rule that brought it.
+/// An appearance of the lock-in overlay: its row, the rule that brought it and the name that rule had then, which it keeps while it shows.
 @derive(Eq, Show)
-pub struct Showing { block_id: str, rule_id: str }
+pub struct Showing { block_id: str, rule_id: str, label: str }
 
 /// The overlay as the engine keeps it. Made anew for each manual session: "Allow 5 min" was for the session it was pressed in.
 @derive(Eq, Show)
@@ -491,7 +491,7 @@ pub fn Lockin.on_sample(mut l: Lockin, class: rules.classify.Class, at: i64, act
 }
 
 /// The appearance just started.
-pub fn Lockin.shown(mut l: Lockin, move block_id: str, move rule_id: str) { l.showing = .Some(Showing { block_id, rule_id }) }
+pub fn Lockin.shown(mut l: Lockin, move over: Showing) { l.showing = .Some(move over) }
 
 pub const BAD_ANSWER: str = "Unknown action."
 pub const NOT_SHOWING: str = "The overlay is not showing."

@@ -1,0 +1,389 @@
+namespace store.inbox
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const SEC: i64 = 1000
+const STEP: i64 = 5000
+const MIN_MS: i64 = 60000
+const HOUR_MS: i64 = 3600000
+const DAY_MS: i64 = 86400000
+
+// A garden in UTC with the tracker available.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open_in_memory(base.zone.Zone.utc(), T0)?
+    store.settings.set_tracker_available(mut s, true)
+    s
+}
+
+priv fn add(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.subjects.create_subject(mut s, name, .None, .None, T0)?.id.clone()
+}
+
+priv fn set(mut s: store.Store, key: str, value: str) needs { std.sys.Fs } fails { rules.names.Refused } { store.settings.set_setting(mut s, key, value, T0)? }
+
+priv fn of(state: rules.SampleState) -> rules.classify.Class { rules.classify.Class.of(state) }
+
+priv fn studying(subject: str) -> rules.classify.Class { rules.classify.Class { state: .Study, subject_id: .Some(subject.clone()), rule_id: .None } }
+
+// Applies `n` samples of `class`, one every 5 s after `from`, saving at each whole minute after T0, and gives the last one's time.
+priv fn feed(mut s: store.Store, class: rules.classify.Class, from: i64, n: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at = from
+    for _ in 0..n {
+        at += STEP
+        store.detect.apply_sample(mut s, class, at)?
+        if (at - T0) % MIN_MS == 0 { let _ = store.detect.save(mut s, at)? }
+    }
+    at
+}
+
+priv fn open_id(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } { if store.live.open_session(mut s)? is .Some(o) { o.id.clone() } else { "none" } }
+
+// A detected session of `n` STUDY samples from `from`, the first of which opens it, then stopped: in the inbox when it reached 10 minutes.
+priv fn detected(mut s: store.Store, class: rules.classify.Class, from: i64, n: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let at = feed(mut s, class, from, n)?
+    let id = open_id(mut s)?
+    let _ = store.sessions.stop_session(mut s, 0, at)?
+    let _ = store.take_events(mut s)
+    id
+}
+
+priv fn plant(mut s: store.Store, id: str, now: i64) -> rules.Resolved needs { std.sys.Fs } fails { rules.names.Refused } { resolve_inbox(mut s, id, .Plant, .None, .None, now)? }
+
+// What a refused action says, or "" when it works.
+priv fn said(mut s: store.Store, id: str, action: rules.InboxAction, subject: Option<str>, at: Option<i64>, now: i64) -> str needs { std.sys.Fs } {
+    let _ = resolve_inbox(mut s, id, action, subject, at, now) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+// A session's row as words: "planted auto 1800/0 points 33".
+priv fn row(mut s: store.Store, id: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let r = s.rows("SELECT status, source, focused_s, idle_s, points FROM sessions WHERE id = ?1", [store.text(id)])?
+    "${r.text(0, 0)?} ${r.text(0, 1)?} ${r.int(0, 2)?}/${r.int(0, 3)?} points ${r.int(0, 4)?}"
+}
+
+// A session's runs as words: each one's ends, in seconds after `from`, and what ended it.
+priv fn run_words(mut s: store.Store, session: str, from: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT started_at, ended_at, ended_by FROM runs WHERE session_id = ?1 ORDER BY started_at, id", [store.text(session)])?
+    let out = ""
+    for i in 0..rows.len() {
+        let one = "${(rows.int(i, 0)? - from) / SEC}-${(rows.int(i, 1)? - from) / SEC} ${rows.opt_text(i, 2)? ?? "open"}"
+        out = if out == "" { one } else { "${out}, ${one}" }
+    }
+    out
+}
+
+// The seconds a session put on each day: "2027-01-14 1795, 2027-01-15 605".
+priv fn day_shares(mut s: store.Store, id: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT date, focused_s FROM session_days WHERE session_id = ?1 ORDER BY date", [store.text(id)])?
+    let out = ""
+    for i in 0..rows.len() {
+        let one = "${rows.text(i, 0)?} ${rows.int(i, 1)?}"
+        out = if out == "" { one } else { "${out}, ${one}" }
+    }
+    out
+}
+
+// A day's row: its seconds, its goal, and whether it is a streak day.
+priv fn day(mut s: store.Store, date: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    if store.days.day_row(mut s, date)? is .Some(d) { "${d.focused_s} of ${d.goal_s}${if d.streak_day { " streak" } else { "" }}${if d.freeze_used { " freeze" } else { "" }}" } else { "none" }
+}
+
+priv fn total(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } { s.number("SELECT COALESCE(SUM(total_points), 0) FROM tree", [])? }
+
+// Counted time on a past day, as its row holds it.
+priv fn past_day(mut s: store.Store, focused_s: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO daily (date, focused_s, goal_s, streak_day, freeze_used, updated_at) VALUES ('2027-01-11', ?1, 7200, 1, 0, ?2)", [store.int(focused_s), store.int(T0)],
+    )?
+}
+
+// A subject's week, as the garden gives it: today's minutes, the week's, and whether it was ever studied.
+priv fn week(mut s: store.Store, subject: str, now: i64) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    for one in store.read.get_garden(mut s, .None, now)?.subjects {
+        if one.id == subject { return "${one.week[0]} ${one.minutes7d} ${one.last_studied_at.is_some()}" }
+    }
+    "gone"
+}
+
+// The decorations earned: "bench at 7200".
+priv fn decor(mut s: store.Store) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out = ""
+    for u in store.rows.unlocks(mut s)? { if u.kind == .Decor { out = "${out}${u.ref_id} at ${(u.at - T0) / SEC};" } }
+    out
+}
+
+test "a detected session grows no leaves until it is planted" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // 15 minutes detected and saved, still open.
+        let at = feed(mut s, studying(econ), T0, 181)?
+        let _ = store.detect.save(mut s, at)?
+        let id = open_id(mut s)?
+        std.test.assert_eq("open", row(mut s, id)?, "open auto 900/0 points 0")
+        std.test.assert_eq("open", week(mut s, econ, at)?, "0 0 false")
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        std.test.assert_eq("waiting", row(mut s, id)?, "inbox auto 900/0 points 0")
+        std.test.assert_eq("waiting", week(mut s, econ, at)?, "0 0 false")
+        let _ = plant(mut s, id, at)?
+        std.test.assert_eq("planted", week(mut s, econ, at)?, "15 15 true")
+    }
+}
+
+test "planting from the inbox credits its minutes now" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let chinese = add(mut s, "Chinese")?
+        set(mut s, "goal.5", "5")?
+        // 30 unbroken minutes, from T0 + 5 s.
+        let id = detected(mut s, studying(chinese), T0, 361)?
+        std.test.assert_eq("waiting", row(mut s, id)?, "inbox auto 1800/0 points 0")
+        let now = T0 + 2 * HOUR_MS
+        let done = plant(mut s, id, now)?
+        // Minutes 1-5 x1, 6-25 x1.1 (the goal met), 26-30 x1.375 (and the run's 25 minutes).
+        std.test.assert_eq("planted", row(mut s, id)?, "planted auto 1800/0 points 33")
+        assert store.rows.subject(mut s, chinese, now)?.points == 33 && total(mut s)? == 33
+        std.test.assert_eq("days", day_shares(mut s, id)?, "2027-01-15 1800")
+        std.test.assert_eq("day", day(mut s, "2027-01-15")?, "1800 of 300 streak")
+        let .Some(planted) = done.planted else { fail store.refused("nothing planted") }
+        assert planted.session_id == id && planted.planted_at == now && planted.is_new && planted.luck == 1
+        assert done.sessions.is_empty()
+        // The plant is told first, then the goal, then the inbox.
+        let told = store.take_events(mut s)
+        assert told.len() == 3
+        assert (if told[0] is .Planted(p) { p == planted } else { false })
+        assert (if told[1] is .Goal(g) { g.date == "2027-01-15" && g.goal_s == 300 && g.focused_s == 1800 } else { false })
+        assert (if told[2] is .Inbox(i) { i.count == 0 } else { false })
+        assert store.rows.inbox_count(mut s)? == 0
+        let g = store.read.get_garden(mut s, .None, now)?
+        assert g.plants.len() == 1 && g.streak.current >= 1
+        // A session planted from the inbox is gone from it.
+        assert said(mut s, id, .Plant, .None, .None, now) == rules.engine.NOT_IN_INBOX
+    }
+}
+
+test "an inbox plant that reaches a milestone is its legendary" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // 100 hours less 5 minutes, counted on a past day.
+        past_day(mut s, 100 * 3600 - 300)?
+        let _ = store.days.catch_up(mut s, T0)?
+        let id = detected(mut s, studying(econ), T0, 145)?
+        let .Some(planted) = plant(mut s, id, T0 + HOUR_MS)?.planted else { fail store.refused("nothing planted") }
+        assert planted.species == "glasswing-sapling" && planted.rarity == .Legendary
+        let owl = false
+        for u in store.read.get_garden(mut s, .None, T0 + HOUR_MS)?.unlocks { if u.kind == .Animal && u.ref_id == "owl" { owl = true } }
+        assert owl
+    }
+}
+
+test "an inbox plant that reaches a mark earns its decoration" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let id = detected(mut s, studying(econ), T0, 145)?
+        // The session's 12 minutes are just what 30 hours want.
+        past_day(mut s, 30 * 3600 - 720)?
+        let _ = store.read.get_garden(mut s, .None, T0 + HOUR_MS)?
+        // Waiting in the inbox it earns nothing.
+        assert decor(mut s)? == ""
+        // Planted by the call alone: nothing reads the garden after it.
+        let _ = plant(mut s, id, T0 + 2 * HOUR_MS)?
+        std.test.assert_eq("decor", decor(mut s)?, "bench at 7200;")
+    }
+}
+
+test "an inbox session lands on the days it happened" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let chinese = add(mut s, "Chinese")?
+        // Thursday's goal is 5 minutes; Friday's stays 120.
+        set(mut s, "goal.4", "5")?
+        // 40 minutes from Thursday 23:30:05 UTC to Friday 00:10:05.
+        let id = detected(mut s, studying(chinese), T0 - 8 * HOUR_MS - 30 * MIN_MS, 481)?
+        std.test.assert_eq("waiting", row(mut s, id)?, "inbox auto 2400/0 points 0")
+        let _ = plant(mut s, id, T0)?
+        // Thursday: minutes 1-5 x1, 6-25 x1.1, 26-29 x1.375; Friday: 30-40 x1.25.
+        std.test.assert_eq("planted", row(mut s, id)?, "planted auto 2400/0 points 46")
+        std.test.assert_eq("days", day_shares(mut s, id)?, "2027-01-14 1795, 2027-01-15 605")
+        std.test.assert_eq("Thursday", day(mut s, "2027-01-14")?, "1795 of 300 streak")
+        std.test.assert_eq("Friday", day(mut s, "2027-01-15")?, "605 of 7200")
+        // Only today's goal is told.
+        for e in store.take_events(mut s) { assert !(e is .Goal(_)) }
+        // The streak counts the past day it lifted to its goal.
+        assert store.read.get_garden(mut s, .None, T0)?.streak.current == 1
+    }
+}
+
+test "inbox actions check what they are given" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let old = add(mut s, "Old")?
+        let gone = add(mut s, "Gone")?
+        let id = detected(mut s, of(.Study), T0, 200)?
+        let now = T0 + HOUR_MS
+        assert rules.parse_inbox_action("water").is_none()
+        assert said(mut s, "nope", .Plant, .None, .None, now) == "That session is not in the inbox."
+        // Unsorted needs a subject.
+        assert said(mut s, id, .Plant, .None, .None, now) == "Pick a subject first."
+        store.subjects.archive_subject(mut s, old, true, T0)?
+        store.subjects.delete_subject(mut s, gone, T0)?
+        let _ = store.take_events(mut s)
+        assert said(mut s, id, .Plant, .Some(old.clone()), .None, now) == store.ARCHIVED
+        assert said(mut s, id, .Plant, .Some(gone.clone()), .None, now) == store.GONE_SUBJECT
+        assert said(mut s, id, .Reassign, .None, .None, now) == "Pick a subject first."
+        let times: Vec<Option<i64>> = [.None, .Some(T0), .Some(T0 + STEP), .Some(T0 + 1000 * SEC)]
+        for at in times { assert said(mut s, id, .Split, .None, at, now) == "Pick a time inside the session." }
+        // Nothing changed.
+        assert row(mut s, id)?.starts_with("inbox ") && store.take_events(mut s).len() == 0
+        let done = resolve_inbox(mut s, id, .Reassign, .Some(econ.clone()), .None, now)?
+        assert done.planted.is_none() && done.sessions.len() == 1 && done.sessions[0].subject_id == .Some(econ.clone())
+        // The inbox count did not change.
+        assert store.take_events(mut s).len() == 0
+        // A session whose own subject was archived needs one picked.
+        store.subjects.archive_subject(mut s, econ, true, now)?
+        let _ = store.take_events(mut s)
+        assert said(mut s, id, .Plant, .None, .None, now) == "Pick a subject first."
+        assert resolve_inbox(mut s, id, .Discard, .None, .None, now)?.sessions.is_empty()
+        assert row(mut s, id)?.starts_with("discarded ")
+        let told = store.take_events(mut s)
+        assert told.len() == 1 && (if told[0] is .Inbox(i) { i.count == 0 } else { false })
+        assert total(mut s)? == 0 && store.read.get_garden(mut s, .None, now)?.plants.is_empty()
+    }
+}
+
+test "a split cuts the runs and shares the rest" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        // Opens at T0 + 5 s: 15 minutes, a minute idle, 15 minutes.
+        let at = feed(mut s, studying(econ), T0, 181)?
+        at = feed(mut s, of(.Idle), at, 12)?
+        at = feed(mut s, studying(econ), at, 180)?
+        let id = open_id(mut s)?
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        let start = T0 + 5 * SEC
+        let end = T0 + 1865 * SEC
+        let whole = list_inbox(mut s)?
+        assert whole.len() == 1 && whole[0].started_at == start && whole[0].ended_at == end
+        assert whole[0].focused_s == 1800 && whole[0].idle_s == 60 && whole[0].longest_run_s == 900
+        let _ = store.take_events(mut s)
+        let cut = T0 + 1205 * SEC
+        let done = resolve_inbox(mut s, id, .Split, .None, .Some(cut), end)?
+        assert done.sessions.len() == 2
+        // The list gives each part's runs, as a preview of a split needs them.
+        assert done.sessions[0] == (rules.InboxSession {
+            id: id.clone(), subject_id: .Some(econ.clone()), started_at: start, ended_at: cut, focused_s: 1140, idle_s: 38, distracted_s: 0, longest_run_s: 900,
+            runs: [rules.Run { started_at: start, ended_at: T0 + 905 * SEC }, rules.Run { started_at: T0 + 965 * SEC, ended_at: cut }],
+        })
+        let second = done.sessions[1].id.clone()
+        assert second != id
+        assert done.sessions[1] == (rules.InboxSession {
+            id: second.clone(), subject_id: .Some(econ.clone()), started_at: cut, ended_at: end, focused_s: 660, idle_s: 22, distracted_s: 0, longest_run_s: 660,
+            runs: [rules.Run { started_at: cut, ended_at: end }],
+        })
+        std.test.assert_eq("second", row(mut s, second)?, "inbox auto 660/22 points 0")
+        std.test.assert_eq("first runs", run_words(mut s, id, T0)?, "5-905 idle, 965-1205 split")
+        std.test.assert_eq("second runs", run_words(mut s, second, T0)?, "1205-1865 stop")
+        let told = store.take_events(mut s)
+        assert told.len() == 1 && (if told[0] is .Inbox(i) { i.count == 2 } else { false })
+        // A part under 10 minutes is discarded.
+        let done = resolve_inbox(mut s, id, .Split, .None, .Some(T0 + 305 * SEC), end)?
+        assert done.sessions.len() == 2 && done.sessions[0].focused_s == 840 && done.sessions[1].focused_s == 660
+        assert row(mut s, id)?.starts_with("discarded auto 300/")
+        // Each part plants on its own.
+        let .Some(planted) = plant(mut s, second, end)?.planted else { fail store.refused("nothing planted") }
+        assert planted.session_id == second
+        assert row(mut s, second)?.ends_with(" points 11")
+    }
+}
+
+test "planting a past day gives back the freeze it had used" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        for d: i64 in 1..=7 { set(mut s, "goal.${d}", "5")? }
+        // Monday 2027-01-11 planted on Monday; Tuesday and Wednesday both planted on Wednesday; Thursday missed.
+        let mon = T0 - 4 * DAY_MS
+        let wed = T0 - 2 * DAY_MS
+        let a = detected(mut s, studying(econ), mon, 121)?
+        let _ = plant(mut s, a, mon + HOUR_MS)?
+        let b = detected(mut s, studying(econ), T0 - 3 * DAY_MS, 121)?
+        let c = detected(mut s, studying(econ), wed, 121)?
+        let _ = plant(mut s, b, wed + 2 * HOUR_MS)?
+        let _ = plant(mut s, c, wed + 2 * HOUR_MS + MIN_MS)?
+        // A streak day keeps no freeze.
+        std.test.assert_eq("Tuesday", day(mut s, "2027-01-12")?, "600 of 300 streak")
+        // Monday to Wednesday; Thursday is covered by the week's freeze.
+        let streak = store.read.get_garden(mut s, .None, T0)?.streak
+        assert streak.current == 3 && streak.freeze_left == 0
+    }
+}
+
+test "planting today while a manual session runs counts for its goal bonus" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        set(mut s, "lockin.on", "0")?
+        set(mut s, "goal.5", "30")?
+        // 30 minutes, today.
+        let waiting = detected(mut s, studying(econ), T0, 361)?
+        let start = T0 + HOUR_MS
+        let id = store.sessions.start_session(mut s, econ, start)?.id.clone()
+        store.detect.apply_sample(mut s, of(.Study), start)?
+        let at = feed(mut s, of(.Study), start, 120)?
+        let _ = store.detect.save(mut s, at)?
+        std.test.assert_eq("open", row(mut s, id)?, "open manual 600/0 points 10")
+        let _ = plant(mut s, waiting, at)?
+        std.test.assert_eq("day", day(mut s, "2027-01-15")?, "2400 of 1800 streak")
+        // 10 minutes more, each started with today's goal met: x1.1.
+        at = feed(mut s, of(.Study), at, 120)?
+        let _ = store.sessions.stop_session(mut s, 0, at)?
+        std.test.assert_eq("planted", row(mut s, id)?, "planted manual 1200/0 points 21")
+    }
+}
+
+test "a detected session planted while a visitor is here has its luck" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let at = feed(mut s, of(.Study), T0, 30 * 12)?
+        // Starting one by hand sends the detected one to the inbox.
+        let _ = store.sessions.start_session(mut s, econ, at)?
+        at = feed(mut s, of(.Study), at, 125 * 12)?
+        let .Some(here) = store.days.visit(mut s, at)? else { fail store.refused("nobody here") }
+        assert here.visitor == "gold-hare" && here.plants_left == 3
+        let waiting = list_inbox(mut s)?
+        assert waiting.len() == 1
+        let .Some(planted) = resolve_inbox(mut s, waiting[0].id, .Plant, .Some(econ.clone()), .None, at)?.planted else { fail store.refused("nothing planted") }
+        assert planted.luck == 2
+        assert (if store.days.visit(mut s, at)? is .Some(v) { v.visitor == "gold-hare" && v.plants_left == 2 } else { false })
+    }
+}
+
+test "a planting that cannot be written changes nothing" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let id = detected(mut s, studying(econ), T0, 145)?
+        s.script("CREATE TRIGGER no_plants BEFORE INSERT ON plants BEGIN SELECT RAISE(ABORT, 'no'); END")?
+        assert said(mut s, id, .Plant, .None, .None, T0 + HOUR_MS) != ""
+        std.test.assert_eq("row", row(mut s, id)?, "inbox auto 720/0 points 0")
+        assert total(mut s)? == 0 && day_shares(mut s, id)? == "" && store.take_events(mut s).len() == 0
+        s.script("DROP TRIGGER no_plants")?
+        assert plant(mut s, id, T0 + HOUR_MS)?.planted.is_some()
+    }
+}

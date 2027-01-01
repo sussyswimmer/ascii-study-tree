@@ -1,0 +1,378 @@
+/// Sections and subjects: make, rename, sort, archive, merge and delete them, and the trash that they and the rules go to. Nothing is ever removed for good: a
+/// delete stamps `deleted_at`. Each command is one transaction, and a change it makes is told to the app as `Edited`.
+namespace store.subjects
+
+pub const MERGE_ITSELF: str = "A subject cannot merge into itself."
+pub const REPEATS: str = "The list repeats an item."
+
+// ---- sections ----
+
+pub fn create_section(mut s: store.Store, name: str, now: i64) -> rules.Section needs { std.sys.Fs } fails { rules.names.Refused } {
+    let clean = rules.names.clean_name(name)?
+    let id = s.write(|mut w: store.Store| {
+        let sort = store.rows.next_section_sort(mut w)?
+        let id = w.new_id(now)
+        w.run(
+            "INSERT INTO sections (id, name, sort, updated_at, deleted_at, device_id) VALUES (?1, ?2, ?3, ?4, NULL, ?5)",
+            [store.text(id), store.text(clean), store.int(sort), store.int(now), store.text(w.device_id)],
+        )?
+        w.tell(.Edited)
+        id
+    })?
+    store.rows.section(mut s, id)?
+}
+
+pub fn rename_section(mut s: store.Store, id: str, name: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let clean = rules.names.clean_name(name)?
+    s.write(|mut w: store.Store| {
+        if !store.rows.section_is_live(mut w, id)? { fail store.refused(store.GONE_SECTION) }
+        w.run(
+            "UPDATE sections SET name = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+            [store.text(id), store.text(clean), store.int(now), store.text(w.device_id)],
+        )?
+        w.tell(.Edited)
+    })?
+}
+
+/// Removes a section. Its subjects move to no section, after the subjects already there, keeping their order.
+pub fn delete_section(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        if !store.rows.section_is_live(mut w, id)? { fail store.refused(store.GONE_SECTION) }
+        let start = store.rows.next_subject_sort(mut w, .None)?
+        let moving = store.rows.subjects_in(mut w, .Some(id.clone()))?
+        for i in 0..moving.len() {
+            w.run(
+                "UPDATE subjects SET section_id = NULL, sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                [store.text(moving[i].id), store.int(start + i.to_i64()), store.int(now), store.text(w.device_id)],
+            )?
+        }
+        w.run("UPDATE sections SET deleted_at = ?2, updated_at = ?2, device_id = ?3 WHERE id = ?1", [store.text(id), store.int(now), store.text(w.device_id)])?
+        w.tell(.Edited)
+    })?
+}
+
+// ---- subjects ----
+
+/// A new subject, last in its section or among those in none. With no colour given it takes the least used pigment.
+pub fn create_subject(mut s: store.Store, name: str, section_id: Option<str>, color: Option<str>, now: i64) -> rules.Subject
+    needs { std.sys.Fs } fails { rules.names.Refused }
+{
+    let clean = rules.names.clean_name(name)?
+    let given: Option<str> = .None
+    if color is .Some(c) { given = .Some(rules.names.clean_color(c)?) }
+    let id = s.write(|mut w: store.Store| {
+        if section_id is .Some(section) {
+            if !store.rows.section_is_live(mut w, section)? { fail store.refused(store.GONE_SECTION) }
+        }
+        let picked = if given is .Some(c) { c.clone() } else { rules.names.pick_color(store.rows.colors_in_use(mut w)?) }
+        let sort = store.rows.next_subject_sort(mut w, section_id.clone())?
+        let id = w.new_id(now)
+        w.run(
+            "INSERT INTO subjects (id, section_id, name, color, sort, archived, points, updated_at, deleted_at, device_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, ?6, NULL, ?7)",
+            [
+                store.text(id), store.opt_text(section_id.clone()), store.text(clean), store.text(picked), store.int(sort), store.int(now),
+                store.text(w.device_id),
+            ],
+        )?
+        w.tell(.Edited)
+        id
+    })?
+    store.rows.subject(mut s, id, now)?
+}
+
+/// Changes the fields the patch gives. A subject that changes section goes to the end of its new one.
+pub fn update_subject(mut s: store.Store, id: str, patch: rules.SubjectPatch, now: i64) -> rules.Subject needs { std.sys.Fs } fails { rules.names.Refused } {
+    let name: Option<str> = .None
+    if patch.name is .Some(n) { name = .Some(rules.names.clean_name(n)?) }
+    let color: Option<str> = .None
+    if patch.color is .Some(c) { color = .Some(rules.names.clean_color(c)?) }
+    s.write(|mut w: store.Store| {
+        let live = store.rows.live_subject(mut w, id)?
+        if name is .Some(n) {
+            w.run(
+                "UPDATE subjects SET name = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                [store.text(id), store.text(n), store.int(now), store.text(w.device_id)],
+            )?
+        }
+        if color is .Some(c) {
+            w.run(
+                "UPDATE subjects SET color = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                [store.text(id), store.text(c), store.int(now), store.text(w.device_id)],
+            )?
+        }
+        if patch.section_id is .Some(section) {
+            if section != live.section_id {
+                if section is .Some(to) {
+                    if !store.rows.section_is_live(mut w, to)? { fail store.refused(store.GONE_SECTION) }
+                }
+                let sort = store.rows.next_subject_sort(mut w, section.clone())?
+                w.run(
+                    "UPDATE subjects SET section_id = ?2, sort = ?3, updated_at = ?4, device_id = ?5 WHERE id = ?1",
+                    [store.text(id), store.opt_text(section.clone()), store.int(sort), store.int(now), store.text(w.device_id)],
+                )?
+            }
+        }
+        w.tell(.Edited)
+    })?
+    store.rows.subject(mut s, id, now)?
+}
+
+/// An archived subject keeps its branch and cannot start a session. The subject of the running session cannot be archived.
+pub fn archive_subject(mut s: store.Store, id: str, archived: bool, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let _ = store.rows.live_subject(mut w, id)?
+        if archived && store.live.running_on(mut w, id)? { fail store.refused(store.BUSY) }
+        w.run(
+            "UPDATE subjects SET archived = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+            [store.text(id), store.flag(archived), store.int(now), store.text(w.device_id)],
+        )?
+        w.tell(.Edited)
+    })?
+}
+
+/// Removes a subject. Its points stay on its row and on the tree's total.
+pub fn delete_subject(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let _ = store.rows.live_subject(mut w, id)?
+        if store.live.running_on(mut w, id)? { fail store.refused(store.BUSY) }
+        w.run("UPDATE subjects SET deleted_at = ?2, updated_at = ?2, device_id = ?3 WHERE id = ?1", [store.text(id), store.int(now), store.text(w.device_id)])?
+        w.tell(.Edited)
+    })?
+}
+
+/// Moves `from`'s sessions, rules and points into `into`, then removes `from` with no points, so that restoring it counts nothing twice. The tree's total does
+/// not change. Gives the subject kept.
+pub fn merge_subjects(mut s: store.Store, from: str, into: str, now: i64) -> rules.Subject needs { std.sys.Fs } fails { rules.names.Refused } {
+    if from == into { fail store.refused(MERGE_ITSELF) }
+    s.write(|mut w: store.Store| {
+        let _ = store.rows.live_subject(mut w, from)?
+        let _ = store.rows.live_subject(mut w, into)?
+        if store.live.running_on(mut w, from)? { fail store.refused(store.BUSY) }
+        let points = w.number("SELECT points FROM subjects WHERE id = ?1", [store.text(from)])?
+        w.run(
+            "UPDATE sessions SET subject_id = ?2, updated_at = ?3, device_id = ?4 WHERE subject_id = ?1",
+            [store.text(from), store.text(into), store.int(now), store.text(w.device_id)],
+        )?
+        w.run(
+            "UPDATE rules SET subject_id = ?2, updated_at = ?3, device_id = ?4 WHERE subject_id = ?1",
+            [store.text(from), store.text(into), store.int(now), store.text(w.device_id)],
+        )?
+        w.run(
+            "UPDATE subjects SET points = points + ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+            [store.text(into), store.int(points), store.int(now), store.text(w.device_id)],
+        )?
+        w.run(
+            "UPDATE subjects SET points = 0, deleted_at = ?2, updated_at = ?2, device_id = ?3 WHERE id = ?1",
+            [store.text(from), store.int(now), store.text(w.device_id)],
+        )?
+        w.tell(.Edited)
+    })?
+    store.rows.subject(mut s, into, now)?
+}
+
+// ---- order ----
+
+/// Puts `ids` first, in the given order (sort 0..k-1), and every other live row of the same list after them in its current order (sort k..n-1). For sections the
+/// list is all live sections, and for rules all live rules. For subjects it is the live subjects in `section_id` (none: in no section), and the given subjects
+/// all move into it; each list they came from is then numbered again from 0, so that no gaps remain. An unknown, deleted or repeated id fails the whole call and
+/// changes nothing.
+pub fn reorder(mut s: store.Store, kind: rules.Kind, ids: [str], section_id: Option<str>, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let given: Map<str, bool> = Map.new()
+    for id in ids {
+        if given.get_cloned_str(id) is .Some(_) { fail store.refused(REPEATS) }
+        given.insert(id.clone(), true)
+    }
+    s.write(|mut w: store.Store| {
+        match kind {
+            .Sections => { sort_sections_tx(mut w, ids, given, now)? }
+            .Subjects => { sort_subjects_tx(mut w, ids, given, section_id.clone(), now)? }
+            .Rules => { sort_rules_tx(mut w, ids, given, now)? }
+        }
+        w.tell(.Edited)
+    })?
+}
+
+priv fn sort_sections_tx(mut s: store.Store, ids: [str], given: Map<str, bool>, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    for id in ids {
+        if !store.rows.section_is_live(mut s, id)? { fail store.refused(store.GONE_SECTION) }
+    }
+    let rows = s.rows("SELECT id, sort FROM sections WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    let order: Vec<str> = []
+    for id in ids { order.push(id.clone()) }
+    let had: Map<str, i64> = Map.new()
+    for i in 0..rows.len() {
+        let id = rows.text(i, 0)?
+        had.insert(id.clone(), rows.int(i, 1)?)
+        if given.get_cloned_str(id) is .None { order.push(id) }
+    }
+    for i in 0..order.len() {
+        let sort = i.to_i64()
+        if (had.get_cloned_str(order[i]) ?? -1) != sort {
+            s.run(
+                "UPDATE sections SET sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                [store.text(order[i]), store.int(sort), store.int(now), store.text(s.device_id)],
+            )?
+        }
+    }
+}
+
+priv fn sort_subjects_tx(mut s: store.Store, ids: [str], given: Map<str, bool>, section_id: Option<str>, now: i64)
+    needs { std.sys.Fs } fails { rules.names.Refused }
+{
+    if section_id is .Some(section) {
+        if !store.rows.section_is_live(mut s, section)? { fail store.refused(store.GONE_SECTION) }
+    }
+    // The other lists that the given subjects leave.
+    let sources: Vec<Option<str>> = []
+    for id in ids {
+        let from = store.rows.live_subject(mut s, id)?.section_id.clone()
+        if from != section_id && !listed(sources, from) { sources.push(from.clone()) }
+    }
+    let there = store.rows.subjects_in(mut s, section_id)?
+    let order: Vec<str> = []
+    for id in ids { order.push(id.clone()) }
+    for i in 0..there.len() {
+        if given.get_cloned_str(there[i].id) is .None { order.push(there[i].id.clone()) }
+    }
+    for i in 0..order.len() {
+        s.run(
+            "UPDATE subjects SET sort = ?2, section_id = ?3, updated_at = ?4, device_id = ?5
+             WHERE id = ?1 AND (sort IS NOT ?2 OR section_id IS NOT ?3)",
+            [store.text(order[i]), store.int(i.to_i64()), store.opt_text(section_id), store.int(now), store.text(s.device_id)],
+        )?
+    }
+    for source in sources {
+        let left = store.rows.subjects_in(mut s, source)?
+        for i in 0..left.len() {
+            if left[i].sort != i.to_i64() {
+                s.run(
+                    "UPDATE subjects SET sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                    [store.text(left[i].id), store.int(i.to_i64()), store.int(now), store.text(s.device_id)],
+                )?
+            }
+        }
+    }
+}
+
+priv fn listed(all: Vec<Option<str>>, one: Option<str>) -> bool {
+    for x in all {
+        if x == one { return true }
+    }
+    false
+}
+
+priv fn sort_rules_tx(mut s: store.Store, ids: [str], given: Map<str, bool>, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    for id in ids {
+        if !s.present("SELECT 1 FROM rules WHERE id = ?1 AND deleted_at IS NULL", [store.text(id)])? { fail store.refused(rules.engine.RULE_GONE) }
+    }
+    let rows = s.rows("SELECT id, sort FROM rules WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    let order: Vec<str> = []
+    for id in ids { order.push(id.clone()) }
+    let had: Map<str, i64> = Map.new()
+    for i in 0..rows.len() {
+        let id = rows.text(i, 0)?
+        had.insert(id.clone(), rows.int(i, 1)?)
+        if given.get_cloned_str(id) is .None { order.push(id) }
+    }
+    for i in 0..order.len() {
+        let sort = i.to_i64()
+        if (had.get_cloned_str(order[i]) ?? -1) != sort {
+            s.run(
+                "UPDATE rules SET sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                [store.text(order[i]), store.int(sort), store.int(now), store.text(s.device_id)],
+            )?
+        }
+    }
+}
+
+// ---- trash ----
+
+/// What was removed, the last removed first.
+pub fn list_trash(mut s: store.Store, now: i64) -> rules.Trash needs { std.sys.Fs } fails { rules.names.Refused } {
+    rules.Trash { sections: trashed_sections(mut s)?, subjects: store.rows.deleted_subjects(mut s, now)?, rules: trashed_rules(mut s)? }
+}
+
+priv fn trashed_sections(mut s: store.Store) -> Vec<rules.Deleted<rules.Section>> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, name, sort, deleted_at FROM sections WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id", [])?
+    let out: Vec<rules.Deleted<rules.Section>> = []
+    for i in 0..rows.len() {
+        let row = rules.Section { id: rows.text(i, 0)?, name: rows.text(i, 1)?, sort: rows.int(i, 2)? }
+        out.push(rules.Deleted { row, deleted_at: rows.int(i, 3)? })
+    }
+    out
+}
+
+priv fn trashed_rules(mut s: store.Store) -> Vec<rules.Deleted<rules.Rule>> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows(
+        "SELECT id, kind, match_on, pattern, label, subject_id, enabled, flag, sort, deleted_at FROM rules
+         WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id",
+        [],
+    )?
+    let out: Vec<rules.Deleted<rules.Rule>> = []
+    for i in 0..rows.len() {
+        let .Some(kind) = rules.parse_rule_kind(rows.opt_text(i, 1)? ?? "") else {
+            fail store.refused("The garden could not be saved or read (unknown rule kind).")
+        }
+        let .Some(match_on) = rules.parse_match_on(rows.opt_text(i, 2)? ?? "") else { fail store.refused("The garden could not be saved or read (unknown match).") }
+        let flag: Option<rules.RuleFlag> = .None
+        if rows.opt_text(i, 7)? is .Some(word) { flag = rules.parse_rule_flag(word) }
+        let row = rules.Rule {
+            id: rows.text(i, 0)?,
+            kind,
+            match_on,
+            pattern: rows.text(i, 3)?,
+            label: rows.text(i, 4)?,
+            subject_id: rows.opt_text(i, 5)?,
+            enabled: rows.flag(i, 6)?,
+            flag,
+            sort: rows.int(i, 8)?,
+        }
+        out.push(rules.Deleted { row, deleted_at: rows.int(i, 9)? })
+    }
+    out
+}
+
+/// Brings a row back from the trash, at the end of its list. A subject whose section is gone comes back in no section.
+pub fn restore(mut s: store.Store, kind: rules.Kind, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        match kind {
+            .Sections => { restore_section_tx(mut w, id, now)? }
+            .Subjects => { restore_subject_tx(mut w, id, now)? }
+            .Rules => { restore_rule_tx(mut w, id, now)? }
+        }
+        w.tell(.Edited)
+    })?
+}
+
+priv fn restore_section_tx(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !s.present("SELECT 1 FROM sections WHERE id = ?1 AND deleted_at IS NOT NULL", [store.text(id)])? { fail store.refused(store.NOT_IN_TRASH) }
+    let sort = store.rows.next_section_sort(mut s)?
+    s.run(
+        "UPDATE sections SET deleted_at = NULL, sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+        [store.text(id), store.int(sort), store.int(now), store.text(s.device_id)],
+    )?
+}
+
+priv fn restore_subject_tx(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT section_id FROM subjects WHERE id = ?1 AND deleted_at IS NOT NULL", [store.text(id)])?
+    if rows.is_empty() { fail store.refused(store.NOT_IN_TRASH) }
+    let section: Option<str> = .None
+    if rows.opt_text(0, 0)? is .Some(was) {
+        if store.rows.section_is_live(mut s, was)? { section = .Some(was.clone()) }
+    }
+    let sort = store.rows.next_subject_sort(mut s, section)?
+    s.run(
+        "UPDATE subjects SET deleted_at = NULL, section_id = ?2, sort = ?3, updated_at = ?4, device_id = ?5 WHERE id = ?1",
+        [store.text(id), store.opt_text(section), store.int(sort), store.int(now), store.text(s.device_id)],
+    )?
+}
+
+priv fn restore_rule_tx(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    if !s.present("SELECT 1 FROM rules WHERE id = ?1 AND deleted_at IS NOT NULL", [store.text(id)])? { fail store.refused(store.NOT_IN_TRASH) }
+    let sort = store.schema.next_rule_sort(mut s)?
+    s.run(
+        "UPDATE rules SET deleted_at = NULL, sort = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+        [store.text(id), store.int(sort), store.int(now), store.text(s.device_id)],
+    )?
+}

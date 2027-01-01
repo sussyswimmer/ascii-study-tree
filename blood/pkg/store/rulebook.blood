@@ -1,0 +1,130 @@
+/// The rules of detection as the garden keeps them, and what a sample is classed against now. What a rule may be is `rules.engine`, and how one matches is
+/// `rules.classify`. The seeds go in when a garden is opened (`store.schema`), the switches and the idle limit are `store.settings`, and a deleted rule is listed
+/// and brought back with the rest of the trash (`store.subjects`).
+namespace store.rulebook
+
+const RULE_COLUMNS: str = "id, kind, match_on, pattern, label, subject_id, enabled, flag, sort"
+
+priv fn rule_at(rows: store.Rows, i: u64) -> rules.Rule fails { rules.names.Refused } {
+    let .Some(kind) = rules.parse_rule_kind(rows.opt_text(i, 1)? ?? "") else { fail store.refused("The garden could not be saved or read (unknown rule kind).") }
+    let .Some(match_on) = rules.parse_match_on(rows.opt_text(i, 2)? ?? "") else { fail store.refused("The garden could not be saved or read (unknown match).") }
+    rules.Rule {
+        id: rows.text(i, 0)?,
+        kind,
+        match_on,
+        pattern: rows.text(i, 3)?,
+        label: rows.text(i, 4)?,
+        subject_id: rows.opt_text(i, 5)?,
+        enabled: rows.flag(i, 6)?,
+        flag: rules.parse_rule_flag(rows.opt_text(i, 7)? ?? ""),
+        sort: rows.int(i, 8)?,
+    }
+}
+
+/// The rules in rule order: by `sort`, then by id.
+pub fn list_rules(mut s: store.Store) -> Vec<rules.Rule> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${RULE_COLUMNS} FROM rules WHERE deleted_at IS NULL ORDER BY sort, id", [])?
+    let out: Vec<rules.Rule> = []
+    for i in 0..rows.len() { out.push(rule_at(rows, i)?) }
+    out
+}
+
+/// One rule that is not deleted.
+pub fn rule(mut s: store.Store, id: str) -> rules.Rule needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${RULE_COLUMNS} FROM rules WHERE id = ?1 AND deleted_at IS NULL", [store.text(id)])?
+    if rows.is_empty() { fail store.refused(rules.engine.RULE_GONE) }
+    rule_at(rows, 0)?
+}
+
+priv fn ids_of(rows: store.Rows) -> Set<str> fails { rules.names.Refused } {
+    let out: Set<str> = Set.new()
+    for i in 0..rows.len() { let _ = out.insert(rows.text(i, 0)?) }
+    out
+}
+
+// A rule fit to keep. Its subject may be an archived one, which then matches nothing until it is brought back.
+priv fn cleaned(mut s: store.Store, raw: rules.RuleInput) -> rules.RuleInput needs { std.sys.Fs } fails { rules.names.Refused } {
+    rules.engine.clean_rule(raw, ids_of(s.rows("SELECT id FROM subjects WHERE deleted_at IS NULL", [])?)?)?
+}
+
+/// Adds a rule, last in the order.
+pub fn create_rule(mut s: store.Store, input: rules.RuleInput, now: i64) -> rules.Rule needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let kept = cleaned(mut w, input)?
+        let sort = store.schema.next_rule_sort(mut w)?
+        let id = store.schema.insert_rule_tx(mut w, kept, sort, now)?
+        w.tell(.Edited)
+        rule(mut w, id)?
+    })?
+}
+
+/// Changes a rule. What it then comes to is checked whole, as a new one is, and it keeps its place.
+pub fn update_rule(mut s: store.Store, id: str, patch: rules.RulePatch, now: i64) -> rules.Rule needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let was = rule(mut w, id)?
+        let kept = cleaned(mut w, rules.RuleInput {
+            kind: patch.kind ?? was.kind,
+            match_on: patch.match_on ?? was.match_on,
+            pattern: patch.pattern.clone() ?? was.pattern.clone(),
+            label: patch.label.clone() ?? was.label.clone(),
+            subject_id: patch.subject_id.clone() ?? was.subject_id.clone(),
+            enabled: patch.enabled ?? was.enabled,
+            flag: patch.flag ?? was.flag,
+        })?
+        let flag: Option<str> = if kept.flag is .Some(f) { .Some(f.word()) } else { .None }
+        w.run(
+            "UPDATE rules SET kind = ?2, match_on = ?3, pattern = ?4, label = ?5, subject_id = ?6, enabled = ?7, flag = ?8, updated_at = ?9, device_id = ?10
+             WHERE id = ?1",
+            [
+                store.text(id), store.text(kept.kind.word()), store.text(kept.match_on.word()), store.text(kept.pattern), store.text(kept.label),
+                store.opt_text(kept.subject_id), store.flag(kept.enabled), store.opt_text(flag), store.int(now), store.text(w.device_id),
+            ],
+        )?
+        w.tell(.Edited)
+        rule(mut w, id)?
+    })?
+}
+
+/// Puts a rule in the trash. A seed that goes there never comes back by itself.
+pub fn delete_rule(mut s: store.Store, id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let gone = w.changed(
+            "UPDATE rules SET deleted_at = ?2, updated_at = ?2, device_id = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+            [store.text(id), store.int(now), store.text(w.device_id)],
+        )?
+        if gone == 0 { fail store.refused(rules.engine.RULE_GONE) }
+        w.tell(.Edited)
+    })?
+}
+
+/// Puts `ids` first, in order, and the other rules after them as they were.
+pub fn reorder_rules(mut s: store.Store, ids: [str], now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.subjects.reorder(mut s, .Rules, ids, .None, now)?
+}
+
+/// What a sample is classed against now: the rules that take part, the idle limit, and whether a manual session is open. The caller classes its sample with it
+/// (`Classifier.classify`) and hands only the class to `store.detect.apply_sample`, so no title comes near the garden.
+pub fn classifier(mut s: store.Store) -> rules.classify.Classifier needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${RULE_COLUMNS} FROM rules WHERE deleted_at IS NULL", [])?
+    let kept: Vec<rules.classify.RuleRow> = []
+    for i in 0..rows.len() {
+        // A word this version does not know takes no part.
+        let .Some(kind) = rules.parse_rule_kind(rows.opt_text(i, 1)? ?? "") else { continue }
+        let .Some(match_on) = rules.parse_match_on(rows.opt_text(i, 2)? ?? "") else { continue }
+        kept.push(rules.classify.RuleRow {
+            id: rows.text(i, 0)?,
+            kind,
+            match_on,
+            pattern: rows.text(i, 3)?,
+            subject_id: rows.opt_text(i, 5)?,
+            enabled: rows.flag(i, 6)?,
+            flag: rules.parse_rule_flag(rows.opt_text(i, 7)? ?? ""),
+            sort: rows.int(i, 8)?,
+        })
+    }
+    let live = ids_of(s.rows("SELECT id FROM subjects WHERE deleted_at IS NULL AND archived = 0", [])?)?
+    let idle_limit_s = store.settings.idle_limit_s(mut s)?
+    let open = store.live.open_session_row(mut s)?
+    let manual_open = if open is .Some(row) { row.source == .Manual } else { false }
+    rules.classify.Classifier { rules: rules.classify.usable(kept, live), idle_limit_s, manual_open }
+}

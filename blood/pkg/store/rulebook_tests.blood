@@ -1,0 +1,337 @@
+namespace store.rulebook
+
+/// Friday 2027-01-15, 08:00 UTC.
+const T0: i64 = 1800000000000
+const MIN_MS: i64 = 60000
+
+// A garden in UTC with the tracker available.
+priv fn garden() -> store.Store needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open_in_memory(base.zone.Zone.utc(), T0)?
+    store.settings.set_tracker_available(mut s, true)
+    s
+}
+
+priv fn add(mut s: store.Store, name: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    store.subjects.create_subject(mut s, name, .None, .None, T0)?.id.clone()
+}
+
+priv fn rule_named(mut s: store.Store, label: str) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    for r in list_rules(mut s)? { if r.label == label { return r.id.clone() } }
+    fail store.refused("no rule ${label}")
+}
+
+priv fn labels(list: [rules.Rule]) -> str {
+    let out = ""
+    for r in list { out = if out == "" { r.label.clone() } else { "${out}, ${r.label}" } }
+    out
+}
+
+priv fn block(pattern: str, label: str) -> rules.RuleInput { rules.RuleInput { kind: .Block, match_on: .Title, pattern: pattern.clone(), label: label.clone() } }
+
+priv fn map_rule(mut s: store.Store, subject: str, pattern: str) -> rules.Rule needs { std.sys.Fs } fails { rules.names.Refused } {
+    create_rule(mut s, rules.RuleInput { kind: .Map, match_on: .Title, pattern: pattern.clone(), label: pattern.clone(), subject_id: .Some(subject.clone()) }, T0)?
+}
+
+// What a refused command says, or "" when it works.
+priv fn create_words(mut s: store.Store, input: rules.RuleInput) -> str needs { std.sys.Fs } {
+    let _ = create_rule(mut s, input, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn spoken_words(mut s: store.Store, kind: str, match_on: str, flag: Option<str>, subject: Option<str>) -> str needs { std.sys.Fs } {
+    let input = rules.engine.rule_of(kind, match_on, flag, "p", "l") catch { rules.names.Refused { message } => { return message.clone() } }
+    create_words(mut s, rules.RuleInput { subject_id: subject.clone(), ..input })
+}
+
+priv fn update_words(mut s: store.Store, id: str, patch: rules.RulePatch) -> str needs { std.sys.Fs } {
+    let _ = update_rule(mut s, id, patch, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn delete_words(mut s: store.Store, id: str) -> str needs { std.sys.Fs } {
+    delete_rule(mut s, id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn restore_words(mut s: store.Store, id: str) -> str needs { std.sys.Fs } {
+    store.subjects.restore(mut s, .Rules, id, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn reorder_words(mut s: store.Store, ids: [str]) -> str needs { std.sys.Fs } {
+    reorder_rules(mut s, ids, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn set_words(mut s: store.Store, key: str, value: str) -> str needs { std.sys.Fs } {
+    store.settings.set_setting(mut s, key, value, T0) catch { rules.names.Refused { message } => { return message.clone() } }
+    ""
+}
+
+priv fn repeated(part: str, n: i64) -> str {
+    let out = ""
+    for _ in 0..n { out = "${out}${part}" }
+    out
+}
+
+// How often the pages are told to read the garden again.
+priv fn changes_told(mut s: store.Store) -> i64 {
+    let n: i64 = 0
+    for e in store.take_events(mut s) { if e is .Changed { n += 1 } }
+    n
+}
+
+// ---- seeds ----
+
+// A launch of the garden in `path`: its rules as they are then, before `sql` changes it.
+priv fn launch(path: str, sql: str, at: i64) -> Vec<rules.Rule> needs { std.sys.Fs, std.sys.Random } fails { rules.names.Refused } {
+    let s = store.schema.open(path, base.zone.Zone.utc(), at)?
+    defer store.Store.close(move s)
+    let list = list_rules(mut s)?
+    assert store.settings.value(mut s, "rules.seeded")? == .Some("2")
+    if sql != "" { s.script(sql)? }
+    list
+}
+
+test "a file with the first seeds gets the later ones at one launch, and the next changes nothing" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("rulebook")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let _ = launch(path, "UPDATE settings SET value = '1' WHERE key = 'rules.seeded'; DELETE FROM rules WHERE label = 'Discord website'; UPDATE rules SET pattern = 'reddit' WHERE label = 'Reddit';", T0)?
+        let first = launch(path, "", T0 + 1)?
+        assert first.len() == 13 && first[12].label == "Discord website" && first[12].pattern == "- Discord|\u{2022} Discord"
+        for r in first { if r.label == "Reddit" { assert r.pattern == "reddit|: r/" } }
+        assert launch(path, "", T0 + 2)? == first
+        // Deleted later, it never returns.
+        let _ = launch(path, "UPDATE rules SET deleted_at = 5 WHERE label = 'Discord website'", T0 + 3)?
+        assert launch(path, "", T0 + 4)?.len() == 12
+    }
+}
+
+// The first launch, at which a seed is deleted.
+priv fn seeded_visit(path: str) needs { std.sys.Fs, std.sys.Random, std.test.Asserts } fails { rules.names.Refused } {
+    let s = store.schema.open(path, base.zone.Zone.utc(), T0)?
+    defer store.Store.close(move s)
+    let list = list_rules(mut s)?
+    std.test.assert_eq("labels", labels(list), "Google Docs, RevisionDojo, Google Classroom, Google Slides, Google Sheets, Google Search, YouTube, Instagram, Discord, Discord website, Reddit, X, Steam")
+    let flags = ""
+    let by_app = ""
+    for i in 0..list.len() {
+        let r = list[i]
+        assert r.sort == i.to_i64() && r.enabled && r.subject_id.is_none()
+        assert r.kind == (if i < 6 { rules.RuleKind.Allow } else { rules.RuleKind.Block })
+        if r.flag is .Some(f) { flags = "${flags}${r.label} ${f.word()};" }
+        if r.match_on == .App { by_app = "${by_app}${r.label};" }
+    }
+    std.test.assert_eq("flags", flags, "Google Search manual;YouTube mapped;")
+    std.test.assert_eq("by app", by_app, "Discord;Steam;")
+    assert store.settings.value(mut s, "rules.seeded")? == .Some("2")
+    let yt = rule_named(mut s, "YouTube")?
+    delete_rule(mut s, yt, T0)?
+}
+
+test "the seeds go in once and a deleted seed stays gone" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("rulebook")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        seeded_visit(path)?
+        let s = store.schema.open(path, base.zone.Zone.utc(), T0 + 1)?
+        defer store.Store.close(move s)
+        let list = list_rules(mut s)?
+        assert list.len() == 12
+        for r in list { assert r.label != "YouTube" }
+        let trash = store.subjects.list_trash(mut s, T0 + 1)?
+        assert trash.rules.len() == 1 && trash.rules[0].row.label == "YouTube" && trash.rules[0].deleted_at == T0
+    }
+}
+
+// ---- settings ----
+
+test "the detection settings are checked" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        assert store.settings.tracker_on(mut s)? && store.settings.lockin_on(mut s)?
+        assert store.settings.idle_limit_s(mut s)? == 120
+        assert store.settings.tracking(mut s)?
+        store.settings.set_tracker_available(mut s, false)
+        assert !store.settings.tracking(mut s)?
+        assert store.read.get_garden(mut s, .None, T0)?.tracker == (rules.Tracker { on: true, available: false, titles: .On })
+        store.settings.set_tracker_available(mut s, true)
+        for key in ["tracker.on", "lockin.on"] {
+            for bad in ["yes", "true", "", "01", " 1", "2"] { std.test.assert_eq("${key} '${bad}'", set_words(mut s, key, bad), rules.settings.BAD_SWITCH) }
+        }
+        assert set_words(mut s, "tracker.on", "0") == "" && set_words(mut s, "lockin.on", "0") == ""
+        assert !store.settings.tracker_on(mut s)? && !store.settings.lockin_on(mut s)?
+        assert !store.settings.tracking(mut s)?
+        assert store.read.get_garden(mut s, .None, T0)?.tracker == (rules.Tracker { on: false, available: true, titles: .On })
+        assert set_words(mut s, "tracker.on", "1") == ""
+        assert store.settings.tracking(mut s)?
+        for bad in ["29", "1801", "-60", "60.5", " 60", "abc", "", "123456789", "0000018000"] {
+            std.test.assert_eq("idle.s '${bad}'", set_words(mut s, "idle.s", bad), rules.settings.BAD_IDLE)
+        }
+        assert set_words(mut s, "idle.s", "30") == "" && store.settings.idle_limit_s(mut s)? == 30
+        assert set_words(mut s, "idle.s", "1800") == "" && store.settings.idle_limit_s(mut s)? == 1800
+        // Kept as plain digits, with any number of zeros before them.
+        assert set_words(mut s, "idle.s", "0300") == "" && store.settings.value(mut s, "idle.s")? == .Some("300")
+        assert set_words(mut s, "idle.s", "000000120") == "" && store.settings.idle_limit_s(mut s)? == 120
+        assert set_words(mut s, "idle.s", "0300") == "" && classifier(mut s)?.idle_limit_s == 300
+        for key in ["rules.seeded", "Rules.Seeded", " rules.seeded "] { assert set_words(mut s, key, "0") == "That setting cannot be changed." }
+    }
+}
+
+test "window titles are on, off or lost" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        // No other system asks anyone, and nothing is noted.
+        let g = store.read.get_garden(mut s, .None, T0)?
+        assert g.tracker.titles == .On && !g.settings.contains_str("titles.had")
+        // The tracker's own word, that it sees a window, is not what is counted here.
+        let _ = store.take_events(mut s)
+        store.settings.set_titles_readable(mut s, .None)
+        // A Mac that never gave the permission, that gives it, and that takes it back.
+        store.settings.set_titles_readable(mut s, .Some(false))
+        let g = store.read.get_garden(mut s, .None, T0)?
+        assert g.tracker.titles == .Off && !g.settings.contains_str("titles.had")
+        assert changes_told(mut s) == 0
+        // Given while Tilth runs: the pages hear of it, once.
+        store.settings.set_titles_readable(mut s, .Some(true))
+        store.settings.set_titles_readable(mut s, .Some(true))
+        assert changes_told(mut s) == 1
+        let g = store.read.get_garden(mut s, .None, T0)?
+        assert g.tracker.titles == .On && g.settings.get_cloned_str("titles.had") == .Some("1")
+        store.settings.set_titles_readable(mut s, .Some(false))
+        assert changes_told(mut s) == 1
+        assert store.read.get_garden(mut s, .None, T0)?.tracker == (rules.Tracker { on: true, available: true, titles: .Lost })
+        // Tilth's own note.
+        for key in ["titles.had", " Titles.Had "] { assert set_words(mut s, key, "0") == "That setting cannot be changed." }
+    }
+}
+
+// ---- rules ----
+
+test "a new rule is checked, trimmed and goes last" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let khan = create_rule(mut s, rules.RuleInput { kind: .Allow, match_on: .Title, pattern: " Khan Academy|khanacademy ", label: "  Khan  ", subject_id: .Some(econ.clone()) }, T0)?
+        // An allow rule keeps no subject.
+        assert khan == (rules.Rule { id: khan.id.clone(), kind: .Allow, match_on: .Title, pattern: "Khan Academy|khanacademy", label: "Khan", subject_id: .None, enabled: true, flag: .None, sort: 13 })
+        let bad = rules.engine.BAD_RULE
+        assert spoken_words(mut s, "allowed", "title", .None, .None) == bad
+        assert spoken_words(mut s, "block", "url", .None, .None) == bad
+        assert spoken_words(mut s, "allow", "title", .Some("mapped"), .None) == bad
+        assert spoken_words(mut s, "block", "title", .Some("manual"), .None) == bad
+        assert spoken_words(mut s, "block", "title", .Some("Mapped"), .None) == bad
+        assert spoken_words(mut s, "allow", "title", .Some(""), .None) == bad
+        assert spoken_words(mut s, "map", "title", .Some("manual"), .Some(econ)) == bad
+        let text = rules.engine.NEED_TEXT
+        assert create_words(mut s, block("  ", "l")) == text
+        assert create_words(mut s, block("p", "")) == text
+        assert create_words(mut s, block("p", "a\u{7}b")) == text
+        assert create_words(mut s, block("a\nb", "l")) == text
+        assert create_words(mut s, block(repeated("é", 81), "l")) == text
+        assert create_words(mut s, block(repeated("é", 80), "l")) == ""
+        assert spoken_words(mut s, "map", "title", .None, .None) == rules.engine.NEED_SUBJECT
+        assert spoken_words(mut s, "map", "title", .None, .Some("nope")) == rules.engine.NEED_SUBJECT
+        let gone = add(mut s, "Gone")?
+        store.subjects.delete_subject(mut s, gone, T0)?
+        assert spoken_words(mut s, "map", "title", .None, .Some(gone)) == rules.engine.NEED_SUBJECT
+        assert list_rules(mut s)?.len() == 15
+    }
+}
+
+test "a changed rule is checked whole" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let map = map_rule(mut s, econ, "Mandarin|HSK")?
+        let _ = store.take_events(mut s)
+        let r = update_rule(mut s, map.id, rules.RulePatch { label: .Some("Chinese"), enabled: .Some(false) }, T0 + 1)?
+        assert r == (rules.Rule { label: "Chinese", enabled: false, ..map.clone() })
+        // The pages hear that something was edited.
+        let told = store.take_events(mut s)
+        assert told.len() == 1 && (told[0] is .Edited)
+        assert update_words(mut s, map.id, rules.RulePatch { subject_id: .Some(.None) }) == rules.engine.NEED_SUBJECT
+        // A block rule keeps no subject.
+        let r = update_rule(mut s, map.id, rules.RulePatch { kind: .Some(.Block), flag: .Some(.Some(.Mapped)) }, T0)?
+        assert r.kind == .Block && r.flag == .Some(.Mapped) && r.subject_id.is_none()
+        assert update_rule(mut s, map.id, rules.RulePatch { flag: .Some(.None) }, T0)?.flag.is_none()
+        assert update_words(mut s, map.id, rules.RulePatch { flag: .Some(.Some(.Manual)) }) == rules.engine.BAD_RULE
+        // A patch of nothing leaves it as it is.
+        let before = rule(mut s, map.id)?
+        assert update_rule(mut s, map.id, rules.RulePatch {}, T0)? == before
+    }
+}
+
+test "a deleted rule is in the trash, and a restored one goes last" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let docs = rule_named(mut s, "Google Docs")?
+        delete_rule(mut s, docs, T0 + 2)?
+        let gone = rules.engine.RULE_GONE
+        assert delete_words(mut s, docs) == gone
+        assert update_words(mut s, docs, rules.RulePatch { enabled: .Some(false) }) == gone
+        assert update_words(mut s, "nope", rules.RulePatch { enabled: .Some(false) }) == gone
+        for r in list_rules(mut s)? { assert r.id != docs }
+        assert store.subjects.list_trash(mut s, T0)?.rules[0].row.id == docs
+        store.subjects.restore(mut s, .Rules, docs, T0 + 3)?
+        let list = list_rules(mut s)?
+        assert list[list.len() - 1].id == docs
+        assert restore_words(mut s, docs) == "That is not in the trash."
+        let first = list[0].id.clone()
+        reorder_rules(mut s, [docs.clone(), first.clone()], T0 + 4)?
+        let list = list_rules(mut s)?
+        assert list[0].id == docs && list[1].id == first
+        for i in 0..list.len() { assert list[i].sort == i.to_i64() }
+        delete_rule(mut s, docs, T0 + 5)?
+        assert reorder_words(mut s, [docs.clone()]) == gone
+    }
+}
+
+// ---- the classifier ----
+
+priv fn seen(title: str) -> rules.classify.Sample { rules.classify.Sample { app: "chrome", title: title.clone(), idle_s: 0 } }
+
+test "the classifier reads the live rules" {
+    provide { std.sys.Host } {
+        let s = garden()?
+        defer store.Store.close(move s)
+        let econ = add(mut s, "Econ")?
+        let chinese = add(mut s, "Chinese")?
+        let hsk = map_rule(mut s, chinese, "HSK")?.id.clone()
+        let docs = rule_named(mut s, "Google Docs")?
+        let yt = rule_named(mut s, "YouTube")?
+        let discord = rule_named(mut s, "Discord")?
+        let c = classifier(mut s)?
+        assert !c.manual_open
+        assert c.classify(seen("Essay - Google Docs")) == (rules.classify.Class { state: .Study, subject_id: .None, rule_id: .Some(docs.clone()) })
+        // Google Search counts only in a manual session, and YouTube when a map rule matches.
+        assert c.classify(seen("supply curve - Google Search")).state == .Neutral
+        assert c.classify(seen("Cats - YouTube")) == (rules.classify.Class { state: .Distract, subject_id: .None, rule_id: .Some(yt.clone()) })
+        assert c.classify(seen("HSK 4 listening - YouTube")) == (rules.classify.Class { state: .Study, subject_id: .Some(chinese.clone()), rule_id: .Some(hsk) })
+        assert c.classify(rules.classify.Sample { idle_s: 120, ..seen("Essay - Google Docs") }) == rules.classify.Class.of(.Idle)
+        assert c.classify(rules.classify.Sample { app: "Discord.exe", title: "general", idle_s: 0 }) == (rules.classify.Class { state: .Distract, subject_id: .None, rule_id: .Some(discord) })
+
+        let _ = store.sessions.start_session(mut s, econ, T0)?
+        let c = classifier(mut s)?
+        assert c.manual_open && c.classify(seen("supply curve - Google Search")).state == .Study
+        let _ = store.sessions.stop_session(mut s, 0, T0 + MIN_MS)?
+
+        // An archived subject's map rules, disabled rules and deleted rules take no part.
+        store.subjects.archive_subject(mut s, chinese, true, T0)?
+        assert classifier(mut s)?.classify(seen("HSK 4 listening - YouTube")).state == .Distract
+        let _ = update_rule(mut s, yt, rules.RulePatch { enabled: .Some(false) }, T0)?
+        assert classifier(mut s)?.classify(seen("Cats - YouTube")).state == .Neutral
+        delete_rule(mut s, docs, T0)?
+        assert classifier(mut s)?.classify(seen("Essay - Google Docs")).state == .Neutral
+        store.settings.set_setting(mut s, "idle.s", "300", T0)?
+        assert classifier(mut s)?.classify(rules.classify.Sample { idle_s: 299, ..seen("x") }).state == .Neutral
+    }
+}

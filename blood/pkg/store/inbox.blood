@@ -1,0 +1,189 @@
+/// The Review inbox: the detected sessions that wait to be planted, given another subject, split or dropped. How a session's minutes lie along its runs, what they
+/// weigh and how it splits is `rules.engine`. How many wait is `store.rows.inbox_count`.
+namespace store.inbox
+
+const INBOX_COLUMNS: str = "id, subject_id, started_at, COALESCE(ended_at, started_at), focused_s, idle_s, distracted_s, longest_run_s"
+
+// A session of the inbox, without its runs.
+priv fn session_at(rows: store.Rows, i: u64) -> rules.InboxSession fails { rules.names.Refused } {
+    rules.InboxSession {
+        id: rows.text(i, 0)?,
+        subject_id: rows.opt_text(i, 1)?,
+        started_at: rows.int(i, 2)?,
+        ended_at: rows.int(i, 3)?,
+        focused_s: rows.int(i, 4)?,
+        idle_s: rows.int(i, 5)?,
+        distracted_s: rows.int(i, 6)?,
+        longest_run_s: rows.int(i, 7)?,
+        runs: [],
+    }
+}
+
+// A session's runs in time order, the marks that hold no time among them.
+priv fn runs_of(mut s: store.Store, session_id: str) -> Vec<rules.engine.StoredRun> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT id, started_at, ended_at, ended_by FROM runs WHERE session_id = ?1 ORDER BY started_at, id", [store.text(session_id)])?
+    let out: Vec<rules.engine.StoredRun> = []
+    for i in 0..rows.len() {
+        out.push(rules.engine.StoredRun {
+            id: rows.text(i, 0)?,
+            started_at: rows.int(i, 1)?,
+            ended_at: rows.int(i, 2)?,
+            ended_by: rules.engine.parse_run_end(rows.opt_text(i, 3)? ?? ""),
+        })
+    }
+    out
+}
+
+/// The sessions that wait, the oldest first, each with its runs that hold time, in order.
+pub fn list_inbox(mut s: store.Store) -> Vec<rules.InboxSession> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT ${INBOX_COLUMNS} FROM sessions WHERE status = 'inbox' AND deleted_at IS NULL ORDER BY started_at, id", [])?
+    let out: Vec<rules.InboxSession> = []
+    for i in 0..rows.len() {
+        let one = session_at(rows, i)?
+        for r in runs_of(mut s, one.id)? {
+            if r.ended_at > r.started_at { one.runs.push(rules.Run { started_at: r.started_at, ended_at: r.ended_at }) }
+        }
+        out.push(one)
+    }
+    out
+}
+
+/// Does `action` to a session of the inbox, and gives the plant it planted and the inbox as it then stands. `.Plant` needs `subject_id` unless the session's own is
+/// live and not archived, `.Reassign` needs it, and `.Split` needs `split_at`, a time strictly inside the session. Tells of the plant, then of today's goal when
+/// this reached it, then of the inbox when its count changed.
+pub fn resolve_inbox(mut s: store.Store, id: str, action: rules.InboxAction, subject_id: Option<str>, split_at: Option<i64>, now: i64) -> rules.Resolved
+    needs { std.sys.Fs } fails { rules.names.Refused }
+{
+    s.write(|mut w: store.Store| {
+        let before = store.rows.inbox_count(mut w)?
+        let rows = w.rows("SELECT ${INBOX_COLUMNS} FROM sessions WHERE id = ?1 AND status = 'inbox' AND deleted_at IS NULL", [store.text(id)])?
+        if rows.is_empty() { fail store.refused(rules.engine.NOT_IN_INBOX) }
+        let session = session_at(rows, 0)?
+        let planted: Option<rules.Planted> = .None
+        match action {
+            .Plant => {
+                let subject = subject_for(mut w, subject_id, session.subject_id)?
+                planted = plant_session_tx(mut w, session, subject, now)?
+            }
+            .Reassign => {
+                let subject = subject_for(mut w, subject_id, .None)?
+                w.run(
+                    "UPDATE sessions SET subject_id = ?2, updated_at = ?3, device_id = ?4 WHERE id = ?1",
+                    [store.text(id), store.text(subject), store.int(now), store.text(w.device_id)],
+                )?
+            }
+            .Split => {
+                let .Some(at) = split_at else { fail store.refused(rules.engine.BAD_SPLIT) }
+                split_tx(mut w, session, at, now)?
+            }
+            .Discard => {
+                w.run("UPDATE sessions SET status = 'discarded', updated_at = ?2, device_id = ?3 WHERE id = ?1", [store.text(id), store.int(now), store.text(w.device_id)])?
+            }
+        }
+        store.rows.inbox_changed(mut w, before)?
+        rules.Resolved { planted, sessions: list_inbox(mut w)? }
+    })?
+}
+
+// The subject a session of the inbox is for: the one given, which must be live and not archived, else its own when that is.
+priv fn subject_for(mut s: store.Store, given: Option<str>, own: Option<str>) -> str needs { std.sys.Fs } fails { rules.names.Refused } {
+    if given is .Some(id) {
+        if store.rows.live_subject(mut s, id)?.archived { fail store.refused(store.ARCHIVED) }
+        return id.clone()
+    }
+    if own is .Some(id) {
+        if s.present("SELECT 1 FROM subjects WHERE id = ?1 AND deleted_at IS NULL AND archived = 0", [store.text(id)])? { return id.clone() }
+    }
+    fail store.refused(rules.engine.NEED_INBOX_SUBJECT)
+}
+
+// Plants a session of the inbox. Its focused minutes are credited now, on the local days they happened, each with its run's bonus and with the goal bonus against what
+// that day holds already. A past day this lifts to its goal becomes a streak day, and only today's goal is told. Then it plants its plant, planted now.
+priv fn plant_session_tx(mut s: store.Store, session: rules.InboxSession, subject: str, now: i64) -> Option<rules.Planted>
+    needs { std.sys.Fs } fails { rules.names.Refused }
+{
+    let today = s.zone.day(now)
+    // Past days keep the goal they had before anything is added to them.
+    let _ = store.days.apply_freezes_tx(mut s, today, now)?
+    let spans: Vec<rules.Run> = []
+    for r in runs_of(mut s, session.id)? { spans.push(rules.Run { started_at: r.started_at, ended_at: r.ended_at }) }
+    // What each day held before this session.
+    let held: Map<str, rules.engine.DayBase> = Map.new()
+    let minutes: Vec<rules.engine.DayMinute> = []
+    for m in rules.engine.minutes_along(spans, session.focused_s, session.ended_at) {
+        let date = s.zone.day(m.at)
+        if held.get_cloned_str(date).is_none() {
+            let focused_s: i64 = 0
+            if store.days.day_row(mut s, date)? is .Some(d) { focused_s = d.focused_s }
+            held.insert(date.clone(), rules.engine.DayBase { focused_s, goal_s: store.days.goal_s_on(mut s, date)? })
+        }
+        minutes.push(rules.engine.DayMinute { date, run_bonus: m.run_bonus })
+    }
+    let milli = rules.engine.weigh_inbox(minutes, { day => held.get_cloned_str(day) ?? rules.engine.DayBase { focused_s: 0, goal_s: 0 } })
+    let points = rules.growth.points_of(milli)
+    let goal: Option<rules.Goal> = .None
+    for d in rules.engine.seconds_by_day(spans, session.focused_s, session.ended_at, s.zone) {
+        store.live.add_session_day_tx(mut s, session.id, d.date, d.s, now)?
+        let goal_s = store.days.goal_s_on(mut s, d.date)?
+        if store.days.add_to_day_tx(mut s, d.date, goal_s, d.s, now, d.date == today)? is .Some(reached) { goal = .Some(reached) }
+        beside_the_open_one(mut s, d.date, d.s)
+    }
+    let _ = store.live.ensure_tree_tx(mut s, .None, now)?
+    if points > 0 { store.live.add_points_tx(mut s, subject, points, now)? }
+    store.days.unlock_by_hours_tx(mut s, now)?
+    s.run(
+        "UPDATE sessions SET subject_id = ?2, points = ?3, status = 'planted', updated_at = ?4, device_id = ?5 WHERE id = ?1",
+        [store.text(session.id), store.text(subject), store.int(points), store.int(now), store.text(s.device_id)],
+    )?
+    let sown = store.days.Sown { id: session.id.clone(), longest_run_s: session.longest_run_s, ended_at: now }
+    let planted = store.days.plant_tx(mut s, sown, .Some(today), now)?
+    if planted is .Some(p) { s.tell(.Planted(p.clone())) }
+    if goal is .Some(g) { s.tell(.Goal(g.clone())) }
+    planted
+}
+
+// The open manual session weighs its minutes against the other sessions' time on each day it holds, and what was just planted there is such time.
+priv fn beside_the_open_one(mut s: store.Store, date: str, secs: i64) {
+    let .Some(credit) = std.mem.replace(mut s.memory.credit, .None) else { return }
+    if credit.days.get_cloned_str(date) is .Some(share) { credit.days.insert(date.clone(), rules.growth.DayShare { other_s: share.other_s + secs, ..share }) }
+    s.memory.credit = .Some(credit)
+}
+
+// Splits a session of the inbox in two. The first half keeps its id, and the second is a new session with the same subject and source. Each half with under 10 focused
+// minutes is discarded.
+priv fn split_tx(mut s: store.Store, session: rules.InboxSession, at: i64, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let whole = rules.engine.Whole {
+        started_at: session.started_at, ended_at: session.ended_at, focused_s: session.focused_s, idle_s: session.idle_s, distracted_s: session.distracted_s,
+    }
+    let halves = rules.engine.split_session(whole, runs_of(mut s, session.id)?, at)?
+    let first = halves.first
+    let second = halves.second
+    let second_id = s.new_id(now)
+    // The new session goes in first, so that its runs can point to it.
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, focused_s, idle_s, distracted_s, longest_run_s, points, status, updated_at, deleted_at,
+           device_id, last_study_at)
+         SELECT ?2, subject_id, source, ?3, ended_at, ?4, ?5, ?6, ?7, 0, ?8, ?9, NULL, ?10, last_study_at FROM sessions WHERE id = ?1",
+        [
+            store.text(session.id), store.text(second_id), store.int(second.started_at), store.int(second.focused_s), store.int(second.idle_s),
+            store.int(second.distracted_s), store.int(second.longest_run_s), store.text(second.status.word()), store.int(now), store.text(s.device_id),
+        ],
+    )?
+    for r in second.runs {
+        if r.id == "" {
+            let _ = store.live.insert_run_tx(mut s, second_id, r.started_at, r.ended_at, r.ended_by)?
+        } else { s.run("UPDATE runs SET session_id = ?2 WHERE id = ?1", [store.text(r.id), store.text(second_id)])? }
+    }
+    for r in first.runs {
+        if r.ended_by == .Some(.Split) {
+            s.run("UPDATE runs SET ended_at = ?2, ended_by = ?3 WHERE id = ?1", [store.text(r.id), store.int(r.ended_at), store.text(rules.engine.RunEnd.Split.word())])?
+        }
+    }
+    s.run(
+        "UPDATE sessions SET ended_at = ?2, focused_s = ?3, idle_s = ?4, distracted_s = ?5, longest_run_s = ?6, status = ?7, updated_at = ?8, device_id = ?9 WHERE id = ?1",
+        [
+            store.text(session.id), store.int(first.ended_at), store.int(first.focused_s), store.int(first.idle_s), store.int(first.distracted_s),
+            store.int(first.longest_run_s), store.text(first.status.word()), store.int(now), store.text(s.device_id),
+        ],
+    )?
+}

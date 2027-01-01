@@ -1,0 +1,229 @@
+/// A session's life: Start, the clock's ticks, Stop, and the close of one that a quit or a crash left open. Crediting itself is `store.live`, and planting is
+/// `store.days`. The commands here tell their own news. What ends in `_tx` belongs inside a transaction and tells nothing.
+namespace store.sessions
+
+// ---- start ----
+
+/// Starts a manual session on a live subject. A detected session that is open closes first, at its last STUDY sample. A manual one refuses. A refused Start leaves
+/// the open session and its memory as they were. Tells of the inbox when its count changed, then `Changed`.
+pub fn start_session(mut s: store.Store, subject_id: str, now: i64) -> rules.Session needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sampled = store.settings.tracking(mut s)?
+    s.write(|mut w: store.Store| {
+        let open = store.live.open_session_row(mut w)?
+        if open is .Some(row) {
+            if row.source == .Manual { fail store.refused(store.ALREADY_RUNNING) }
+        }
+        let inbox_before = store.rows.inbox_count(mut w)?
+        if store.rows.live_subject(mut w, subject_id)?.archived { fail store.refused(store.ARCHIVED) }
+        if open is .Some(row) { let _ = close_auto_tx(mut w, row, .Manual, now)? }
+        let id = w.new_id(now)
+        insert_open_tx(mut w, id, subject_id, now)?
+        w.memory.credit = .Some(store.Credit { session_id: id.clone(), milli: 0, days: Map.new() })
+        w.memory.live = .Some(store.live.begun(id, .Manual, now, sampled))
+        // Allow 5 min was for the session it was pressed in.
+        w.memory.lockin = rules.engine.Lockin.new()
+        store.rows.inbox_changed(mut w, inbox_before)?
+        w.tell(.Changed)
+        rules.Session {
+            id: id.clone(), subject_id: .Some(subject_id.clone()), source: .Manual, started_at: now, focused_s: 0, points: 0, idle_s: 0, distracted_s: 0, state: .None,
+        }
+    })?
+}
+
+// The index `one_open_session` refuses a second open session, whoever opened the first one. That reads as what it is.
+priv fn insert_open_tx(mut s: store.Store, id: str, subject_id: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO sessions (id, subject_id, source, started_at, ended_at, status, updated_at, deleted_at, device_id)
+         VALUES (?1, ?2, 'manual', ?3, NULL, 'open', ?3, NULL, ?4)",
+        [store.text(id), store.text(subject_id), store.int(now), store.text(s.device_id)],
+    ) catch { rules.names.Refused { message } => {
+        if s.present("SELECT 1 FROM sessions WHERE status = 'open'", [])? { fail store.refused(store.ALREADY_RUNNING) }
+        fail store.refused(message)
+    } }
+}
+
+// ---- the clock ----
+
+/// The open session's row, with its memory made sure of (`store.live.pick_up`). A detected session with no memory is closed where its row stands, as a launch would
+/// close it, and there is then none. Tells of the inbox when that changed its count.
+pub fn ensure_live(mut s: store.Store, now: i64) -> Option<rules.Session> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let known: str = if s.memory.live is .Some(l) { l.id.clone() } else { "" }
+    let open = store.live.pick_up(mut s)?
+    let .Some(row) = open else {
+        s.memory.lockin.let_go()
+        return .None
+    }
+    // An overlay belongs to the memory it was shown from.
+    if row.id != known { s.memory.lockin.let_go() }
+    if s.memory.live.is_some() { return .Some(row.clone()) }
+    s.write(|mut w: store.Store| {
+        let before = store.rows.inbox_count(mut w)?
+        let _ = close_auto_tx(mut w, row, .Close, now)?
+        w.memory.live = .None
+        store.rows.inbox_changed(mut w, before)?
+    })?
+    .None
+}
+
+/// One tick of the clock on the open manual session, for when no samples drive it: `secs` more focused seconds, which extend its run. Tells of the tick, then of the
+/// goal it reached.
+pub fn tick(mut s: store.Store, secs: i64, now: i64) -> store.live.Credited needs { std.sys.Fs } fails { rules.names.Refused } {
+    if ensure_live(mut s, now)?.is_none() { fail store.refused(store.NO_SESSION) }
+    s.write(|mut w: store.Store| {
+        let done = store.live.credit_tx(mut w, .Clock(secs), now)?
+        store.live.tell_credited(mut w, done)
+        done
+    })?
+}
+
+/// `tick`, for who wants the tick alone.
+pub fn add_focus(mut s: store.Store, secs: i64, now: i64) -> rules.Tick needs { std.sys.Fs } fails { rules.names.Refused } { tick(mut s, secs, now)?.tick.clone() }
+
+// ---- closing ----
+
+/// How a manual session closed: whether it counted, and what it planted.
+pub struct Closing { counted: bool, planted: Option<rules.Planted> }
+
+/// Closes a manual session: planted from 10 focused minutes, else discarded. Its runs end with `by`. It ends at the latest of its start plus its focused, idle and
+/// distracted time, its last run's end and, when samples drive it, `now`, so it never ends before its own runs. A planted one plants its plant, and may owe a
+/// legendary as of `now`'s local day. With `s.memory.live` its own the open run ends where it stands. The caller then lets the memory go.
+pub fn close_tx(mut s: store.Store, session: rules.Session, by: rules.engine.RunEnd, now: i64) -> store.sessions.Closing needs { std.sys.Fs } fails { rules.names.Refused } {
+    let counted = rules.growth.counted(session.focused_s)
+    let longest = store.live.finish_runs_tx(mut s, session, by)?
+    let ended_at = session.started_at + (session.focused_s + session.idle_s + session.distracted_s) * 1000
+    let last_run = s.rows("SELECT MAX(ended_at) FROM runs WHERE session_id = ?1", [store.text(session.id)])?
+    if last_run.opt_int(0, 0)? is .Some(end) { ended_at = std.num.max(ended_at, end) }
+    if s.memory.live is .Some(l) {
+        if l.id == session.id && l.sampled { ended_at = std.num.max(ended_at, now) }
+    }
+    s.run(
+        "UPDATE sessions SET ended_at = ?2, status = ?3, longest_run_s = ?4, idle_s = ?5, distracted_s = ?6, updated_at = ?7, device_id = ?8 WHERE id = ?1",
+        [
+            store.text(session.id), store.int(ended_at), store.text(if counted { "planted" } else { "discarded" }), store.int(longest), store.int(session.idle_s),
+            store.int(session.distracted_s), store.int(now), store.text(s.device_id),
+        ],
+    )?
+    if !counted { return Closing { counted: false, planted: .None } }
+    let today = s.zone.day(now)
+    let planted = store.days.plant_tx(mut s, store.days.Sown { id: session.id.clone(), longest_run_s: longest, ended_at }, .Some(today), now)?
+    Closing { counted: true, planted }
+}
+
+/// How a detected session closed: the session as it then stands, and whether it went to the inbox.
+pub struct AutoClosing { session: rules.Session, inbox: bool }
+
+/// Closes a detected session at its last STUDY sample: to the inbox from 10 focused minutes, else discarded. Nothing is credited. With `s.memory.live` its own, the
+/// row first takes what the memory knows. Its open run ends with `by`. The caller then lets the memory go.
+pub fn close_auto_tx(mut s: store.Store, row: rules.Session, by: rules.engine.RunEnd, now: i64) -> store.sessions.AutoClosing needs { std.sys.Fs } fails { rules.names.Refused } {
+    let session = row.clone()
+    let last_study: Option<i64> = .None
+    let ours = false
+    if s.memory.live is .Some(l) {
+        if l.id == row.id {
+            ours = true
+            session.focused_s = l.engine.focus_s()
+            session.idle_s = l.engine.kept_idle_ms() / 1000
+            session.distracted_s = l.engine.kept_distract_ms() / 1000
+            session.subject_id = l.engine.subject()
+            session.state = l.engine.state
+            last_study = l.engine.last_study_at
+        }
+    }
+    if !ours {
+        let kept = s.rows("SELECT last_study_at FROM sessions WHERE id = ?1", [store.text(row.id)])?
+        if !kept.is_empty() { last_study = kept.opt_int(0, 0)? }
+    }
+    let longest = store.live.finish_runs_tx(mut s, session, by)?
+    let status = rules.engine.auto_status(session.focused_s)
+    s.run(
+        "UPDATE sessions SET subject_id = ?2, ended_at = ?3, status = ?4, focused_s = ?5, idle_s = ?6, distracted_s = ?7, longest_run_s = ?8, last_study_at = ?9,
+           updated_at = ?10, device_id = ?11
+         WHERE id = ?1",
+        [
+            store.text(session.id), store.opt_text(session.subject_id), store.int(last_study ?? session.started_at), store.text(status.word()),
+            store.int(session.focused_s), store.int(session.idle_s), store.int(session.distracted_s), store.int(longest), store.opt_int(last_study), store.int(now),
+            store.text(s.device_id),
+        ],
+    )?
+    AutoClosing { session, inbox: status == .Inbox }
+}
+
+/// Takes the lock-in overlay down in the memory and answers its row, unless that was answered. `pressed_at` is when a button was pressed, or none when none was.
+/// Gives what was showing, so the caller can tell of it (`store.live.tell_lockin`).
+pub fn hide_lock_tx(mut s: store.Store, answer: rules.BlockResponse, pressed_at: Option<i64>) -> Option<rules.engine.Showing> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(over) = std.mem.replace(mut s.memory.lockin.showing, .None) else { return .None }
+    s.run(
+        "UPDATE blocks SET response = ?2, responded_at = ?3 WHERE id = ?1 AND response IS NULL",
+        [store.text(over.block_id), store.text(answer.word()), store.opt_int(pressed_at)],
+    )?
+    .Some(over)
+}
+
+// ---- stop ----
+
+/// What Stop did: the session it closed with its plant and that plant's luck, its last tick, and the goal that tick reached.
+pub struct Ended { stopped: rules.Stopped, tick: rules.Tick, goal: Option<rules.Goal> }
+
+/// Stops the open session. A manual one is credited its last time, which is `secs` of the clock since the last tick, or its samples' when they drive it (`secs` is
+/// then not used), and closes. A detected one closes at its last STUDY sample and credits nothing. Tells in this order of the overlay that went or the inbox that
+/// changed, the tick, the goal, the plant, and `Changed`.
+pub fn stop_session(mut s: store.Store, secs: i64, now: i64) -> store.sessions.Ended needs { std.sys.Fs } fails { rules.names.Refused } {
+    let open = ensure_live(mut s, now)?
+    let .Some(row) = open else { fail store.refused(store.NO_SESSION) }
+    s.write(|mut w: store.Store| {
+        let ended = if row.source == .Auto { stop_auto_tx(mut w, row, now)? } else { stop_manual_tx(mut w, secs, now)? }
+        w.memory.live = .None
+        w.memory.lockin.let_go()
+        store.live.tell_credited(mut w, store.live.Credited { session: ended.stopped.session.clone(), tick: ended.tick.clone(), goal: ended.goal.clone() })
+        if ended.stopped.planted is .Some(p) { w.tell(.Planted(p.clone())) }
+        w.tell(.Changed)
+        ended
+    })?
+}
+
+priv fn stop_manual_tx(mut s: store.Store, secs: i64, now: i64) -> Ended needs { std.sys.Fs } fails { rules.names.Refused } {
+    let sampled = if s.memory.live is .Some(l) { l.sampled } else { false }
+    let feed: store.live.Feed = if sampled { .Samples } else { .Clock(secs) }
+    let done = store.live.credit_tx(mut s, feed, now)?
+    let hidden = hide_lock_tx(mut s, .Ignored, .None)?
+    let closing = close_tx(mut s, done.session, .Stop, now)?
+    s.memory.credit = .None
+    if hidden is .Some(over) { store.live.tell_lockin(mut s, false, over, now)? }
+    Ended {
+        stopped: rules.Stopped { session: done.session.clone(), counted: closing.counted, planted: closing.planted.clone() },
+        tick: done.tick.clone(),
+        goal: done.goal.clone(),
+    }
+}
+
+priv fn stop_auto_tx(mut s: store.Store, row: rules.Session, now: i64) -> Ended needs { std.sys.Fs } fails { rules.names.Refused } {
+    let before = store.rows.inbox_count(mut s)?
+    let closing = close_auto_tx(mut s, row, .Stop, now)?
+    let total = store.live.ensure_tree_tx(mut s, .None, now)?.total_points
+    store.rows.inbox_changed(mut s, before)?
+    let session = closing.session.clone()
+    let tick = rules.Tick { subject_id: session.subject_id.clone() ?? "", points_delta: 0, total_points: total, focused_s: session.focused_s }
+    Ended { stopped: rules.Stopped { session, counted: closing.inbox, planted: .None }, tick, goal: .None }
+}
+
+// ---- a launch ----
+
+/// Closes every session that a quit or a crash left open, with the points it already had, and gives how many there were. A planted one plants its plant, and a
+/// detected one goes to the inbox from 10 focused minutes. First comes what opening a garden does (`store.days.catch_up_tx`), so older plants come before theirs.
+/// Tells of nothing: the what's-new card does.
+pub fn close_open_sessions(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.write(|mut w: store.Store| {
+        let _ = store.days.catch_up_tx(mut w, now)?
+        w.memory.live = .None
+        w.memory.credit = .None
+        w.memory.lockin.let_go()
+        let closed: i64 = 0
+        while store.live.open_session_row(mut w)? is .Some(row) {
+            // An overlay that was showing when the app quit ends with its session.
+            w.run("UPDATE blocks SET response = 'ignored' WHERE session_id = ?1 AND response IS NULL", [store.text(row.id)])?
+            if row.source == .Manual { let _ = close_tx(mut w, row, .Restart, now)? } else { let _ = close_auto_tx(mut w, row, .Restart, now)? }
+            closed = closed + 1
+        }
+        closed
+    })?
+}

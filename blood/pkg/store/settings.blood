@@ -1,0 +1,112 @@
+/// The settings, kept as text by key, and who may change which.
+namespace store.settings
+
+pub const TOO_LONG: str = "That setting is too long or empty."
+pub const NOT_YOURS: str = "That setting cannot be changed."
+pub const TOO_MANY: str = "Too many settings."
+
+/// Every setting by key, the device id included.
+pub fn all(mut s: store.Store) -> Map<str, str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT key, value FROM settings", [])?
+    let out: Map<str, str> = Map.new()
+    for i in 0..rows.len() { out.insert(rows.text(i, 0)?, rows.text(i, 1)?) }
+    out
+}
+
+/// One setting, or none when it was never set.
+pub fn value(mut s: store.Store, key: str) -> Option<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let rows = s.rows("SELECT value FROM settings WHERE key = ?1", [store.text(key)])?
+    if rows.is_empty() { .None } else { .Some(rows.text(0, 0)?) }
+}
+
+/// Writes a setting as it is, with no check, for what Tilth itself keeps there. Inside a transaction, or as the one write of a function.
+pub fn put_tx(mut s: store.Store, key: str, value: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    s.run(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        [store.text(key), store.text(value), store.int(now)],
+    )?
+}
+
+/// Changes a setting, when it is one the user may change and its value is good (`rules.settings.clean_setting`). A weekday's goal changes today and later days:
+/// the days past keep the goal they had. Hotkeys, the widget and what Tilth remembers for itself have their own functions.
+pub fn set_setting(mut s: store.Store, key: str, value: str, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let name = rules.classify.trim(key)
+    if !rules.portable.setting_fits(name, value) { fail store.refused(TOO_LONG) }
+    let lower = rules.classify.lower(name)
+    let own = lower == store.DEVICE_KEY || lower == rules.engine.SEEDED_KEY || lower == rules.engine.TITLES_KEY
+    if own || rules.desktop.is_own_setting(lower) { fail store.refused(NOT_YOURS) }
+    let today = s.zone.day(now)
+    let kept = rules.settings.clean_setting(name, value, today)?
+    let goal_day = rules.streak.goal_weekday(name)
+    s.write(|mut w: store.Store| {
+        if !w.present("SELECT 1 FROM settings WHERE key = ?1", [store.text(name)])? {
+            if w.number("SELECT COUNT(*) FROM settings", [])? >= store.SETTINGS_MAX { fail store.refused(TOO_MANY) }
+        }
+        // The days already past take a row with the goal they had, before it changes.
+        if goal_day is .Some(_) { let _ = store.days.apply_freezes_tx(mut w, today, now)? }
+        put_tx(mut w, name, kept, now)?
+        if goal_day is .Some(weekday) {
+            if weekday == rules.streak.weekday(today) { regoal_tx(mut w, today, (rules.streak.parse_goal(kept) ?? 0) * 60, now)? }
+        }
+    })?
+}
+
+// Today's row, if it has one, takes the goal that today now has.
+priv fn regoal_tx(mut s: store.Store, today: str, goal_s: i64, now: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let .Some(row) = store.days.day_row(mut s, today)? else { return }
+    let next = rules.streak.regoal(row.clone(), goal_s)
+    s.run(
+        "UPDATE daily SET goal_s = ?2, streak_day = ?3, updated_at = ?4 WHERE date = ?1",
+        [store.text(today), store.int(next.goal_s), store.flag(next.streak_day), store.int(now)],
+    )?
+}
+
+// ---- the tracker's settings ----
+
+/// A switch that is on unless it was turned off.
+pub fn is_on(mut s: store.Store, key: str) -> bool needs { std.sys.Fs } fails { rules.names.Refused } {
+    rules.engine.switch_on(one(mut s, key)?, key)
+}
+
+// The map of a single setting, as the rules read settings.
+priv fn one(mut s: store.Store, key: str) -> Map<str, str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out: Map<str, str> = Map.new()
+    if value(mut s, key)? is .Some(v) { out.insert(key.clone(), v.clone()) }
+    out
+}
+
+/// The setting `tracker.on`.
+pub fn tracker_on(mut s: store.Store) -> bool needs { std.sys.Fs } fails { rules.names.Refused } { is_on(mut s, rules.settings.TRACKER_KEY)? }
+
+/// The setting `lockin.on`.
+pub fn lockin_on(mut s: store.Store) -> bool needs { std.sys.Fs } fails { rules.names.Refused } { is_on(mut s, rules.settings.LOCKIN_KEY)? }
+
+/// Seconds with no key and no mouse that make the user idle.
+pub fn idle_limit_s(mut s: store.Store) -> i64 needs { std.sys.Fs } fails { rules.names.Refused } {
+    rules.engine.idle_limit_from(one(mut s, rules.settings.IDLE_KEY)?)
+}
+
+/// Whether samples count: the tracker on, and able to see.
+pub fn tracking(mut s: store.Store) -> bool needs { std.sys.Fs } fails { rules.names.Refused } { s.tracker_available && tracker_on(mut s)? }
+
+/// The app says whether the system gives the tracker a window and idle time.
+pub fn set_tracker_available(mut s: store.Store, available: bool) {
+    if s.tracker_available == available { return }
+    s.tracker_available = available
+    s.tell(.Changed)
+}
+
+/// The app says whether macOS lets Tilth read window titles. None, at first and on other systems, where nobody has to be asked.
+pub fn set_titles_readable(mut s: store.Store, readable: Option<bool>) {
+    let was = s.titles_readable
+    s.titles_readable = readable
+    if was.is_some() && was != readable { s.tell(.Changed) }
+}
+
+/// Whether window titles can be read, and once they could, that they could, so that losing the permission can be told from never having had it.
+pub fn titles(mut s: store.Store, now: i64) -> rules.Titles needs { std.sys.Fs } fails { rules.names.Refused } {
+    let had = (value(mut s, rules.engine.TITLES_KEY)? ?? "") == "1"
+    if (s.titles_readable ?? false) && !had { put_tx(mut s, rules.engine.TITLES_KEY, "1", now)? }
+    rules.engine.titles_of(s.titles_readable, had)
+}
