@@ -141,8 +141,10 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     if s.follow_menu(mut w, t_ns) { side = true }
     if w.focused() != s.focus_seen {
         if app.field_focus.arrived(s, mut w, w.focused()) { side = true }
-        s.tab_moved = ui.Id.none()
+        if !w.focused().is_none() { s.tab_moved = ui.Id.none() }
     }
+    // What the keyboard is on its way to may be scrolled out of its card.
+    if !s.sidebar.wish.is_none() && !(s.panel is .Rules) && app.kit.panel_bring(mut w, if s.onboarding.up { app.onboarding_draw.list_id() } else { s.card_id() }, s.sidebar.wish, t_ns) { side = true }
     if app.tabs.look(mut s, w) { side = true }
     app.card_focus.look(mut s, mut w)
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
@@ -157,10 +159,9 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     s.focus_given = ui.Id.none()
     s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
     // Onboarding's rows scroll in a list of their own.
-    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, true, t_ns) || side }
+    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, t_ns) || side }
     if !s.card_open() { return side }
-    // The Rules card brings its next stop into sight itself, when Tab is pressed.
-    app.kit.panel_reveal(mut w, s.card_id(), given, !(s.panel is .Rules), t_ns) || side
+    app.kit.panel_reveal(mut w, s.card_id(), given, t_ns) || side
 }
 
 /// A menu too long for the window keeps the entry the keys are on in sight. Only one is open at a time.
@@ -328,7 +329,7 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TabTo(id) => {
             s.tab_moved = id
-            cmds.focus(id)
+            app.sidebar.focus_to(mut s, id, mut cmds)
         }
         .Widget(on) => s.ask(.Shell, "", .SetWidget { on })
         .Overlay(on) => { s.overlay_on = on }

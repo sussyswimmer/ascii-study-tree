@@ -11,29 +11,68 @@ priv fn is_control(w: ui.Scene<app.Msg>, k: u64) -> bool {
     w.slab.shown.kind[i] is .Button
 }
 
-/// Where the control after `at` in `body` is drawn, or the one before it, whether it is scrolled out of sight or not. None at the ends.
-pub fn beside<Msg>(w: ui.Scene<Msg>, at: ui.Id, body: ui.Id, back: bool) -> Option<ui.Rect> {
-    let d = w.slab.v.decl
-    let .Some(from) = d.find(at) else { return .None }
-    let .Some(top) = d.find(body) else { return .None }
-    let first = top.to_u64() + 1
-    let end = d.end[top.to_u64()].to_u64()
-    let i = from.to_u64()
-    if i < first || i >= end { return .None }
-    while if back { i > first } else { i + 1 < end } {
-        i = if back { i - 1 } else { i + 1 }
-        if d.kind[i] is .Button { return w.rect_of(d.id[i]) }
-    }
-    .None
+/// The open card whose body is scrolled to what Tab comes to. The Rules card does that by itself.
+priv fn card(s: app.State) -> ui.Id {
+    if s.onboarding.up { return app.onboarding_draw.card_id() }
+    if s.card_open() && !(s.panel is .Rules) { s.card_id() } else { ui.Id.none() }
 }
 
-/// Where Tab must be told to go, on or back, from what has the keyboard. None where the window goes there by itself. Tab is told of a
-/// field, so that the field knows how the keyboard came: its text is marked then.
-/// A sidebar over the garden closes when the keyboard leaves it, so from there Tab stops at anything outside before it goes round.
+/// The stop after `at` in the card, or the one before it, when it is scrolled out of sight: the window goes past such a one. Coming back
+/// from outside, the card's last stop. None where the window finds its way by itself.
+priv fn hidden(s: app.State, w: ui.Scene<app.Msg>, at: ui.Id, next: ui.Id, back: bool) -> ui.Id {
+    let card = card(s)
+    let d = w.slab.v.decl
+    let .Some(top) = d.find(card) else { return ui.Id.none() }
+    let first = top.to_u64() + 1
+    let end = d.end[top.to_u64()].to_u64()
+    let i = end
+    if app.kit.inside(w, at, card) {
+        let .Some(from) = d.find(at) else { return ui.Id.none() }
+        i = from.to_u64()
+    } else if !back || !app.kit.inside(w, next, card) {
+        return ui.Id.none()
+    }
+    while if back { i > first } else { i + 1 < end } {
+        i = if back { i - 1 } else { i + 1 }
+        if is_stop(w, i) { return if w.control(d.id[i]) is .None { d.id[i] } else { ui.Id.none() } }
+    }
+    ui.Id.none()
+}
+
+/// Whether Tab stops at what was declared at `i` once it is in sight.
+priv fn is_stop(w: ui.Scene<app.Msg>, i: u64) -> bool {
+    let d = w.slab.v.decl
+    if !(d.kind[i] is .Button) || is_off(w, i) { return false }
+    let does = ui.engine.role_tag(d, i)
+    (does is .Press || does is .Field) && w.rect_of(d.id[i]) is .Some(r) && r.w > 0.0 && r.h > 0.0
+}
+
+/// Whether what was declared at `i` is switched off, on its own or with what it is in. Tab passes it by.
+priv fn is_off(w: ui.Scene<app.Msg>, i: u64) -> bool {
+    let d = w.slab.v.decl
+    for m in d.marks {
+        if (m.flags & ui.DISABLED) == 0u8 { continue }
+        let k = m.node.to_u64()
+        if k == i || k < i && i < d.end[k].to_u64() { return true }
+    }
+    false
+}
+
+/// Where Tab must be told to go, on or back, from what has the keyboard: to a stop that is scrolled out of sight in a card, or to `seen`.
 priv fn told(s: app.State, w: ui.Scene<app.Msg>, back: bool) -> ui.Id {
+    // On its way to a stop that is coming into sight, the keyboard counts as being there.
+    let at = if w.focused().is_none() { s.sidebar.wish } else { w.focused() }
+    let (to, itself) = seen(s, w, at, back)
+    let far = hidden(s, w, at, to, back)
+    if !far.is_none() { far } else if itself { ui.Id.none() } else { to }
+}
+
+/// Where Tab goes among what is in sight, and whether the window goes there by itself. Tab is told of a field, so that the field knows
+/// how the keyboard came: its text is marked then.
+/// A sidebar over the garden closes when the keyboard leaves it, so from there Tab stops at anything outside before it goes round.
+priv fn seen(s: app.State, w: ui.Scene<app.Msg>, at: ui.Id, back: bool) -> (ui.Id, bool) {
     let n = w.routing.displayed.tabs.len()
-    if n == 0 { return ui.Id.none() }
-    let at = w.focused()
+    if n == 0 { return (ui.Id.none(), true) }
     let from: Option<u64> = .None
     for i in 0..n { if w.routing.displayed.tabs[i].owner.key == at.bits { from = .Some(i) } }
     let side = app.sidebar.side_id()
@@ -50,11 +89,11 @@ priv fn told(s: app.State, w: ui.Scene<app.Msg>, back: bool) -> ui.Id {
             if held && out.is_none() && !app.kit.inside(w, id, side) { out = id }
             continue
         }
-        if !out.is_none() && app.kit.inside(w, id, side) { return out }
+        if !out.is_none() && app.kit.inside(w, id, side) { return (out, false) }
         let is_field = w.routing.displayed.tabs[i].action == ui.engine.Action.Field.to_u32()
-        return if k == 0 && !is_field { ui.Id.none() } else { id }
+        return (id, k == 0 && !is_field && at == w.focused())
     }
-    ui.Id.none()
+    (ui.Id.none(), true)
 }
 
 /// After a turn of the window: notes where Tab is to be told to go. True when that changed, and the window has to be drawn again.

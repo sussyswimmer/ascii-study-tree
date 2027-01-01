@@ -391,20 +391,37 @@ test "settings opens at its top again, however far down it was left" {
     assert d.w.scroll_of(body_id()) > 100.0
 }
 
+/// Tab or Shift+Tab, and the moment the keyboard needs to come to what was scrolled out of sight.
+fn Desk.tab(mut d: Desk, mut b: Both, back: bool) {
+    d.chord(mut b, .Tab, ui.Mods { shift: back })
+    if b.s.sidebar.wish.is_none() { return }
+    ui.dispatch_with(mut d.w, mut b, app.Msg.Sidebar(.Wish { n: b.s.sidebar.wish_n, tries: 1 }), both_draw, both_drive)
+    d.show(mut b)
+}
+
 /// How many controls of a Settings card in a window this high Tab comes to from Close on, and Shift+Tab from the last of them back.
-priv fn tab_stops(height: f32) -> (u64, u64) {
+/// A Tilth that is not installed cannot start at login, and that switch is no stop then.
+priv fn tab_stops(height: f32, installed: bool) -> (u64, u64) {
     let (d, b) = open_at(app.WINDOW_MIN_W, height)
+    let .Some(seen) = b.s.desktop.desktop else { assert false; return (0, 0) }
+    b.s.desktop.desktop = .Some(rules.Desktop { autostart: rules.Autostart { on: installed, available: installed }, ..seen.clone() })
+    d.show(mut b)
     let card = app.card_at("settings").child("card")
     d.focus(mut b, card.child("head").child("close").child("action"))
     let counts = (0u64, 0u64)
     for _ in 0..120 {
         let was = d.w.focused()
-        d.key(mut b, .Tab)
-        if !app.kit.inside(d.w, d.w.focused(), card) { d.focus(mut b, was); break }
+        d.tab(mut b, false)
+        if !app.kit.inside(d.w, d.w.focused(), card) {
+            // Straight back in from outside is the last control again, not the last one in sight.
+            d.tab(mut b, true)
+            assert d.w.focused() == was
+            break
+        }
         counts.0 += 1
     }
     for _ in 0..120 {
-        d.chord(mut b, .Tab, ui.Mods { shift: true })
+        d.tab(mut b, true)
         if !app.kit.inside(d.w, d.w.focused(), card) { break }
         counts.1 += 1
     }
@@ -412,10 +429,22 @@ priv fn tab_stops(height: f32) -> (u64, u64) {
 }
 
 test "settings gives the keyboard every one of its controls, however low the window is" {
-    let all = tab_stops(4000.0)
+    let all = tab_stops(4000.0, true)
     assert all.0 > 40 && all.1 == all.0
-    assert tab_stops(app.WINDOW_H) == all
-    assert tab_stops(app.WINDOW_MIN_H) == all
+    assert tab_stops(app.WINDOW_H, true) == all
+    assert tab_stops(app.WINDOW_MIN_H, true) == all
+    let fewer = (all.0 - 1, all.1 - 1)
+    assert tab_stops(4000.0, false) == fewer
+    assert tab_stops(app.WINDOW_MIN_H, false) == fewer
+}
+
+test "settings left by Tab and scrolled away is come back to at its last control" {
+    let (d, b) = open_at(app.WINDOW_MIN_W, app.WINDOW_MIN_H)
+    d.go(mut b, 0)
+    // The composer comes before the card, so what comes after it is the window's first control again.
+    d.focus(mut b, app.sidebar.opener_id())
+    d.tab(mut b, true)
+    assert d.w.focused() == app.settings_trash.restore_id(block_id(7), "sub-9")
 }
 
 test "settings keeps still when a field near the edge of the card is pressed" {
