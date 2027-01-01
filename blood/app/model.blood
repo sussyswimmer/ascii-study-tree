@@ -73,6 +73,21 @@ pub struct Wait {
     pub system_fd: i32 = -1
     /// How often the browser's side of the link lock is asked, in ms; 0 for never.
     pub browser_ms: i64 = 0
+    /// The system telling Tilth to end is ready to be read here; -1 for none.
+    pub stop_fd: i32 = -1
+    /// A thread is at work, or a script runs: what comes of it is looked for many times a second.
+    pub poll: bool = false
+}
+
+/// What the command line says of the garden: where it is kept, and how time goes in it.
+@derive(Show)
+pub struct Launch {
+    /// The folder for the garden, its backups and its lock. Empty: Tilth's own.
+    pub data: str = ""
+    /// A file of asks to carry out one by one, for tests.
+    pub script: str = ""
+    /// Minutes that go by in a second, for tests. 0: time as it is.
+    pub step: f64 = 0.0
 }
 
 /// A press on the picture that has not been let go.
@@ -137,6 +152,9 @@ pub struct State {
     pub lockin: Option<rules.LockinEvent> = .None
     /// The wall clock in Unix milliseconds as the loop last read it, and the local time zone around it.
     pub wall_ms: i64 = 0
+    /// The clock that only goes on, in ms, as the loop last read it.
+    pub mono_ms: i64 = 0
+    pub launch: app.Launch = app.Launch {}
     pub zone: base.zone.Zone
     /// Until when `zone` holds; the loop reads it again then.
     pub zone_to: i64 = 0

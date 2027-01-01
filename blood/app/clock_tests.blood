@@ -1,0 +1,26 @@
+/// Time for the garden: as it is, and hurried.
+namespace app.clock
+
+test "clock: without a step both clocks are the computer's" {
+    let c = start(0.0, 1000, 50)
+    let n = c.at(9000, 8050)
+    std.test.assert_eq("wall", n.ms, 9000)
+    std.test.assert_eq("mono", n.mono_ms, 8050)
+    std.test.assert_eq("timers", paced(0.0, 5000), 5000)
+}
+
+test "clock: a step adds so many minutes a second to both alike" {
+    let c = start(2.0, 1_000_000, 500)
+    let n = c.at(1_003_000, 3500)
+    std.test.assert_eq("wall", n.ms, 1_003_000 + 6 * 60_000)
+    std.test.assert_eq("mono", n.mono_ms, 3500 + 6 * 60_000)
+    std.test.assert_eq("a minute's timer", paced(2.0, 60_000), 495)
+    std.test.assert_eq("never under the least", paced(100.0, 5_000), 20)
+}
+
+test "clock: the zone is due once a minute" {
+    let c = start(0.0, 0, 1000)
+    std.test.assert_eq("at once", c.zone_due(30_000), false)
+    std.test.assert_eq("after a minute", c.zone_due(61_000), true)
+    std.test.assert_eq("and not again", c.zone_due(62_000), false)
+}

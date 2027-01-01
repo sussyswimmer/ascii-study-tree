@@ -1,0 +1,57 @@
+/// What the garden answers to each ask that is about it, by the store's functions. The loop's side of it (reading the garden again, the news) is in work.blood.
+namespace app
+
+/// Asks that change nothing: the garden is not read again for them.
+priv fn reads_only(ask: Ask) -> bool {
+    match ask {
+        .Trash => true
+        .Rules => true
+        .Inbox => true
+        .Stats => true
+        .WhatsNew => true
+        .CheckImport { .. } => true
+        .SaveCsv { .. } => true
+        .ExportJson => true
+        _ => false
+    }
+}
+
+/// Does what one ask wants of the garden.
+priv fn from_garden(mut k: app.keeper.Keeper, ask: Ask, now: app.keeper.Now) -> Got needs { std.sys.Env, std.sys.Fs, desk.Sys } fails { rules.names.Refused } {
+    k.home.ready()?
+    match ask {
+        .CreateSection { name } => .Section(store.subjects.create_section(mut k.home.garden, name, now.ms)?)
+        .RenameSection { id, name } => { store.subjects.rename_section(mut k.home.garden, id, name, now.ms)?; .Done }
+        .DeleteSection { id } => { store.subjects.delete_section(mut k.home.garden, id, now.ms)?; .Done }
+        .CreateSubject { name, section_id, color } => .Subject(store.subjects.create_subject(mut k.home.garden, name, section_id, color, now.ms)?)
+        .UpdateSubject { id, patch } => .Subject(store.subjects.update_subject(mut k.home.garden, id, patch, now.ms)?)
+        .ArchiveSubject { id, archived } => { store.subjects.archive_subject(mut k.home.garden, id, archived, now.ms)?; .Done }
+        .DeleteSubject { id } => { store.subjects.delete_subject(mut k.home.garden, id, now.ms)?; .Done }
+        .MergeSubjects { from_id, into_id } => { store.subjects.merge_subjects(mut k.home.garden, from_id, into_id, now.ms)?; .Done }
+        .Reorder { kind, ids, section_id } => { store.subjects.reorder(mut k.home.garden, kind, ids, section_id, now.ms)?; .Done }
+        .Start { subject_id, .. } => .Session(k.start(subject_id, now)?)
+        .Stop => .Stopped(k.stop(now)?)
+        .Set { key, value } => { k.set(key, value, now)?; .Done }
+        .Trash => .Trash(store.subjects.list_trash(mut k.home.garden, now.ms)?)
+        .Restore { kind, id } => { store.subjects.restore(mut k.home.garden, kind, id, now.ms)?; .Done }
+        .Rules => .Rules(store.rulebook.list_rules(mut k.home.garden)?)
+        .CreateRule { input } => .Rule(store.rulebook.create_rule(mut k.home.garden, input, now.ms)?)
+        .UpdateRule { id, patch } => .Rule(store.rulebook.update_rule(mut k.home.garden, id, patch, now.ms)?)
+        .DeleteRule { id } => { store.rulebook.delete_rule(mut k.home.garden, id, now.ms)?; .Done }
+        .ReorderRules { ids } => { store.rulebook.reorder_rules(mut k.home.garden, ids, now.ms)?; .Done }
+        .Inbox => .Inbox(store.inbox.list_inbox(mut k.home.garden)?)
+        .Resolve { id, action, subject_id, split_at } => .Resolved(store.inbox.resolve_inbox(mut k.home.garden, id, action, subject_id, split_at, now.ms)?)
+        .Lockin { response } => { store.detect.lockin_respond(mut k.home.garden, response, now.ms)?; .Done }
+        .Stats => .Stats(store.stats.read(mut k.home.garden, now.ms)?)
+        .SaveCsv { name, text } => .Path(saved(name, store.stats.csv_file(name, text)?)?)
+        .ExportJson => .Path(saved(store.stats.export_name(k.home.garden.zone.day(now.ms)), store.stats.export(mut k.home.garden, now.ms)?)?)
+        .WhatsNew => .WhatsNew(store.seen.whats_new(mut k.home.garden, now.ms)?)
+        .MarkSeen => { store.seen.mark(mut k.home.garden, now.ms)?; .Done }
+        _ => .Done
+    }
+}
+
+/// Writes a new file into Downloads, or into the home folder when there is none, and says where it went.
+priv fn saved(name: str, bytes: [u8]) -> str needs { std.sys.Env, std.sys.Fs, desk.Sys } fails { rules.names.Refused } {
+    store.stats.save_new(store.stats.first_folder([desk.folders.downloads(), desk.folders.home()])?, name, bytes)?
+}

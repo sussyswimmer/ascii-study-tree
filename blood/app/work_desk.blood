@@ -1,0 +1,104 @@
+/// The desktop's side of the work: what the system tells Tilth (a hotkey, the tray, a second launch), and the asks that are about windows and the system and not
+/// about the garden. The garden itself is out of reach here; what an ask needs of it is asked for with `State.ask` and comes back through work.blood.
+namespace app
+
+pub struct Outside {
+    /// Whether this is a Mac.
+    mac: bool = false
+    hotkeys: rules.desktop.Table
+    here: rules.desktop.Here
+    /// The session that is locked to a link, if one is.
+    lock: rules.link.Lock = rules.link.Lock.new()
+}
+
+pub fn Outside.new() -> Outside needs { desk.Sys } {
+    let list = desk.titles_list()
+    let mac = list.is_some()
+    Outside {
+        mac
+        hotkeys: rules.desktop.Table.new(mac)
+        here: rules.desktop.Here { tray: false, installed: false, at_login: false, mac, titles_list: list ?? .Accessibility }
+    }
+}
+
+/// Whether an ask is the desktop's to answer.
+priv fn for_desk(ask: Ask) -> bool {
+    match ask {
+        .System => true
+        .Browser => true
+        .Desktop => true
+        .SetHotkey { .. } => true
+        .SetAutostart { .. } => true
+        .SetWidget { .. } => true
+        .RecordHotkey { .. } => true
+        .OpenGarden { .. } => true
+        .Quit => true
+        .AskTitles => true
+        .Restart => true
+        .LinkDo { .. } => true
+        .SetUpLink => true
+        _ => false
+    }
+}
+
+/// The desktop as the settings have it now, for the screens.
+pub fn Outside.tell_screens(d: Outside, mut s: State) {
+    let none: Map<str, str> = Map.new()
+    s.desktop.hear(rules.desktop.desktop_from(if s.read is .Some(g) { g.settings } else { none }, d.here, d.hotkeys.hotkeys()))
+}
+
+/// Brings the garden's window up, with the composer ready to type in when `compose`.
+priv fn open_garden(mut s: State, compose: bool, mut news: Vec<News>) needs { desk.Sys } {
+    s.shown = true
+    let _ = desk.forward(desk.pid())
+    if compose { news.push(.Compose) }
+}
+
+/// Answers one of the desktop's asks.
+pub fn Outside.carry(mut d: Outside, mut s: State, ask: Ask, mut news: Vec<News>) -> Answer needs { desk.Sys } {
+    match ask {
+        .System => d.hear_system(mut s, mut news)
+        .OpenGarden { compose } => open_garden(mut s, compose, mut news)
+        .Quit => { s.quit = true }
+        .Desktop => {
+            d.tell_screens(mut s)
+            return if s.desktop.desktop is .Some(seen) { .Good(.Desktop(seen.clone())) } else { .Bad(store.backup.SHUT) }
+        }
+        .LinkDo { .. } => return .Bad(rules.link.NO_LOCK)
+        .AskTitles => { let _ = desk.ask_titles() }
+        _ => {}
+    }
+    .Good(.Done)
+}
+
+/// Reads everything that has happened since the last time.
+pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys } {
+    while desk.next() is .Some(e) {
+        match e {
+            .Show => open_garden(mut s, false, mut news)
+            .Settings => {
+                open_garden(mut s, false, mut news)
+                news.push(.Settings)
+            }
+            .Tray(up) => {
+                d.here.tray = up
+                d.tell_screens(mut s)
+                news.push(.Desktop)
+            }
+            .Hotkey(.Toggle) => s.ask(.Shell, "", .Toggle)
+            .Hotkey(.Open) => open_garden(mut s, false, mut news)
+            .TrayClick => open_garden(mut s, false, mut news)
+            .NoteClick => open_garden(mut s, false, mut news)
+            _ => {}
+        }
+    }
+}
+
+/// Whether the user is at the link the session is locked to. None when it is not locked.
+pub fn Outside.on_link(d: Outside) -> Option<bool> { d.lock.where_is() }
+
+/// Fails when a session cannot be locked to this link. It is asked before the session starts.
+pub fn Outside.ready_for(d: Outside, link: str) fails { rules.names.Refused } {
+    let _ = rules.link.clean_link(link)?
+    d.lock.check_ready()?
+}

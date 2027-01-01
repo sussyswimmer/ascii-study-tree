@@ -87,12 +87,14 @@ Ask the tools first: `blood guide <topic>`, `blood map --sig 'ui.View.row*'`, `b
 A screen may read all of `app.State` and write only its own field, and the few shared ones its text names (`panel`). It reads and changes nothing outside the window: it calls `s.ask(.Inbox, "plant", .Resolve { ... })` and the answer comes to its `answer` with the same tag, as `.Good(Got)` or `.Bad(words)`, words ready to be shown. All that can be asked for, and all the news, is in `app/seam.blood`.
 
 `app/work.blood` is the one place that holds the store, the tracker, the link lock and the desktop. `app/loop.blood` runs it between the turns of the window loop: it takes the asks, does each, puts the garden as it then stands into the state, hands back the answers, then tells the news. So by the time an answer arrives, `s.read` (the garden as the store reads it) and the rest of the state are up to date. Nothing that takes long may happen there, because the window waits for it.
+Its parts: `keeper.blood` is the open garden and the clock that drives a session without the tracker, `work_garden.blood` the asks about it, `work_track.blood` the look every 5 s, `work_desk.blood` all that is about windows and the system, and `slow.blood` the thread for the list of apps, a file dialog, an import and a recovery. The garden goes to that thread and back with the job, so nobody else can touch it meanwhile.
 
 ### The sample
 
 `app/sample.blood` is a made-up garden that answers every ask as the store would, in memory. It is how a screen is built and looked at, and its data never mixes with a real garden.
 
 - To look: `tilth --sample --open=stats` (`inbox`, `stats`, `collection`, `rules`, `settings`, `subject`). `--sample=session`, `tracked`, `visitor`, `link`, `lockin`, `new`, `recovery`, `recovery-busy`, `recovery-newer`, `mac` and `met` show a moment of its own. `--still` pauses motion. In a session a minute of study goes by every 5 s.
+- To try it on a garden of your own: `--data=<folder>` keeps the garden, its backups and its lock in that folder, `--clock-step=<minutes a second>` makes time run, and `--do=<file>` carries out asks, one a line, and prints each answer and every piece of news (the lines it knows are in `app/script.blood`).
 - To test: `let (s, w) = app.sample.stage(.Inbox)` gives a state with the sample in it and that card open and answered, at noon on 23 December 2026, UTC. Send a message with `app.on(mut s, .Inbox(..), mut cmds)`, then `w.settle(mut s)` answers what was asked for and tells the news.
 - It is shared. Add to it if a screen needs more; do not change what is there, because other screens' tests read it.
 

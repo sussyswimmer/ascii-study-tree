@@ -1,0 +1,58 @@
+/// Jobs for the threads, done here without one.
+namespace app.slow
+
+priv fn now() -> app.keeper.Now { app.keeper.Now { ms: 1800000000000, mono_ms: 1000 } }
+
+test "slow: a file's name, whichever way the slashes lean" {
+    std.test.assert_eq("unix", file_name("/a/b/garden.json"), "garden.json")
+    std.test.assert_eq("windows", file_name("C:\\a\\garden.json"), "garden.json")
+    std.test.assert_eq("bare", file_name("garden.json"), "garden.json")
+}
+
+test "slow: a picked file is read, and one that is not there says so by its name" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.json")?
+        std.sys.Fs.write(path, std.bytes.of_str("{}"))?
+        std.test.assert_eq("read", read_picked(path) == app.Answer.Good(.File { name: "garden.json", text: "{}" }), true)
+        let gone = temp.join("gone.json")?
+        std.test.assert_eq("gone", read_picked(gone) == app.Answer.Bad("gone.json: ${rules.settings_ui.IMPORT_UNREADABLE}"), true)
+    }
+}
+
+test "slow: which asks are a thread's, and which take the garden along" {
+    let utc = base.zone.Zone.utc()
+    std.test.assert_eq("stop", order_of(.Stop, utc).is_none(), true)
+    std.test.assert_eq("apps", order_of(.Apps, utc) == .Some(.Apps { running: [] }), true)
+    std.test.assert_eq("a look needs no garden", What.Check { text: "", zone: utc.clone() }.borrows(), false)
+    std.test.assert_eq("an import does", What.Import { text: "" }.borrows(), true)
+}
+
+test "slow: a job goes over, is done and comes back with the garden" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("slow")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let k = app.keeper.open(temp.path(), base.zone.Zone.utc(), now())?
+        let there = jobs()
+        let back = results()
+        std.test.assert_eq("handed over", give(there, job(.Settings, "t", .Import { text: "no export" }, .Some(move k), now())), true)
+        let came: u64 = 0
+        if move (there.try_recv()).ok() is .Some(j) {
+            let d = work(move j, there)
+            if move (d.garden()) is .Some(k) {
+                std.test.assert_eq("still open", k.is_open(), true)
+                k.close()
+                came += 1
+            }
+            let end = d.end()
+            std.test.assert_eq("who", end.who == app.For.Settings && end.tag == "t", true)
+            std.test.assert_eq("no export", end.answer is .Bad(_), true)
+            std.test.assert_eq("nothing replaced", end.replaced, false)
+        }
+        std.test.assert_eq("with the garden", came, 1)
+        stop(there)
+        std.test.assert_eq("after stop", give(there, job(.Shell, "", .Apps { running: [] }, .None, now())), false)
+        clear(move there, move back)
+    }
+}

@@ -1,0 +1,38 @@
+/// Time as the garden is told it. It is the computer's own, unless --clock-step makes it hurry for a test: then so many minutes go by in each second, on the wall
+/// clock and on the clock that only goes on alike, and the loop's timers come as much sooner.
+namespace app.clock
+
+/// The least a hurried timer waits, in ms.
+const LEAST_MS: i64 = 20
+
+pub struct Clock {
+    /// Minutes that go by in a second. 0 or less: time as it is.
+    step: f64
+    /// The two clocks as they were at the start, in ms.
+    wall: i64
+    mono: i64
+    /// When the time zone was last asked for.
+    zone_at: i64
+}
+
+pub fn start(step: f64, wall_ms: i64, mono_ms: i64) -> Clock { Clock { step, wall: wall_ms, mono: mono_ms, zone_at: mono_ms } }
+
+/// The time to tell when the computer's clocks say these.
+pub fn Clock.at(c: Clock, wall_ms: i64, mono_ms: i64) -> app.keeper.Now {
+    if c.step <= 0.0 { return app.keeper.Now { ms: wall_ms, mono_ms } }
+    let extra = ((mono_ms - c.mono).to_f64() * c.step * 60.0).to_i64()
+    app.keeper.Now { ms: wall_ms + extra, mono_ms: mono_ms + extra }
+}
+
+/// How long a timer of `ms` really waits.
+pub fn paced(step: f64, ms: i64) -> i64 {
+    if step <= 0.0 { return ms }
+    std.num.max((ms.to_f64() / (1.0 + step * 60.0)).to_i64(), LEAST_MS)
+}
+
+/// Whether the time zone is to be asked for again: once a minute of real time.
+pub fn Clock.zone_due(mut c: Clock, mono_ms: i64) -> bool {
+    if mono_ms - c.zone_at < 60000 { return false }
+    c.zone_at = mono_ms
+    true
+}

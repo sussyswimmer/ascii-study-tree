@@ -1,0 +1,317 @@
+/// The work behind the asks, with a garden in a test folder: what is answered, what is read again and told, and what happens while a thread has the garden.
+namespace app
+
+/// Friday 2027-01-15, 08:00 UTC.
+const WORK_NOON: i64 = 1800000000000
+
+priv fn at_noon() -> State {
+    let s = State.new()
+    s.wall_ms = WORK_NOON
+    s.mono_ms = 1000
+    s.zone = base.zone.Zone.utc()
+    s
+}
+
+priv fn later(mut s: State, ms: i64) {
+    s.wall_ms += ms
+    s.mono_ms += ms
+}
+
+/// Asks, and gives the answer. What a thread would do is done here.
+priv fn asked(mut w: Work, mut s: State, move ask: Ask) -> Answer needs { std.sys.Host, desk.Sys } {
+    w.carry(mut s, Asked { who: .Sidebar, tag: "t", ask: move ask })
+    by_hand(mut w, mut s)
+    for r in w.take_replies() { if r.who is .Sidebar { return r.answer.clone() } }
+    .Bad("nothing was answered")
+}
+
+priv fn by_hand(mut w: Work, mut s: State) needs { std.sys.Host, desk.Sys } {
+    let jobs = app.slow.jobs()
+    let done = app.slow.results()
+    while move (w.next_job(s)) is .Some(j) { w.finish(mut s, app.slow.work(move j, jobs)) }
+    app.slow.clear(move jobs, move done)
+}
+
+priv fn subject_of(mut w: Work, mut s: State, name: str) -> str needs { std.sys.Host, desk.Sys } {
+    if asked(mut w, mut s, .CreateSubject { name: name.clone(), section_id: .None, color: .None }) is .Good(.Subject(x)) { x.id.clone() } else { "" }
+}
+
+priv fn news_of(mut w: Work) -> str {
+    let out: Vec<str> = []
+    for n in w.take_news() {
+        out.push(match n {
+            .Read => "read"
+            .Another => "another"
+            .Tick(t) => "tick ${t.points_delta}"
+            .Goal(_) => "goal"
+            .Planted(_) => "planted"
+            .Sample(e) => "sample ${e.state.word()}"
+            .Lockin => "lock-in"
+            .Changed => "changed"
+            .Desktop => "desktop"
+            .Shown => "shown"
+            .WhatsNew(_) => "what's new"
+            .Compose => "compose"
+            _ => "other"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn in_temp(path: str, mut s: State) -> Work needs { std.sys.Host, desk.Sys } {
+    let w = Work.open(mut s, path)
+    let _ = s.take_asks()
+    let _ = w.take_news()
+    w
+}
+
+test "work: a session from Start to its plant, with the garden read before each answer" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        std.test.assert_eq("the subject is read", if s.read is .Some(g) { g.subjects.len() } else { 0 }, 1)
+        std.test.assert_eq("told once", news_of(mut w), "read")
+        std.test.assert_eq("started", asked(mut w, mut s, .Start { subject_id: id, link: .None, whole: false }) is .Good(.Session(_)), true)
+        std.test.assert_eq("a start", news_of(mut w), "changed, read")
+        for _ in 0..11 {
+            later(mut s, 60_000)
+            let _ = asked(mut w, mut s, .Tick)
+        }
+        std.test.assert_eq("points", if s.read is .Some(g) { g.total_points } else { 0 }, 11)
+        let _ = news_of(mut w)
+        later(mut s, 61_000)
+        let stopped = asked(mut w, mut s, .Stop)
+        std.test.assert_eq("planted", if stopped is .Good(.Stopped(x)) { x.planted.is_some() } else { false }, true)
+        std.test.assert_eq("in order", news_of(mut w), "tick 1, planted, changed, read")
+        std.test.assert_eq("one plant", if s.read is .Some(g) { g.plants.len() } else { 0 }, 1)
+        std.test.assert_eq("a stop with no session is refused", asked(mut w, mut s, .Stop) is .Bad(_), true)
+        w.close(s)
+    }
+}
+
+test "work: a look changes nothing and is not read again for" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        std.test.assert_eq("trash", asked(mut w, mut s, .Trash) is .Good(.Trash(_)), true)
+        std.test.assert_eq("rules", asked(mut w, mut s, .Rules) is .Good(.Rules(_)), true)
+        std.test.assert_eq("stats", asked(mut w, mut s, .Stats) is .Good(.Stats(_)), true)
+        std.test.assert_eq("quiet", news_of(mut w), "")
+        w.close(s)
+    }
+}
+
+test "work: Toggle stops a session, starts the last subject, or opens the composer" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let _ = asked(mut w, mut s, .Toggle)
+        std.test.assert_eq("nothing to start", s.take_asks()[0].ask == Ask.OpenGarden { compose: true }, true)
+        let id = subject_of(mut w, mut s, "Economics")
+        let _ = asked(mut w, mut s, .Start { subject_id: id, link: .None, whole: false })
+        std.test.assert_eq("stops", asked(mut w, mut s, .Toggle) is .Good(.Stopped(_)), true)
+        std.test.assert_eq("starts again", asked(mut w, mut s, .Toggle) is .Good(.Session(_)), true)
+        w.close(s)
+    }
+}
+
+test "work: the next start closes what was open, where its time ended" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        let _ = asked(mut w, mut s, .Start { subject_id: id, link: .None, whole: false })
+        for _ in 0..12 {
+            later(mut s, 60_000)
+            let _ = asked(mut w, mut s, .Tick)
+        }
+        // Half a minute past the last tick is saved as the app ends.
+        later(mut s, 30_000)
+        w.close(s)
+        let t = at_noon()
+        later(mut t, 5 * 3_600_000)
+        let again = in_temp(temp.path(), mut t)
+        again.close(t)
+        let .Some(g) = t.read.clone() else { fail std.Malformed { at: 0 } }
+        std.test.assert_eq("closed", g.open_session.is_none(), true)
+        std.test.assert_eq("planted", g.plants.len(), 1)
+        std.test.assert_eq("its time", g.today.focused_s, 750)
+    }
+}
+
+test "work: a broken garden answers that it is not open, until it is recovered" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        std.sys.Fs.write(temp.join(store.backup.DB_FILE)?, std.bytes.of_str("this is no database, and it is long enough to be told from one. ".repeat(40)))?
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        std.test.assert_eq("why", if s.recovery is .Some(r) { r.kind == rules.RecoveryKind.Damaged } else { false }, true)
+        std.test.assert_eq("nothing read", s.read.is_none(), true)
+        for ask in [Ask.Stop, Ask.Trash, Ask.CheckImport { text: "{}" }, Ask.Set { key: "motion", value: "paused" }] {
+            std.test.assert_eq("shut", asked(mut w, mut s, ask.clone()) == Answer.Bad(store.backup.SHUT), true)
+        }
+        let _ = news_of(mut w)
+        std.test.assert_eq("a new one", asked(mut w, mut s, .Recover { action: .New }) == Answer.Good(.Done), true)
+        std.test.assert_eq("open", s.recovery.is_none() && s.read.is_some(), true)
+        std.test.assert_eq("told", news_of(mut w).contains("another"), true)
+        std.test.assert_eq("and it works", subject_of(mut w, mut s, "Economics").is_empty(), false)
+        w.close(s)
+    }
+}
+
+test "work: while a thread has the garden, asks wait and are answered after it" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        w.carry(mut s, Asked { who: .Settings, tag: "import", ask: .ImportJson { text: "no export" } })
+        let jobs = app.slow.jobs()
+        let done = app.slow.results()
+        while move (w.next_job(s)) is .Some(j) {
+            w.carry(mut s, Asked { who: .Sidebar, tag: "new", ask: .CreateSection { name: "School" } })
+            w.carry(mut s, Asked { who: .Shell, tag: "", ask: .Look })
+            w.pass(mut s)
+            std.test.assert_eq("nobody is answered yet", w.take_replies().len(), 0)
+            std.test.assert_eq("busy", w.busy() && w.garden_away(), true)
+            w.finish(mut s, app.slow.work(move j, jobs))
+        }
+        let tags: Vec<str> = []
+        for r in w.take_replies() { tags.push(r.tag.clone()) }
+        std.test.assert_eq("in order, and the look is let go", std.text.join(tags, " "), "import new")
+        std.test.assert_eq("made", if s.read is .Some(g) { g.sections.len() } else { 0 }, 1)
+        std.test.assert_eq("at rest", w.busy() || w.garden_away(), false)
+        app.slow.clear(move jobs, move done)
+        w.close(s)
+    }
+}
+
+test "work: an export comes back as another garden" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let _ = subject_of(mut w, mut s, "Economics")
+        let text = ""
+        let kept = std.mem.replace(mut w.keeper, .None)
+        if move kept is .Some(k) {
+            if (try store.stats.export(mut k.home.garden, s.wall_ms)).ok() is .Some(bytes) { text = std.text.from_utf8_lossy(bytes) }
+            w.put(move k)
+        }
+        let _ = subject_of(mut w, mut s, "History")
+        let _ = news_of(mut w)
+        std.test.assert_eq("looked at", if asked(mut w, mut s, .CheckImport { text: text.clone() }) is .Good(.Import(i)) { i.subjects } else { -1 }, 1)
+        std.test.assert_eq("nothing changed", news_of(mut w), "")
+        std.test.assert_eq("imported", asked(mut w, mut s, .ImportJson { text: text.clone() }) == Answer.Good(.Done), true)
+        std.test.assert_eq("one subject again", if s.read is .Some(g) { g.subjects.len() } else { 0 }, 1)
+        std.test.assert_eq("told", news_of(mut w).contains("another"), true)
+        w.close(s)
+    }
+}
+
+test "work: samples and the overlay are in the state before they are told" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        let rule = ""
+        if asked(mut w, mut s, .Rules) is .Good(.Rules(list)) { for r in list { if r.label == "Steam" { rule = r.id.clone() } } }
+        let _ = asked(mut w, mut s, .Start { subject_id: id, link: .None, whole: false })
+        let _ = news_of(mut w)
+        later(mut s, 5000)
+        let kept = std.mem.replace(mut w.keeper, .None)
+        if move kept is .Some(k) {
+            let _ = try k.available(true, now_of(s))
+            let class = rules.classify.Class.of(.Distract)
+            class.rule_id = .Some(rule.clone())
+            let _ = try k.sample(class, now_of(s))
+            w.hear(mut k, mut s, false)
+            w.put(move k)
+        }
+        std.test.assert_eq("the overlay", s.overlay_on && s.lockin.is_some(), true)
+        std.test.assert_eq("the sample", if s.sample is .Some(e) { e.state.word() } else { "" }, "distract")
+        std.test.assert_eq("back", asked(mut w, mut s, .Lockin { response: .Back }) == Answer.Good(.Done), true)
+        std.test.assert_eq("gone", s.overlay_on || s.lockin.is_some(), false)
+        let _ = asked(mut w, mut s, .Stop)
+        std.test.assert_eq("no sample after the session", s.sample.is_none(), true)
+        w.close(s)
+    }
+}
+
+test "work: coming back after hours tells what is new, once" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        w.pass(mut s)
+        std.test.assert_eq("a first launch tells nothing", news_of(mut w).contains("what's new"), false)
+        s.shown = false
+        w.pass(mut s)
+        later(mut s, 60_000)
+        let _ = asked(mut w, mut s, .Start { subject_id: id, link: .None, whole: false })
+        for _ in 0..12 {
+            later(mut s, 60_000)
+            let _ = asked(mut w, mut s, .Tick)
+        }
+        let _ = asked(mut w, mut s, .Stop)
+        later(mut s, 5 * 3_600_000)
+        let _ = news_of(mut w)
+        s.shown = true
+        w.pass(mut s)
+        std.test.assert_eq("back", news_of(mut w), "shown, read, what's new")
+        s.shown = false
+        w.pass(mut s)
+        s.shown = true
+        w.pass(mut s)
+        std.test.assert_eq("once", news_of(mut w).contains("what's new"), false)
+        w.close(s)
+    }
+}
+
+test "work: midnight and another time zone have the garden read again" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        w.pass(mut s)
+        let _ = news_of(mut w)
+        later(mut s, 60_000)
+        w.pass(mut s)
+        std.test.assert_eq("a minute later", news_of(mut w), "")
+        later(mut s, 17 * 3_600_000)
+        w.pass(mut s)
+        std.test.assert_eq("the next day", news_of(mut w), "read")
+        std.test.assert_eq("is today", if s.read is .Some(g) { g.today.date.clone() } else { "" }, "2027-01-16")
+        w.close(s)
+    }
+}
+
+test "work: a link that cannot be locked starts nothing" {
+    provide { std.sys.Host, desk.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let id = subject_of(mut w, mut s, "Economics")
+        std.test.assert_eq("no link", asked(mut w, mut s, .Start { subject_id: id.clone(), link: .Some("nothing here"), whole: false }) == Answer.Bad(rules.link.NOT_A_LINK), true)
+        std.test.assert_eq("no browser", asked(mut w, mut s, .Start { subject_id: id, link: .Some("https://example.com/a"), whole: false }) == Answer.Bad(rules.link.NOT_READY), true)
+        std.test.assert_eq("no session", if s.read is .Some(g) { g.open_session.is_none() } else { false }, true)
+        w.close(s)
+    }
+}

@@ -31,9 +31,13 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.ticking() { sh.every("frame", std.time.millis(FRAME_MS), .Frame) }
     // The sky follows the clock while nothing else moves, too.
     if s.shown && s.held_still() { sh.every("sky", std.time.millis(SKY_MS), .Frame) }
-    if s.wait.look { sh.every("look", std.time.millis(5000), .Due(.Look)) }
-    if s.wait.tick { sh.every("tick", std.time.millis(60000), .Due(.Tick)) }
+    if s.wait.look { sh.every("look", std.time.millis(app.clock.paced(s.launch.step, 5000)), .Due(.Look)) }
+    if s.wait.tick { sh.every("tick", std.time.millis(app.clock.paced(s.launch.step, 60000)), .Due(.Tick)) }
+    if s.wait.poll { sh.every("poll", std.time.millis(50), .Due(.System)) }
+    // With no frames to carry it, a running session's timer still goes on.
+    if s.read is .Some(g) && g.open_session.is_some() && (s.shown || s.widget_on) && !s.ticking() { sh.every("second", std.time.millis(1000), .Due(.System)) }
     if s.wait.system_fd >= 0 { sh.fd(s.wait.system_fd, .Due(.System)) }
+    if s.wait.stop_fd >= 0 { sh.fd(s.wait.stop_fd, .Due(.Quit)) }
     if s.wait.browser_ms > 0 { sh.every("browser", std.time.millis(s.wait.browser_ms), .Due(.Browser)) }
 }
 
@@ -52,7 +56,8 @@ priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
 
 /// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
 /// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
-/// --widget and --overlay put those windows up, and --open=stats and the like open a card.
+/// --widget and --overlay put those windows up, and --open=stats and the like open a card. --data=<folder> keeps everything in that folder. For tests,
+/// --do=<file> carries out the asks in it (script.blood), and --clock-step=<n> lets n minutes go by in every second.
 /// The garden's own are in app/garden_flags.blood (--points=600, --hour=22), and --shot is in app/shot.blood.
 pub fn State.with_flag(mut s: State, flag: str) {
     let _ = s.garden.flag(flag)
@@ -71,6 +76,9 @@ pub fn State.with_flag(mut s: State, flag: str) {
             _ => .None
         }
     }
+    if (try flag.strip_prefix("--data=")).ok() is .Some(dir) { s.launch.data = dir.clone() }
+    if (try flag.strip_prefix("--do=")).ok() is .Some(file) { s.launch.script = file.clone() }
+    if (try flag.strip_prefix("--clock-step=")).ok() is .Some(n) { s.launch.step = (try std.num.parse_f64(n)).ok() ?? 0.0 }
     match flag {
         "--gallery" => { s.gallery_on = true }
         "--sample" => { s.sample_on = true }
@@ -95,23 +103,46 @@ priv fn hand_on(mut r: ui.app.Runner<Win, Msg>, mut s: State, move m: Msg) needs
 
 /// Does everything the screens have asked for, hands back the answers and tells the news, until nothing is left to do. An answer may make
 /// a screen ask for more; after a few rounds the rest waits for the next turn, so the window never stands still. False when some is left.
-priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State) -> bool needs { ui.WindowHost } {
+priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State, mut script: app.script.Script, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys, ui.WindowHost, ui.desktop.Host } {
+    w.pass(mut s)
+    while move (app.slow.take(done)) is .Some(d) { w.finish(mut s, move d) }
     for _ in 0..8 {
         for a in move s.take_asks() {
-            let answer = w.carry(mut s, a.ask)
-            if !(a.who is .Shell) { hand_on(mut r, mut s, .Answered { who: a.who, tag: a.tag, answer: move answer }) }
+            if a.ask is .PickImport && !s.sample_on && !(std.os.target() is .Linux) { w.answer(a, file_dialog()) } else { w.carry(mut s, move a) }
         }
-        for n in move w.take_news() { hand_on(mut r, mut s, .News(move n)) }
+        while move (w.next_job(s)) is .Some(j) { let _ = app.slow.give(jobs, move j) }
+        for a in move w.take_replies() {
+            if a.who is .Shell { script.hear(a.tag, a.answer) } else { hand_on(mut r, mut s, .Answered { who: a.who, tag: a.tag.clone(), answer: a.answer.clone() }) }
+        }
+        for n in move w.take_news() {
+            script.hear_news(n)
+            hand_on(mut r, mut s, .News(move n))
+        }
+        script.step(mut s)
+        s.wait.poll = w.busy() || script.goes_on()
         if s.out.is_empty() { return true }
     }
     false
 }
 
-/// Reads the wall clock, and the local time zone again when its stretch runs out.
-priv fn tell_time(mut s: State) needs { std.sys.Clock } {
-    let t = std.sys.Clock.wall()
-    s.wall_ms = t.ns / 1000000
-    if s.wall_ms >= s.zone_to {
+/// The system's own file dialog, where there is one of the system's: Windows and macOS. The window waits behind it. On Linux a program of the desktop's shows it
+/// (slow.blood), so the window goes on.
+priv fn file_dialog() -> Answer needs { std.sys.Fs, ui.desktop.Host } {
+    let picked = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(app.slow.DIALOG), allowed_extensions: ["json"] })? } catch { _ => return .Bad(app.slow.DIALOG_FAILED) }
+    match picked {
+        .Some(paths) => if paths.is_empty() { .Good(.Done) } else { app.slow.read_picked(paths[0]) }
+        .None => .Good(.Done)
+    }
+}
+
+/// Reads the clocks, and the local time zone again when its stretch runs out. The zone is also read once a minute, because the user may have gone to another.
+priv fn tell_time(mut s: State, mut c: app.clock.Clock) needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall().ns / 1000000
+    let mono = (std.sys.Clock.now() / 1000000).to_i64()
+    let now = c.at(wall, mono)
+    s.wall_ms = now.ms
+    s.mono_ms = now.mono_ms
+    if s.wall_ms >= s.zone_to || c.zone_due(mono) {
         s.zone_to = s.wall_ms + 300 * 86400000
         s.zone = try { base.zone.Zone.local(s.wall_ms - 800 * 86400000, s.zone_to + 86400000)? } catch { _ => base.zone.Zone.utc() }
     }
@@ -127,8 +158,72 @@ pub fn garden_font() -> Option<scene.font.Font> needs { std.sys.Env, std.sys.Fs,
     } catch { _ => .None }
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost } {
+/// The folder everything is kept in, made if it is not there. None where the system names no place for it.
+priv fn folder(s: State) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    let named: Option<str> = if s.launch.data.is_empty() { desk.folders.data() } else { .Some(s.launch.data.clone()) }
+    let dir = named?
+    try { std.sys.Fs.create_dir(dir)? } catch { e => {
+        // One that is there already is the usual case; one that cannot be made is told by the garden, which will not open in it.
+        if (try std.sys.Fs.list(dir)).err() is .Some(_) { std.sys.Stdio.eprintln("tilth: the folder for the garden could not be made: ${e.kind.message()}") }
+    } }
+    .Some(dir)
+}
+
+/// Whether this copy may go on. Only one runs on a folder at a time: a second one has the first show its window, and ends.
+priv fn only_copy(dir: str) -> bool needs { std.sys.Stdio, desk.Sys } {
+    match desk.only_copy(dir) {
+        .Only => true
+        .Second => {
+            let _ = desk.ask_first(dir)
+            std.sys.Stdio.eprintln("tilth: Tilth is already running.")
+            false
+        }
+        .Unknown => {
+            std.sys.Stdio.eprintln("tilth: the garden could not be locked, so a second copy is not kept out")
+            true
+        }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, ui.WindowHost, ui.desktop.Host } {
     if app.shot.asked() is .Some(code) { return code }
+    let s = State.new()
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(flag) {
+        s.with_flag(flag)
+        i += 1
+    }
+    let dir: str = ""
+    if !s.sample_on {
+        let .Some(named) = folder(s) else {
+            std.sys.Stdio.eprintln("tilth: this computer names no folder for an app's data, so there is no place for the garden")
+            return 1u8
+        }
+        dir = named
+        if !only_copy(dir) { return 0u8 }
+    }
+    // Told to end by the system, Tilth ends as it does by Quit: the last tick is saved. Where there are no such signals (Windows) there is nothing to watch.
+    let signals = (try std.sys.Signals.open([.Int, .Term, .Hup])).ok()
+    if signals is .Some(watcher) && std.sys.Signals.poll_fd(watcher) is .Some(fd) { s.wait.stop_fd = fd.raw_fd() }
+    let jobs = app.slow.jobs()
+    let done = app.slow.results()
+    scope {
+        // The environment cannot be read from a thread, so each has it as it was at the start.
+        let env = std.sys.Env.snapshot()
+        let one = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
+        let two = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
+        show(mut s, dir, jobs, done)
+        app.slow.stop(jobs)
+        one.join_ok()
+        two.join_ok()
+    }
+    app.slow.clear(move jobs, move done)
+    if move signals is .Some(watcher) { let _ = try std.sys.Signals.close(move watcher) }
+    0u8
+}
+
+/// The window, from its first frame until it is over.
+priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, desk.Sys, ui.WindowHost, ui.desktop.Host } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -139,25 +234,22 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             r.set_fonts(app.theme.font_names())
         }
     }
-    let s = State.new()
     if app.theme.font_dir() is .Some(dir) { s.stats.fonts = app.stats.fonts_from(dir) }
     if garden_font() is .Some(f) { s.garden.set_font(move f) }
-    let i: u64 = 0
-    while std.sys.Env.arg(i) is .Some(flag) {
-        s.with_flag(flag)
-        i += 1
-    }
     s.garden.resize(WINDOW_W, WINDOW_H, 1.0, app.theme.COMPOSER_PX)
-    tell_time(mut s)
-    let w = Work.open(mut s)
+    let clock = app.clock.start(s.launch.step, std.sys.Clock.wall().ns / 1000000, (std.sys.Clock.now() / 1000000).to_i64())
+    tell_time(mut s, mut clock)
+    let script = app.script.Script.read(s.launch.script)
+    let w = Work.open(mut s, dir)
     // The picture takes the garden before the window is first drawn, so the shell waits for its opening from the first frame and never
     // shows for a moment before it.
     show_garden(mut s)
     if !(s.open_first is .None) { s.ask_open = true }
     while r.next(mut s, windows, draw, on) {
         s.now_ns = r.now_ns()
-        tell_time(mut s)
-        if !settle(mut r, mut w, mut s) { r.wake_now() }
+        tell_time(mut s, mut clock)
+        if !settle(mut r, mut w, mut s, mut script, jobs, done) { r.wake_now() }
+        if s.quit { break }
         if s.ask_open && r.is_open(.Garden) {
             s.ask_open = false
             let card = std.mem.replace(mut s.open_first, .None)
@@ -180,10 +272,15 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             if shown { r.invalidate(.Garden) }
         }
     }
-    w.close()
-    0u8
+    tell_time(mut s, mut clock)
+    // An import on its way is let finish, so the garden it has is never cut off halfway.
+    while w.garden_away() {
+        let .Some(d) = app.slow.wait(done) else { break }
+        w.finish(mut s, move d)
+    }
+    w.close(s)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost } { run() }
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, desk.Sys, ui.desktop.DesktopSys, ui.desktop.Host.Live } { run() }
 }

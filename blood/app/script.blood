@@ -1,0 +1,215 @@
+/// Asks read from a file (--do=<file>) and carried out one after the other, for tests of the whole app. One ask a line, its words parted by " ; "; a subject, a
+/// section or a rule goes by its name, and a session in the inbox by its place in the list, from 1. Each answer is printed in a few words, and so is the news.
+/// The list of apps is only counted, and nothing here ever knows a window's title.
+///
+///     subject ; Economics ; School      start ; Economics      wait-min ; 12      stop      garden      quit
+namespace app.script
+
+/// The tag that the answers to a script's asks come back with.
+pub const TAG: str = "do"
+
+pub struct Script {
+    lines: Vec<str> = []
+    next: u64 = 0
+    /// The line whose answer is still to come.
+    asked: Option<str> = .None
+    /// Until when nothing is done, by the clock that only goes on.
+    until: i64 = 0
+    /// The sessions of the inbox as it was last answered, by id.
+    inbox: Vec<str> = []
+}
+
+pub fn Script.of(text: str) -> Script {
+    let out = Script {}
+    for line in text.lines() {
+        let words = line.trim()
+        if !words.is_empty() && !words.starts_with("#") { out.lines.push(words.clone()) }
+    }
+    out
+}
+
+/// The script in a file, or an empty one when none is named.
+pub fn Script.read(path: str) -> Script needs { std.sys.Fs, std.sys.Stdio } {
+    if path.is_empty() { return Script {} }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .Some(t) { return Script.of(t) }
+    std.sys.Stdio.eprintln("tilth: the file of asks could not be read")
+    Script {}
+}
+
+/// Whether anything of it is left.
+pub fn Script.goes_on(s: Script) -> bool { s.next < s.lines.len() || s.asked.is_some() }
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
+
+/// Asks for the next thing, when the one before is done and no wait is on.
+pub fn Script.step(mut c: Script, mut s: app.State) needs { std.sys.Fs, std.sys.Stdio } {
+    while c.asked is .None && s.mono_ms >= c.until && c.next < c.lines.len() {
+        let line = c.lines[c.next].clone()
+        c.next += 1
+        let words: Vec<str> = []
+        for w in line.split(";") { words.push(w.trim().clone()) }
+        match words[0] {
+            "wait" => { c.until = s.mono_ms + whole(word(words, 1)) * 1000 }
+            "wait-min" => { c.until = s.mono_ms + whole(word(words, 1)) * 60000 }
+            "garden" => say("garden: ${garden_line(s)}")
+            "hide" => { s.shown = false }
+            "show" => { s.shown = true }
+            _ => match ask_of(words, s, c.inbox) {
+                .Some(ask) => {
+                    c.asked = .Some(line)
+                    s.ask(.Shell, TAG, ask)
+                }
+                .None => say("do: $line -> not understood")
+            }
+        }
+    }
+}
+
+/// An answer, if it is the script's.
+pub fn Script.hear(mut c: Script, tag: str, answer: app.Answer) needs { std.sys.Stdio } {
+    if tag != TAG { return }
+    if c.asked is .Some(line) { say("do: $line -> ${told(answer)}") }
+    c.asked = .None
+    if answer is .Good(got) {
+        if got is .Inbox(list) { c.inbox = ids(list) }
+        if got is .Resolved(r) { c.inbox = ids(r.sessions) }
+    }
+}
+
+priv fn ids(list: Vec<rules.InboxSession>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list { out.push(x.id.clone()) }
+    out
+}
+
+/// The news, while a script runs.
+pub fn Script.hear_news(c: Script, n: app.News) needs { std.sys.Stdio } {
+    if c.lines.is_empty() { return }
+    let words = match n {
+        .Tick(t) => "tick +${t.points_delta}, ${t.focused_s} s"
+        .Goal(_) => "goal"
+        .Planted(p) => "planted ${p.species}"
+        .Sample(e) => "sample ${e.state.word()} ${e.source.word()}"
+        .WhatsNew(_) => "what's new"
+        .Another => "another garden"
+        .Lockin => "lock-in"
+        .Changed => "changed"
+        .Shown => "shown"
+        .Compose => "compose"
+        .Desktop => "desktop"
+        _ => return
+    }
+    say("news: $words")
+}
+
+priv fn word(words: Vec<str>, i: u64) -> str { if i < words.len() { words[i].clone() } else { "".clone() } }
+priv fn some(words: Vec<str>, i: u64) -> Option<str> { if i < words.len() && !words[i].is_empty() { .Some(words[i].clone()) } else { .None } }
+priv fn whole(text: str) -> i64 { (try std.num.parse_i64(text)).ok() ?? 0 }
+
+priv fn subject_id(s: app.State, name: Option<str>) -> Option<str> {
+    let .Some(g) = s.read else { return .None }
+    let .Some(n) = name else { return .None }
+    for x in g.subjects { if x.name == n { return .Some(x.id.clone()) } }
+    // A name nobody has goes on as it is, so what the store says of it can be seen.
+    .Some(n.clone())
+}
+
+priv fn section_id(s: app.State, name: Option<str>) -> Option<str> {
+    let .Some(g) = s.read else { return .None }
+    let .Some(n) = name else { return .None }
+    for x in g.sections { if x.name == n { return .Some(x.id.clone()) } }
+    .Some(n.clone())
+}
+
+priv fn inbox_id(inbox: Vec<str>, place: str) -> str {
+    let i = whole(place) - 1
+    if i >= 0 && i < inbox.len().to_i64() { inbox[i.to_u64()].clone() } else { place.clone() }
+}
+
+/// The ask that a line stands for.
+priv fn ask_of(words: Vec<str>, s: app.State, inbox: Vec<str>) -> Option<app.Ask> needs { std.sys.Fs } {
+    let one = word(words, 1)
+    let subject = subject_id(s, some(words, 1)) ?? ""
+    .Some(match words[0] {
+        "section" => app.Ask.CreateSection { name: one }
+        "subject" => .CreateSubject { name: one, section_id: section_id(s, some(words, 2)), color: .None }
+        "archive" => .ArchiveSubject { id: subject, archived: true }
+        "delete" => .DeleteSubject { id: subject }
+        "restore" => .Restore { kind: .Subjects, id: one }
+        "merge" => .MergeSubjects { from_id: subject, into_id: subject_id(s, some(words, 2)) ?? "" }
+        "start" => .Start { subject_id: subject, link: some(words, 2), whole: false }
+        "stop" => .Stop
+        "toggle" => .Toggle
+        "set" => .Set { key: one, value: word(words, 2) }
+        "trash" => .Trash
+        "rules" => .Rules
+        "rule" => .CreateRule { input: rules.RuleInput {
+            kind: rules.parse_rule_kind(one)?, match_on: rules.parse_match_on(word(words, 2))?, pattern: word(words, 3), label: word(words, 3), subject_id: subject_id(s, some(words, 4)), enabled: true, flag: .None
+        } }
+        "apps" => .Apps
+        "inbox" => .Inbox
+        "resolve" => .Resolve { id: inbox_id(inbox, word(words, 2)), action: rules.parse_inbox_action(one)?, subject_id: subject_id(s, some(words, 3)), split_at: .None }
+        "lockin" => .Lockin { response: rules.parse_block_response(one)? }
+        "stats" => .Stats
+        "csv" => .SaveCsv { name: one, text: word(words, 2) }
+        "export" => .ExportJson
+        "check" => .CheckImport { text: file(one) }
+        "import" => .ImportJson { text: file(one) }
+        "pick" => .PickImport
+        "desktop" => .Desktop
+        "open" => .OpenGarden { compose: one == "compose" }
+        "whats-new" => .WhatsNew
+        "seen" => .MarkSeen
+        "recover" => .Recover { action: rules.parse_recover(one)? }
+        "quit" => .Quit
+        _ => return .None
+    })
+}
+
+priv fn file(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? ""
+}
+
+/// What an answer says, in a few words.
+priv fn told(answer: app.Answer) -> str {
+    match answer {
+        .Bad(why) => "refused: $why"
+        .Good(got) => match got {
+            .Done => "done"
+            .Section(x) => "section ${x.name}"
+            .Subject(x) => "subject ${x.name}"
+            .Session(x) => "session, ${x.focused_s} s"
+            .Stopped(x) => if x.planted is .Some(p) { "stopped, planted ${p.species} in slot ${p.slot}" } else if x.counted { "stopped, counted" } else { "stopped, not counted" }
+            .Trash(t) => "trash: ${t.sections.len()} sections, ${t.subjects.len()} subjects, ${t.rules.len()} rules"
+            .Rules(list) => "${list.len()} rules"
+            .Rule(r) => "rule ${r.label}"
+            .Apps(list) => "${list.len()} apps"
+            .Inbox(list) => "inbox: ${inbox_line(list)}"
+            .Resolved(r) => if r.planted is .Some(p) { "planted ${p.species}, inbox: ${inbox_line(r.sessions)}" } else { "inbox: ${inbox_line(r.sessions)}" }
+            .Link(_) => "link"
+            .Stats(d) => "stats: ${d.sessions.len()} sessions, ${d.daily.len()} days"
+            .Path(p) => "file $p"
+            .File { name, text } => "picked $name, ${text.len()} bytes"
+            .Import(i) => "import: ${i.subjects} subjects, ${i.sessions} sessions"
+            .Desktop(_) => "desktop"
+            .WhatsNew(n) => if n is .Some(_) { "something new" } else { "nothing new" }
+        }
+    }
+}
+
+priv fn inbox_line(list: Vec<rules.InboxSession>) -> str {
+    let out: Vec<str> = []
+    for x in list { out.push("${x.focused_s} s ${if x.subject_id is .Some(_) { "sorted" } else { "unsorted" }}") }
+    if out.is_empty() { "nothing".clone() } else { std.text.join(out, ", ") }
+}
+
+/// The garden on one line.
+priv fn garden_line(s: app.State) -> str {
+    let .Some(g) = s.read else { return if s.recovery is .Some(r) { "shut, ${r.kind.word()}: ${r.reason}" } else { "shut".clone() } }
+    let names: Vec<str> = []
+    for x in g.subjects { names.push("${x.name} ${x.points}") }
+    let session = if g.open_session is .Some(o) { "${o.source.word()} ${o.focused_s} s, idle ${o.idle_s}, distracted ${o.distracted_s}, ${o.points} points" } else { "none" }
+    "${g.total_points} points (${std.text.join(names, ", ")}), ${g.plants.len()} plants, today ${g.today.focused_s} of ${g.today.goal_s} s, streak ${g.streak.current}, inbox ${g.inbox_count}, session $session, tracker ${g.tracker.on} ${g.tracker.available}"
+}
