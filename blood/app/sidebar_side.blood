@@ -138,11 +138,14 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
         }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
             dot(mut v, x.color, studying)
             let ink = if x.archived { app.theme.ink3() } else { app.theme.ink() }
-            let st = v.style(app.faces.styled(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, ink), x.name))
-            app.faces.write_name(mut v, "name", x.name, st)
-            if !x.archived && !tools {
-                if studying { figure(mut v, "fig", "now", app.theme.ink()) } else { figure(mut v, "fig", rules.shell.minutes_text(x.minutes7d), app.theme.ink3()) }
-            }
+            let font = if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }
+            let fig = if studying { "now" } else { rules.shell.minutes_text(x.minutes7d) }
+            // Beside the name stands the figure, or the button that takes its place and reaches past the row's pad.
+            let beside = if tools { MORE + 4.0 - 10.0 } else if x.archived { 0.0 } else { v.measure_text(fig, app.theme.mono(12.0)) + 6.0 }
+            let name = app.kit.clipped(mut v, x.name, font, app.sidebar.side_w(s.room.w) - 16.0 - 20.0 - DOT_ROOM - 6.0 - beside - 1.0)
+            let st = v.style(app.faces.styled(app.theme.text(font, ink), name))
+            app.faces.write_name(mut v, "name", name, st)
+            if !x.archived && !tools { figure(mut v, "fig", fig, if studying { app.theme.ink() } else { app.theme.ink3() }) }
         })
         let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 }, opacity: shown(tools) })
         v.row("tail", ui.Box { style: at, w: .Fill, h: .Fill, align: .Center }) { mut v =>
@@ -196,8 +199,11 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
             }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                 app.sidebar_rail.arrow(mut v, !shut, app.theme.ink3())
                 let lit = v.hover_within(here.child("main"))
-                let st = v.style(app.faces.styled(app.theme.text(app.theme.semi(app.theme.T_SMALL), if lit { app.theme.ink() } else { app.theme.ink3() }), sec.name))
-                app.faces.write_name(mut v, "name", sec.name, st)
+                let font = app.theme.semi(app.theme.T_SMALL)
+                // Past the arrow, and before the two buttons.
+                let name = app.kit.clipped(mut v, sec.name, font, app.sidebar.side_w(s.room.w) - 16.0 - 17.0 - 22.0 - 2.0 * MORE - 4.0 - 1.0)
+                let st = v.style(app.faces.styled(app.theme.text(font, if lit { app.theme.ink() } else { app.theme.ink3() }), name))
+                app.faces.write_name(mut v, "name", name, st)
             })
             let hide = v.style(ui.Style { opacity: shown(tools) })
             v.row("tools", ui.Box { style: hide, w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>

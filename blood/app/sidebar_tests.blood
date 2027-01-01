@@ -245,6 +245,29 @@ test "a name beside the rail is written in every script it has" {
     std.test.assert_eq("two parts", r.there(parts.child("part0")) && r.there(parts.child("part1")), std.os.target() == .Linux)
 }
 
+test "a name too long for its row in the sidebar is cut in one line, in the middle of the row" {
+    for long in ["English literature of the nineteenth", "中文古典文学研究二十世纪中文古典文学研究二十世纪", "中文古典文学研究二十世纪 বাংলা ভাষা ও সাহিত্য"] {
+        let r = rig()
+        let .Some(g) = r.s.read else {
+            assert false
+            return
+        }
+        for x in mut g.subjects { if x.id == "sub-1" { x.name = long.clone() } }
+        g.sections[0].name = long.clone()
+        r.s.read = .Some(g)
+        r.show()
+        r.hover_open()
+        for row in [row_id(r.s, "sub-1").child("main"), group_id("sec-1").child("head").child("main")] {
+            let (_, mid) = r.mid(row.child("action"))
+            let .Some(q) = r.w.rect_of(row.child("face").child("name")) else {
+                assert false
+                return
+            }
+            std.test.assert_eq("$long, ${q.h}", q.h < 24.0 && (q.y + q.h / 2.0 - mid).abs() < 2.0, true)
+        }
+    }
+}
+
 test "the pointer resting on the rail opens the sidebar after the wait, and leaving it closes it after the grace" {
     let r = rig()
     r.move_to(26.0, 400.0)
