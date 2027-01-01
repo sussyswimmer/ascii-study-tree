@@ -432,5 +432,5 @@ pub fn titles_list() -> Option<rules.TitlesList> needs { Sys } {
 /// Asks the system not to slow Tilth down while nothing of it can be seen.
 pub fn stay_awake(on: bool) needs { Sys } { Sys.raw_stay_awake(if on { 1 } else { 0 }) }
 
-/// Shows Tilth in a Mac's Dock, or takes it away.
+/// Shows Tilth in a Mac's Dock, or takes it away. Shown, it also brings back an app that the user has hidden, whose windows nothing else can reach.
 pub fn dock(shown: bool) needs { Sys } { Sys.raw_dock(if shown { 1 } else { 0 }) }

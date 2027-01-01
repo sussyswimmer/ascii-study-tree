@@ -61,6 +61,31 @@ test "desktop: Start with nothing to start opens the garden with the composer re
     }
 }
 
+test "desktop: a Mac's garden is asked back each time it is opened, because Cmd+H hides one that counts as open" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("hidden")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        as_mac(mut w)
+        assert s.shown
+        let _ = asked(mut w, mut s, .OpenGarden { compose: false })
+        assert s.stand.dock && s.stand.raise
+        w.around(mut s)
+        assert !s.stand.dock
+        w.close(s)
+    }
+}
+
+/// The work as it is on a Mac, as far as it goes by that alone.
+priv fn as_mac(mut w: Work) {
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return }
+    d.mac = true
+    d.here.mac = true
+    w.outside = .Some(move d)
+}
+
 test "desktop: closed to the tray, or quit without one" {
     let s = State.new()
     s.close_hides = true

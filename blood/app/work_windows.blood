@@ -20,6 +20,8 @@ pub struct Stand {
     pub grow: bool = false
     /// The garden is to come to the front with the keyboard, as soon as it is on the screen.
     pub raise: bool = false
+    /// A Mac is to show Tilth in its Dock, and its windows again if the whole app was hidden. They cannot be brought to the front before that.
+    pub dock: bool = false
     pub garden_at: Option<ui.app.Point> = .None
     pub garden_size: ui.Size = ui.Size { w: WINDOW_W, h: WINDOW_H }
     pub widget_at: Option<ui.app.Point> = .None

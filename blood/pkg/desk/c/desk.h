@@ -278,7 +278,8 @@ int32_t tilth_desk_ask_titles(void);
 int32_t tilth_desk_os_version(void);
 // Asks the system not to slow this program down while it cannot be seen.
 void tilth_desk_stay_awake(int32_t on);
-// Whether Tilth stands in the Dock. Nothing elsewhere.
+// Whether Tilth stands in the Dock. Shown, it also undoes the user's Hide, so it is called each time
+// the garden is opened. Nothing elsewhere.
 void tilth_desk_dock(int32_t shown);
 
 #if defined(__cplusplus)

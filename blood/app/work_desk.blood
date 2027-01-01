@@ -69,11 +69,11 @@ pub fn Outside.tell_screens(d: Outside, mut s: State) {
 priv fn wants_widget(s: State) -> bool { if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.WIDGET_KEY) == .Some("1") } else { false } }
 
 /// Brings the garden's window up, with the composer ready to type in when `compose`.
-pub fn Outside.open_garden(mut d: Outside, mut s: State, compose: bool, mut news: Vec<News>) needs { desk.Sys } {
+pub fn Outside.open_garden(d: Outside, mut s: State, compose: bool, mut news: Vec<News>) {
     s.stand.leaving = .None
+    // On a Mac each time, and not only when it was closed: an app that Cmd+H has hidden counts as open.
+    if d.mac { s.stand.dock = true }
     if !s.shown {
-        // A Mac's Dock shows Tilth for as long as the window is open.
-        if d.mac { desk.dock(true) }
         s.stand.grow = s.stand.maximized
         s.shown = true
     }
@@ -138,6 +138,7 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
     s.wait.system_fd = desk.wait_fd() ?? -1
     s.close_hides = d.here.tray && s.read.is_some() && s.recovery is .None && closes_to_tray(s)
     if s.stand.leaving.is_some() && s.way_out(desk.own().full) { desk.leave_full() }
+    if std.mem.take(mut s.stand.dock) && s.shown { desk.dock(true) }
     if s.stand.raise && s.shown && desk.raise() {
         s.stand.raise = false
         s.stand.minimized = false
