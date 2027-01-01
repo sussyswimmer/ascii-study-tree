@@ -149,10 +149,65 @@ static void motion_follows_the_system(void) {
     (void)SystemParametersInfoW(SPI_SETCLIENTAREAANIMATION, 0u, (void *)(intptr_t)before, 0u);
 }
 
+static void stroke(WORD key) {
+    INPUT i[2] = { { .type = INPUT_KEYBOARD, .ki = { .wVk = key } }, { .type = INPUT_KEYBOARD, .ki = { .wVk = key, .dwFlags = KEYEVENTF_KEYUP } } };
+    CHECK(SendInput(2u, i, sizeof *i) == 2u);
+}
+
+// Takes what came for the window for a moment, as the app's loop does, and then asks. `*presses` counts the keys that the window was told of.
+static int32_t spare_after(int32_t on, int *presses) {
+    MSG m;
+    for (int i = 0; i < 20; i++, Sleep(10))
+        while (PeekMessageW(&m, NULL, 0u, 0u, PM_REMOVE)) {
+            *presses += m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN;
+            (void)DispatchMessageW(&m);
+        }
+    return tilth_desk_spare_keys(on);
+}
+
+// Keys that the window package drops are heard beside it, while they are listened for.
+static void spare_keys_are_heard(void) {
+    WNDCLASSW c = { .lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"TheKeys" };
+    (void)RegisterClassW(&c);
+    HWND garden = CreateWindowExW(0, c.lpszClassName, L"Garden", WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL, c.hInstance, NULL);
+    (void)ShowWindow(garden, SW_SHOW);
+    // Windows lets the program that the last input came from take the front.
+    stroke(VK_SHIFT);
+    (void)SetForegroundWindow(garden);
+    int presses = 0;
+    for (int i = 0; i < 20 && GetForegroundWindow() != garden; i++) (void)spare_after(0, &presses);
+    CHECK(GetForegroundWindow() == garden && GetFocus() == garden);
+
+    // What came before it listened does not count.
+    stroke(VK_APPS);
+    CHECK(spare_after(1, &presses) == 0);
+    presses = 0;
+    stroke(VK_APPS);
+    CHECK(spare_after(1, &presses) == 1);
+    stroke(VK_SHIFT);
+    stroke(VK_CONTROL);
+    CHECK(spare_after(1, &presses) == 2);
+    stroke(VK_F13);
+    CHECK(spare_after(1, &presses) == 1);
+    CHECK(spare_after(1, &presses) == 0);
+    static const WORD KNOWN[] = { 'A', VK_RETURN, VK_SPACE, VK_TAB, VK_ESCAPE, VK_LEFT, VK_DELETE, VK_F5 };
+    for (size_t i = 0u; i < sizeof KNOWN / sizeof *KNOWN; i++) stroke(KNOWN[i]);
+    CHECK(spare_after(1, &presses) == 0);
+    // The window had them all as well.
+    CHECK(presses == 4 + (int)(sizeof KNOWN / sizeof *KNOWN));
+
+    CHECK(spare_after(0, &presses) == 0);
+    stroke(VK_APPS);
+    CHECK(spare_after(1, &presses) == 0);
+    (void)tilth_desk_spare_keys(0);
+    (void)DestroyWindow(garden);
+}
+
 int main(void) {
     motion_follows_the_system();
     panels_take_the_keyboard();
     the_file_dialog_waits_alone();
+    spare_keys_are_heard();
     the_session_ends();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;

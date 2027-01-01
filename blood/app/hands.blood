@@ -119,6 +119,7 @@ pub struct Ears {
 /// what it went to has had it. True when it ended one.
 pub fn State.listen(mut s: State, mut w: ui.Scene<Msg>) -> bool {
     let was = s.ears
+    let spare = std.mem.take(mut s.spare_key)
     let c = w.eph.input_clicks
     let on = s.garden.can_end()
     // While the shell is not in, nothing can take a key, so one that did nothing is heard too, whichever it was.
@@ -130,7 +131,7 @@ pub fn State.listen(mut s: State, mut w: ui.Scene<Msg>) -> bool {
     let armed = on && w.eph.grip is .None && w.eph.press.is_none()
     if armed { w.eph.grip_serial = ARMED } else if w.eph.grip_serial == ARMED { w.eph.grip_serial = 0 }
     let next = Ears { on, nth: s.garden.openings(), rest, armed, click_ns: if c.has_last { c.last_ns } else { was.click_ns }, clicks: if c.has_last { c.count } else { was.clicks }, wheel }
-    let hand = pressed || next.click_ns != was.click_ns || next.clicks != was.clicks || next.wheel != was.wheel || w.key_handled != was.rest
+    let hand = pressed || next.click_ns != was.click_ns || next.clicks != was.clicks || next.wheel != was.wheel || w.key_handled != was.rest || spare
     w.key_handled = rest
     s.ears = next
     // What began this opening (a press on Replay growth, say) is no wish to end it, not even when it took the place of one under way.

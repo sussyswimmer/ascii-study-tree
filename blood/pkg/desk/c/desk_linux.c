@@ -83,11 +83,16 @@ static struct {
     Hold hold[HOLDS];
     size_t holds;
     uint16_t num_lock;
+    // Tilth's window while spare keys are listened for, which keys those are, and how many presses were heard.
+    xcb_window_t spare_at;
+    uint8_t spare[32];
+    int32_t spares;
 } x;
 
 static void x_lose(void) {
     if (x.c) xcb_disconnect(x.c);
     x.c = NULL;
+    x.spare_at = XCB_WINDOW_NONE;
     for (size_t i = 0u; i < x.holds; i++) x.hold[i].grabbed = false;
 }
 
@@ -641,18 +646,61 @@ static void hear_key(const xcb_key_press_event_t *e, bool press) {
     }
 }
 
+// Keys that the window package drops, because they have no character and no name there. It knows Backspace to Return, Escape, the keys
+// that move, the number pad and F1 to F12.
+static bool is_spare(xcb_keysym_t sym) {
+    if (sym >= 0xfe00u && sym <= 0xfeffu) return sym != 0xfe20u;  // AltGr and the dead keys, and Shift+Tab
+    if (sym >> 16 == 0x1008u) return true;                        // the keys for sound, the browser and so on
+    if (sym < 0xff00u || sym >= 0xffffu) return false;
+    return !((sym >= 0xff08u && sym <= 0xff0du) || sym == 0xff1bu || (sym >= 0xff50u && sym <= 0xff58u) || sym == 0xff63u ||
+             (sym >= 0xff80u && sym <= 0xffc9u));
+}
+
+static void learn_spare(void) {
+    memset(x.spare, 0, sizeof x.spare);
+    xcb_get_keyboard_mapping_reply_t *m = mapping();
+    if (!m) return;
+    size_t wide = m->keysyms_per_keycode, all = (size_t)xcb_get_keyboard_mapping_keysyms_length(m);
+    const xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(m);
+    for (size_t i = 0u, code = xcb_get_setup(x.c)->min_keycode; wide && i + wide <= all && code < 256u; i += wide, code++)
+        if (is_spare(syms[i])) x.spare[code / 8u] |= (uint8_t)(1u << code % 8u);
+    free(m);
+}
+
+int32_t tilth_desk_spare_keys(int32_t on) {
+    if (!on && !x.spare_at) return 0;
+    if (!x_up()) return 0;
+    int32_t n = x.spares;
+    x.spares = 0;
+    if (on && x.spare_at) return n;
+    // Every client has a mask of its own for a window, so the window package's own keys go on as before.
+    xcb_window_t w = on ? window_of((int64_t)getpid()) : x.spare_at;
+    if (w == XCB_WINDOW_NONE) return 0;
+    if (on) learn_spare();
+    xcb_change_window_attributes(x.c, w, XCB_CW_EVENT_MASK, (const uint32_t[]){ on ? XCB_EVENT_MASK_KEY_PRESS : XCB_EVENT_MASK_NO_EVENT });
+    xcb_flush(x.c);
+    x.spare_at = on ? w : XCB_WINDOW_NONE;
+    return 0;
+}
+
 static void x_hear(void) {
     if (!x.c) return;
     bool layout = false;
     for (xcb_generic_event_t *e; (e = xcb_poll_for_event(x.c)) != NULL; free(e)) {
         uint8_t kind = e->response_type & 0x7fu;
-        if (kind == XCB_KEY_PRESS) hear_key((const xcb_key_press_event_t *)e, true);
+        const xcb_key_press_event_t *k = (const xcb_key_press_event_t *)e;
+        // A hotkey is told of at the root window, and only there.
+        if (kind == XCB_KEY_PRESS && k->event != x.s->root) x.spares += x.spare[k->detail / 8u] >> k->detail % 8u & 1;
+        else if (kind == XCB_KEY_PRESS) hear_key(k, true);
         if (kind == XCB_KEY_RELEASE) hear_key((const xcb_key_press_event_t *)e, false);
         if (kind == XCB_MAPPING_NOTIFY && ((const xcb_mapping_notify_event_t *)e)->request != XCB_MAPPING_POINTER)
             layout = true;
     }
     if (xcb_connection_has_error(x.c)) x_lose();
-    else if (layout) grab_all();
+    else if (layout) {
+        grab_all();
+        if (x.spare_at) learn_spare();
+    }
 }
 
 // AltGr is a modifier of its own on X11, so Ctrl and Alt type nothing.

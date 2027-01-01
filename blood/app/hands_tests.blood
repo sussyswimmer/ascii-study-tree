@@ -238,6 +238,41 @@ test "Replay growth on its own button starts the garden's growth over while one 
     }
 }
 
+test "a key that the window does not tell of, such as the menu key or a modifier alone, ends the opening and a Replay growth under way" {
+    provide { std.sys.Host } {
+        // Before the shell is in, and after.
+        for wait in [true, false] {
+            let (s, t) = turned()
+            if !wait { t.shell_in(mut s) }
+            assert (s.garden.opening() is .Wait) == wait && s.garden.can_end()
+            s.spare_key = true
+            assert t.look(mut s)
+            assert !s.garden.can_end() && !s.spare_key
+        }
+
+        // It belongs to the turn it was pressed in: it ends no replay that begins in that turn or later.
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        s.spare_key = true
+        s.garden.replay()
+        assert !t.look(mut s)
+        t.frame(mut s)
+        assert s.garden.can_end()
+        s.garden.skip()
+        for _ in 0..10 {
+            t.frame(mut s)
+        }
+        s.spare_key = true
+        assert !t.look(mut s)
+        s.garden.replay()
+        assert !t.look(mut s)
+        t.frame(mut s)
+        assert s.garden.can_end()
+        s.spare_key = true
+        assert t.look(mut s)
+    }
+}
+
 test "with the window to itself, onboarding hears every key and the opening ends with it" {
     provide { std.sys.Host } {
         for key in [ui.KeyIn.PageDown, .Char { ch: 46 }, .F { n: 3 }, .Tab] {

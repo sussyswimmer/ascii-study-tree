@@ -147,6 +147,7 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
         s.calm = calm
         w.news.push(.Calm)
     }
+    if desk.spare_keys(s.garden.can_end() && s.room.focused) { s.spare_key = true }
     if std.mem.take(mut d.picked) { w.picked(desk.dialog_picked()) }
     for r in std.mem.take(mut d.replies) { w.replies.push(r.clone()) }
     s.wait.system_fd = desk.wait_fd() ?? -1

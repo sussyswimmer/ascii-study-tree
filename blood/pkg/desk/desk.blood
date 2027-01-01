@@ -123,6 +123,9 @@ pub shareable extern service Sys {
 
     @target(os = "macos", os = "linux", os = "windows")
     fn raw_reduced_motion() -> i32 = "tilth_desk_reduced_motion"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_spare_keys(on: i32) -> i32 = "tilth_desk_spare_keys"
 }
 
 @repr(C)
@@ -516,6 +519,11 @@ pub fn titles_list() -> Option<rules.TitlesList> needs { Sys } {
 
 /// Whether the user's system asks programs to move as little as they can. Cheap enough to ask every turn, so a change is followed while Tilth runs.
 pub fn reduced_motion() -> bool needs { Sys } { Sys.raw_reduced_motion() == 1 }
+
+/// Whether a key was pressed since the last call that the window package says nothing of: a modifier by itself, the menu key and the like. It listens from the
+/// first call with `on` to the next without, and is for the turns in which any key counts and the garden's window has the keyboard.
+/// Nothing is heard on Wayland, and on a Mac only the modifiers.
+pub fn spare_keys(on: bool) -> bool needs { Sys } { Sys.raw_spare_keys(if on { 1 } else { 0 }) > 0 }
 
 /// Asks the system not to slow Tilth down while nothing of it can be seen.
 pub fn stay_awake(on: bool) needs { Sys } { Sys.raw_stay_awake(if on { 1 } else { 0 }) }

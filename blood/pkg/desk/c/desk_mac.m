@@ -229,6 +229,23 @@ int32_t tilth_desk_reduced_motion(void) {
     }
 }
 
+// The modifiers, from the session's own count of their changes, which needs no permission. One change with none more held was a key
+// let go; two changes between two calls were a key pressed and let go.
+int32_t tilth_desk_spare_keys(int32_t on) {
+    static bool listens;
+    static uint32_t changes;
+    static CGEventFlags held;
+    const CGEventFlags keys = kCGEventFlagMaskAlphaShift | kCGEventFlagMaskShift | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+    uint32_t count = CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState, kCGEventFlagsChanged);
+    CGEventFlags now = CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & keys;
+    uint32_t more = count - changes;
+    bool pressed = listens && on && more && ((now & ~held) || more > 1u);
+    listens = on != 0;
+    changes = count;
+    held = now;
+    return pressed ? 1 : 0;
+}
+
 // The windows on screen, front to back, without the desktop's own.
 static NSArray *window_list(void) {
     CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);

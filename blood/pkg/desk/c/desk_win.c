@@ -1396,6 +1396,34 @@ int32_t tilth_desk_reduced_motion(void) {
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &moves, 0u) && !moves ? 1 : 0;
 }
 
+// ---- keys the window package does not tell of ----
+
+static HHOOK spare_hook;
+static int32_t spares;
+
+static bool is_spare(WPARAM key) {
+    return (key >= VK_SHIFT && key <= VK_CAPITAL) || (key >= VK_LWIN && key <= VK_APPS) || (key >= VK_F13 && key <= VK_F24) ||
+           key == VK_NUMLOCK || key == VK_SCROLL || (key >= VK_LSHIFT && key <= VK_LAUNCH_APP2);
+}
+
+static LRESULT CALLBACK hear_spare(int code, WPARAM key, LPARAM how) {
+    // Bit 31: it was let go. Bit 30: it was down already.
+    if (code == HC_ACTION && !(how & 0xC0000000) && is_spare(key)) spares++;
+    return CallNextHookEx(NULL, code, key, how);
+}
+
+// The hook is for this thread's own windows alone, and is called as the app's loop takes a key from its queue.
+int32_t tilth_desk_spare_keys(int32_t on) {
+    int32_t n = spares;
+    spares = 0;
+    if (on && !spare_hook) spare_hook = SetWindowsHookExW(WH_KEYBOARD, hear_spare, NULL, GetCurrentThreadId());
+    if (!on && spare_hook) {
+        (void)UnhookWindowsHookEx(spare_hook);
+        spare_hook = NULL;
+    }
+    return on ? n : 0;
+}
+
 // ---- what only a Mac asks for ----
 
 int32_t tilth_desk_titles(void) { return TILTH_TITLES_ALWAYS; }

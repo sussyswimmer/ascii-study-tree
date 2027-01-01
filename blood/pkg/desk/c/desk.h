@@ -276,6 +276,12 @@ int64_t tilth_desk_pid(void);
 // "Enable animations", else the X settings manager's. The first call may wait for the portal.
 int32_t tilth_desk_reduced_motion(void);
 
+// How often, since the last call, a key was pressed that the window package does not tell of: a modifier alone, and the menu key and
+// others that have neither a character nor a name there. `on` says whether to listen from here on; the first call with it says 0. It is
+// for the turns in which any key at all counts, with Tilth's main window in front. On X11 tilth_desk_next is what hears them. Always 0
+// on Wayland, which lets no program hear a key twice. A Mac tells of the modifiers alone.
+int32_t tilth_desk_spare_keys(int32_t on);
+
 // ---- the file dialog ----
 
 // Opens the system's own dialog for one .json file and returns at once: 1 when it opens, or is open already, 0 when it does not, -1 where the system has none

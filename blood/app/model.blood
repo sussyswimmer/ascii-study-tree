@@ -136,6 +136,8 @@ pub struct State {
     pub press: Option<Press> = .None
     /// What the window's last turn left of a hand on the shell, while the opening plays (hands.blood).
     pub ears: Ears = Ears {}
+    /// A key was pressed that the window does not tell of, such as a modifier alone or the menu key. The next look takes it.
+    pub spare_key: bool = false
     /// Whether closing the garden's window hides it (a tray icon is up) or quits.
     pub close_hides: bool = false
     pub quit: bool = false
