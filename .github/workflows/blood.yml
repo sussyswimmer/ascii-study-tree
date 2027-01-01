@@ -169,6 +169,17 @@ jobs:
             Write-Output '::endgroup::'
           }
           if ($failed) { Write-Output "::error::failed: $failed"; exit 1 }
+      # Windows of its own stand in for the app's: clicks on the widget, the file dialog and the end of a Windows session.
+      - name: Test Windows' own side
+        if: success() || failure()
+        timeout-minutes: 5
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'desk_win_test.exe'
+          & "$env:ProgramFiles\LLVM\bin\clang.exe" -std=c23 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -Wall -Wextra -o $exe `
+            pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore -luuid
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe
+          exit $LASTEXITCODE
       - name: Build
         if: success() || failure()
         run: blood build app --release -o "$env:RUNNER_TEMP\tilth.exe"

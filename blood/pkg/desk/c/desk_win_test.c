@@ -1,4 +1,4 @@
-// Checks desk_win.c on Windows or under Wine, which needs a screen and a window manager (Xvfb and openbox will do). No package builds this file. To run it:
+// Checks desk_win.c on Windows or under Wine, which needs a screen and a window manager (Xvfb and openbox will do). No package builds this file: blood.yml does, on GitHub's Windows machine. To run it here:
 //   x86_64-w64-mingw32-gcc -std=c2x -DUNICODE -D_UNICODE -DCOBJMACROS -Wall -Wextra -o <somewhere>/desk_win_test.exe
 //     pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore
 //   wine <somewhere>/desk_win_test.exe
