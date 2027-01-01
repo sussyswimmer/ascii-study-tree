@@ -8,7 +8,6 @@ Package {
         Dep { name: "base" }, Dep { name: "assets" }, Dep { name: "rules" }, Dep { name: "scene" }, Dep { name: "store", caps: [.Clock, .Fs, .Random, .Stdio] }, Dep { name: "desk", allow_ffi: true }, Dep { name: "link", allow_ffi: true },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.app", source: .Blood, allow_ffi: true },
-        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true },
     ]
     // No console window on Windows. Blood's own manifest then asks for per monitor scaling too, beside UTF-8.
     ffi: Ffi { windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] } }

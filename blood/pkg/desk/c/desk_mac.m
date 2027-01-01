@@ -12,6 +12,7 @@
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -1013,6 +1014,49 @@ size_t tilth_desk_exe(uint8_t *out, size_t room) {
 }
 
 int64_t tilth_desk_pid(void) { return getpid(); }
+
+// ---- the file dialog ----
+
+// The one that is open, and what came of the last. It is a window like any other, so the run loop goes on while it is up.
+static NSOpenPanel *dialog;
+static NSString *dialog_path;
+static bool dialog_failed;
+
+int32_t tilth_desk_dialog_open(const uint8_t *title, size_t len) {
+    if (!at_home()) return 0;
+    if (dialog) {
+        tilth_desk_dialog_raise();
+        return 1;
+    }
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        if (!panel) return 0;
+        // An open panel has no title bar to say it in.
+        panel.message = text_of(title, len);
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        panel.allowedContentTypes = @[ UTTypeJSON ];
+        dialog = panel;
+        [panel beginWithCompletionHandler:^(NSModalResponse said) {
+            NSString *path = said == NSModalResponseOK ? dialog.URL.path : nil;
+            dialog_failed = said == NSModalResponseOK && !path;
+            dialog_path = [path copy];
+            dialog = nil;
+            push(TILTH_EVENT_PICKED, 0);
+        }];
+        return 1;
+    }
+}
+
+void tilth_desk_dialog_raise(void) { [dialog makeKeyAndOrderFront:nil]; }
+
+int64_t tilth_desk_dialog_picked(uint8_t *out, size_t room) {
+    if (dialog_failed) return -1;
+    return (int64_t)give_text(out, room, dialog_path);
+}
+
+void tilth_desk_dialog_drop(void) { [dialog cancel:nil]; }
 
 // ---- the permission for window titles ----
 

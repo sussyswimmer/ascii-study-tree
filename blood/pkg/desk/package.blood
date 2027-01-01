@@ -21,7 +21,7 @@ Package {
         macos: Link {
             c_sources: ["c/desk_mac.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "CoreGraphics", "Foundation", "ServiceManagement"]
+            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreFoundation", "CoreGraphics", "Foundation", "ServiceManagement", "UniformTypeIdentifiers"]
         }
     }
 }

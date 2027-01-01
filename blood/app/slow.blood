@@ -1,4 +1,4 @@
-/// What takes long enough to hold the window still: the list of apps, a big import, a garden's recovery, the system's file dialog. Each is a job that a thread of
+/// What takes long enough to hold the window still: the list of apps, a big import, a garden's recovery, a file dialog that is a program of its own. Each is a job that a thread of
 /// its own does, and the loop goes on meanwhile. A job that needs the garden takes it along and brings it back, so nobody else can touch it in between.
 namespace app.slow
 
@@ -9,7 +9,10 @@ const DIALOG_MS: i64 = 100
 pub enum What {
     /// The apps that have a window, which only the first thread can ask for. The others are looked for.
     Apps { running: Vec<rules.App> }
+    /// The file dialog where the system has none of its own, and the file that was picked in it.
     Pick
+    /// The file that was picked in the system's own.
+    Read { path: str }
     Check { text: str, zone: base.zone.Zone }
     Import { text: str }
     Recover { choice: rules.Recover }
@@ -19,7 +22,6 @@ pub enum What {
 pub fn order_of(ask: app.Ask, zone: base.zone.Zone) -> Option<What> {
     match ask {
         .Apps => .Some(.Apps { running: [] })
-        .PickImport => .Some(.Pick)
         .CheckImport { text } => .Some(.Check { text: text.clone(), zone: zone.clone() })
         .ImportJson { text } => .Some(.Import { text: text.clone() })
         .Recover { action } => .Some(.Recover { choice: action })
@@ -143,6 +145,7 @@ pub fn work(move j: Job, until: std.sync.Channel<Job>) -> Done needs { std.sys.E
     match what {
         .Apps { running } => { answer = .Good(.Apps(desk.apps.list_with(running))) }
         .Pick => { answer = pick(until) }
+        .Read { path } => { answer = read_picked(path) }
         .Check { text, zone } => {
             answer = try { .Good(.Import(store.import.look(text, zone, now.ms)?)) } catch { e => .Bad(e.message) }
         }

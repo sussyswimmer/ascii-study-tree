@@ -95,6 +95,18 @@ pub shareable extern service Sys {
     fn raw_pid() -> i64 = "tilth_desk_pid"
 
     @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_open(title: [u8]) -> i32 = "tilth_desk_dialog_open"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_raise() = "tilth_desk_dialog_raise"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_picked(mut out: [u8]) -> i64 = "tilth_desk_dialog_picked"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_dialog_drop() = "tilth_desk_dialog_drop"
+
+    @target(os = "macos", os = "linux", os = "windows")
     fn raw_titles() -> i32 = "tilth_desk_titles"
 
     @target(os = "macos", os = "linux", os = "windows")
@@ -317,6 +329,7 @@ pub enum Event {
     Settings
     Quit
     Asked(bool)
+    Picked
 }
 
 priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
@@ -342,6 +355,7 @@ priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
         7 => .Some(.Settings)
         8 => .Some(.Quit)
         9 => .Some(.Asked(value != 0))
+        10 => .Some(.Picked)
         _ => .None
     }
 }
@@ -423,6 +437,47 @@ pub fn exe() -> str needs { Sys } {
 }
 
 pub fn pid() -> i64 needs { Sys } { Sys.raw_pid() }
+
+// ---- the file dialog ----
+
+priv const PATH_ROOM: u64 = 16384
+
+/// What came of opening the system's file dialog: it is open and `Event.Picked` says when it is gone, it did not open, or the system has none of its own.
+@derive(Copy, Eq, Show)
+pub enum Dialog { Open, No, Elsewhere }
+
+priv fn dialog_of(said: i32) -> desk.Dialog {
+    match said {
+        1 => .Open
+        -1 => .Elsewhere
+        _ => .No
+    }
+}
+
+/// What the last one was closed with.
+@derive(Eq, Show)
+pub enum Picked { Nothing, Failed, Path(str) }
+
+priv fn picked_of(len: i64, room: [u8]) -> desk.Picked {
+    if len == 0 { return .Nothing }
+    if len < 0 || len.to_u64() > room.len() { .Failed } else { .Path(std.text.from_utf8_lossy(room[..len.to_u64()])) }
+}
+
+/// Opens the system's own dialog for one .json file, and does not wait for it. Call it from the app's first thread, as the others here.
+pub fn dialog_open(title: str) -> desk.Dialog needs { Sys } { dialog_of(Sys.raw_dialog_open(std.bytes.of_str(title))) }
+
+/// Brings the one that is open to the front.
+pub fn dialog_raise() needs { Sys } { Sys.raw_dialog_raise() }
+
+/// What was picked in the one that `Event.Picked` told of.
+pub fn dialog_picked() -> desk.Picked needs { Sys } {
+    let room: Vec<u8> = Vec.filled(PATH_ROOM, 0)
+    let n = Sys.raw_dialog_picked(mut room)
+    picked_of(n, room)
+}
+
+/// Puts away the one that is open, as Cancel does.
+pub fn dialog_drop() needs { Sys } { Sys.raw_dialog_drop() }
 
 // ---- a Mac ----
 

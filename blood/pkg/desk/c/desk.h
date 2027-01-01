@@ -165,6 +165,7 @@ enum {
     TILTH_EVENT_SETTINGS = 7,     // Settings was picked in the app's own menu (Mac)
     TILTH_EVENT_QUIT = 8,         // the user signs out or the computer shuts down: save and end now (Windows)
     TILTH_EVENT_ASKED = 9,        // value: 1 when the question of tilth_desk_ask_titles came up, 0 when nothing did (Mac)
+    TILTH_EVENT_PICKED = 10,      // the file dialog is gone: tilth_desk_dialog_picked says with what (Windows, Mac)
 };
 
 typedef struct TilthEvent {
@@ -268,6 +269,18 @@ size_t tilth_desk_folder(int32_t which, uint8_t *out, size_t room);
 size_t tilth_desk_exe(uint8_t *out, size_t room);
 // This process's id.
 int64_t tilth_desk_pid(void);
+
+// ---- the file dialog ----
+
+// Opens the system's own dialog for one .json file and returns at once: 1 when it opens, or is open already, 0 when it does not, -1 where the system has none
+// of its own. TILTH_EVENT_PICKED comes when it is gone.
+int32_t tilth_desk_dialog_open(const uint8_t *title, size_t len);
+// Brings the one that is open to the front.
+void tilth_desk_dialog_raise(void);
+// The path that was picked in the last one, 0 when it was closed with nothing picked, or -1 when it failed.
+int64_t tilth_desk_dialog_picked(uint8_t *out, size_t room);
+// Puts away the one that is open, as Cancel does.
+void tilth_desk_dialog_drop(void);
 
 // ---- what only a Mac asks for ----
 

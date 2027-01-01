@@ -1268,6 +1268,127 @@ size_t tilth_desk_exe(uint8_t *out, size_t room) {
 
 int64_t tilth_desk_pid(void) { return (int64_t)GetCurrentProcessId(); }
 
+// ---- the file dialog ----
+
+// It runs its own loop of messages until it is closed, so it has a thread of its own: on the app's, nothing else would go on meanwhile.
+static struct {
+    HANDLE thread;
+    DWORD id;
+    HWND owner;
+    WCHAR *title;
+    // With `desk.lock`.
+    bool open;
+    bool failed;
+    WCHAR *path;  // from the shell, or NULL when nothing was picked
+} dialog;
+
+// Shows it until it is closed. False when it did not come up.
+static bool show_dialog(WCHAR **path) {
+    const COMDLG_FILTERSPEC json = { L"*.json", L"*.json" };
+    IFileOpenDialog *d = NULL;
+    IShellItem *item = NULL;
+    DWORD how = 0;
+    bool ok = SUCCEEDED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)) && SUCCEEDED(IFileOpenDialog_GetOptions(d, &how)) &&
+        SUCCEEDED(IFileOpenDialog_SetOptions(d, how | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST | FOS_FILEMUSTEXIST)) &&
+        SUCCEEDED(IFileOpenDialog_SetFileTypes(d, 1u, &json));
+    if (ok) {
+        if (dialog.title) (void)IFileOpenDialog_SetTitle(d, dialog.title);
+        HRESULT end = IFileOpenDialog_Show(d, dialog.owner);
+        ok = end == HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+            (SUCCEEDED(end) && SUCCEEDED(IFileOpenDialog_GetResult(d, &item)) && SUCCEEDED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, path)));
+    }
+    if (item) (void)IShellItem_Release(item);
+    if (d) (void)IFileOpenDialog_Release(d);
+    return ok;
+}
+
+static DWORD WINAPI dialog_thread(void *none) {
+    (void)none;
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    WCHAR *path = NULL;
+    bool ok = SUCCEEDED(com) && show_dialog(&path);
+    if (SUCCEEDED(com)) CoUninitialize();
+    lock();
+    dialog.open = false;
+    dialog.failed = !ok;
+    dialog.path = path;
+    push(TILTH_EVENT_PICKED, 0);
+    unlock();
+    return 0;
+}
+
+static bool dialog_open(void) {
+    lock();
+    bool open = dialog.open;
+    unlock();
+    return open;
+}
+
+int32_t tilth_desk_dialog_open(const uint8_t *title, size_t len) {
+    if (dialog_open()) {
+        tilth_desk_dialog_raise();
+        return 1;
+    }
+    // The last one's thread has said all it had to say.
+    if (dialog.thread) (void)CloseHandle(dialog.thread);
+    CoTaskMemFree(dialog.path);
+    free(dialog.title);
+    dialog.path = NULL;
+    dialog.title = wide(title, len);
+    // The garden waits behind it, and it stays over the garden.
+    dialog.owner = main_window();
+    lock();
+    desk.app_thread = GetCurrentThreadId();
+    dialog.open = true;
+    unlock();
+    dialog.thread = CreateThread(NULL, 0, dialog_thread, NULL, 0, &dialog.id);
+    if (dialog.thread) return 1;
+    lock();
+    dialog.open = false;
+    unlock();
+    return 0;
+}
+
+static bool is_dialog(HWND w) {
+    WCHAR kind[8] = { 0 };
+    return GetClassNameW(w, kind, 8) && !wcscmp(kind, L"#32770") && IsWindowVisible(w);
+}
+
+// The topmost comes first: a word of the dialog's own, such as that there is no such file, stands over it.
+static BOOL CALLBACK raise_dialog(HWND w, LPARAM none) {
+    (void)none;
+    if (!is_dialog(w)) return TRUE;
+    (void)SetForegroundWindow(w);
+    return FALSE;
+}
+
+static BOOL CALLBACK cancel_dialog(HWND w, LPARAM none) {
+    (void)none;
+    if (is_dialog(w)) (void)PostMessageW(w, WM_COMMAND, IDCANCEL, 0);
+    return TRUE;
+}
+
+void tilth_desk_dialog_raise(void) {
+    if (dialog_open()) (void)EnumThreadWindows(dialog.id, raise_dialog, 0);
+}
+
+int64_t tilth_desk_dialog_picked(uint8_t *out, size_t room) {
+    lock();
+    int64_t n = dialog.failed ? -1 : dialog.path ? (int64_t)give(out, room, dialog.path, wcslen(dialog.path)) : 0;
+    unlock();
+    return n;
+}
+
+void tilth_desk_dialog_drop(void) {
+    // It tells its owner, a window of this thread, that it goes, so what is sent here is answered meanwhile. One that is still coming up hears it later.
+    for (DWORD from = GetTickCount(); dialog_open() && GetTickCount() - from < WAIT_MS;) {
+        (void)EnumThreadWindows(dialog.id, cancel_dialog, 0);
+        (void)MsgWaitForMultipleObjects(1u, &dialog.thread, FALSE, 50u, QS_SENDMESSAGE);
+        MSG m;
+        (void)PeekMessageW(&m, NULL, 0u, 0u, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+}
+
 // ---- what only a Mac asks for ----
 
 int32_t tilth_desk_titles(void) { return TILTH_TITLES_ALWAYS; }

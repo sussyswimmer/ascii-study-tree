@@ -796,6 +796,18 @@ int32_t tilth_desk_set_login(int32_t on, const uint8_t *name, size_t name_len, c
     return 0;
 }
 
+// A program of the desktop's shows the file dialog, and Blood runs it.
+int32_t tilth_desk_dialog_open(const uint8_t *title, size_t len) {
+    (void)title, (void)len;
+    return -1;
+}
+void tilth_desk_dialog_raise(void) {}
+int64_t tilth_desk_dialog_picked(uint8_t *out, size_t room) {
+    (void)out, (void)room;
+    return -1;
+}
+void tilth_desk_dialog_drop(void) {}
+
 // ---- what only a Mac asks for ----
 
 int32_t tilth_desk_titles(void) { return TILTH_TITLES_ALWAYS; }

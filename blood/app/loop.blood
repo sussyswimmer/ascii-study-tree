@@ -118,13 +118,11 @@ priv fn hand_on(mut r: ui.app.Runner<Win, Msg>, mut s: State, move m: Msg) needs
 
 /// Does everything the screens have asked for, hands back the answers and tells the news, until nothing is left to do. An answer may make
 /// a screen ask for more; after a few rounds the rest waits for the next turn, so the window never stands still. False when some is left.
-priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State, mut script: app.script.Script, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost, ui.desktop.Host } {
+priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State, mut script: app.script.Script, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
     w.pass(mut s)
     while move (app.slow.take(done)) is .Some(d) { w.finish(mut s, move d) }
     for _ in 0..8 {
-        for a in move s.take_asks() {
-            if a.ask is .PickImport && !s.sample_on && !(std.os.target() is .Linux) { w.answer(a, file_dialog()) } else { w.carry(mut s, move a) }
-        }
+        for a in move s.take_asks() { w.carry(mut s, move a) }
         while move (w.next_job(s)) is .Some(j) { let _ = app.slow.give(jobs, move j) }
         w.around(mut s)
         for a in move w.take_replies() {
@@ -139,16 +137,6 @@ priv fn settle(mut r: ui.app.Runner<Win, Msg>, mut w: Work, mut s: State, mut sc
         if s.out.is_empty() { return true }
     }
     false
-}
-
-/// The system's own file dialog, where there is one of the system's: Windows and macOS. The window waits behind it. On Linux a program of the desktop's shows it
-/// (slow.blood), so the window goes on.
-priv fn file_dialog() -> Answer needs { std.sys.Fs, ui.desktop.Host } {
-    let picked = try { ui.desktop.open_files(ui.desktop.OpenFileOptions { title: .Some(app.slow.DIALOG), allowed_extensions: ["json"] })? } catch { _ => return .Bad(app.slow.DIALOG_FAILED) }
-    match picked {
-        .Some(paths) => if paths.is_empty() { .Good(.Done) } else { app.slow.read_picked(paths[0]) }
-        .None => .Good(.Done)
-    }
 }
 
 /// Reads the clocks, and the local time zone again when its stretch runs out. The zone is also read once a minute, because the user may have gone to another.
@@ -202,7 +190,7 @@ priv fn only_copy(dir: str, hidden: bool) -> bool needs { std.sys.Stdio, desk.Sy
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost, ui.desktop.Host } {
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost } {
     // A browser starts Tilth as the host of its extension. That copy only passes messages on: it has no garden, no lock and no window.
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
@@ -240,7 +228,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
 }
 
 /// The window, from its first frame until it is over.
-priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost, ui.desktop.Host } {
+priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -316,8 +304,10 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
     }
     w.leave()
     w.close(s)
+    // The garden is saved, and a file dialog that is still open goes before the window behind it does.
+    desk.dialog_drop()
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, desk.Sys, link.Sys, ui.desktop.DesktopSys, ui.desktop.Host.Live } { run() }
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, desk.Sys, link.Sys } { run() }
 }

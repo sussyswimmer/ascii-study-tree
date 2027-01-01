@@ -26,6 +26,8 @@ pub linear struct Work {
     /// What was asked for while it was away.
     waiting: Vec<Asked> = []
     orders: Vec<Order> = []
+    /// The screen that waits for the file dialog. There is one dialog at a time.
+    picker: Option<Asked> = .None
     /// Jobs that a thread has.
     jobs: i64 = 0
     /// None for the sample.
@@ -94,8 +96,31 @@ pub fn Work.put(mut w: Work, move k: app.keeper.Keeper) needs { std.sys.Fs } {
 
 priv fn Work.reply(mut w: Work, who: For, tag: str, move answer: Answer) { w.replies.push(Reply { who, tag: tag.clone(), answer: move answer }) }
 
-/// Answers what was done elsewhere: the file dialog, which a Mac and Windows show only from the app's first thread.
-pub fn Work.answer(mut w: Work, a: Asked, move answer: Answer) { w.reply(a.who, a.tag, move answer) }
+/// A screen wants a file picked, and the system said this of its own dialog. Where it has none, a thread shows a program's. The answer comes when it is closed.
+pub fn Work.pick(mut w: Work, move a: Asked, said: desk.Dialog) {
+    match said {
+        .No => {
+            w.reply(a.who, a.tag, .Bad(app.slow.DIALOG_FAILED))
+            return
+        }
+        .Elsewhere => w.orders.push(Order { who: a.who, tag: a.tag.clone(), what: .Pick })
+        .Open => {}
+    }
+    w.picker = .Some(move a)
+}
+
+/// The system's own dialog is closed. What was picked in it is read by a thread, because it may be big.
+pub fn Work.picked(mut w: Work, got: desk.Picked) {
+    let .Some(a) = move (std.mem.take(mut w.picker)) else { return }
+    match got {
+        .Nothing => w.reply(a.who, a.tag, .Good(.Done))
+        .Failed => w.reply(a.who, a.tag, .Bad(app.slow.DIALOG_FAILED))
+        .Path(path) => {
+            w.orders.push(Order { who: a.who, tag: a.tag.clone(), what: .Read { path: path.clone() } })
+            w.picker = .Some(move a)
+        }
+    }
+}
 
 /// Does one thing. Whatever it changed is in the state before its answer goes out. The answer waits in `take_replies`: at once for most, later for what a thread does.
 pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys } {
@@ -120,11 +145,20 @@ pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env,
         }
         return
     }
+    if a.ask is .PickImport {
+        // Pressed again while one is open, that one comes to the front and answers the first press.
+        if w.picker.is_some() {
+            desk.dialog_raise()
+            w.reply(a.who, a.tag, .Good(.Done))
+        } else {
+            w.pick(move a, desk.dialog_open(app.slow.DIALOG))
+        }
+        return
+    }
     if app.slow.order_of(a.ask, s.zone) is .Some(what) {
         // What only looks goes ahead while the garden is away; an import and a recovery wait their turn.
-        if what is .Apps { .. } || what is .Pick {
-            if what is .Apps { .. } { what = .Apps { running: desk.apps.running() } }
-            w.orders.push(Order { who: a.who, tag: a.tag.clone(), what: move what })
+        if what is .Apps { .. } {
+            w.orders.push(Order { who: a.who, tag: a.tag.clone(), what: .Apps { running: desk.apps.running() } })
             return
         }
         if !w.lent {
@@ -316,7 +350,7 @@ pub fn Work.next_job(mut w: Work, s: State) -> Option<app.slow.Job> {
 }
 
 /// Whether anything is still to come back from a thread.
-pub fn Work.busy(w: Work) -> bool { w.jobs > 0 }
+pub fn Work.busy(w: Work) -> bool { w.jobs > 0 || !w.orders.is_empty() }
 /// Whether the garden is with one.
 pub fn Work.garden_away(w: Work) -> bool { w.lent }
 
@@ -348,6 +382,7 @@ pub fn Work.finish(mut w: Work, mut s: State, move d: app.slow.Done) needs { std
         w.put(move k)
         w.lent = false
     }
+    if w.picker is .Some(p) && p.who == end.who && p.tag == end.tag { w.picker = .None }
     w.reply(end.who, end.tag, end.answer.clone())
     for a in move std.mem.take(mut w.waiting) { w.carry(mut s, move a) }
 }

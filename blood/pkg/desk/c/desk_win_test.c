@@ -1,4 +1,4 @@
-// Checks desk_win.c on Windows or under Wine, which needs a screen (Xvfb will do). No package builds this file. To run it:
+// Checks desk_win.c on Windows or under Wine, which needs a screen and a window manager (Xvfb and openbox will do). No package builds this file. To run it:
 //   x86_64-w64-mingw32-gcc -std=c2x -DUNICODE -D_UNICODE -DCOBJMACROS -Wall -Wextra -o <somewhere>/desk_win_test.exe
 //     pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore
 //   wine <somewhere>/desk_win_test.exe
@@ -78,8 +78,69 @@ static void panels_take_the_keyboard(void) {
     (void)DestroyWindow(garden);
 }
 
+static BOOL CALLBACK is_file_dialog(HWND w, LPARAM found) {
+    WCHAR kind[8] = { 0 };
+    DWORD process = 0;
+    (void)GetWindowThreadProcessId(w, &process);
+    if (process == GetCurrentProcessId() && IsWindowVisible(w) && GetClassNameW(w, kind, 8) && !wcscmp(kind, L"#32770")) ++*(int *)found;
+    return TRUE;
+}
+
+static int file_dialogs(void) {
+    int n = 0;
+    (void)EnumWindows(is_file_dialog, (LPARAM)&n);
+    return n;
+}
+
+// Turns the app's messages, as its loop goes on doing, until there are so many dialogs, for so long at most.
+static bool until_dialogs(int n, DWORD ms) {
+    for (DWORD from = GetTickCount(); file_dialogs() != n && GetTickCount() - from < ms;) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0u, 0u, PM_REMOVE)) (void)DispatchMessageW(&m);
+        Sleep(25);
+    }
+    return file_dialogs() == n;
+}
+
+// The file dialog has a thread of its own, so the app goes on while it is open.
+static void the_file_dialog_waits_alone(void) {
+    WNDCLASSW c = { .lpfnWndProc = DefWindowProcW, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"TheGarden" };
+    (void)RegisterClassW(&c);
+    HWND garden = CreateWindowExW(0, c.lpszClassName, L"Garden", WS_OVERLAPPEDWINDOW, 0, 0, 600, 400, NULL, NULL, c.hInstance, NULL);
+    (void)ShowWindow(garden, SW_SHOW);
+    const uint8_t title[] = "Import a garden";
+
+    DWORD from = GetTickCount();
+    CHECK(tilth_desk_dialog_open(title, sizeof title - 1u) == 1);
+    CHECK(GetTickCount() - from < 1000u);
+    CHECK(until_dialogs(1, 20000));
+    CHECK(!IsWindowEnabled(garden));
+    // A second press opens no second one, and nothing was picked yet.
+    CHECK(tilth_desk_dialog_open(title, sizeof title - 1u) == 1);
+    CHECK(!until_dialogs(2, 1500));
+    CHECK(file_dialogs() == 1);
+    CHECK(!told(TILTH_EVENT_PICKED));
+
+    // Tilth ends with it open.
+    from = GetTickCount();
+    tilth_desk_dialog_drop();
+    CHECK(GetTickCount() - from < 900u);
+    CHECK(file_dialogs() == 0);
+    CHECK(told(TILTH_EVENT_PICKED));
+    CHECK(tilth_desk_dialog_picked(NULL, 0u) == 0);
+    CHECK(IsWindowEnabled(garden));
+
+    // And it can be opened again.
+    CHECK(tilth_desk_dialog_open(title, sizeof title - 1u) == 1);
+    CHECK(until_dialogs(1, 20000));
+    tilth_desk_dialog_drop();
+    CHECK(told(TILTH_EVENT_PICKED));
+    (void)DestroyWindow(garden);
+}
+
 int main(void) {
     panels_take_the_keyboard();
+    the_file_dialog_waits_alone();
     the_session_ends();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;

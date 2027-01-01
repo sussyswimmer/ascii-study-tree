@@ -374,3 +374,78 @@ test "work: a setting of the desktop's has the screens told, and another does no
         w.close(s)
     }
 }
+
+priv fn for_import(tag: str) -> Asked { Asked { who: .Settings, tag: tag.clone(), ask: .PickImport } }
+
+/// The tags that were answered since, each with what it got.
+priv fn said_of(mut w: Work) -> str {
+    let out: Vec<str> = []
+    for r in w.take_replies() {
+        out.push(match r.answer {
+            .Good(.File { name, .. }) => "${r.tag} $name"
+            .Good(_) => "${r.tag} done"
+            .Bad(why) => "${r.tag} $why"
+        })
+    }
+    std.text.join(out, ", ")
+}
+
+test "work: while the system's file dialog is open everything goes on, and there is one at a time" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let file = temp.join("garden.json")?
+        std.sys.Fs.write(file, std.bytes.of_str("{}"))?
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        w.pick(for_import("first"), .Open)
+        std.test.assert_eq("no thread waits for it", w.busy(), false)
+        std.test.assert_eq("the garden is at hand", subject_of(mut w, mut s, "Economics").is_empty(), false)
+        w.carry(mut s, Asked { who: .Shell, tag: "look", ask: .Look })
+        w.carry(mut s, for_import("second"))
+        std.test.assert_eq("no second one", w.busy(), false)
+        std.test.assert_eq("only the first still waits", said_of(mut w), "look done, second done")
+        // The file is read by a thread, and the press is answered with it.
+        w.picked(.Path(file))
+        std.test.assert_eq("not read here", w.busy() && w.take_replies().is_empty(), true)
+        by_hand(mut w, mut s)
+        std.test.assert_eq("read", said_of(mut w), "first garden.json")
+        // Closed with nothing picked, and one that fails.
+        w.pick(for_import("third"), .Open)
+        w.picked(.Nothing)
+        w.pick(for_import("fourth"), .Open)
+        w.picked(.Failed)
+        w.pick(for_import("fifth"), .No)
+        std.test.assert_eq("each is answered", said_of(mut w), "third done, fourth ${app.slow.DIALOG_FAILED}, fifth ${app.slow.DIALOG_FAILED}")
+        // One that is put away as Tilth ends has nobody waiting for it.
+        w.picked(.Nothing)
+        std.test.assert_eq("nobody", said_of(mut w), "")
+        w.close(s)
+    }
+}
+
+test "work: where the file dialog is a program of its own, a thread shows one at a time" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        w.pick(for_import("first"), .Elsewhere)
+        w.carry(mut s, for_import("second"))
+        std.test.assert_eq("the second is over", said_of(mut w), "second done")
+        // The threads have gone home, so the dialog is not waited for.
+        let jobs = app.slow.jobs()
+        let done = app.slow.results()
+        app.slow.stop(jobs)
+        let shown: u64 = 0
+        while move (w.next_job(s)) is .Some(j) {
+            shown += 1
+            w.finish(mut s, app.slow.work(move j, jobs))
+        }
+        app.slow.clear(move jobs, move done)
+        std.test.assert_eq("one dialog", shown, 1)
+        std.test.assert_eq("the first is answered", w.take_replies().len(), 1)
+        std.test.assert_eq("at rest", w.busy() || w.picker.is_some(), false)
+        w.close(s)
+    }
+}

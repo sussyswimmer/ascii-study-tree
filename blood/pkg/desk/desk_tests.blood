@@ -50,6 +50,16 @@ test "what the system says comes back as what it was asked" {
     assert event_of(8, 0) == .Some(Event.Quit)
     assert event_of(9, 1) == .Some(Event.Asked(true))
     assert event_of(9, 0) == .Some(Event.Asked(false))
+    assert event_of(10, 0) == .Some(Event.Picked)
+}
+
+test "a file dialog opens, does not, or is not the system's, and is closed with a path or with none" {
+    assert dialog_of(1) == .Open && dialog_of(0) == .No && dialog_of(-1) == .Elsewhere
+    let room = std.bytes.of_str("/a/garden.json....")
+    assert picked_of(14, room) == .Path("/a/garden.json")
+    assert picked_of(0, room) == .Nothing
+    // One longer than there is room for is not cut short to another file's name.
+    assert picked_of(-1, room) == .Failed && picked_of(19, room) == .Failed
 }
 
 test "asking for the window titles is over at once, goes on, or cannot be done" {

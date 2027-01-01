@@ -29,6 +29,8 @@ pub struct Outside {
     stepped_at: i64 = -1000
     /// The screen that waits to hear whether a Mac's question about window titles came up.
     asker: Option<Asked> = .None
+    /// The system's file dialog is closed, and what was picked in it was not asked for yet.
+    picked: bool = false
     /// Answers that are ready to go out.
     replies: Vec<Reply> = []
 }
@@ -139,6 +141,7 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
     let held = std.mem.take(mut w.outside)
     let .Some(d) = move held else { return }
     d.hear_system(mut s, mut w.news)
+    if std.mem.take(mut d.picked) { w.picked(desk.dialog_picked()) }
     for r in std.mem.take(mut d.replies) { w.replies.push(r.clone()) }
     s.wait.system_fd = desk.wait_fd() ?? -1
     s.close_hides = d.here.tray && s.read.is_some() && s.recovery is .None && closes_to_tray(s)
@@ -369,6 +372,7 @@ pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) ne
             .NoteClick => d.open_garden(mut s, false, mut news)
             .Quit => { s.quit = true }
             .Asked(up) => d.titles_asked(up)
+            .Picked => { d.picked = true }
         }
     }
 }
