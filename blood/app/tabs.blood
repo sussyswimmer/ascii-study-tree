@@ -17,10 +17,11 @@ priv fn card(s: app.State) -> ui.Id {
     if s.card_open() && !(s.panel is .Rules) { s.card_id() } else { ui.Id.none() }
 }
 
-/// The stop after `at` in the card, or the one before it, when it is scrolled out of sight: the window goes past such a one. Coming back
-/// from outside, the card's last stop. None where the window finds its way by itself.
+/// The stop after `at` in the card or in the open sidebar, or the one before it, when it is scrolled out of sight: the window goes past
+/// such a one. Coming back from outside, the card's last stop. None where the window finds its way by itself.
 priv fn hidden(s: app.State, w: ui.Scene<app.Msg>, at: ui.Id, next: ui.Id, back: bool) -> ui.Id {
-    let card = card(s)
+    let in_side = s.sidebar.is_open() && app.kit.inside(w, at, app.sidebar.side_id())
+    let card = if in_side { app.sidebar.side_id() } else { card(s) }
     let d = w.slab.v.decl
     let .Some(top) = d.find(card) else { return ui.Id.none() }
     let first = top.to_u64() + 1

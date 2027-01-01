@@ -272,7 +272,7 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     let had = cmds.len()
     if !(m is .Due(_)) { s.wait.stirred = true }
-    let tab = m is .TabTo(_)
+    let tab = m is .TabTo(_) || m is .Sidebar(.RailTab(_)) || m is .Sidebar(.SideTab(_))
     take_in(mut s, move m, mut cmds)
     if cmds.len() > had && !tab { note_given(mut s, mut cmds) }
 }

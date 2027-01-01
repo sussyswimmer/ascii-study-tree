@@ -9,14 +9,16 @@ priv const RAIL_AIR: f32 = 4.0 + app.theme.HEAD_H + 10.0
 priv const SIDE_AIR: f32 = 96.0
 
 /// Scrolls the open list, the sidebar's or the rail's, just far enough for `at` to be whole in it with some air. True when it moved.
-priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, t_ns: u64) -> bool {
+/// `given` says the app gave it the keyboard, as a menu that closes does, and not Tab: then what is in sight stays where it is.
+priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, given: bool, t_ns: u64) -> bool {
     let list = if open { app.sidebar.scroll_id() } else { app.sidebar.dots_id() }
     if !app.kit.inside(w, at, list) { return false }
     let .Some(f) = w.rect_of(at) else { return false }
     let .Some(b) = w.rect_of(list) else { return false }
     let foot: f32 = if open { app.sidebar.REVEAL_FOOT } else { 0.0 }
     let most = if open { SIDE_AIR } else { RAIL_AIR }
-    let air = if b.h < f.h + foot + 2.0 * most { app.sidebar.REVEAL_AIR } else { most }
+    if given && f.y >= b.y && f.y + f.h <= b.y + b.h - foot { return false }
+    let air = if given || b.h < f.h + foot + 2.0 * most { app.sidebar.REVEAL_AIR } else { most }
     let now = w.scroll_of(list)
     let above = b.y + air - f.y
     let below = f.y + f.h - (b.y + b.h - foot - air)
@@ -66,7 +68,7 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     let keys = w.focus_visible()
     s.sidebar.keys_seen = keys
     // What the keyboard is sent to may be scrolled out of the lists: it is brought into sight, where it can take it.
-    if !s.sidebar.wish.is_none() && bring(mut w, s.sidebar.wish, open, t_ns) { again = true }
+    if !s.sidebar.wish.is_none() && bring(mut w, s.sidebar.wish, open, s.sidebar.wish == s.focus_given, t_ns) { again = true }
     let between = at.is_none() && !s.sidebar.wish.is_none()
     if !between && (at != s.sidebar.focus || keys != s.sidebar.focus_keys) {
         let was_in = s.sidebar.focus_in
@@ -83,7 +85,7 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         // A row shows its small buttons while the keyboard is in it, and Shift+Tab off the first control is the sidebar's own.
         if open || named || names { again = true }
         // The keyboard moved to a row that is scrolled out of its list: the list brings it into sight.
-        if keys && !at.is_none() && bring(mut w, at, open, t_ns) { again = true }
+        if keys && !at.is_none() && bring(mut w, at, open, at == s.focus_given, t_ns) { again = true }
         // The field was left: with nothing new in it, it is put away; with something new, it waits as it is.
         if s.sidebar.focus_field { s.sidebar.edit_away = false }
         if was_field && !s.sidebar.focus_field && !s.sidebar.edit_busy && !(s.sidebar.edit is .None) {

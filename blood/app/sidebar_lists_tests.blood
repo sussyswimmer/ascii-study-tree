@@ -377,3 +377,50 @@ test "Tab stops at every control of the open sidebar, however low the window is"
         assert walked(h, true) == back
     }
 }
+
+/// The open sidebar, pinned, in a low window, with its lists scrolled so that `id` stands just inside their top or their foot.
+priv fn edged(mut r: app.sidebar.Rig, id: ui.Id, top: bool) -> f32 {
+    let (Option.Some(f), Option.Some(b)) = (r.w.rect_of(id), r.w.rect_of(app.sidebar.scroll_id())) else { assert false; return 0.0 }
+    let now = r.w.scroll_of(app.sidebar.scroll_id())
+    let to = if top { now + f.y - b.y - 2.0 } else { now + f.y + f.h - (b.y + b.h - app.sidebar.REVEAL_FOOT - 2.0) }
+    let _ = r.w.set_host_scroll(app.sidebar.scroll_id(), to.max(0.0), .Settled, 0)
+    r.turn()
+    r.w.scroll_of(app.sidebar.scroll_id())
+}
+
+test "the lists stay where they are when a menu gives the keyboard back to a row in sight, and Tab goes on from it" {
+    let r = app.sidebar.rig_at(760.0, 520.0, "")
+    r.key_open()
+    r.press(app.sidebar.pin_id())
+    r.turn()
+    let whole: Vec<ui.Id> = []
+    let g = r.world.garden.clone()
+    for gr in rules.shell.lists(g.sections, g.subjects).groups {
+        for i in gr.subjects { whole.push(app.sidebar.row_more_id(r.s, g.subjects[i].id)) }
+    }
+    assert whole.len() > 4
+    for top in [true, false] {
+        for n in 1..(whole.len() - 1) {
+            let id = whole[n]
+            r.focus(id)
+            r.turn()
+            let at = edged(mut r, id, top)
+            r.key(.Enter)
+            r.turn()
+            assert !(r.s.sidebar.menu is .None)
+            r.key(.Escape)
+            r.turn()
+            assert r.s.sidebar.menu is .None && r.w.focused() == id
+            assert r.w.scroll_of(app.sidebar.scroll_id()) == at
+            // The next row stands out of sight, or behind a heading: Tab, and Shift+Tab, still reach every one.
+            let was = r.say(id)
+            r.key_with(.Tab, ui.Mods { shift: top })
+            r.turn()
+            let near = r.w.focused()
+            assert near != id && app.kit.inside(r.w, near, app.sidebar.scroll_id())
+            r.key_with(.Tab, ui.Mods { shift: !top })
+            r.turn()
+            assert r.say(r.w.focused()) == was
+        }
+    }
+}
