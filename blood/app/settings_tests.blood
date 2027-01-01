@@ -49,7 +49,8 @@ pub fn Desk.show(mut d: Desk, mut b: Both) {
         d.t += 33000000
         let a = b.s.follow_focus(mut d.w, d.t)
         let c = app.settings.watch(mut b.s, mut d.w, d.t)
-        if !a && !c { return }
+        // A jump on its way is at no rest yet.
+        if !a && !c && b.s.settings.glide is .None { return }
     }
 }
 
@@ -463,4 +464,17 @@ test "settings keeps still when a field near the edge of the card is pressed" {
     d.press(mut b, to)
     assert d.w.focused() == to
     assert d.w.scroll_of(body_id()) == low
+}
+
+test "settings opens at its top, however far down it was left" {
+    let (d, b) = open_at(app.WINDOW_MIN_W, app.WINDOW_MIN_H)
+    let _ = d.w.set_host_scroll(body_id(), 300.0, .Settled, 0)
+    d.show(mut b)
+    assert d.w.scroll_of(body_id()) == 300.0
+    d.tell(mut b, .Close)
+    d.show(mut b)
+    d.tell(mut b, .Open(.Settings))
+    d.show(mut b)
+    assert b.s.panel is .Settings
+    assert d.w.scroll_of(body_id()) == 0.0
 }
