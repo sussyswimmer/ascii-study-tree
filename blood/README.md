@@ -2,7 +2,7 @@
 
 The same study garden as the app in `../src` and `../src-tauri`, written in [Blood](https://github.com/anomalyco/blood) as one native program: no web view, no JavaScript, no Rust. It reads and writes the same exports, and keeps a garden database of the same form in a folder of its own, `com.tilth.app.blood`, so it never opens the garden of the Tilth you have installed. What Tilth does is in `../CLAUDE.md`; how this half is laid out is in `ARCHITECTURE.md`.
 
-It is not finished. Use the Tauri app for your own garden until it is.
+Every screen and the desktop half are built. Nobody has used it on a real Windows PC or Mac yet, so keep your own garden in the Tauri app for now.
 
 ## Build and run
 
@@ -33,6 +33,15 @@ blood test pkg/rules
 ```
 
 The same for every folder in `pkg`, and for `app`. Most tests hold the port to numbers the original code gave (`tools/vectors`).
+
+## What the other Tilth does and this one does not
+
+- **macOS**: it needs macOS 15, where the other one runs from 13. GitHub tries it on macOS 26 only.
+- **Linux**: no screen reader. Under X11, input methods such as IBus and Fcitx do not reach the text fields, so Chinese or Vietnamese cannot be typed with one. Names in those scripts show, import and sort as they should.
+- **Dates** in Stats are typed as `YYYY-MM-DD`, with no calendar to pick from.
+- **Windows** is experimental in Blood itself.
+
+These come from Blood 0.0.30 and its window library.
 
 ## Packages
 
