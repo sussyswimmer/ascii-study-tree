@@ -23,6 +23,8 @@ env:
   BLOOD: 0.0.30
   INSTALL_SH: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
   INSTALL_PS1: 65312de2da87419dd4a60c38e50d41441c3e292e21a97235ced05e5b0eee9c50
+  # A case may take 30 s by default, and GitHub's Windows machine writes to its disk slowly. What has to be fast asserts that itself (base/yardstick.blood).
+  BLOOD_TEST_TIMEOUT_MS: 120000
 
 jobs:
   unix:

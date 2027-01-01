@@ -755,6 +755,8 @@ priv fn keep_told(mut s: store.Store, mut r: Reader) { for e in store.take_event
 priv fn marked_visit(dir: str, path: str, lower: str) needs { std.sys.Fs, std.sys.Random, std.test.Asserts } fails { rules.names.Refused } {
     let s = garden_at(path, T0)?
     defer store.Store.close(move s)
+    // The 2,300 commits below write the same bytes whether or not each waits for the disk, and that wait is most of this test's time on a slow one.
+    s.script("PRAGMA synchronous = OFF")?
     let chinese = add(mut s, "Chinese")?
     let _ = map_rule(mut s, chinese, "HSK")?
     let r = Reader { n: 0, at: T0, told: [] }
