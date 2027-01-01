@@ -433,21 +433,22 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                         v.rect("ring", ui.Box { style: ring, w: .Fixed(f.w + 2.0 * RING_OUT), h: .Fixed(f.h + 2.0 * RING_OUT) })
                     }
                 }
-                // Just after hover slid it out, a press where the pointer rests still means the rail button beneath.
-                if open {
-                    if s.sidebar.through is .Some(sp) {
-                        let at = v.style(ui.Style { pad: ui.Insets { left: sp.rect.x, top: sp.rect.y, right: 0.0, bottom: 0.0 } })
-                        v.col("through", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
-                            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
-                            v.rect("spot", ui.Box { style: clear, w: .Fixed(sp.rect.w), h: .Fixed(sp.rect.h) })
-                            v.decorative()
-                            v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> =>
-                                match e.kind {
-                                    .Down { button, clicks: _ } => if button is .Left { .Send(.ThroughPress { at_ns: e.time_ns }) } else { .Pass }
-                                    _ => .Pass
-                                }
-                            })
-                        }
+            }
+            // Just after hover slid it out, a press where the pointer rests still means the rail button beneath. It stands beside
+            // the panel and not in it: a panel that has only begun to fade in is not there for the pointer, and the press would be lost.
+            if open {
+                if s.sidebar.through is .Some(sp) {
+                    let at = v.style(ui.Style { pad: ui.Insets { left: sp.rect.x, top: sp.rect.y, right: 0.0, bottom: 0.0 } })
+                    v.col("through", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                        v.rect("spot", ui.Box { style: clear, w: .Fixed(sp.rect.w), h: .Fixed(sp.rect.h) })
+                        v.decorative()
+                        v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> =>
+                            match e.kind {
+                                .Down { button, clicks: _ } => if button is .Left { .Send(.ThroughPress { at_ns: e.time_ns }) } else { .Pass }
+                                _ => .Pass
+                            }
+                        })
                     }
                 }
             }

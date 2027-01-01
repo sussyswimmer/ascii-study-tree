@@ -111,6 +111,8 @@ pub struct State {
     pub opened: Option<rules.shell.Touch> = .None
     /// That rail button, while a click still goes through to it.
     pub through: Option<Spot> = .None
+    /// Whether the window has drawn the sidebar since then. Until it has, a click is still made on the rail's own button.
+    pub through_drawn: bool = false
     /// The time the running timer is for, -1 when none runs.
     pub due: i64 = -1
     /// The latest time seen, in milliseconds.
@@ -418,6 +420,7 @@ priv fn feed(mut s: app.State, e: rules.shell.IntentEvent, t: i64, mut cmds: ui.
     if before.phase == .Arming && next.phase == .Open {
         s.sidebar.opened = .Some(rules.shell.Touch { x: next.x, y: next.y, t })
         s.sidebar.through = spot_at(s.sidebar, next.x.to_f32(), next.y.to_f32())
+        s.sidebar.through_drawn = false
         if s.sidebar.through is .Some(_) { cmds.after(std.time.millis(rules.shell.THROUGH_MS + 1), app.Msg.Sidebar(.ThroughOver)) }
     } else if !is {
         s.sidebar.opened = .None
@@ -560,6 +563,14 @@ priv fn act(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move m {
         .RailKey(what) => go(mut s, what, mut cmds)
         .RailDown { what, x } => {
+            // The sidebar has come out over this button, and the click was made before a frame showed it: it means the button, and counts
+            // at once, because the button is gone before the press comes up.
+            if s.sidebar.is_open() {
+                if std.mem.take(mut s.sidebar.through) is .Some(_) {
+                    if !(what is .Opener) && !(what is .Ground) { go(mut s, what, mut cmds) }
+                    return
+                }
+            }
             let t = now_ms(mut s, 0)
             s.sidebar.rail_what = what
             s.sidebar.rail_down = .Some(x)
@@ -806,6 +817,9 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool { app
 priv fn field_at(s: app.State) -> ui.Id { app.sidebar_lists.field_at(s) }
 
 // ---- drawing ----
+
+/// Whether the rail still has its buttons: while the sidebar is in, and until the window has drawn one that slid out over them.
+pub fn State.rail_live(st: State) -> bool { !st.is_open() || (st.through is .Some(_) && !st.through_drawn) }
 
 /// The slim rail at the window's left.
 pub fn draw(s: app.State, mut v: ui.View<Msg>) { app.sidebar_rail.draw(s, mut v) }

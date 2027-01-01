@@ -36,6 +36,14 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         }
     }
 
+    // The sidebar that slid out over the rail has been drawn: the rail's buttons under it go.
+    if open && s.sidebar.through is .Some(_) && !s.sidebar.through_drawn {
+        if w.rect_of(app.sidebar.side_id()) is .Some(_) {
+            s.sidebar.through_drawn = true
+            again = true
+        }
+    }
+
     // The focus. While the keyboard is on its way to a control that is not drawn yet, it is nowhere, and that is no leaving.
     let at = w.focused()
     let keys = w.focus_visible()

@@ -296,6 +296,23 @@ test "a click just after the sidebar slid out under a resting pointer means the 
     assert r.s.sidebar.is_open()
 }
 
+test "a click that comes before the sidebar that slid out has been drawn still means the rail button it was made on" {
+    let r = rig()
+    let (x, y) = r.mid(rail_button("stats"))
+    r.move_to(x, y)
+    // The wait is over, and the window has not drawn a frame since.
+    let cmds = ui.Cmds.new<app.Msg>()
+    r.s.now_ns += (rules.shell.OPEN_AFTER_MS + 5).to_u64() * 1000000u64
+    app.on(mut r.s, .Sidebar(.Due(r.s.sidebar.due)), mut cmds)
+    assert r.s.sidebar.is_open()
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+    assert r.s.panel is .Stats
+    // The press is done with: the next one on the sidebar is the sidebar's own.
+    assert r.s.sidebar.rail_down is .None
+    assert r.s.sidebar.through is .None
+}
+
 test "a drag out from the window's left edge pulls the sidebar open" {
     let r = rig()
     r.input(.Down { x: 3.0, y: 500.0 })
