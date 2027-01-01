@@ -53,6 +53,8 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             garden_keys(mut v, ui.Mods {})
             garden_keys(mut v, ui.Mods { shift: true })
         }
+        // The link's slip lies over the cards and was opened last, so it has Escape before them, wherever the keyboard is.
+        if app.composer.slip_shown(s) { v.key(.Escape, ui.Mods {}, .Composer(.LinkClose)) }
         if !s.card_open() && !app.visits.news_clear(s) { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }
         // The composer stands in the middle of what the sidebar leaves, and the name on the way in stands where the composer will.
         let lead = app.sidebar.foot_lead(s, vp.w)
@@ -317,6 +319,7 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.panel == p {
                 s.panel = Panel.None
                 app.card_focus.closed(mut s, mut cmds)
+                app.composer.slip_gone(mut s, mut cmds)
             } else {
                 s.panel = move p
                 app.card_focus.opened(mut s, mut cmds)
@@ -326,6 +329,7 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Close => {
             s.panel = Panel.None
             app.card_focus.closed(mut s, mut cmds)
+            app.composer.slip_gone(mut s, mut cmds)
         }
         .TabTo(id) => {
             s.tab_moved = id

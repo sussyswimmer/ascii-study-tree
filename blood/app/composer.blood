@@ -74,6 +74,8 @@ pub struct State {
     /// Whether the keyboard is in the link's slip or nowhere, so the slip may put it where there is something to do. And whether a browser
     /// answered at the last look.
     pub slip_free: bool = false
+    /// Whether the keyboard is in the slip, or in what is left of it.
+    pub slip_held: bool = false
     pub slip_browser: bool = false
     /// The chip was pressed: the list stays open as the question takes the keyboard.
     pub keep_list: bool = false
@@ -398,6 +400,14 @@ priv fn close_slip(mut s: app.State) {
     s.composer.set_up_problem = ""
 }
 
+/// Puts the slip away when the card it was opened over has gone or changed. The keyboard is not left in it: it goes to the link button.
+pub fn slip_gone(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if !s.composer.link_open || slip_shown(s) { return }
+    close_slip(mut s)
+    // Onboarding and the tour have the keyboard to themselves.
+    if s.composer.slip_held && !s.onboarding.up && !s.visits.up { cmds.focus(link_button_id()) }
+}
+
 priv fn open_slip(mut s: app.State) {
     s.composer.link_open = true
     s.composer.link_panel = s.panel.clone()
@@ -475,7 +485,9 @@ pub fn clipped(text: str, most: u64) -> str {
 /// After a turn of the window: where the keyboard is, for the ring of Start and Stop and for the slip. True when the ring changed.
 pub fn follow(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
     let at = w.focused()
-    s.composer.slip_free = at.is_none() || app.kit.inside(w, at, slip_id())
+    let held = app.kit.inside(w, at, slip_id())
+    s.composer.slip_free = at.is_none() || held
+    s.composer.slip_held = held || s.composer.slip_held && !at.is_none() && w.control(at) is .None
     let ring = (at == start_id() || at == stop_id()) && w.focus_visible()
     if ring == s.composer.block_ring { return false }
     s.composer.block_ring = ring
@@ -485,7 +497,7 @@ pub fn follow(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
 /// Looks at the garden again: the swap when a session the user started begins or ends, the moment its seconds were seen to change, the
 /// beat that moves the timer, and what a screen reader is told of the link lock and the blocking line.
 priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    if s.composer.link_open && !slip_shown(s) { close_slip(mut s) }
+    slip_gone(mut s, mut cmds)
     let browser = s.link.browser.is_some()
     if s.composer.link_open && browser != s.composer.slip_browser {
         // The field and the steps take each other's place. The keyboard goes to what there is to do, and never out of anything else.
@@ -499,7 +511,7 @@ priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         // Start and Stop swap everything in the composer. What was typed and picked goes with the bar that held it, and the keyboard
         // stays on the composer when it was in the question.
         s.composer.manual = manual
-        let had = s.composer.field_focus || s.composer.block_focus
+        let had = s.composer.field_focus || s.composer.block_focus || s.composer.slip_held
         s.composer.block_focus = false
         s.composer.text = ""
         s.composer.picked = .None
@@ -654,7 +666,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             cmds.focus(link_button_id())
         }
         .LinkGone => {
-            close_slip(mut s)
+            slip_gone(mut s, mut cmds)
             s.composer.error = ""
         }
         .SetUp => {

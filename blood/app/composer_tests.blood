@@ -572,6 +572,50 @@ test "composer the link's slip goes when another card is turned to" {
     assert !s.composer.link_open
 }
 
+test "composer Escape puts away the link's slip from its buttons too, and the keyboard goes back to the link button" {
+    let (s, d) = no_browser()
+    d.press(mut s, link_button_id())
+    assert slip_shown(s) && d.w.focused() == set_up_id()
+    d.key(mut s, .Escape)
+    assert !slip_shown(s) && !d.has(slip_id()) && d.w.focused() == link_button_id()
+    // From outside it as well: it is what was opened last.
+    d.press(mut s, link_button_id())
+    d.focus(mut s, start_id())
+    d.key(mut s, .Escape)
+    assert !slip_shown(s) && d.w.focused() == link_button_id()
+}
+
+test "composer Escape puts away the link's slip before the card under it" {
+    for panel in [app.Panel.Stats, app.Panel.Collection, app.Panel.Settings, app.Panel.Rules] {
+        let (s, d) = no_browser()
+        s.panel = panel.clone()
+        d.show(mut s)
+        d.press(mut s, link_button_id())
+        assert slip_shown(s) && d.w.focused() == set_up_id()
+        d.key(mut s, .Escape)
+        assert !slip_shown(s) && s.panel == panel && d.w.focused() == link_button_id()
+        d.key(mut s, .Escape)
+        assert s.panel is .None
+    }
+}
+
+test "composer the keyboard is never left in a link's slip that is gone" {
+    // The card under it was closed from elsewhere.
+    let (s, d) = no_browser()
+    s.panel = .Stats
+    d.show(mut s)
+    d.press(mut s, link_button_id())
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Close, mut cmds)
+    assert !slip_shown(s) && asked(move cmds).focus == .Some(link_button_id())
+    // A session was started from elsewhere: the composer is the timer bar now.
+    let (t, e) = no_browser()
+    e.press(mut t, link_button_id())
+    e.world.at_moment("session", mut t)
+    e.world.show(mut t)
+    assert read_again(mut t).focus == .Some(bar_id())
+}
+
 fn no_browser() -> (app.State, Desk) {
     let (s, world) = app.sample.stage(.None)
     world.link.browser = .None

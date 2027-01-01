@@ -111,8 +111,6 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             }
         }
     }
-    // Escape closes the slip wherever in it the keyboard is.
-    v.key(.Escape, ui.Mods {}, .LinkClose)
 }
 
 /// The line over the timer bar while a locked session runs: how the lock stands, the keys that unlock it, and the one thing to do about it,
