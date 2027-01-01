@@ -194,6 +194,50 @@ test "any key brings the shell while there is none, and what began a Replay grow
     }
 }
 
+test "Replay growth on its own button starts the garden's growth over while one plays: by Enter, by Space and by a quick click" {
+    provide { std.sys.Host } {
+        let (s, t) = turned()
+        t.shell_in(mut s)
+        s.garden.skip()
+        for _ in 0..10 {
+            t.frame(mut s)
+        }
+        s.panel = .Settings
+        for _ in 0..4 {
+            t.frame(mut s)
+        }
+        let replay = app.settings.block_id(1).child("replay").child("ctl").child("go").child("action")
+        // It stands below the fold of a window this tall.
+        assert t.w.set_host_scroll(app.settings.body_id(), 200.0, .Settled, s.now_ns)
+        t.frame(mut s)
+        t.w.input_with(mut s, .Focus { id: replay }, hands_draw, hands_drive)
+        for _ in 0..4 {
+            t.frame(mut s)
+        }
+        assert s.focus_seen == replay
+        let (x, y) = t.middle(replay)
+        let ways: Vec<Vec<ui.Input>> = [[key_in(.Enter, ui.Mods {})], [key_in(.Space, ui.Mods {})], [.Down { x, y }, .Up { x, y }]]
+        for way in ways {
+            s.garden.replay()
+            for _ in 0..3 {
+                t.frame(mut s)
+            }
+            assert s.garden.can_end()
+            let before = s.garden.openings()
+            // All of it comes in one turn of the loop.
+            for e in way { t.w.input_with(mut s, e, hands_draw, hands_drive) }
+            let _ = t.look(mut s)
+            assert s.garden.openings() == before + 1
+            assert s.garden.can_end()
+            // The next turn has nothing new to hear, and the next key ends this one as it would any.
+            t.frame(mut s)
+            assert s.garden.can_end()
+            t.does(mut s, key_in(.F { n: 5 }, ui.Mods {}))
+            assert !s.garden.can_end()
+        }
+    }
+}
+
 test "with the window to itself, onboarding hears every key and the opening ends with it" {
     provide { std.sys.Host } {
         for key in [ui.KeyIn.PageDown, .Char { ch: 46 }, .F { n: 3 }, .Tab] {

@@ -103,6 +103,8 @@ const ARMED: u64 = 0xFFFFFFFFFFFFFFFF
 pub struct Ears {
     /// An opening that could be ended was under way at the last look.
     on: bool = false
+    /// Which one it was (`Picture.openings`).
+    nth: u32 = 0
     /// What `Scene.key_handled` was left at. Every key sets it anew.
     rest: bool = false
     /// The window's number for a press stands at ARMED.
@@ -127,12 +129,12 @@ pub fn State.listen(mut s: State, mut w: ui.Scene<Msg>) -> bool {
     let pressed = was.armed && w.eph.grip_serial != ARMED && (!w.eph.press.is_none() || !(w.eph.pointer is .Away))
     let armed = on && w.eph.grip is .None && w.eph.press.is_none()
     if armed { w.eph.grip_serial = ARMED } else if w.eph.grip_serial == ARMED { w.eph.grip_serial = 0 }
-    let next = Ears { on, rest, armed, click_ns: if c.has_last { c.last_ns } else { was.click_ns }, clicks: if c.has_last { c.count } else { was.clicks }, wheel }
+    let next = Ears { on, nth: s.garden.openings(), rest, armed, click_ns: if c.has_last { c.last_ns } else { was.click_ns }, clicks: if c.has_last { c.count } else { was.clicks }, wheel }
     let hand = pressed || next.click_ns != was.click_ns || next.clicks != was.clicks || next.wheel != was.wheel || w.key_handled != was.rest
     w.key_handled = rest
     s.ears = next
-    // What began this opening (a press on Replay growth, say) is no wish to end it.
-    if !(on && was.on && hand) { return false }
+    // What began this opening (a press on Replay growth, say) is no wish to end it, not even when it took the place of one under way.
+    if !(on && was.on && next.nth == was.nth && hand) { return false }
     s.garden.skip()
     s.owed = true
     true

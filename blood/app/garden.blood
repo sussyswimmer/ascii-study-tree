@@ -149,6 +149,7 @@ pub struct Picture {
     priv sky_hour: f64 = -1.0
     priv night: bool = false
     priv playing: Option<app.garden_opening.Playing> = .None
+    priv plays: u32 = 0u32
     /// What the opening asks of this frame. At rest when none plays.
     priv seen: scene.opening.OpeningFrame
 
@@ -550,6 +551,7 @@ fn Picture.play(mut p: Picture, replay: bool) {
     if (p.paused && held is .None) || !(p.asked.grow is .None) { return }
     if !replay && held is .None && !(p.asked.opening is .None) { return }
     p.playing = .Some(app.garden_opening.Playing.new(replay, held, tree_size(p)))
+    p.plays += 1
     p.stale = true
 }
 
@@ -561,6 +563,9 @@ pub fn Picture.in_opening(p: Picture) -> bool { !(p.playing is .None) }
 
 /// Whether there is an opening or a Replay growth to end: none once it has been asked to.
 pub fn Picture.can_end(p: Picture) -> bool { if p.playing is .Some(o) { o.skip_at is .None } else { false } }
+
+/// How many openings and Replay growths there have been, so that one begun in place of another is told from it.
+pub fn Picture.openings(p: Picture) -> u32 { p.plays }
 
 /// How far the shell's parts and the garden's name have arrived.
 pub fn Picture.shares(p: Picture) -> app.garden_opening.Shares {
