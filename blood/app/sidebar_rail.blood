@@ -333,8 +333,8 @@ pub fn draw_tip(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
             v.decorative()
             let slip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 5.0), radius: app.theme.R_CTL, ..app.theme.card() })
             v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(tall), max_w: tip_max(v.vp().w) + 2.0, align: .Center }) { mut v =>
-                let st = v.style(app.theme.text(font, app.theme.ink()))
-                v.text("words", words, st)
+                let st = v.style(app.faces.styled(app.theme.text(font, app.theme.ink()), words))
+                app.faces.write(mut v, "words", words, st)
             }
         }
         return
