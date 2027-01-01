@@ -13,6 +13,7 @@ test "settings brings back what was removed" {
     let asked = d.refuse(mut b, "The garden is not open.")
     assert asked[0].ask == app.Ask.Restore { kind: .Subjects, id: "sub-9" }
     assert app.settings.there(d, latin)
+    assert d.w.focused() == latin
     assert app.settings.reads(d, at.child("error").child("body").child("words"), "The garden is not open.")
     b.hold = false
     d.press(mut b, latin)
@@ -22,6 +23,29 @@ test "settings brings back what was removed" {
     let back = false
     for sub in b.w.garden.subjects { if sub.id == "sub-9" { back = true } }
     assert back
+    // It was the last one: the keyboard rests on the heading, where Enter does nothing, until it moves on.
+    assert d.w.focused() == heading_id()
+    d.key(mut b, .Enter)
+    assert b.s.settings.tour_asked == 0 && b.s.panel is .Settings
+    d.key(mut b, .Tab)
+    assert !d.w.focused().is_none() && d.w.focused() != heading_id()
+    d.focus(mut b, heading_id())
+    assert d.w.focused() != heading_id()
+}
+
+test "settings keeps the keyboard on the row whose thing could not be brought back, with others under it" {
+    let (d, b) = app.settings.open()
+    b.w.trash.sections.push(rules.Deleted { row: rules.Section { id: "sec-9", name: "Exams", sort: 9 }, deleted_at: b.s.wall_ms - 1000 })
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut b.s, .News(.Read), mut cmds)
+    app.settings.carry(mut b, mut cmds)
+    d.show(mut b)
+    d.go(mut b, 7)
+    let first = restore_id(app.settings.block_id(7), "sec-9")
+    b.hold = true
+    d.press(mut b, first)
+    let _ = d.refuse(mut b, "The garden is not open.")
+    assert d.w.focused() == first
 }
 
 test "settings lists sections, subjects and rules that were removed, newest first" {

@@ -147,6 +147,8 @@ pub enum Msg {
     Data(app.settings_data.Msg)
     Tour
     Restore(str)
+    /// Enter on a heading that holds the keyboard: nothing.
+    Rest
 }
 
 /// The keys of the sections' blocks, in the order of `rules.settings_ui.sections()`.
@@ -296,6 +298,7 @@ priv fn block(s: app.State, mut v: ui.View<Msg>, i: u64, body: |mut ui.View<Msg>
         v.spacer("air", .Fill, .Fixed(14.0))
         app.kit.text(mut v, "heading", sec.title, app.theme.strong())
         v.describe_heading()
+        if i == 7 && s.settings.trash.held { v.on_click(Msg.Rest) }
         if s.settings.spoken_at == i { v.request_a11y_focus(s.settings.spoken) }
         // A section that opens with a line about itself holds that line a little closer.
         v.spacer("under", .Fill, .Fixed(if i == 2 { 4.0 } else { 6.0 }))
@@ -532,7 +535,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             close(mut s, mut cmds)
             cmds.send(app.Msg.Visits(.ShowTour))
         }
-        .Restore(id) => app.settings_trash.restore(mut s, id, mut cmds)
+        .Restore(id) => app.settings_trash.restore(mut s, id)
+        .Rest => ()
     }
 }
 
@@ -620,6 +624,7 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         changed = true
     }
     if app.settings_hotkeys.watch(mut s, w) { changed = true }
+    if app.settings_trash.watch(mut s, at) { changed = true }
     let max = (inner.h - b.h).max(0.0)
     let now = w.scroll_of(body)
     // A control that takes the keyboard is brought into sight, and that scroll is not the user's own.

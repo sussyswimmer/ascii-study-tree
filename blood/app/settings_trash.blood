@@ -7,6 +7,11 @@ pub struct State {
     pub trash: Option<rules.Trash> = .None
     /// Why it could not be read, or a row not brought back.
     pub error: str = ""
+    /// The row asked back last, until it is gone from the list or the store refuses, and the row that takes its place ("" for none).
+    pub going: str = ""
+    pub after: str = ""
+    /// The section's heading takes the keyboard: it was given it when the last row went, and has it until it moves on.
+    pub held: bool = false
 }
 
 /// One row: what was deleted, and how it reads.
@@ -121,37 +126,69 @@ priv fn item_row(mut v: ui.View<app.settings.Msg>, it: Item, ruled: bool, room: 
     }
 }
 
-/// Brings a row back. The keyboard goes to the row that takes its place: the one after it, else the one before, else the button just
-/// above the section.
-pub fn restore(mut s: app.State, id: str, mut cmds: ui.Cmds<app.Msg>) {
+pub fn heading_id() -> ui.Id { app.settings.block_id(7).child("heading") }
+
+/// Brings a row back. When it goes, the keyboard goes to the row that takes its place: the one after it, else the one before, else the
+/// section's heading, where Enter does nothing.
+pub fn restore(mut s: app.State, id: str) {
     let .Some(t) = s.settings.trash.trash.clone() else { return }
     let all = items(t)
-    let block = app.settings.block_id(7)
     for i in 0..all.len() {
         if all[i].id != id { continue }
         s.settings.trash.error = ""
         s.ask(.Settings, "restore:${id}", .Restore { kind: all[i].kind, id: id.clone() })
-        if i + 1 < all.len() { cmds.focus(restore_id(block, all[i + 1].id)) } else if i > 0 { cmds.focus(restore_id(block, all[i - 1].id)) } else {
-            cmds.focus(app.settings.block_id(6).child("tour").child("ctl").child("show").child("action"))
-            s.settings.spoken += 1
-            s.settings.spoken_at = 7
-        }
+        s.settings.trash.going = id.clone()
+        s.settings.trash.after = if i + 1 < all.len() { all[i + 1].id.clone() } else if i > 0 { all[i - 1].id.clone() } else { "" }
+        // The heading is drawn so that it can take the keyboard before it is sent there.
+        if s.settings.trash.after == "" { s.settings.trash.held = true }
         return
     }
 }
 
+/// The row asked back is gone: the keyboard goes where it was to go.
+priv fn move_on(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.settings.trash.going == "" { return }
+    let .Some(t) = s.settings.trash.trash else { return }
+    let all = items(t)
+    for it in all { if it.id == s.settings.trash.going { return } }
+    let after = s.settings.trash.after.clone()
+    s.settings.trash.going = ""
+    s.settings.trash.after = ""
+    for it in all {
+        if it.id == after {
+            cmds.focus(restore_id(app.settings.block_id(7), it.id))
+            return
+        }
+    }
+    s.settings.trash.held = true
+    cmds.focus(heading_id())
+    s.settings.spoken += 1
+    s.settings.spoken_at = 7
+}
+
+/// After a turn of the window: a heading the keyboard has left is a heading again. True when it is to be drawn again.
+pub fn watch(mut s: app.State, at: ui.Id) -> bool {
+    if !s.settings.trash.held || s.settings.trash.going != "" || at == heading_id() { return false }
+    s.settings.trash.held = false
+    true
+}
+
 /// The answers: "trash", and "restore:<id>".
 pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = cmds.len()
     match move a {
         .Good(.Trash(t)) => {
             s.settings.trash.trash = .Some(t)
+            if s.settings.live { move_on(mut s, mut cmds) }
             if p[0] == "trash" { s.settings.trash.error = "" }
         }
         .Good(_) => {
             // It is back: the list is read again, with the row gone from it at once.
             if p[0] == "restore" && s.settings.live { s.ask(.Settings, "trash", .Trash) }
         }
-        .Bad(why) => s.settings.trash.error = why
+        .Bad(why) => {
+            s.settings.trash.error = why
+            // The row stays, and so does the keyboard.
+            if p[0] == "restore" && p.len() > 1 && p[1] == s.settings.trash.going { s.settings.trash.going = "" }
+        }
     }
 }
