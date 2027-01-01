@@ -270,10 +270,23 @@ priv struct Look {
     settings: i64
 }
 
+/// Opens a database file to read only. On Windows the library lets no reader in while a `-shm` lies beside the file, and another SQLite program leaves one when it
+/// has read a garden that a crash left open. It is only an index, made again from the `-wal`, so it is taken away. Windows deletes no file that such a program
+/// still has open, so a garden in use stays as it is; other systems would delete it all the same, and they need none of this.
+priv fn open_to_read(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    bsqlite.Database.open(path) catch {
+        e => {
+            if !(std.os.target() is .Windows && e is .Busy) { fail e }
+            std.sys.Fs.remove("$path-shm") catch { _ => fail e }
+            bsqlite.Database.open(path)?
+        }
+    }
+}
+
 /// Reads a database file through. Opened to read only, so nothing of it changes and its `-wal` is not folded in: a damaged garden is kept as it was found, and a
 /// newer one left alone.
 priv fn look(path: str) -> Look needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open(path)?
+    let db = open_to_read(path)?
     defer bsqlite.Database.close(move db)
     let version = first_int(mut db, "PRAGMA user_version")?
     if version > store.schema.SCHEMA { return Look { version, sound: true, settings: 0 } }

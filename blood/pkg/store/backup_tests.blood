@@ -334,6 +334,24 @@ test "what a crash left in the write-ahead log is there at the next launch and i
     }
 }
 
+// The `-shm` is what another SQLite program leaves beside a garden it read after a crash: one region, or nothing yet.
+test "a garden that another program read after a crash opens with all that is in it" {
+    provide { std.sys.Host } {
+        for len in [32768u64, 0] {
+            let temp = std.test.TempDir.with_prefix("backup")?
+            defer { std.r#test.TempDir.close_quiet(move temp) }
+            let dir = temp.path()
+            let _ = grow(dir, "Econ", T0)?
+            as_crashed(dir, "UPDATE subjects SET name = 'Economics'")?
+            let index: Vec<u8> = []
+            for _ in 0u64..len { index.push(0u8) }
+            std.sys.Fs.write(std.path.join(dir, "$DB_FILE-shm"), index)?
+            std.r#test.assert_eq("$len bytes", launched(dir, T0 + DAY)?, "Economics")
+            assert aside(dir).is_empty()
+        }
+    }
+}
+
 test "a garden that vanished is not a first launch" {
     provide { std.sys.Host } {
         let temp = std.test.TempDir.with_prefix("backup")?
