@@ -390,3 +390,30 @@ test "settings opens at its top again, however far down it was left" {
     d.go(mut b, 5)
     assert d.w.scroll_of(body_id()) > 100.0
 }
+
+/// How many controls of a Settings card in a window this high Tab comes to from Close on, and Shift+Tab from the last of them back.
+priv fn tab_stops(height: f32) -> (u64, u64) {
+    let (d, b) = open_at(app.WINDOW_MIN_W, height)
+    let card = app.card_at("settings").child("card")
+    d.focus(mut b, card.child("head").child("close").child("action"))
+    let counts = (0u64, 0u64)
+    for _ in 0..120 {
+        let was = d.w.focused()
+        d.key(mut b, .Tab)
+        if !app.kit.inside(d.w, d.w.focused(), card) { d.focus(mut b, was); break }
+        counts.0 += 1
+    }
+    for _ in 0..120 {
+        d.chord(mut b, .Tab, ui.Mods { shift: true })
+        if !app.kit.inside(d.w, d.w.focused(), card) { break }
+        counts.1 += 1
+    }
+    counts
+}
+
+test "settings gives the keyboard every one of its controls, however low the window is" {
+    let all = tab_stops(4000.0)
+    assert all.0 > 40 && all.1 == all.0
+    assert tab_stops(app.WINDOW_H) == all
+    assert tab_stops(app.WINDOW_MIN_H) == all
+}

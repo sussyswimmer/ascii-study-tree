@@ -840,19 +840,28 @@ pub fn inside<Msg>(w: ui.Scene<Msg>, id: ui.Id, within: ui.Id) -> bool {
     false
 }
 
+/// So much of a control has to show for Tab to go to it.
+priv const PEEK: f32 = 12.0
+
 /// Brings the control that has the keyboard's focus into sight, when it is in the body of the panel `card` and scrolled out of it.
+/// With `on`, the control after it and the one before it come as far into sight as Tab needs, where the body has the room.
 /// Called when the focus has moved; `given` says the app moved it and not a key, and then a control in sight stays where it is. True when
 /// the body was scrolled.
-pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, given: bool, t_ns: u64) -> bool {
+pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, given: bool, on: bool, t_ns: u64) -> bool {
     let at = w.focused()
     if at.is_none() || !w.focus_visible() { return false }
     let body = card.child("body")
-    if !inside(w, at, card) || at == card.child("head").child("close").child("action") { return false }
+    if at == card || !inside(w, at, card) || at == card.child("head").child("close").child("action") { return false }
     let .Some(f) = w.rect_of(at) else { return false }
     let .Some(b) = w.rect_of(body) else { return false }
     if given && f.y >= b.y && f.y + f.h <= b.y + b.h { return false }
     let now = w.scroll_of(body)
     let to = reveal_to(f, b, now)
+    // Where the words between two controls are more than that, the body goes on until the next one shows, or the one before.
+    if on && app.tabs.beside(w, at, body, true) is .Some(r) { to = to.min(now + r.y + r.h - PEEK - b.y) }
+    if on && app.tabs.beside(w, at, body, false) is .Some(r) { to = to.max(now + r.y + PEEK - (b.y + b.h)) }
+    // But what has the keyboard stays in sight itself.
+    to = to.min(now + f.y - b.y).max(now + f.y + f.h - (b.y + b.h)).max(0.0)
     if to == now { return false }
     w.set_host_scroll(body, to, .Settled, t_ns)
 }

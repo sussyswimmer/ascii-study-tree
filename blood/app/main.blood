@@ -157,9 +157,10 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     s.focus_given = ui.Id.none()
     s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
     // Onboarding's rows scroll in a list of their own.
-    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, t_ns) || side }
+    if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, true, t_ns) || side }
     if !s.card_open() { return side }
-    app.kit.panel_reveal(mut w, s.card_id(), given, t_ns) || side
+    // The Rules card brings its next stop into sight itself, when Tab is pressed.
+    app.kit.panel_reveal(mut w, s.card_id(), given, !(s.panel is .Rules), t_ns) || side
 }
 
 /// A menu too long for the window keeps the entry the keys are on in sight. Only one is open at a time.

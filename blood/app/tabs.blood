@@ -11,6 +11,22 @@ priv fn is_control(w: ui.Scene<app.Msg>, k: u64) -> bool {
     w.slab.shown.kind[i] is .Button
 }
 
+/// Where the control after `at` in `body` is drawn, or the one before it, whether it is scrolled out of sight or not. None at the ends.
+pub fn beside<Msg>(w: ui.Scene<Msg>, at: ui.Id, body: ui.Id, back: bool) -> Option<ui.Rect> {
+    let d = w.slab.v.decl
+    let .Some(from) = d.find(at) else { return .None }
+    let .Some(top) = d.find(body) else { return .None }
+    let first = top.to_u64() + 1
+    let end = d.end[top.to_u64()].to_u64()
+    let i = from.to_u64()
+    if i < first || i >= end { return .None }
+    while if back { i > first } else { i + 1 < end } {
+        i = if back { i - 1 } else { i + 1 }
+        if d.kind[i] is .Button { return w.rect_of(d.id[i]) }
+    }
+    .None
+}
+
 /// Where Tab must be told to go, on or back, from what has the keyboard. None where the window goes there by itself. Tab is told of a
 /// field, so that the field knows how the keyboard came: its text is marked then.
 /// A sidebar over the garden closes when the keyboard leaves it, so from there Tab stops at anything outside before it goes round.
