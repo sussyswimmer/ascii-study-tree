@@ -190,10 +190,17 @@ priv fn Work.with_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, as
     w.ask_garden(mut k, mut s, ask)
 }
 
-priv fn Work.ask_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+priv fn Work.ask_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
     let answer: Answer = try { .Good(from_garden(mut k, ask, now_of(s))?) } catch { e => .Bad(e.message) }
     if answer is .Good(.Session(_)) { w.track.stay_awake(true) }
     w.hear(mut k, mut s, !reads_only(ask))
+    if answer is .Good(.Stopped(_)) {
+        let held = std.mem.take(mut w.outside)
+        if move held is .Some(d) {
+            d.stop_link(mut s, mut w.news)
+            w.outside = .Some(move d)
+        }
+    }
     // A setting of the desktop's has the screens that show it told, as the store itself tells nothing of it.
     if answer is .Good(_) && ask is .Set { key, .. } && desktop_setting(key) {
         if w.outside is .Some(o) { o.tell_screens(mut s) }

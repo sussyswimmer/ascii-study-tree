@@ -42,6 +42,16 @@ pub fn Outside.not_begun(mut d: Outside, mut s: State, mut news: Vec<News>) need
     d.carry_out(mut s, move outs, mut news)
 }
 
+/// The session was stopped: its lock ends with it, in the same turn.
+pub fn Outside.stop_link(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
+    let held = std.mem.take(mut d.driver)
+    if move held is .Some(l) {
+        let outs = l.end()
+        d.driver = .Some(move l)
+        d.carry_out(mut s, move outs, mut news)
+    }
+}
+
 /// The hotkey that unlocks the link, and locks it again.
 pub fn Outside.turn_link(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
     let held = std.mem.take(mut d.driver)
