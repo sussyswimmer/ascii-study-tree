@@ -169,7 +169,8 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
     let listed = resting && app.composer.list_shown(s, g)
     let slipped = resting && app.composer.slip_shown(s)
     let room = w - SLIP_FREE
-    if resting && app.composer.fresh(s, g) {
+    // How to begin lies under an open card, also while a result is said over one.
+    if resting && app.composer.fresh(s, g) && !app.composer.over_card(s) {
         layer(mut v, "begin", .Center, 0.0, std.f32.round(v.vp().h * 0.3)) { mut v => hint(mut v, app.composer.has_live(g)) }
     }
     match app.composer.slip(s, g) {

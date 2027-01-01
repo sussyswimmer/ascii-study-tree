@@ -639,3 +639,52 @@ test "composer the keyboard in the link's slip goes with what there is to do as 
     s.link.browser = .None
     assert read_again(mut s).focus is .None
 }
+
+/// Whether one thing is drawn after another, so it lies over it.
+fn Desk.over(d: Desk, upper: ui.Id, lower: ui.Id) -> bool {
+    let .Some(a) = d.w.slab.v.decl.find(upper) else { return false }
+    let .Some(b) = d.w.slab.v.decl.find(lower) else { return false }
+    a > b
+}
+
+test "composer how to begin lies under an open card, and the list of subjects over it" {
+    let (s, d) = bare()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Collection), mut cmds)
+    d.show(mut s)
+    let card = app.collection.card_id()
+    let hint = above("begin").child("hint")
+    assert s.panel is .Collection && d.has(card) && d.has(hint)
+    assert d.over(card, hint) && d.over(card, bar_id())
+    // The list of subjects reaches into the card and is over it, and then how to begin is gone.
+    d.focus(mut s, field_id())
+    d.typed(mut s, "Latin")
+    assert d.has(list_id()) && !d.has(hint) && d.over(list_id(), card)
+    d.key(mut s, .Escape)
+    assert !d.has(list_id()) && d.over(card, bar_id())
+}
+
+test "composer what a session came to lies over the Stats card" {
+    let (s, d) = at_rest()
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s, .Open(.Stats), mut cmds)
+    s.composer.result = "Too short to count: under 10 minutes."
+    d.show(mut s)
+    let came = above("came").child("result")
+    assert d.has(came) && d.over(came, app.card_at("stats").child("card"))
+    // A narrower card does not reach it, and stays the upper one.
+    app.on(mut s, .Open(.Collection), mut cmds)
+    d.show(mut s)
+    assert d.has(came) && d.over(app.collection.card_id(), came)
+}
+
+test "composer a result said over the Stats card does not bring how to begin over it" {
+    let (s, d) = bare()
+    s.panel = .Stats
+    d.show(mut s)
+    let hint = above("begin").child("hint")
+    assert d.has(hint)
+    s.composer.result = "Too short to count: under 10 minutes."
+    d.show(mut s)
+    assert d.has(above("came").child("result")) && !d.has(hint)
+}
