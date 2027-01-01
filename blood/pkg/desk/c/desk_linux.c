@@ -337,6 +337,8 @@ int32_t tilth_desk_set_own(int32_t how) {
     return 1;
 }
 
+void tilth_desk_open_panels(void) {}
+
 // ---- screens ----
 
 // The desktop's scale, as the window package reads it: Xft.dpi, else the toolkits' own variables.

@@ -88,6 +88,11 @@ enum {
 // Does that to it. Returns 1 when the system was asked, 0 when there is no such window.
 int32_t tilth_desk_set_own(int32_t how);
 
+// Lets the program's panels, the widget and the overlay, take the keyboard once the user clicks them or goes to them with Alt+Tab. They are shown without it
+// and stay off the taskbar. Called after they are shown; one that was let already is left as it is. Windows alone: on a Mac they never take the keyboard, and
+// X11 gives none to a window that it does not manage.
+void tilth_desk_open_panels(void);
+
 // ---- screens ----
 
 typedef struct TilthScreen {

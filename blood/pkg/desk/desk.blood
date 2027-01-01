@@ -65,6 +65,9 @@ pub shareable extern service Sys {
     fn raw_set_own(how: i32) -> i32 = "tilth_desk_set_own"
 
     @target(os = "macos", os = "linux", os = "windows")
+    fn raw_open_panels() = "tilth_desk_open_panels"
+
+    @target(os = "macos", os = "linux", os = "windows")
     fn raw_login(name: [u8]) -> i32 = "tilth_desk_login"
 
     @target(os = "macos", os = "linux", os = "windows")
@@ -202,6 +205,10 @@ pub fn maximize() -> bool needs { Sys } { Sys.raw_set_own(2) == 1 }
 
 /// Starts a Mac's window on its way out of full screen; `own().full` says when it is out. A window hidden in full screen would leave a black one behind.
 pub fn leave_full() needs { Sys } { let _ = Sys.raw_set_own(4) }
+
+/// Lets the widget and the overlay have the keyboard on Windows, once the user clicks them or goes to them with Alt+Tab. They come up without it. Elsewhere
+/// they stay as they are.
+pub fn open_panels() needs { Sys } { Sys.raw_open_panels() }
 
 // ---- screens ----
 

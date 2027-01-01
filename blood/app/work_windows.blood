@@ -324,6 +324,7 @@ pub fn cover_screen(mut s: State, front: Option<desk.Front>) needs { desk.Sys } 
 
 /// Looks where the garden's window is, for the next start. The window kit knows the place and the system the rest.
 pub fn Work.see_windows(mut w: Work, mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { desk.Sys, ui.WindowHost } {
+    if r.is_open(.Widget) || r.is_open(.Overlay) { desk.open_panels() }
     let held = std.mem.take(mut w.outside)
     let .Some(d) = move held else { return }
     if s.shown && r.is_open(.Garden) && s.mono_real() - d.seen_at >= 250 {

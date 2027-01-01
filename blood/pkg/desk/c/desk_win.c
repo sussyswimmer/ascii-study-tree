@@ -656,10 +656,57 @@ int32_t tilth_desk_forward(int64_t pid) {
 
 // ---- Tilth's own main window ----
 
+// The widget's and the overlay's own procedure, which the one below stands before. The window package gives all its windows the same.
+static WNDPROC panel_was;
+
+// The taskbar makes a button for every window that Alt+Tab lists. These have none.
+static void off_the_taskbar(HWND w) {
+    HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    ITaskbarList *bar = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_TaskbarList, NULL, CLSCTX_INPROC_SERVER, &IID_ITaskbarList, (void **)&bar))) {
+        if (SUCCEEDED(ITaskbarList_HrInit(bar))) (void)ITaskbarList_DeleteTab(bar, w);
+        (void)ITaskbarList_Release(bar);
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+}
+
+static LRESULT CALLBACK panel_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    // A click gives it the keyboard, and is a click on what it met as well.
+    if (m == WM_MOUSEACTIVATE) return MA_ACTIVATE;
+    LRESULT said = CallWindowProcW(panel_was, w, m, wp, lp);
+    if (m && m == say_taskbar) off_the_taskbar(w);
+    return said;
+}
+
+static bool is_panel(HWND w) { return (WNDPROC)GetWindowLongPtrW(w, GWLP_WNDPROC) == panel_proc; }
+
+static BOOL CALLBACK open_panel(HWND w, LPARAM none) {
+    (void)none;
+    const LONG_PTR closed = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    LONG_PTR kind = GetWindowLongPtrW(w, GWL_EXSTYLE);
+    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (kind & closed) != closed || is_panel(w)) return TRUE;
+    // The shell takes note of these two only of a window that is hidden and shown again. Cloaked meanwhile, it does not flicker. One that the window package
+    // cloaked until its first picture stays so.
+    DWORD before = 0;
+    (void)DwmGetWindowAttribute(w, DWMWA_CLOAKED, &before, sizeof before);
+    BOOL cloak = TRUE;
+    (void)DwmSetWindowAttribute(w, DWMWA_CLOAK, &cloak, sizeof cloak);
+    (void)ShowWindow(w, SW_HIDE);
+    (void)SetWindowLongPtrW(w, GWL_EXSTYLE, kind & ~(LONG_PTR)(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+    panel_was = (WNDPROC)SetWindowLongPtrW(w, GWLP_WNDPROC, (LONG_PTR)panel_proc);
+    (void)ShowWindow(w, SW_SHOWNA);
+    off_the_taskbar(w);
+    cloak = (before & DWM_CLOAKED_APP) != 0;
+    (void)DwmSetWindowAttribute(w, DWMWA_CLOAK, &cloak, sizeof cloak);
+    return TRUE;
+}
+
+void tilth_desk_open_panels(void) { (void)EnumThreadWindows(GetCurrentThreadId(), open_panel, 0); }
+
 // One of the app's own windows that the taskbar shows: not a panel, not owned, and not hidden.
 static BOOL CALLBACK is_main(HWND w, LPARAM out) {
     LONG_PTR kind = GetWindowLongPtrW(w, GWL_EXSTYLE);
-    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (kind & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return TRUE;
+    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || (kind & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) || is_panel(w)) return TRUE;
     *(HWND *)out = w;
     return FALSE;
 }

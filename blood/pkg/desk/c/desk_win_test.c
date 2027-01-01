@@ -48,7 +48,38 @@ static void the_session_ends(void) {
     CHECK(WaitForSingleObject(asking, 0) == WAIT_TIMEOUT);
 }
 
+static LRESULT CALLBACK never_active(HWND w, UINT m, WPARAM wp, LPARAM lp) { return m == WM_MOUSEACTIVATE ? MA_NOACTIVATE : DefWindowProcW(w, m, wp, lp); }
+
+// The widget and the overlay come up without the keyboard, and take it at a click: widget.rs and lockin.rs make them so with `focusable` off a Mac.
+static void panels_take_the_keyboard(void) {
+    WNDCLASSW c = { .lpfnWndProc = never_active, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"ThePackages" };
+    (void)RegisterClassW(&c);
+    HWND garden = CreateWindowExW(0, c.lpszClassName, L"Garden", WS_OVERLAPPEDWINDOW, 0, 0, 200, 200, NULL, NULL, c.hInstance, NULL);
+    (void)ShowWindow(garden, SW_SHOW);
+    // As the window package makes them.
+    HWND panel = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, c.lpszClassName, L"Panel", WS_POPUP, 10, 10, 80, 80, NULL, NULL, c.hInstance, NULL);
+    (void)ShowWindow(panel, SW_SHOWNOACTIVATE);
+    (void)SetActiveWindow(garden);
+    CHECK(SendMessageW(panel, WM_MOUSEACTIVATE, (WPARAM)panel, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
+
+    // Twice is as once.
+    tilth_desk_open_panels();
+    tilth_desk_open_panels();
+    CHECK(SendMessageW(panel, WM_MOUSEACTIVATE, (WPARAM)panel, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_ACTIVATE);
+    LONG_PTR kind = GetWindowLongPtrW(panel, GWL_EXSTYLE);
+    CHECK(!(kind & (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)) && (kind & WS_EX_TOPMOST));
+    CHECK(IsWindowVisible(panel) && GetActiveWindow() == garden);
+    // The garden is not one, and is still the window that Tilth looks at as its own.
+    CHECK(SendMessageW(garden, WM_MOUSEACTIVATE, (WPARAM)garden, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
+    CHECK(tilth_desk_own() == TILTH_OWN_THERE);
+    (void)ShowWindow(garden, SW_HIDE);
+    CHECK(tilth_desk_own() == 0);
+    (void)DestroyWindow(panel);
+    (void)DestroyWindow(garden);
+}
+
 int main(void) {
+    panels_take_the_keyboard();
     the_session_ends();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;

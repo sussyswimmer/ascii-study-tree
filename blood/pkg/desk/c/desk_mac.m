@@ -438,6 +438,8 @@ int32_t tilth_desk_set_own(int32_t how) {
     }
 }
 
+void tilth_desk_open_panels(void) {}
+
 // ---- screens ----
 
 // AppKit counts from the foot of the first screen upward, and desk.h from its top down.
