@@ -36,7 +36,7 @@ priv fn ground_hears(mut s: State, n: News) {
         .Goal(_) => s.garden.rain()
         .Compose => s.garden.skip()
         .Settings => s.garden.skip()
-        .Shown => { if !s.shown { s.garden.away() } }
+        .Shown => { if !s.in_sight() { s.garden.away() } }
         _ => {}
     }
     s.owed = true

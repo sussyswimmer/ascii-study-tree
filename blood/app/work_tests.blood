@@ -18,21 +18,21 @@ priv fn later(mut s: State, ms: i64) {
 }
 
 /// Asks, and gives the answer. What a thread would do is done here.
-priv fn asked(mut w: Work, mut s: State, move ask: Ask) -> Answer needs { std.sys.Host, desk.Sys } {
+priv fn asked(mut w: Work, mut s: State, move ask: Ask) -> Answer needs { std.sys.Host, desk.Sys, link.Sys } {
     w.carry(mut s, Asked { who: .Sidebar, tag: "t", ask: move ask })
     by_hand(mut w, mut s)
     for r in w.take_replies() { if r.who is .Sidebar { return r.answer.clone() } }
     .Bad("nothing was answered")
 }
 
-priv fn by_hand(mut w: Work, mut s: State) needs { std.sys.Host, desk.Sys } {
+priv fn by_hand(mut w: Work, mut s: State) needs { std.sys.Host, desk.Sys, link.Sys } {
     let jobs = app.slow.jobs()
     let done = app.slow.results()
     while move (w.next_job(s)) is .Some(j) { w.finish(mut s, app.slow.work(move j, jobs)) }
     app.slow.clear(move jobs, move done)
 }
 
-priv fn subject_of(mut w: Work, mut s: State, name: str) -> str needs { std.sys.Host, desk.Sys } {
+priv fn subject_of(mut w: Work, mut s: State, name: str) -> str needs { std.sys.Host, desk.Sys, link.Sys } {
     if asked(mut w, mut s, .CreateSubject { name: name.clone(), section_id: .None, color: .None }) is .Good(.Subject(x)) { x.id.clone() } else { "" }
 }
 
@@ -58,7 +58,7 @@ priv fn news_of(mut w: Work) -> str {
     std.text.join(out, ", ")
 }
 
-priv fn in_temp(path: str, mut s: State) -> Work needs { std.sys.Host, desk.Sys } {
+priv fn in_temp(path: str, mut s: State) -> Work needs { std.sys.Host, desk.Sys, link.Sys } {
     let w = Work.open(mut s, path)
     let _ = s.take_asks()
     let _ = w.take_news()
@@ -66,7 +66,7 @@ priv fn in_temp(path: str, mut s: State) -> Work needs { std.sys.Host, desk.Sys 
 }
 
 test "work: a session from Start to its plant, with the garden read before each answer" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -93,7 +93,7 @@ test "work: a session from Start to its plant, with the garden read before each 
 }
 
 test "work: a look changes nothing and is not read again for" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -107,7 +107,7 @@ test "work: a look changes nothing and is not read again for" {
 }
 
 test "work: Toggle stops a session, starts the last subject, or opens the composer" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -123,7 +123,7 @@ test "work: Toggle stops a session, starts the last subject, or opens the compos
 }
 
 test "work: the next start closes what was open, where its time ended" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -149,7 +149,7 @@ test "work: the next start closes what was open, where its time ended" {
 }
 
 test "work: a broken garden answers that it is not open, until it is recovered" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         std.sys.Fs.write(temp.join(store.backup.DB_FILE)?, std.bytes.of_str("this is no database, and it is long enough to be told from one. ".repeat(40)))?
@@ -170,7 +170,7 @@ test "work: a broken garden answers that it is not open, until it is recovered" 
 }
 
 test "work: while a thread has the garden, asks wait and are answered after it" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -197,7 +197,7 @@ test "work: while a thread has the garden, asks wait and are answered after it" 
 }
 
 test "work: an export comes back as another garden" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -221,7 +221,7 @@ test "work: an export comes back as another garden" {
 }
 
 test "work: samples and the overlay are in the state before they are told" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -252,7 +252,7 @@ test "work: samples and the overlay are in the state before they are told" {
 }
 
 test "work: coming back after hours tells what is new, once" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -284,7 +284,7 @@ test "work: coming back after hours tells what is new, once" {
 }
 
 test "work: midnight and another time zone have the garden read again" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -303,7 +303,7 @@ test "work: midnight and another time zone have the garden read again" {
 }
 
 test "work: a link that cannot be locked starts nothing" {
-    provide { std.sys.Host, desk.Sys } {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
         let temp = std.test.TempDir.with_prefix("work")?
         defer { std.r#test.TempDir.close_quiet(move temp) }
         let s = at_noon()
@@ -312,6 +312,45 @@ test "work: a link that cannot be locked starts nothing" {
         std.test.assert_eq("no link", asked(mut w, mut s, .Start { subject_id: id.clone(), link: .Some("nothing here"), whole: false }) == Answer.Bad(rules.link.NOT_A_LINK), true)
         std.test.assert_eq("no browser", asked(mut w, mut s, .Start { subject_id: id, link: .Some("https://example.com/a"), whole: false }) == Answer.Bad(rules.link.NOT_READY), true)
         std.test.assert_eq("no session", if s.read is .Some(g) { g.open_session.is_none() } else { false }, true)
+        w.close(s)
+    }
+}
+
+test "work: the garden's wish for motion is followed, as it changes and from the garden that takes its place" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        std.test.assert_eq("moving", s.still, false)
+        let _ = asked(mut w, mut s, .Set { key: "motion", value: "paused" })
+        std.test.assert_eq("paused", s.still, true)
+        let text = ""
+        let kept = std.mem.replace(mut w.keeper, .None)
+        if move kept is .Some(k) {
+            if (try store.stats.export(mut k.home.garden, s.wall_ms)).ok() is .Some(bytes) { text = std.text.from_utf8_lossy(bytes) }
+            w.put(move k)
+        }
+        let _ = asked(mut w, mut s, .Set { key: "motion", value: "on" })
+        std.test.assert_eq("moving again", s.still, false)
+        std.test.assert_eq("imported", asked(mut w, mut s, .ImportJson { text: text.clone() }) == Answer.Good(.Done), true)
+        std.test.assert_eq("as the imported garden wants", s.still, true)
+        w.close(s)
+    }
+}
+
+test "work: a setting of the desktop's has the screens told, and another does not" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("work")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let _ = news_of(mut w)
+        let _ = asked(mut w, mut s, .Set { key: "motion", value: "paused" })
+        std.test.assert_eq("not the desktop's", news_of(mut w).contains("desktop"), false)
+        let _ = asked(mut w, mut s, .Set { key: "close.tray", value: "0" })
+        std.test.assert_eq("told", news_of(mut w).contains("desktop"), true)
+        std.test.assert_eq("as it now stands", if asked(mut w, mut s, .Desktop) is .Good(.Desktop(d)) { d.close_to_tray } else { true }, false)
         w.close(s)
     }
 }

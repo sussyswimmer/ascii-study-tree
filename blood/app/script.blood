@@ -57,7 +57,8 @@ pub fn Script.step(mut c: Script, mut s: app.State) needs { std.sys.Fs, std.sys.
             "show" => { s.shown = true }
             _ => match ask_of(words, s, c.inbox) {
                 .Some(ask) => {
-                    c.asked = .Some(line)
+                    // A link is never printed.
+                    c.asked = .Some(if ask is .Start { .. } { "start" } else { line })
                     s.ask(.Shell, TAG, ask)
                 }
                 .None => say("do: $line -> not understood")
@@ -98,6 +99,8 @@ pub fn Script.hear_news(c: Script, n: app.News) needs { std.sys.Stdio } {
         .Shown => "shown"
         .Compose => "compose"
         .Desktop => "desktop"
+        .Link => "link"
+        .Settings => "settings"
         _ => return
     }
     say("news: $words")
@@ -158,6 +161,14 @@ priv fn ask_of(words: Vec<str>, s: app.State, inbox: Vec<str>) -> Option<app.Ask
         "import" => .ImportJson { text: file(one) }
         "pick" => .PickImport
         "desktop" => .Desktop
+        "hotkey" => .SetHotkey { action: rules.parse_hotkey_action(one)?, keys: word(words, 2) }
+        "record" => .RecordHotkey { on: one == "on" }
+        "widget" => .SetWidget { on: one == "on" }
+        "login" => .SetAutostart { on: one == "on" }
+        "link" => .LinkDo { action: rules.parse_link_action(one)? }
+        "link-files" => .SetUpLink
+        "titles" => .AskTitles
+        "restart" => .Restart
         "open" => .OpenGarden { compose: one == "compose" }
         "whats-new" => .WhatsNew
         "seen" => .MarkSeen
@@ -193,10 +204,16 @@ priv fn told(answer: app.Answer) -> str {
             .Path(p) => "file $p"
             .File { name, text } => "picked $name, ${text.len()} bytes"
             .Import(i) => "import: ${i.subjects} subjects, ${i.sessions} sessions"
-            .Desktop(_) => "desktop"
+            .Desktop(d) => desktop_line(d)
             .WhatsNew(n) => if n is .Some(_) { "something new" } else { "nothing new" }
         }
     }
+}
+
+priv fn desktop_line(d: rules.Desktop) -> str {
+    let keys: Vec<str> = []
+    for h in d.hotkeys { keys.push("${h.action.word()} ${if h.keys.is_empty() { "unset" } else { h.keys }}${if h.problem is .Some(p) { " ($p)" } else { "" }}") }
+    "desktop: tray ${d.tray}, login ${d.autostart.on}, widget ${d.widget_on}, ${std.text.join(keys, ", ")}"
 }
 
 priv fn inbox_line(list: Vec<rules.InboxSession>) -> str {

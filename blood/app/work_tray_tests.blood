@@ -1,0 +1,28 @@
+/// What the tray says of the garden.
+namespace app
+
+priv fn a_session(subject: str, source: rules.Source, state: Option<rules.SampleState>) -> rules.Session {
+    rules.Session { id: "one", subject_id: .Some(subject.clone()), started_at: 0, focused_s: 2400, points: 40, source, idle_s: 0, distracted_s: 0, state }
+}
+
+test "tray: a session by its subject, the time today without one, and what Start would start" {
+    let g = sample(2, 0)
+    g.start_subject_id = .Some("s1")
+    let idle = glance_of(g, 0, 0)
+    assert idle.open is .None && idle.last == .Some(("s1", "Subject 1")) && !idle.widget_on
+    std.test.assert_eq("today", rules.desktop.view_of(.Some(idle)).line, "Tilth: 1:12 of 2:00 today")
+    // A session that the clock drives goes on between two looks at the garden, by a minute at most; one that samples drive is as it was read.
+    g.open_session = .Some(a_session("s0", .Manual, .None))
+    let on = rules.desktop.view_of(.Some(glance_of(g, 0, 60_000)))
+    std.test.assert_eq("with its time", on.line, "Tilth: Subject 0 0:41")
+    std.test.assert_eq("a late tick", rules.desktop.view_of(.Some(glance_of(g, 0, 600_000))).line, "Tilth: Subject 0 0:41")
+    assert on.running
+    g.open_session = .Some(a_session("s0", .Manual, .Some(.Idle)))
+    std.test.assert_eq("as read", rules.desktop.view_of(.Some(glance_of(g, 0, 120_000))).line, "Tilth: Subject 0 0:40")
+    g.open_session = .Some(a_session("s0", .Auto, .Some(.Study)))
+    assert !rules.desktop.view_of(.Some(glance_of(g, 0, 0))).running
+    // A subject that is gone has no name to give.
+    g.start_subject_id = .Some("gone")
+    g.settings.insert(rules.desktop.WIDGET_KEY.clone(), "1".clone())
+    assert glance_of(g, 0, 0).last is .None && glance_of(g, 0, 0).widget_on
+}

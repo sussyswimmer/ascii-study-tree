@@ -1,0 +1,150 @@
+/// The link lock in the running app (spec 2.16): `link.Driver` stepped at its own pace, what it wants carried out (the widget, the overlay, the hotkey), and the
+/// overlay looked after while anything wants it. The link itself stays with the driver: it is in no state, no news and no line that is printed.
+namespace app
+
+pub fn Outside.link_state(d: Outside) -> rules.LinkState { if d.driver is .Some(l) { l.state() } else { rules.link.Lock.new().state() } }
+
+/// Whether a session is locked to a link, let go of for now or not.
+pub fn Outside.locked(d: Outside) -> bool { if d.driver is .Some(l) { l.active() } else { false } }
+
+/// Whether the user is at the link the session is locked to. None when it is not locked.
+pub fn Outside.on_link(d: Outside) -> Option<bool> { if d.driver is .Some(l) { l.where_is() } else { .None } }
+
+/// How long the loop may sleep, in ms.
+pub fn Work.wait_ms(w: Work, s: State) -> u64 {
+    if s.stand.held { return 16u64 }
+    if w.outside is .Some(d) { if d.driver is .Some(l) { return l.every().to_u64() } }
+    250u64
+}
+
+/// Makes ready to lock a session to this address, before it starts: checks it, and takes the hotkey that unlocks it. Gives the keys.
+pub fn Outside.ready_for(mut d: Outside, address: str) -> str needs { desk.Sys } fails { rules.names.Refused } {
+    if d.driver is .Some(l) { let _ = l.prepare(address)? } else {
+        let _ = rules.link.clean_link(address)?
+        rules.link.Lock.new().check_ready()?
+    }
+    d.hotkeys.hold_link({ ask => desk.hotkey(ask) }) catch { e => fail rules.names.Refused { message: rules.desktop.no_link(e.message) } }
+}
+
+/// The session started: it is locked to the address from now on.
+pub fn Outside.begin_link(mut d: Outside, mut s: State, session: str, address: str, whole: bool, keys: str, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+    let held = std.mem.take(mut d.driver)
+    if move held is .Some(l) {
+        let outs = l.begin(session, address, whole, keys)
+        d.driver = .Some(move l)
+        d.carry_out(mut s, move outs, mut news)
+    }
+}
+
+/// The session did not start after all: the hotkey is let go.
+pub fn Outside.not_begun(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys } {
+    let outs: Vec<link.Out> = if d.driver is .Some(l) { l.not_begun() } else { [.Locked(false)] }
+    d.carry_out(mut s, move outs, mut news)
+}
+
+/// The hotkey that unlocks the link, and locks it again.
+pub fn Outside.turn_link(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+    let held = std.mem.take(mut d.driver)
+    if move held is .Some(l) {
+        let outs = l.turn()
+        d.driver = .Some(move l)
+        d.carry_out(mut s, move outs, mut news)
+    }
+}
+
+/// The keys in Settings changed, and the lines that name them with it.
+pub fn Outside.tell_link_keys(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+    let keys = d.link_keys()
+    let held = std.mem.take(mut d.driver)
+    if move held is .Some(l) {
+        let outs = l.keys_changed(keys)
+        d.driver = .Some(move l)
+        d.carry_out(mut s, move outs, mut news)
+    }
+}
+
+/// What the user can do about the lock from a window: lock again, go back, or take the page in front.
+pub fn Outside.link_do(mut d: Outside, mut s: State, action: rules.LinkAction, mut news: Vec<News>) -> Answer needs { desk.Sys, link.Sys } {
+    let held = std.mem.take(mut d.driver)
+    let .Some(l) = move held else { return .Bad(rules.link.NO_LOCK) }
+    let did: Vec<link.Out> = []
+    let why: Option<str> = .None
+    try { did = l.act(action, s.mono_real())? } catch { e => { why = .Some(e.message) } }
+    d.driver = .Some(move l)
+    d.carry_out(mut s, move did, mut news)
+    if why is .Some(text) { .Bad(text.clone()) } else { .Good(.Done) }
+}
+
+/// Carries out what the lock wants.
+pub fn Outside.carry_out(mut d: Outside, mut s: State, move outs: Vec<link.Out>, mut news: Vec<News>) needs { desk.Sys } {
+    for o in move outs {
+        match move o {
+            .Cover(on) => {
+                s.stand.cover = on
+                s.overlay_on = on || s.lockin.is_some()
+            }
+            .Locked(on) => {
+                if !on {
+                    d.hotkeys.free_link({ ask => desk.hotkey(ask) })
+                    s.stand.cover = false
+                    s.overlay_on = s.lockin.is_some()
+                }
+                d.turn_widget(mut s)
+                d.tell_screens(mut s)
+                news.push(.Desktop)
+            }
+            .Changed(now) => {
+                s.link = now
+                news.push(.Link)
+            }
+        }
+    }
+}
+
+/// A step of the lock, at its own pace. It ends with its session, however that ended: one that cannot be read has not.
+pub fn Outside.step_link(mut d: Outside, mut s: State, mut track: Track, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
+    let now = s.mono_real()
+    let held = std.mem.take(mut d.driver)
+    let .Some(l) = move held else { return }
+    if now - d.stepped_at < l.every() {
+        d.driver = .Some(move l)
+        return
+    }
+    d.stepped_at = now
+    let open: Option<str> = .None
+    if s.read is .Some(g) && g.open_session is .Some(o) { open = .Some(o.id.clone()) }
+    let unread = s.read is .None
+    let over = s.overlay_on && !s.room.focused
+    let mac = d.mac
+    let outs = l.step(now, { id => unread || open == .Some(id.clone()) }, { => link.front_of(track.sampler.in_front(desk.front_bare(), mac)) }, { => over })
+    d.driver = .Some(move l)
+    d.carry_out(mut s, move outs, mut news)
+}
+
+/// Looks after the overlay for as long as a rule or the link lock wants it: once a second it goes where the app in front is, and opens again if something closed it.
+pub fn Outside.look_over(mut d: Outside, mut s: State) needs { desk.Sys } {
+    let wanted = s.lockin.is_some() || s.stand.cover
+    if !wanted {
+        if d.covering {
+            d.covering = false
+            s.overlay_on = false
+            s.stand.overlay_at = .None
+        }
+        return
+    }
+    let now = s.mono_real()
+    if d.covering && now - d.covered_at < 1000 { return }
+    d.covering = true
+    d.covered_at = now
+    cover_screen(mut s, desk.front_bare())
+    s.overlay_on = true
+}
+
+/// Lets go of everything, as Tilth quits.
+pub fn Outside.end_link(mut d: Outside) needs { desk.Sys, link.Sys } {
+    let held = std.mem.take(mut d.driver)
+    if move held is .Some(l) {
+        let _ = l.end()
+        l.stop()
+    }
+}

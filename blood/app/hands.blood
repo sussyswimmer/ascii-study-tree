@@ -9,7 +9,7 @@ pub const NOTCH: f64 = 100.0 / 120.0
 
 /// Whether the frame timer runs: never while the window is hidden, and with motion paused only while a frame is owed.
 /// (the picture owes one of its own while the land is still to build or a flash dies away).
-pub fn State.ticking(s: State) -> bool { s.shown && (!s.held_still() || s.owed || (s.garden.owes() && !s.paint)) }
+pub fn State.ticking(s: State) -> bool { s.in_sight() && (!s.held_still() || s.owed || (s.garden.owes() && !s.paint)) }
 
 /// The hands on the picture, as messages. A press with another button than the left is taken and does nothing.
 priv fn hand(move e: ui.InputEvent) -> ui.Reply<Msg> {
@@ -50,7 +50,7 @@ priv fn frame(mut s: State) {
     let dt: f64 = if s.frame_ns == 0 || s.now_ns <= s.frame_ns { 0.0 } else { (s.now_ns - s.frame_ns).to_f64() / 1000000000.0 }
     s.frame_ns = s.now_ns
     s.owed = false
-    if !s.shown { return }
+    if !s.in_sight() { return }
     s.garden.time(s.hour())
     if s.garden.tick(dt, !s.held_still()) { s.paint = true }
 }

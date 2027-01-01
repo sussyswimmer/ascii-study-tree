@@ -1,5 +1,8 @@
 /// The desktop's side of the work: what the system tells Tilth (a hotkey, the tray, a second launch), and the asks that are about windows and the system and not
 /// about the garden. The garden itself is out of reach here; what an ask needs of it is asked for with `State.ask` and comes back through work.blood.
+///
+/// Each part has a file of its own: work_keys.blood the hotkeys, work_tray.blood the tray, work_windows.blood where the windows stand, work_notes.blood the
+/// notices, work_link.blood the link lock. `go_out` starts them all, `around` has each look after itself once a turn, and `leave` ends them.
 namespace app
 
 pub struct Outside {
@@ -7,8 +10,23 @@ pub struct Outside {
     mac: bool = false
     hotkeys: rules.desktop.Table
     here: rules.desktop.Here
-    /// The session that is locked to a link, if one is.
-    lock: rules.link.Lock = rules.link.Lock.new()
+    /// The link lock with the browsers' side of it. None until `go_out`, and then no session can be locked.
+    driver: Option<link.Driver> = .None
+    /// This copy's folder.
+    dir: str = ""
+    places: Places = Places {}
+    tray: TrayIcon = TrayIcon {}
+    notices: Notices = Notices {}
+    /// The hotkeys are let go of while one is typed into Settings.
+    recording: bool = false
+    /// Whether the garden's window was open at the last turn.
+    was_up: bool = true
+    /// The overlay was wanted at the last turn.
+    covering: bool = false
+    /// When each was last looked at, on the clock that only goes on, in ms.
+    seen_at: i64 = -1000
+    covered_at: i64 = 0
+    stepped_at: i64 = -1000
 }
 
 pub fn Outside.new() -> Outside needs { desk.Sys } {
@@ -47,58 +65,275 @@ pub fn Outside.tell_screens(d: Outside, mut s: State) {
     s.desktop.hear(rules.desktop.desktop_from(if s.read is .Some(g) { g.settings } else { none }, d.here, d.hotkeys.hotkeys()))
 }
 
+/// Whether the garden's settings want the widget shown.
+priv fn wants_widget(s: State) -> bool { if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.WIDGET_KEY) == .Some("1") } else { false } }
+
 /// Brings the garden's window up, with the composer ready to type in when `compose`.
-priv fn open_garden(mut s: State, compose: bool, mut news: Vec<News>) needs { desk.Sys } {
-    s.shown = true
-    let _ = desk.forward(desk.pid())
+pub fn Outside.open_garden(mut d: Outside, mut s: State, compose: bool, mut news: Vec<News>) needs { desk.Sys } {
+    s.stand.leaving = .None
+    if !s.shown {
+        // A Mac's Dock shows Tilth for as long as the window is open.
+        if d.mac { desk.dock(true) }
+        s.stand.grow = s.stand.maximized
+        s.shown = true
+    }
+    s.stand.raise = true
     if compose { news.push(.Compose) }
 }
 
+/// Shows the widget when the settings want it or a link lock is on, and only then.
+pub fn Outside.turn_widget(d: Outside, mut s: State) needs { desk.Sys } {
+    let on = wants_widget(s) || d.locked()
+    if on && !s.widget_on { d.places.show_widget(mut s) }
+    if !on { s.stand.held = false }
+    s.widget_on = on
+}
+
+/// Starts everything around the garden, before the first window opens: the tray, the hotkeys, the link lock, and where the windows go. Started with --hidden the
+/// garden stays in the tray; with no tray icon it could not be found again there, and a garden that would not open has to be seen to first.
+pub fn Work.go_out(mut w: Work, mut s: State, dir: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return }
+    d.dir = dir.clone()
+    d.places = Places.read(dir)
+    let exe = desk.exe()
+    d.here.installed = beside_its_fonts(exe)
+    d.here.stays = !d.mac || desk.mac.stays_put(exe)
+    d.here.tray = d.tray.put_up(d.mac)
+    if !d.here.tray { std.sys.Stdio.eprintln("tilth: no tray icon, so closing the window quits") }
+    if d.here.installed && d.here.stays {
+        if desk.login.renew() is .Some(why) { std.sys.Stdio.eprintln("tilth: launch at login: $why") }
+        d.here.at_login = desk.login.at_login()
+    }
+    d.load_keys(s)
+    d.driver = .Some(link.start(dir))
+    link.setup.refresh(dir)
+    s.link = d.link_state()
+    d.places.open_garden(mut s)
+    s.stand.grow = s.stand.maximized
+    d.turn_widget(mut s)
+    if s.stand.start_hidden && d.here.tray && s.recovery is .None {
+        s.shown = false
+        if d.mac { desk.dock(false) }
+    }
+    d.was_up = s.shown
+    d.tell_screens(mut s)
+    w.outside = .Some(move d)
+    w.news.push(.Desktop)
+}
+
+/// Whether Tilth is installed: its typefaces lie beside the program then. One that is only built has them elsewhere, and never registers itself with the system.
+priv fn beside_its_fonts(exe: str) -> bool needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let near = std.path.join_in(flavor, std.path.join_in(flavor, (std.path.parent_view_in(flavor, exe) ?? "").to_owned(), "fonts"), app.theme.FONT_FILES[0])
+    (try std.sys.Fs.stat(near)).is_ok()
+}
+
+/// A turn of the loop: what the system said, and each part looking after itself. What they want of the garden is asked for and done in the same turn.
+pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return }
+    d.hear_system(mut s, mut w.news)
+    s.wait.system_fd = desk.wait_fd() ?? -1
+    s.close_hides = d.here.tray && s.read.is_some() && s.recovery is .None && closes_to_tray(s)
+    d.leave_full(mut s)
+    if s.stand.raise && s.shown && desk.raise() {
+        s.stand.raise = false
+        s.stand.minimized = false
+    }
+    if s.stand.grow && s.shown && desk.maximize() { s.stand.grow = false }
+    if d.was_up != s.shown {
+        d.was_up = s.shown
+        if !s.shown {
+            d.places.keep_garden()
+            d.notices.hidden = true
+            if d.mac { desk.dock(false) }
+        }
+    }
+    if d.recording && !(s.shown && s.room.focused) && d.record(false) {
+        d.tell_screens(mut s)
+        w.news.push(.Desktop)
+    }
+    d.step_link(mut s, mut w.track, mut w.news)
+    d.look_over(mut s)
+    d.places.drag_widget(mut s)
+    let kept = std.mem.take(mut w.keeper)
+    if move kept is .Some(k) {
+        d.notices.look(mut k, s, w.news, d.mac)
+        w.put(move k)
+    }
+    d.look_tray(s, w.news, w.read_at)
+    w.outside = .Some(move d)
+}
+
+priv fn closes_to_tray(s: State) -> bool { if s.read is .Some(g) { rules.desktop.desktop_from(g.settings, rules.desktop.Here { tray: true, installed: false, at_login: false, mac: false, titles_list: .Accessibility }, []).close_to_tray } else { false } }
+
+/// The tray reads as the garden does now. It is looked at when something happened, and once a minute.
+pub fn Outside.look_tray(mut d: Outside, s: State, news: [News], read_at: i64) needs { desk.Sys } {
+    if !d.here.tray { return }
+    let minute = s.wall_ms / 60000
+    let due = d.tray.again || minute != d.tray.minute
+    for n in news { if n is .Read || n is .Desktop || n is .Tick(_) { due = true } }
+    if !due { return }
+    d.tray.minute = minute
+    d.tray.look(rules.desktop.view_of(if s.read is .Some(g) { .Some(glance_of(g, read_at, s.wall_ms)) } else { .None }), d.mac)
+}
+
+/// The garden's window was closed. Where a tray icon is up it goes there and everything goes on; else Tilth quits. True when it is hidden or about to be.
+pub fn State.close_garden(mut s: State) -> bool {
+    if !s.close_hides {
+        s.quit = true
+        return false
+    }
+    // A Mac's window in full screen would leave a black screen behind, so it comes out of that first.
+    if s.stand.full { s.stand.leaving = .Some(s.mono_real()) } else { s.shown = false }
+    true
+}
+
+/// A window on its way out of full screen is hidden once it is out, or after 3 s.
+pub fn Outside.leave_full(d: Outside, mut s: State) needs { desk.Sys } {
+    let .Some(since) = s.stand.leaving else { return }
+    if s.stand.full { desk.leave_full() }
+    s.stand.full = false
+    if desk.own().full && s.mono_real() - since < 3000 { return }
+    s.stand.leaving = .None
+    s.shown = false
+}
+
+/// Ends all of it, as Tilth quits: the lock lets go, the icon goes, and the garden's place is kept.
+pub fn Work.leave(mut w: Work) needs { std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return }
+    d.end_link()
+    d.tray_down()
+    d.places.keep_garden()
+}
+
+pub fn Outside.tray_down(d: Outside) needs { desk.Sys } { if d.here.tray { desk.tray_hide() } }
+
+/// Another garden is open, after an import or a recovery: its hotkeys and its widget.
+pub fn Outside.garden_opened(mut d: Outside, mut s: State) needs { desk.Sys } {
+    d.load_keys(s)
+    s.stand.cover = false
+    d.turn_widget(mut s)
+}
+
+/// The desktop as an answer.
+pub fn Outside.answer(d: Outside, mut s: State) -> Answer {
+    d.tell_screens(mut s)
+    if s.desktop.desktop is .Some(seen) { .Good(.Desktop(seen.clone())) } else { .Bad(store.backup.SHUT) }
+}
+
 /// Answers one of the desktop's asks.
-pub fn Outside.carry(mut d: Outside, mut s: State, ask: Ask, mut news: Vec<News>) -> Answer needs { desk.Sys } {
+pub fn Outside.carry(mut d: Outside, mut s: State, ask: Ask, mut news: Vec<News>) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys } {
     match ask {
         .System => d.hear_system(mut s, mut news)
-        .OpenGarden { compose } => open_garden(mut s, compose, mut news)
+        .OpenGarden { compose } => d.open_garden(mut s, compose, mut news)
         .Quit => { s.quit = true }
         .Desktop => {
-            d.tell_screens(mut s)
-            return if s.desktop.desktop is .Some(seen) { .Good(.Desktop(seen.clone())) } else { .Bad(store.backup.SHUT) }
+            if d.here.installed && d.here.stays { d.here.at_login = desk.login.at_login() }
+            return d.answer(mut s)
         }
-        .LinkDo { .. } => return .Bad(rules.link.NO_LOCK)
-        .AskTitles => { let _ = desk.ask_titles() }
+        .SetAutostart { on } => {
+            if !d.here.installed { return .Bad(rules.desktop.NO_AUTOSTART) }
+            if !d.here.stays { return .Bad(rules.desktop.MOVE_FIRST) }
+            let why = desk.login.set(on)
+            d.here.at_login = desk.login.at_login()
+            if why is .Some(text) { return .Bad(text.clone()) }
+            news.push(.Desktop)
+            return d.answer(mut s)
+        }
+        .RecordHotkey { on } => {
+            if d.record(on) {
+                d.tell_screens(mut s)
+                news.push(.Desktop)
+            }
+        }
+        .LinkDo { action } => return d.link_do(mut s, action, mut news)
+        .SetUpLink => {
+            try { link.set_up_link(d.dir)? } catch { e => return .Bad(e.message) }
+        }
+        .AskTitles => { if !desk.titles_allowed() && !desk.ask_titles() { return .Bad(desk.mac.no_pane(d.here.titles_list)) } }
+        .Restart => {
+            if !d.mac { return .Bad(desk.mac.NO_RESTART) }
+            if !desk.mac.start_after(desk.pid(), desk.exe(), desk.folders.APP_ID) {
+                std.sys.Stdio.eprintln("tilth: no restart")
+                return .Bad(desk.mac.NO_RESTART)
+            }
+            s.quit = true
+        }
         _ => {}
     }
     .Good(.Done)
 }
 
+/// The desktop's asks that are kept in the garden's settings: the widget, and the hotkeys.
+priv fn in_settings(ask: Ask) -> bool {
+    match ask {
+        .SetWidget { .. } => true
+        .SetHotkey { .. } => true
+        _ => false
+    }
+}
+
+/// Answers those. The garden is read again after it, so its settings are the new ones.
+pub fn Work.carry_kept(mut w: Work, mut k: app.keeper.Keeper, mut d: Outside, mut s: State, ask: Ask) -> Answer needs { std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
+    if !k.is_open() { return .Bad(store.backup.SHUT) }
+    match ask {
+        .SetWidget { on } => {
+            try { store.settings.put_tx(mut k.home.garden, rules.desktop.WIDGET_KEY, if on { "1" } else { "0" }, s.wall_ms)? } catch { e => return .Bad(e.message) }
+            w.hear(mut k, mut s, true)
+            d.turn_widget(mut s)
+        }
+        .SetHotkey { action, keys } => {
+            let refused = d.change_key(mut k, action, keys, s.wall_ms)
+            // The recording is over whatever came of it, and every hotkey is held again.
+            let _ = d.record(false)
+            w.hear(mut k, mut s, true)
+            d.tell_link_keys(mut s, mut w.news)
+            if refused is .Some(why) {
+                d.tell_screens(mut s)
+                w.news.push(.Desktop)
+                return .Bad(why.clone())
+            }
+        }
+        _ => {}
+    }
+    w.news.push(.Desktop)
+    d.answer(mut s)
+}
+
 /// Reads everything that has happened since the last time.
-pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys } {
+pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
     while desk.next() is .Some(e) {
         match e {
-            .Show => open_garden(mut s, false, mut news)
+            .Show => d.open_garden(mut s, false, mut news)
             .Settings => {
-                open_garden(mut s, false, mut news)
+                d.open_garden(mut s, false, mut news)
                 news.push(.Settings)
             }
             .Tray(up) => {
                 d.here.tray = up
+                d.tray.again = true
                 d.tell_screens(mut s)
                 news.push(.Desktop)
             }
             .Hotkey(.Toggle) => s.ask(.Shell, "", .Toggle)
-            .Hotkey(.Open) => open_garden(mut s, false, mut news)
-            .TrayClick => open_garden(mut s, false, mut news)
-            .NoteClick => open_garden(mut s, false, mut news)
-            _ => {}
+            .Hotkey(.Open) => d.open_garden(mut s, false, mut news)
+            .Hotkey(.Widget) => s.ask(.Shell, "", .SetWidget { on: !wants_widget(s) })
+            .Hotkey(.Link) => d.turn_link(mut s, mut news)
+            .Menu(act) => {
+                d.tray.again = true
+                match act {
+                    .Toggle => s.ask(.Shell, "", .Toggle)
+                    .Open => d.open_garden(mut s, false, mut news)
+                    .Widget => s.ask(.Shell, "", .SetWidget { on: !wants_widget(s) })
+                    .Quit => { s.quit = true }
+                    _ => {}
+                }
+            }
+            .TrayClick => d.open_garden(mut s, false, mut news)
+            .NoteClick => d.open_garden(mut s, false, mut news)
         }
     }
-}
-
-/// Whether the user is at the link the session is locked to. None when it is not locked.
-pub fn Outside.on_link(d: Outside) -> Option<bool> { d.lock.where_is() }
-
-/// Fails when a session cannot be locked to this link. It is asked before the session starts.
-pub fn Outside.ready_for(d: Outside, link: str) fails { rules.names.Refused } {
-    let _ = rules.link.clean_link(link)?
-    d.lock.check_ready()?
 }

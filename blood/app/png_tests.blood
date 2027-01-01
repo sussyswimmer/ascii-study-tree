@@ -1,0 +1,36 @@
+namespace app.png
+
+priv fn must(file: [u8]) -> Image { read(file) ?? Image { w: 0, h: 0, rgba: [] } }
+
+test "the tray's pictures are read" {
+    let plain = must(assets.TRAY)
+    let marked = must(assets.TRAY_RUNNING)
+    assert plain.w == 32 && plain.h == 32 && plain.rgba.len() == 32 * 32 * 4
+    assert marked.w == 32 && marked.h == 32
+    // A session marks the icon.
+    assert plain != marked
+    // A Mac tints the picture itself: nothing but black and how much of it.
+    for file in [must(assets.TRAY_MAC), must(assets.TRAY_MAC_RUNNING)] {
+        assert file.w == 44 && file.h == 44
+        let seen = false
+        for i in 0u64..44 * 44 {
+            assert file.rgba[i * 4] == 0 && file.rgba[i * 4 + 1] == 0 && file.rgba[i * 4 + 2] == 0
+            if file.rgba[i * 4 + 3] == 255 { seen = true }
+        }
+        assert seen
+    }
+}
+
+test "what is no such picture is none" {
+    let none: Vec<u8> = []
+    assert read(none) is .None
+    let short: Vec<u8> = []
+    for i in 0u64..300 { short.push(assets.TRAY[i]) }
+    // Cut off.
+    assert read(short) is .None
+    let palette: Vec<u8> = []
+    for i in 0u64..assets.TRAY.len() { palette.push(assets.TRAY[i]) }
+    palette[25] = 3
+    // Another kind of colour.
+    assert read(palette) is .None
+}

@@ -424,10 +424,18 @@ test "closing the garden's window quits, or hides it where a tray icon is up; th
     s.overlay_on = true
     app.on(mut s, .Closed(.Widget), mut cmds)
     app.on(mut s, .Closed(.Overlay), mut cmds)
-    assert !s.widget_on && !s.overlay_on && !s.quit && cmds.is_empty()
+    // The widget's own close is a setting, so the work turns it off.
+    assert s.take_asks()[0].ask == Ask.SetWidget { on: false }
+    assert !s.overlay_on && !s.quit && cmds.is_empty()
     s.close_hides = true
     app.on(mut s, .Closed(.Garden), mut cmds)
     assert !s.shown && !s.quit && cmds.is_empty() && !s.ticking()
+    // A window with a screen of its own leaves that first, and is hidden after.
+    s.shown = true
+    s.stand.full = true
+    app.on(mut s, .Closed(.Garden), mut cmds)
+    assert s.shown && !s.quit && s.stand.leaving is .Some(_)
+    s.stand.full = false
     s.close_hides = false
     s.shown = true
     app.on(mut s, .Closed(.Garden), mut cmds)
@@ -475,7 +483,12 @@ test "the widget and the overlay are windows of their own with named controls" {
     let close = ui.key("page").child("widget").child("head").child("close").child("action")
     assert w.a11y.speak(close) == "Close the widget, button"
     w.input_with(mut s, .Activate { id: close }, widget_draw, drive)
-    assert !s.widget_on
+    assert s.take_asks()[0].ask == Ask.SetWidget { on: false }
+    // What no control takes is a hand on the window, until it is let go.
+    w.input_with(mut s, .Down { x: 120.0, y: 110.0 }, widget_draw, drive)
+    assert s.stand.held
+    w.input_with(mut s, .Up { x: 120.0, y: 110.0 }, widget_draw, drive)
+    assert !s.stand.held
 
     let o = ui.Scene.open<Msg>(256, 560.0, 300.0)
     o.prefer(.Instant)

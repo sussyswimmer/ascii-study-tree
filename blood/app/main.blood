@@ -26,8 +26,22 @@ pub const GARDEN_FONT: str = "JetBrainsMono-Regular.ttf"
 pub fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     match w {
         .Garden => draw_window(s, mut v)
-        .Widget => v.scope("page", { (move m: app.widget.Msg) -> Msg => Msg.WidgetPage(move m) }, { mut c => app.widget.draw(s, mut c) })
+        .Widget => {
+            v.scope("page", { (move m: app.widget.Msg) -> Msg => Msg.WidgetPage(move m) }, { mut c => app.widget.draw(s, mut c) })
+            // What the page leaves of a press takes hold of the window: it has no title bar to be dragged by.
+            v.on_input(hold)
+        }
         .Overlay => v.scope("page", { (move m: app.overlay.Msg) -> Msg => Msg.OverlayPage(move m) }, { mut c => app.overlay.draw(s, mut c) })
+    }
+}
+
+/// A hand on the widget's picture moves the widget.
+priv fn hold(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { .. } => .Send(.WidgetHeld(.Some(ui.app.Point { x: e.x, y: e.y })))
+        .Up { .. } => .Send(.WidgetHeld(.None))
+        .Cancel => .Send(.WidgetHeld(.None))
+        _ => .Pass
     }
 }
 
@@ -226,15 +240,9 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Closed(w) => {
             match w {
                 .Garden => {
-                    if s.close_hides {
-                        s.shown = false
-                        s.garden.away()
-                    } else {
-                        s.quit = true
-                        cmds.quit()
-                    }
+                    if !s.close_garden() { cmds.quit() } else if !s.shown { s.garden.away() }
                 }
-                .Widget => { s.widget_on = false }
+                .Widget => s.ask(.Shell, "", .SetWidget { on: false })
                 .Overlay => { s.overlay_on = false }
             }
         }
@@ -249,7 +257,11 @@ pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Close => { s.panel = Panel.None }
-        .Widget(on) => { s.widget_on = on }
+        .Widget(on) => s.ask(.Shell, "", .SetWidget { on })
+        .WidgetHeld(at) => {
+            s.stand.held = at.is_some()
+            if at is .Some(p) { s.stand.held_at = p }
+        }
         .Overlay(on) => { s.overlay_on = on }
         .Still(on) => {
             pause_motion(mut s, on)

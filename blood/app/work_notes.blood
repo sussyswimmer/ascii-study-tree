@@ -1,0 +1,92 @@
+/// The system's notices (spec 2.8): a plant, the day's goal and a lucky visitor while the garden is out of sight, a streak at risk from 20:00, and once, that
+/// Tilth still runs in the tray. None names an app, a site or a window's title. Their words and when they may go out are in `rules.desktop`.
+namespace app
+
+pub const NOTICE_TITLE: str = "Tilth"
+const TOLD_KEY: str = "close.told"
+const RISK_KEY: str = "notify.streak.day"
+
+pub struct Notices {
+    /// The latest visitor there has been, so one that was here at the start is not told as new. None before the first tick.
+    visitor: Option<i64> = .None
+    /// The garden's window was closed, and whether to say where Tilth is now has not been looked at.
+    hidden: bool = false
+    /// The minute the streak was last looked at.
+    minute: i64 = -1
+}
+
+/// Whether a visitor has come since the last time this was asked.
+pub fn Notices.visitor_came(mut n: Notices, visit: Option<rules.Visit>) -> bool {
+    let came: i64 = if visit is .Some(v) { v.arrived_at } else { 0 }
+    let before = n.visitor
+    n.visitor = .Some(std.num.max(before ?? 0, came))
+    if before is .Some(b) { came > b } else { false }
+}
+
+/// What the news of this turn asks to be told, with the kind each is.
+pub fn Notices.from_news(mut n: Notices, s: State, news: [News]) -> Vec<(rules.desktop.Note, str)> {
+    let out: Vec<(rules.desktop.Note, str)> = []
+    for e in news {
+        match e {
+            .Planted(p) => out.push((.Plant, rules.desktop.plant_text(p.species, p.rarity, p.is_new)))
+            .Goal(_) => out.push((.Goal, rules.desktop.GOAL_TEXT))
+            .Tick(_) => {
+                let visit: Option<rules.Visit> = if s.read is .Some(g) { g.visit } else { .None }
+                if n.visitor_came(visit) && visit is .Some(v) && rules.visitors.arrival_text(rules.visitors.visitor_catalog(), v) is .Some(text) { out.push((.Visitor, text.clone())) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn prefs_of(g: rules.Garden) -> rules.desktop.Prefs {
+    rules.desktop.Prefs.of(rules.desktop.desktop_from(g.settings, rules.desktop.Here { tray: true, installed: false, at_login: false, mac: false, titles_list: .Accessibility }, []).notify)
+}
+
+/// Sends what there is to send now.
+pub fn Notices.look(mut n: Notices, mut k: app.keeper.Keeper, s: State, news: [News], mac: bool) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    let told = n.from_news(s, news)
+    let .Some(g) = s.read else { return }
+    if !k.is_open() { return }
+    let prefs = prefs_of(g)
+    let minute = s.zone.minute_of_day(s.wall_ms)
+    for (kind, text) in told { if prefs.allows(kind, minute, s.in_sight() && s.room.focused) { let _ = send(text) } }
+    if n.hidden {
+        n.hidden = false
+        tell_hidden(mut k, prefs, minute, s.wall_ms, mac)
+    }
+    let due = s.wall_ms / 60000 != n.minute
+    for e in news { if e is .Read { due = true } }
+    if !due { return }
+    n.minute = s.wall_ms / 60000
+    let risk = try { streak_risk(mut k, g, prefs, s.zone.day(s.wall_ms), minute, s.wall_ms)? } catch { e => {
+        said("the streak was not looked at", e)
+        .None
+    } }
+    if risk is .Some(text) { let _ = send(text) }
+}
+
+priv fn send(text: str) -> bool needs { std.sys.Stdio, desk.Sys } {
+    let sent = desk.notify(NOTICE_TITLE, text)
+    if !sent { std.sys.Stdio.eprintln("tilth: a notification was not sent") }
+    sent
+}
+
+/// The first time the window is closed to the tray, says so. In quiet hours it waits for a later close.
+priv fn tell_hidden(mut k: app.keeper.Keeper, prefs: rules.desktop.Prefs, minute: i64, now: i64, mac: bool) needs { std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    try {
+        if store.settings.value(mut k.home.garden, TOLD_KEY)?.is_some() || !prefs.allows(.Hidden, minute, false) { return }
+        if send(rules.desktop.hidden_text(mac)) { store.settings.put_tx(mut k.home.garden, TOLD_KEY, "1", now)? }
+    } catch { e => said("the note about the tray", e) }
+}
+
+/// The words when today may cost the streak, once a day. In quiet hours the day is spent all the same, and nothing is sent later.
+pub fn streak_risk(mut k: app.keeper.Keeper, g: rules.Garden, prefs: rules.desktop.Prefs, today: str, minute: i64, now: i64) -> Option<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    // Just past midnight the garden is still yesterday's until it is read again.
+    if g.today.date != today || !prefs.risk_time(minute, today, .None) { return .None }
+    if !prefs.risk_time(minute, today, store.settings.value(mut k.home.garden, RISK_KEY)?) { return .None }
+    let .Some(text) = rules.desktop.risk_text(g.today.focused_s, g.today.goal_s, g.streak.current, g.streak.freeze_left) else { return .None }
+    store.settings.put_tx(mut k.home.garden, RISK_KEY, today, now)?
+    if prefs.is_quiet(minute) { .None } else { .Some(text) }
+}

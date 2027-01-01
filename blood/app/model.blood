@@ -138,6 +138,8 @@ pub struct State {
     /// The widget and the lock-in overlay, each a window of its own while on.
     pub widget_on: bool = false
     pub overlay_on: bool = false
+    /// How the windows stand (work_windows.blood).
+    pub stand: Stand = Stand {}
 
     // ---- what is known: kept fresh by the loop (work.blood), only read by the screens ----
     /// What the store last gave. None while the garden is shut. Its `settings` are all the settings there are.
@@ -236,6 +238,8 @@ pub enum Msg {
     Open(Panel)
     Close
     Widget(bool)
+    /// The widget was taken hold of by its picture, or let go.
+    WidgetHeld(Option<ui.app.Point>)
     Overlay(bool)
     Still(bool)
     /// Time for the loop to do one of its own things: a look at what is in front, the minute's tick.

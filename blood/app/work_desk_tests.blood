@@ -1,0 +1,73 @@
+/// The desktop's asks with a garden in a test folder: what is kept in its settings, and what is refused in which words.
+namespace app
+
+test "desktop: the widget is a setting of the garden, and shows when it is on" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("widget")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        std.test.assert_eq("on", if asked(mut w, mut s, .SetWidget { on: true }) is .Good(.Desktop(d)) { d.widget_on } else { false }, true)
+        assert s.widget_on
+        std.test.assert_eq("told", news_of(mut w), "read, desktop")
+        let _ = asked(mut w, mut s, .SetWidget { on: false })
+        assert !s.widget_on
+        std.test.assert_eq("kept", if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.WIDGET_KEY) == .Some("0") } else { false }, true)
+        w.close(s)
+    }
+}
+
+test "desktop: a hotkey that is none is refused with the row's words, and nothing is saved" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("keys")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        assert asked(mut w, mut s, .SetHotkey { action: .Open, keys: "G" }) is .Bad(why) && !why.is_empty()
+        assert if s.read is .Some(g) { g.settings.lookup_str(rules.desktop.setting_of(.Open)) is .None } else { false }
+        w.close(s)
+    }
+}
+
+test "desktop: what this computer cannot do is refused in its own words" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("cannot")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // One that was only built never puts itself in the login.
+        std.test.assert_eq("login", asked(mut w, mut s, .SetAutostart { on: true }), .Bad(rules.desktop.NO_AUTOSTART))
+        std.test.assert_eq("nothing is locked", asked(mut w, mut s, .LinkDo { action: .Back }), .Bad(rules.link.NO_LOCK))
+        let id = subject_of(mut w, mut s, "Economics")
+        std.test.assert_eq("no link", asked(mut w, mut s, .Start { subject_id: id.clone(), link: .Some("nonsense"), whole: false }), .Bad(rules.link.NOT_A_LINK))
+        std.test.assert_eq("no browser", asked(mut w, mut s, .Start { subject_id: id, link: .Some("https://example.com/page"), whole: false }), .Bad(rules.link.NOT_READY))
+        assert if s.read is .Some(g) { g.open_session is .None } else { false }
+        w.close(s)
+    }
+}
+
+test "desktop: Start with nothing to start opens the garden with the composer ready" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("toggle")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        s.shown = false
+        w.carry(mut s, Asked { who: .Shell, tag: "", ask: .Toggle })
+        for a in move s.take_asks() { w.carry(mut s, move a) }
+        assert s.shown && s.stand.raise
+        std.test.assert_eq("the composer", news_of(mut w).contains("compose"), true)
+        w.close(s)
+    }
+}
+
+test "desktop: closed to the tray, or quit without one" {
+    let s = State.new()
+    s.close_hides = true
+    assert s.close_garden() && !s.shown && !s.in_sight()
+    s.shown = true
+    s.stand.minimized = true
+    assert !s.in_sight()
+    s.close_hides = false
+    assert !s.close_garden() && s.quit
+}

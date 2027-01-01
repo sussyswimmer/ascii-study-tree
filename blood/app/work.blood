@@ -68,10 +68,9 @@ pub fn Work.open(mut s: State, dir: str) -> Work needs { std.sys.Fs, std.sys.Ran
         }
         .Err(e) => { s.recovery = .Some(rules.Recovery { kind: .Busy, reason: e.message, backup: .None }) }
     }
-    if s.read is .Some(g) && g.settings.lookup_str("motion") == .Some("paused") { s.still = true }
     let outside = Outside.new()
     outside.tell_screens(mut s)
-    s.link = outside.lock.state()
+    s.link = outside.link_state()
     w.outside = .Some(move outside)
     w.news.push(.Desktop)
     s.wait.look = true
@@ -93,7 +92,7 @@ priv fn Work.reply(mut w: Work, who: For, tag: str, move answer: Answer) { w.rep
 pub fn Work.answer(mut w: Work, a: Asked, move answer: Answer) { w.reply(a.who, a.tag, move answer) }
 
 /// Does one thing. Whatever it changed is in the state before its answer goes out. The answer waits in `take_replies`: at once for most, later for what a thread does.
-pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys } {
     let taken = std.mem.take(mut w.sample)
     if move taken is .Some(world) {
         let answer = world.carry(mut s, a.ask.clone(), mut w.news)
@@ -101,7 +100,7 @@ pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env,
         w.reply(a.who, a.tag, move answer)
         return
     }
-    if for_desk(a.ask) {
+    if for_desk(a.ask) && !in_settings(a.ask) {
         let held = std.mem.take(mut w.outside)
         if move held is .Some(outside) {
             let answer = outside.carry(mut s, a.ask, mut w.news)
@@ -138,13 +137,22 @@ pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env,
         w.put(move k)
         w.reply(a.who, a.tag, move answer)
     } else {
+        // With no garden to start in, the tray and the hotkey show why.
+        if a.ask is .Toggle { s.ask(.Shell, "", .OpenGarden { compose: true }) }
         w.reply(a.who, a.tag, .Bad(store.backup.SHUT))
     }
 }
 
 /// Does what an ask wants of the garden, and reads the garden again when it may have changed.
-priv fn Work.with_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+priv fn Work.with_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
     let now = now_of(s)
+    if in_settings(ask) {
+        let held = std.mem.take(mut w.outside)
+        let .Some(d) = move held else { return .Bad(store.backup.SHUT) }
+        let answer = w.carry_kept(mut k, mut d, mut s, ask)
+        w.outside = .Some(move d)
+        return answer
+    }
     match ask {
         .Look => {
             let on_link: Option<bool> = if w.outside is .Some(o) { o.on_link() } else { .None }
@@ -172,20 +180,50 @@ priv fn Work.with_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, as
                 s.ask(.Shell, "", move does)
                 return .Good(.Done)
             }
-            return w.with_garden(mut k, mut s, does)
+            let did = w.with_garden(mut k, mut s, does)
+            if did is .Bad(_) { s.ask(.Shell, "", .OpenGarden { compose: true }) }
+            return did
         }
-        .Start { link, .. } => {
-            if link is .Some(address) {
-                if w.outside is .Some(o) {
-                    try { o.ready_for(address)? } catch { e => return .Bad(e.message) }
-                }
-            }
-        }
+        .Start { link: address, whole, .. } => { if address is .Some(to) { return w.start_locked(mut k, mut s, ask, to, whole) } }
         _ => {}
     }
-    let answer: Answer = try { .Good(from_garden(mut k, ask, now)?) } catch { e => .Bad(e.message) }
+    w.ask_garden(mut k, mut s, ask)
+}
+
+priv fn Work.ask_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+    let answer: Answer = try { .Good(from_garden(mut k, ask, now_of(s))?) } catch { e => .Bad(e.message) }
     if answer is .Good(.Session(_)) { w.track.stay_awake(true) }
     w.hear(mut k, mut s, !reads_only(ask))
+    // A setting of the desktop's has the screens that show it told, as the store itself tells nothing of it.
+    if answer is .Good(_) && ask is .Set { key, .. } && desktop_setting(key) {
+        if w.outside is .Some(o) { o.tell_screens(mut s) }
+        w.news.push(.Desktop)
+    }
+    answer
+}
+
+priv fn desktop_setting(key: str) -> bool {
+    let name = rules.classify.trim(key)
+    name == rules.desktop.CLOSE_KEY || name == rules.desktop.PLANT_KEY || name == rules.desktop.GOAL_KEY || name == rules.desktop.STREAK_KEY || name == rules.desktop.QUIET_KEY
+}
+
+/// Starts a session that is locked to a link. The lock is made ready first, so what cannot be locked starts nothing.
+priv fn Work.start_locked(mut w: Work, mut k: app.keeper.Keeper, mut s: State, ask: Ask, address: str, whole: bool) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys, link.Sys } {
+    let held = std.mem.take(mut w.outside)
+    let .Some(d) = move held else { return .Bad(rules.link.NO_LOCK) }
+    let keys = ""
+    let why: Option<str> = .None
+    try { keys = d.ready_for(address)? } catch { e => { why = .Some(e.message) } }
+    if why is .Some(text) {
+        // The row of the hotkey may say more now.
+        d.tell_screens(mut s)
+        w.news.push(.Desktop)
+        w.outside = .Some(move d)
+        return .Bad(text.clone())
+    }
+    let answer = w.ask_garden(mut k, mut s, ask)
+    if answer is .Good(.Session(x)) { d.begin_link(mut s, x.id, address, whole, keys, mut w.news) } else { d.not_begun(mut s, mut w.news) }
+    w.outside = .Some(move d)
     answer
 }
 
@@ -207,7 +245,7 @@ pub fn Work.hear(mut w: Work, mut k: app.keeper.Keeper, mut s: State, force: boo
                 w.news.push(.Sample(move e))
             }
             .Lockin(l) => {
-                s.overlay_on = l.show
+                s.overlay_on = l.show || s.stand.cover
                 s.lockin = if l.show { .Some(move l) } else { .None }
                 w.news.push(.Lockin)
             }
@@ -237,6 +275,11 @@ priv fn Work.reread(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs {
     } }
     let before = if s.read is .Some(was) && was.seed == g.seed { was.open_session.is_some() } else { false }
     if before && g.open_session is .None { s.garden.celebrate() }
+    // The garden's wish for motion is followed as it changes, with a setting or with another garden. A still picture asked for otherwise stays so.
+    let wants = g.settings.lookup_str("motion") == .Some("paused")
+    let wanted = if s.read is .Some(was) && was.seed == g.seed { was.settings.lookup_str("motion") == .Some("paused") } else { false }
+    let another = if s.read is .Some(was) { was.seed != g.seed } else { false }
+    if wants != wanted || another { s.still = wants }
     // What the last sample said holds while samples drive a session, and no longer.
     if !(g.open_session is .Some(open) && open.state is .Some(_)) { s.sample = .None }
     s.garden.show(g, s.wall_ms)
@@ -262,7 +305,7 @@ pub fn Work.busy(w: Work) -> bool { w.jobs > 0 }
 pub fn Work.garden_away(w: Work) -> bool { w.lent }
 
 /// Takes back what a thread has done, and then does what waited for the garden.
-pub fn Work.finish(mut w: Work, mut s: State, move d: app.slow.Done) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.Sys } {
+pub fn Work.finish(mut w: Work, mut s: State, move d: app.slow.Done) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys } {
     let keeper = d.garden()
     let end = d.end()
     w.jobs -= 1
@@ -277,7 +320,12 @@ pub fn Work.finish(mut w: Work, mut s: State, move d: app.slow.Done) needs { std
         }
         w.hear(mut k, mut s, true)
         if end.replaced {
-            if w.outside is .Some(o) { o.tell_screens(mut s) }
+            let held = std.mem.take(mut w.outside)
+            if move held is .Some(o) {
+                if k.is_open() { o.garden_opened(mut s) }
+                o.tell_screens(mut s)
+                w.outside = .Some(move o)
+            }
             w.news.push(.Desktop)
             w.news.push(.Another)
         }
@@ -297,7 +345,7 @@ pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio } 
         s.opening = opening
         w.news.push(.Opening)
     }
-    if w.was_shown != s.shown {
+    if w.was_shown != s.in_sight() {
         w.news.push(.Shown)
         s.owed = true
     }
@@ -305,16 +353,16 @@ pub fn Work.pass(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio } 
     if move kept is .Some(k) {
         w.pass_garden(mut k, mut s)
         w.put(move k)
-    } else if !w.lent { w.was_shown = s.shown }
+    } else if !w.lent { w.was_shown = s.in_sight() }
 }
 
 priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State) needs { std.sys.Fs, std.sys.Stdio } {
     let now = now_of(s)
-    let turned = w.was_shown != s.shown
+    let turned = w.was_shown != s.in_sight()
     let due = if w.passed_at is .Some(at) { now.mono_ms - at >= 1000 } else { true }
     if !turned && !due { return }
     w.passed_at = .Some(now.mono_ms)
-    let again = turned && s.shown
+    let again = turned && s.in_sight()
     if k.home.garden.zone != s.zone {
         k.home.garden.set_zone(s.zone)
         again = true
@@ -323,7 +371,7 @@ priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State) ne
     if s.read is .Some(g) && rules.lucky.visit_due(g.visit, g.stretch_s, g.open_session.is_some(), now.ms) && now.ms - w.read_at >= 60000 { again = true }
     if k.is_open() {
         if again { w.hear(mut k, mut s, true) }
-        for step in rules.visits.seen_steps(w.was_shown, s.shown, w.quiet) {
+        for step in rules.visits.seen_steps(w.was_shown, s.in_sight(), w.quiet) {
             match step {
                 .Ask => {
                     let new = try { store.seen.whats_new(mut k.home.garden, now.ms)? } catch { e => {
@@ -335,10 +383,10 @@ priv fn Work.pass_garden(mut w: Work, mut k: app.keeper.Keeper, mut s: State) ne
                 .Mark => w.mark(mut k, now)
             }
         }
-        if s.shown && now.ms - w.marked_at >= rules.visits.SEEN_EVERY_MS { w.mark(mut k, now) }
+        if s.in_sight() && now.ms - w.marked_at >= rules.visits.SEEN_EVERY_MS { w.mark(mut k, now) }
         w.quiet = false
     }
-    w.was_shown = s.shown
+    w.was_shown = s.in_sight()
 }
 
 /// Marks the garden seen as it is now.
@@ -361,7 +409,7 @@ pub fn Work.close(move w: Work, s: State) needs { std.sys.Fs, std.sys.Stdio, des
     if move kept is .Some(k) {
         if k.is_open() {
             try { k.tick(now)? } catch { e => said("last tick failed", e) }
-            if s.shown { w.mark(mut k, now) }
+            if s.in_sight() { w.mark(mut k, now) }
         }
         k.close()
     }
