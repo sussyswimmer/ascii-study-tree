@@ -524,9 +524,8 @@ test "the sidebar's entries name what they open and open it; Garden goes back to
     assert r.s.panel is .Rules
     r.press(nav_id("inbox"))
     assert r.s.panel is .Inbox
-    let settings = side_id().child("in").child("foot").child("settings").child("action")
-    assert r.say(settings) == "Settings, button"
-    r.press(settings)
+    assert r.say(settings_id()) == "Settings, button"
+    r.press(settings_id())
     assert r.s.panel is .Settings
 }
 
@@ -698,6 +697,26 @@ test "a card closed with the pointer gives the keyboard back without a ring" {
     assert !r.s.card_open()
     assert r.w.focused() == rail_button("settings")
     assert !r.w.focus_visible()
+}
+
+test "a card closed beside a pinned sidebar gives the keyboard to the entry that opens it" {
+    let r = rig()
+    r.hover_open()
+    r.press(pin_id())
+    r.show()
+    let entries = [nav_id("inbox"), nav_id("stats"), nav_id("collection"), nav_id("rules"), settings_id()]
+    let cards: Vec<app.Panel> = [.Inbox, .Stats, .Collection, .Rules, .Settings]
+    for i in 0..cards.len() {
+        r.input(.Focus { id: ui.Id.none() })
+        r.show()
+        r.run(.Open(cards[i].clone()))
+        r.show()
+        assert r.w.focused() == r.s.card_id()
+        r.key(.Escape)
+        r.show()
+        assert !r.s.card_open()
+        assert r.w.focused() == entries[i]
+    }
 }
 
 test "a card opened from a sidebar that has gone gives the keyboard to the subject's badge" {

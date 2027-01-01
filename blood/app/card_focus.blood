@@ -48,16 +48,16 @@ pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>) {
 
 priv fn way_back(s: app.State, w: ui.Scene<app.Msg>) -> ui.Id {
     // Its button in the rail, or its entry where the sidebar lies over the rail.
-    let (button, entry): (app.sidebar.Rail, str) = match s.panel {
-        .Inbox => (.Inbox, "inbox")
-        .Stats => (.Stats, "stats")
-        .Collection => (.Collection, "collection")
-        .Rules => (.Rules, "rules")
-        .Settings => (.Settings, "settings")
-        .Subject(id) => (.Subject(id.clone()), "home")
+    let (button, entry): (app.sidebar.Rail, ui.Id) = match s.panel {
+        .Inbox => (.Inbox, app.sidebar.nav_id("inbox"))
+        .Stats => (.Stats, app.sidebar.nav_id("stats"))
+        .Collection => (.Collection, app.sidebar.nav_id("collection"))
+        .Rules => (.Rules, app.sidebar.nav_id("rules"))
+        .Settings => (.Settings, app.sidebar.settings_id())
+        .Subject(id) => (.Subject(id.clone()), app.sidebar.nav_id("home"))
         .None => return ui.Id.none()
     }
-    let ways = [s.card_focus.from, app.sidebar_rail.id_of(button), app.sidebar.opener_id(), app.sidebar.nav_id(entry), app.sidebar.nav_id("home")]
+    let ways = [s.card_focus.from, app.sidebar_rail.id_of(button), app.sidebar.opener_id(), entry, app.sidebar.nav_id("home")]
     for id in ways {
         if !id.is_none() && id != picture() && w.control(id) is .Some(_) { return id }
     }

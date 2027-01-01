@@ -355,7 +355,7 @@ priv fn walked(height: f32, back: bool) -> Vec<str> {
     r.turn()
     let heard: Vec<str> = []
     if back {
-        r.focus(app.sidebar.side_id().child("in").child("foot").child("settings").child("action"))
+        r.focus(app.sidebar.settings_id())
         r.turn()
     }
     for _ in 0..80 {
