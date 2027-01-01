@@ -149,8 +149,7 @@ priv fn page_font() -> ui.Font { ui.Font { line_height: T_PAGE * 1.35, trim_line
 
 /// `words`, or as much of them as `room` holds with an ellipsis after.
 priv fn fitted<M>(mut v: ui.View<M>, words: str, plain: ui.Font, room: f32) -> str {
-    let font = app.faces.of(plain, words)
-    if !(room > 0.0) || v.measure_text(words, font) <= room { return words.clone() }
+    if !(room > 0.0) || app.faces.width(mut v, words, plain) <= room { return words.clone() }
     let b: [u8] = words
     let ends: Vec<u64> = []
     let i: u64 = 0
@@ -162,7 +161,7 @@ priv fn fitted<M>(mut v: ui.View<M>, words: str, plain: ui.Font, room: f32) -> s
     while keep > 1 {
         keep -= 1
         let cut = "${words[0..ends[keep - 1]].trim_end()}\u{2026}"
-        if v.measure_text(cut, font) <= room { return cut }
+        if app.faces.width(mut v, cut, plain) <= room { return cut }
     }
     "\u{2026}"
 }
@@ -208,7 +207,7 @@ priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style,
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, min_w: GO_MIN_W, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: look.color, font: app.faces.of(look.font, word) })
-            v.text("word", word, t)
+            app.faces.write(mut v, "word", word, t)
         }
     }
 }
@@ -323,7 +322,7 @@ priv fn words(s: app.State, mut v: ui.View<Msg>, f: rules.widget.Face, hold: boo
         if plain {
             let font = ui.Font { line_height: 15.0, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }
             let st = v.style(app.faces.styled(app.theme.text(font, app.theme.ink2()), f.name))
-            v.text_box("name", f.name, .Fill, .Hug, st)
+            app.faces.write_name(mut v, "name", f.name, st)
         } else {
             v.row("name", ui.Box { w: .Fill, h: .Fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
                 let dot: f32 = if f.color is .Some(_) { 9.0 + 6.0 } else { 0.0 }

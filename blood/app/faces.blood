@@ -84,6 +84,30 @@ pub fn of(font: ui.Font, words: str) -> ui.Font {
 /// A style whose words these are.
 pub fn styled(style: ui.Style, words: str) -> ui.Style { ui.Style { font: of(style.font, words), ..style } }
 
+/// Words in a style made for them, in the order the window needs. A screen reader is told the words themselves.
+pub fn write<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.StyleId) {
+    let run = app.order.laid(words)
+    v.text(key, run, style)
+    if run != words { v.describe_label(words) }
+}
+
+/// A name by itself in its row, which starts at the right when its first letter is Arabic or Hebrew.
+pub fn write_name<Msg>(mut v: ui.View<Msg>, key: str, name: str, style: ui.StyleId) {
+    let run = app.order.laid_name(name)
+    v.text_box(key, run, .Fill, .Hug, style)
+    if run != name { v.describe_label(name) }
+}
+
+/// Words in a box of a width, where they wrap. Right-to-left words that wrap keep their order only within a line.
+pub fn write_box<Msg>(mut v: ui.View<Msg>, key: str, words: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId) {
+    let run = app.order.laid(words)
+    v.text_box(key, run, w, h, style)
+    if run != words { v.describe_label(words) }
+}
+
+/// How wide words are when `write` writes them, in the typeface they need in place of `plain`.
+pub fn width<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font) -> f32 { v.measure_text(app.order.laid(words), of(plain, words)) }
+
 /// Adds the scripts' typefaces to Tilth's own. A script with none on this computer gets those too, so the rest of a name keeps its look.
 pub fn add(mut fonts: ui.app.FontSet) needs { desk.Sys } {
     match std.os.target() {

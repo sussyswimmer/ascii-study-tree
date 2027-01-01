@@ -22,7 +22,7 @@ pub fn solid<Msg>(mut v: ui.View<Msg>) {
 /// Words in a style of the theme, in the typeface their letters need.
 pub fn text<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
     let st = v.style(app.faces.styled(style, words))
-    v.text(key, words, st)
+    app.faces.write(mut v, key, words, st)
 }
 
 /// The rule between rows.
@@ -89,7 +89,7 @@ pub fn disc<Msg>(mut v: ui.View<Msg>, key: str, short: str, color: str, current:
         let face = v.style(ui.Style { bg: .Some(t.fill()), corners: .Circle })
         v.col("face", ui.Box { style: face, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let st = v.style(ui.Style { color: .Some(t.ink()), font: app.faces.of(ui.Font { letter_spacing: -0.2, ..app.theme.centered(app.theme.mono(11.0)) }, short) })
-            v.text("name", short, st)
+            app.faces.write(mut v, "name", short, st)
         }
     }
 }
@@ -409,7 +409,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
-            v.text("word", word, t)
+            app.faces.write(mut v, "word", word, t)
         }
     }
 }
@@ -707,10 +707,10 @@ pub fn slip<Msg>(mut v: ui.View<Msg>, key: str, words: str, how: Slip) {
         let font = app.faces.of(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words)
         let face = v.style(app.theme.text(font, app.theme.ink()))
         let room = how.max_w - 24.0 - 9.0 - v.measure_text("\u{25c6}", app.theme.mono(10.0))
-        if how.max_w > 0.0 && v.measure_text(words, font) > room {
-            v.text_box("words", words, .Fixed(std.num.max<f32>(room, 40.0)), .Hug, face)
+        if how.max_w > 0.0 && app.faces.width(mut v, words, font) > room {
+            app.faces.write_box(mut v, "words", words, .Fixed(std.num.max<f32>(room, 40.0)), .Hug, face)
         } else {
-            v.text("words", words, face)
+            app.faces.write(mut v, "words", words, face)
         }
     }
 }
@@ -919,7 +919,7 @@ pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move 
 /// The words of a row, in the weight its state asks for. They give way to what stands beside them.
 pub fn row_name<Msg>(mut v: ui.View<Msg>, key: str, words: str, current: bool) {
     let st = v.style(app.theme.text(app.faces.of(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, words), app.theme.ink()))
-    v.text_box(key, words, .Fill, .Hug, st)
+    app.faces.write_box(mut v, key, words, .Fill, .Hug, st)
 }
 
 /// A row as `list_row` draws it, with more hung on its button: `hooks` runs right after the button is declared, so a drag, a right click or a key
@@ -1045,7 +1045,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
     let font = app.theme.sans(app.theme.T_ROW)
     let widest: f32 = 0.0
     for it in items {
-        let w = v.measure_text(it.label, app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label)) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        let w = app.faces.width(mut v, it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
         if w > widest { widest = w }
     }
     let w = (widest + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
@@ -1103,7 +1103,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
                             let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
-                            v.text_box("words", it.label, .Fill, .Hug, words)
+                            app.faces.write_box(mut v, "words", it.label, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
                     }
@@ -1127,7 +1127,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
     let font = app.theme.sans(app.theme.T_ROW)
     let widest: f32 = 0.0
     for it in items {
-        let w = v.measure_text(it.label, app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label)) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        let w = app.faces.width(mut v, it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
         if w > widest { widest = w }
     }
     let w = (widest + 8.0).max(more.min_w + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
@@ -1187,7 +1187,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                             v.decorative()
                             lead(mut v, i)
                             let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
-                            v.text_box("words", it.label, .Fill, .Hug, words)
+                            app.faces.write_box(mut v, "words", it.label, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
                     }
@@ -1258,7 +1258,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, label) })
-            v.text("word", label, t)
+            app.faces.write(mut v, "word", label, t)
         }
     }
 }
@@ -1346,8 +1346,7 @@ pub fn panel_room(window_w: f32, wide: bool) -> f32 {
 /// Words kept to one line of `room` points: a name too long for its row is cut at a letter, with an ellipsis at the cut. Measured in the
 /// typeface that the whole of it needs.
 pub fn clipped<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -> str {
-    let font = app.faces.of(plain, words)
-    if v.measure_text(words, font) <= room { return words.clone() }
+    if app.faces.width(mut v, words, plain) <= room { return words.clone() }
     let cuts: Vec<u64> = []
     let i: u64 = 0
     while i < words.len() {
@@ -1358,7 +1357,7 @@ pub fn clipped<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) 
     let hi = cuts.len()
     while lo < hi {
         let mid = (lo + hi + 1) / 2
-        if v.measure_text("${words[0..cuts[mid - 1]]}\u{2026}", font) <= room { lo = mid } else { hi = mid - 1 }
+        if app.faces.width(mut v, "${words[0..cuts[mid - 1]]}\u{2026}", plain) <= room { lo = mid } else { hi = mid - 1 }
     }
     if lo == 0 { return "\u{2026}" }
     "${words[0..cuts[lo - 1]]}\u{2026}"

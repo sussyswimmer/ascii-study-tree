@@ -74,7 +74,7 @@ pub fn plan(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.
     // The name keeps its room: it gives way only once the bar is down to its least.
     let name_room = std.num.max<f32>(0.0, std.num.min<f32>(NAME_MOST, rest - BAR_ROOM_LEAST) - dot)
     let name = app.composer_pick.fitted(mut v, whole, name_font(), name_room)
-    let name_w = std.f32.ceil(v.measure_text(name, app.faces.of(name_font(), name)))
+    let name_w = std.f32.ceil(app.faces.width(mut v, name, name_font()))
     let open = rest - name_w - dot
     let cell = v.measure_text(GLYPH_FOCUSED.repeat(BAR_MOST.to_u64()), bar_font()) / BAR_MOST.to_f32()
     let figures = std.f32.ceil(v.measure_text(aside, aside_font()))

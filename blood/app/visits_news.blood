@@ -101,7 +101,7 @@ priv fn entry(mut v: ui.View<app.visits.Msg>, i: u64, line: rules.visits.NewsLin
         v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.decorative()
             let parts = broken(line, k)
-            for j in 0..parts.len() { v.row_ix(j, ui.Box { w: .Fill, h: .Fixed(k.line.to_f32()) }) { mut v => v.text("t", parts[j], st) } }
+            for j in 0..parts.len() { v.row_ix(j, ui.Box { w: .Fill, h: .Fixed(k.line.to_f32()) }) { mut v => app.faces.write(mut v, "t", parts[j], st) } }
         }
     }
 }

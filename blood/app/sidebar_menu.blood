@@ -320,12 +320,11 @@ priv fn note_font() -> ui.Font { ui.Font { line_height: NOTE_LINE, trim_line_hei
 
 /// How many lines words take in a width, broken at spaces.
 priv fn lines_in(mut v: ui.View<app.sidebar.Msg>, words: str, plain: ui.Font, width: f32) -> f32 {
-    let font = app.faces.of(plain, words)
     let lines: f32 = 1.0
     let line = ""
     for word in words.split(" ") {
         let next = if line == "" { "${word}" } else { "${line} ${word}" }
-        if line != "" && v.measure_text(next, font) > width {
+        if line != "" && app.faces.width(mut v, next, plain) > width {
             lines += 1.0
             line = "${word}"
         } else {
@@ -348,7 +347,7 @@ priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 8.0 } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
         let st = v.style(app.faces.styled(app.theme.text(note_font(), app.theme.ink2()), words))
-        v.text_box("words", words, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
     }
 }
 

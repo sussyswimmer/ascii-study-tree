@@ -209,7 +209,7 @@ priv fn verdict(mut v: ui.View<Msg>, key: str, state: Option<rules.SampleState>,
 priv fn plain_line(mut v: ui.View<Msg>, key: str, words: str) {
     let size = app.theme.T_BODY
     let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: size * 1.5, trim_line_height: false, ..app.theme.prose(size) }, app.theme.ink2()), words))
-    v.text_box(key, words, .Fill, .Hug, st)
+    app.faces.write_box(mut v, key, words, .Fill, .Hug, st)
 }
 
 priv fn try_part(mut v: ui.View<Msg>, s: app.State, room: f32) {
@@ -427,7 +427,7 @@ priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: boo
                         }
                         app.rulebook_parts.tick(mut v, "box", on, action)
                         let name = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }, if on { app.theme.ink() } else { app.theme.ink3() }), label))
-                        v.text_box("label", label, .Fill, .Hug, name)
+                        app.faces.write_box(mut v, "label", label, .Fill, .Hug, name)
                     }
                 }
                 app.kit.tag(mut v, "tag", rules.shell_detect.match_text(r.match_on))

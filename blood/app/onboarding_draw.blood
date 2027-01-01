@@ -79,7 +79,7 @@ priv fn gap(mut v: ui.View<app.onboarding.Msg>, key: str, h: f32) { v.spacer(key
 
 priv fn words(mut v: ui.View<app.onboarding.Msg>, key: str, text: str, pt: f32, line: f32, ink: ui.Color) {
     let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..app.theme.sans(pt) }, ink), text))
-    v.text_box(key, text, .Fill, .Hug, st)
+    app.faces.write_box(mut v, key, text, .Fill, .Hug, st)
 }
 
 /// A quiet line under a step's controls.

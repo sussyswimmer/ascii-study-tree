@@ -18,8 +18,7 @@ pub fn cap_fits(s: app.State, window_w: f32) -> bool { window_w > (if s.sidebar.
 
 /// Words cut to the room they have, with an ellipsis where they were cut. Nothing is cut mid-letter.
 pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -> str {
-    let font = app.faces.of(plain, words)
-    if v.measure_text(words, font) <= room { return words.clone() }
+    if app.faces.width(mut v, words, plain) <= room { return words.clone() }
     let all: Vec<u32> = []
     for c: u32 in words.chars() { all.push(c) }
     let keep = all.len()
@@ -28,7 +27,7 @@ pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -
         let out: str = ""
         for i in 0..keep { out.push_scalar(all[i]) }
         let cut = "$out\u{2026}"
-        if v.measure_text(cut, font) <= room { return cut }
+        if app.faces.width(mut v, cut, plain) <= room { return cut }
     }
     ""
 }
@@ -149,7 +148,7 @@ priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
     let fixed: f32 = 16.0 + 10.0 + 9.0 + 9.0 + 14.0 + 10.0 + 1.0
     let room = std.num.max<f32>(0.0, most - fixed)
     // A name that is cut keeps all the room it may have, so the chip ends where the question's room begins.
-    let cut = v.measure_text(sub.name, font) > room
+    let cut = app.faces.width(mut v, sub.name, font) > room
     let name = fitted(mut v, sub.name, font, room)
     v.row("target", ui.Box { w: .Hug, h: .Fill, min_w: CHIP_LEAST }) { mut v =>
         v.describe_label(app.composer.starts_text(sub.name))
@@ -160,7 +159,7 @@ priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
             app.kit.dot(mut v, "dot", sub.color)
             if cut {
                 let st = v.style(app.theme.text(font, app.theme.ink()))
-                v.text_box("name", name, .Fixed(room), .Hug, st)
+                app.faces.write_box(mut v, "name", name, .Fixed(room), .Hug, st)
             } else {
                 app.kit.text(mut v, "name", name, app.theme.text(font, app.theme.ink()))
             }

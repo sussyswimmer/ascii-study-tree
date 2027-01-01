@@ -136,7 +136,7 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
                     v.decorative()
                     let font = app.faces.of(ui.Font { line_height: c.h, ..app.theme.mono(scene.charts.letter_px(scene.charts.CELL_W).to_f32()) }, run.text)
                     let st = v.style(ui.Style { color: .Some(ink_of(run.color)), font: if run.centred { app.theme.centered(font) } else { font } })
-                    v.text_box("text", run.text, .Fixed(run.cells.to_f32() * c.w), .Fixed(c.h), st)
+                    app.faces.write_box(mut v, "text", run.text, .Fixed(run.cells.to_f32() * c.w), .Fixed(c.h), st)
                 }
             }
         }
@@ -190,7 +190,7 @@ pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool) {
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug, min_h: app.stats_page.READ_H.to_f32() }) { mut v =>
         let font = app.faces.of(if on { app.theme.medium(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_SMALL) }, words)
         let st = v.style(ui.Style { color: .Some(if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: 19.0, trim_line_height: false, ..font } })
-        v.text_box("words", words, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
         v.describe_live_polite()
     }
 }
@@ -271,6 +271,6 @@ pub fn empty(mut v: ui.View<app.stats.Msg>, at: u64, words: str) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: app.stats_page.EMPTY_TOP.to_f32(), right: 0.0, bottom: app.stats_page.EMPTY_FOOT.to_f32() } })
     v.col_at("part", at, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
         let st = v.style(ui.Style { color: .Some(app.theme.ink2()), font: app.faces.of(ui.Font { line_height: app.stats_page.EMPTY_H.to_f32(), trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words) })
-        v.text_box("words", words, .Fill, .Hug, st)
+        app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
     }
 }

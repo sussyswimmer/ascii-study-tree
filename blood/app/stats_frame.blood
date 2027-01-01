@@ -354,7 +354,7 @@ priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, 
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
             v.decorative()
             let words = v.style(app.faces.styled(app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink()), value))
-            v.text_box("words", cut(s.stats.fonts.sans, value, app.theme.T_SMALL, w - 44.0), .Fill, .Hug, words)
+            app.faces.write_box(mut v, "words", cut(s.stats.fonts.sans, value, app.theme.T_SMALL, w - 44.0), .Fill, .Hug, words)
             app.stats_dates.mark(mut v, "mark", app.stats_dates.MARK_DOWN, 16.0, app.theme.ink())
         }
     }

@@ -1,0 +1,237 @@
+/// The order in which the letters of a run are handed to the window, so that Arabic and Hebrew read from right to left. The window sets a run in one direction: on
+/// Linux the one its first letter asks for, on Windows always from left to right. A name such as "Arabic العربية" has both, so it is put in the order that comes
+/// out right. A Mac sets mixed runs by itself. What a screen reader is told is the name as it was typed (`app.faces.write`).
+namespace app.order
+
+/// How a system sets a run of mixed directions.
+@derive(Copy, Eq)
+pub enum Way { Whole, First, Left }
+
+/// Makes a run with no right-to-left letter at its start go right to left all the same. It shows nothing and takes no room.
+const TURN: str = "\u{061c}"
+/// Keeps two letters apart where a typeface would make one of them: turned round, "if" stands as "fi" does.
+const APART: str = "\u{200c}"
+
+/// Brackets, each beside the one that it is seen as from the other side.
+const PAIRS: [(u32, u32); 6] = [(0x28, 0x29), (0x5b, 0x5d), (0x7b, 0x7d), (0x3c, 0x3e), (0xab, 0xbb), (0x2039, 0x203a)]
+
+/// The Arabic letters that have shapes of their own in Unicode: the letter, its shape alone, and how many follow in the order end, start, middle.
+const SHAPES: [(u32, u32, u32); 50] = [
+    (0x0621, 0xfe80, 1), (0x0622, 0xfe81, 2), (0x0623, 0xfe83, 2), (0x0624, 0xfe85, 2), (0x0625, 0xfe87, 2), (0x0626, 0xfe89, 4), (0x0627, 0xfe8d, 2)
+    (0x0628, 0xfe8f, 4), (0x0629, 0xfe93, 2), (0x062a, 0xfe95, 4), (0x062b, 0xfe99, 4), (0x062c, 0xfe9d, 4), (0x062d, 0xfea1, 4), (0x062e, 0xfea5, 4)
+    (0x062f, 0xfea9, 2), (0x0630, 0xfeab, 2), (0x0631, 0xfead, 2), (0x0632, 0xfeaf, 2), (0x0633, 0xfeb1, 4), (0x0634, 0xfeb5, 4), (0x0635, 0xfeb9, 4)
+    (0x0636, 0xfebd, 4), (0x0637, 0xfec1, 4), (0x0638, 0xfec5, 4), (0x0639, 0xfec9, 4), (0x063a, 0xfecd, 4), (0x0641, 0xfed1, 4), (0x0642, 0xfed5, 4)
+    (0x0643, 0xfed9, 4), (0x0644, 0xfedd, 4), (0x0645, 0xfee1, 4), (0x0646, 0xfee5, 4), (0x0647, 0xfee9, 4), (0x0648, 0xfeed, 2), (0x0649, 0xfeef, 2)
+    (0x064a, 0xfef1, 4), (0x0679, 0xfb66, 4), (0x067e, 0xfb56, 4), (0x0686, 0xfb7a, 4), (0x0688, 0xfb88, 2), (0x0691, 0xfb8c, 2), (0x0698, 0xfb8a, 2)
+    (0x06a9, 0xfb8e, 4), (0x06af, 0xfb92, 4), (0x06ba, 0xfb9e, 2), (0x06be, 0xfbaa, 4), (0x06c0, 0xfba4, 2), (0x06c1, 0xfba6, 4), (0x06cc, 0xfbfc, 4)
+    (0x06d2, 0xfbae, 2)
+]
+
+/// Lam, and the alefs that are written as one shape with it: that shape alone, and joined to the letter before in the one after it.
+const LAM: u32 = 0x0644
+const LAM_ALEF: [(u32, u32); 4] = [(0x0622, 0xfef5), (0x0623, 0xfef7), (0x0625, 0xfef9), (0x0627, 0xfefb)]
+
+/// A letter with its marks, as a reader sees one: where it lies in the run, its first character and the level that says which way it reads (odd is right to left).
+@derive(Copy)
+struct Piece { from: u64, to: u64, cp: u32, level: u8 }
+
+fn rtl(cp: u32) -> bool {
+    if cp < ui.tokens.BIDI_RTL_MIN_CP { return false }
+    let c = ui.tokens.bidi_class(cp)
+    c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL || c == ui.tokens.BIDI_AN
+}
+
+fn any_rtl(words: str) -> bool {
+    for cp: u32 in words.chars() { if rtl(cp) { return true } }
+    false
+}
+
+/// Whether the first letter that has a direction reads from right to left.
+fn starts_rtl(words: str) -> bool {
+    for cp: u32 in words.chars() {
+        let c = ui.tokens.bidi_class(cp)
+        if c == ui.tokens.BIDI_L { return false }
+        if c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL { return true }
+    }
+    false
+}
+
+/// Brackets go with what they hold: the line's own way once any of that goes so, else with the word before them (the rule N0, which the library leaves to its
+/// caller).
+fn hold_pairs(pieces: [Piece], mut classes: Vec<u8>, base: u8) {
+    let open: Vec<u64> = []
+    for i in 0..pieces.len() {
+        for p in PAIRS {
+            if pieces[i].cp == p.0 { open.push(i) }
+            if pieces[i].cp != p.1 { continue }
+            let at = open.len()
+            while at > 0 && pieces[open[at - 1]].cp != p.0 { at -= 1 }
+            if at == 0 { continue }
+            let from = open[at - 1]
+            open.truncate(at - 1)
+            let left = false
+            let right = false
+            for k in from + 1..i {
+                let c = classes[k] & 0x7fu8
+                if c == ui.tokens.BIDI_L { left = true } else if c <= ui.tokens.BIDI_AN { right = true }
+            }
+            if !left && !right { continue }
+            let before = base
+            for k in 0..from { if classes[k] & 0x7fu8 <= ui.tokens.BIDI_AL { before = classes[k] & 0x7fu8 } }
+            let same = if base == ui.tokens.BIDI_L { left } else { right }
+            let c = if same || (before == ui.tokens.BIDI_L) == (base == ui.tokens.BIDI_L) { base } else if base == ui.tokens.BIDI_L { ui.tokens.BIDI_R } else { ui.tokens.BIDI_L }
+            classes[from] = c
+            classes[i] = c
+        }
+    }
+}
+
+/// The pieces of one line from left to right, as a line that starts at the left is read, or with `turn` one that starts at the right.
+fn seen(line: str, turn: bool) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    let levels: Vec<u8> = []
+    let at: u64 = 0
+    while at < line.len() {
+        let end = std.text.next_grapheme(line, at)
+        let c = ui.tokens.BidiCluster.new()
+        let first: Option<u32> = .None
+        for cp: u32 in line[at..end].chars() {
+            if first is .None { first = .Some(cp) }
+            c.push(cp)
+        }
+        pieces.push(Piece { from: at, to: end, cp: first ?? 0, level: 0 })
+        levels.push(c.finish())
+        at = end
+    }
+    hold_pairs(pieces, mut levels, if turn { ui.tokens.BIDI_R } else { ui.tokens.BIDI_L })
+    ui.tokens.bidi_resolve_implicit_in_place(mut levels, turn)
+    for i in 0..pieces.len() { pieces[i].level = levels[i] }
+    let runs: Vec<ui.tokens.BidiRun> = []
+    ui.tokens.bidi_coalesce_and_reorder(levels, mut runs)
+    let out: Vec<Piece> = []
+    for r in runs {
+        for k in 0..r.len { out.push(pieces[if r.is_rtl() { r.start + r.len - 1 - k } else { r.start + k }]) }
+    }
+    out
+}
+
+fn mirrored(cp: u32) -> Option<u32> {
+    for p in PAIRS {
+        if p.0 == cp { return .Some(p.1) }
+        if p.1 == cp { return .Some(p.0) }
+    }
+    .None
+}
+
+/// How a letter joins its neighbours: to the one before it, and to the one after.
+fn joins(cp: u32) -> (bool, bool) {
+    if cp == 0x0640 { return (true, true) }
+    for s in SHAPES { if s.0 == cp { return (s.2 > 1, s.2 == 4) } }
+    (false, false)
+}
+
+/// The shape of a letter between its neighbours in the word, 0 where there is none. They join it only where both sides do.
+fn shape(cp: u32, before: u32, after: u32) -> u32 {
+    for s in SHAPES {
+        if s.0 != cp { continue }
+        let back = s.2 > 1 && joins(before).1
+        let on = s.2 == 4 && joins(after).0
+        return s.1 + if back && on { 3u32 } else if on { 2u32 } else if back { 1u32 } else { 0u32 }
+    }
+    0
+}
+
+/// The one shape of lam and this alef, 0 where there is none.
+fn with_lam(alef: u32, before: u32) -> u32 {
+    for s in LAM_ALEF { if s.0 == alef { return s.1 + if joins(before).1 { 1u32 } else { 0u32 } } }
+    0
+}
+
+/// The character that reads right to left at a place, 0 past the end of its part.
+fn rtl_at(pieces: Vec<Piece>, k: u64) -> u32 { if k < pieces.len() && pieces[k].level % 2 == 1 { pieces[k].cp } else { 0 } }
+
+/// A line for a window that sets its run from right to left once its first letter does.
+fn first_line(line: str, turn: bool) -> str {
+    let pieces = seen(line, turn)
+    let out: Vec<str> = []
+    let turned = false
+    let found = false
+    let i = pieces.len()
+    while i > 0 {
+        i -= 1
+        let p = pieces[i]
+        let even = p.level % 2 == 0
+        if !found {
+            let c = ui.tokens.bidi_class(p.cp)
+            if c == ui.tokens.BIDI_L { turned = true }
+            if c == ui.tokens.BIDI_L || c == ui.tokens.BIDI_R || c == ui.tokens.BIDI_AL { found = true }
+        }
+        // The window turns every bracket of such a run round, those that read from left to right too.
+        if even && mirrored(p.cp) is .Some(m) { out.push(std.text.from_scalar(m)) } else { out.push("${line[p.from..p.to]}") }
+        if even && i > 0 && pieces[i - 1].level % 2 == 0 && p.cp != 0x20 && pieces[i - 1].cp != 0x20 { out.push(APART.clone()) }
+    }
+    let run = std.text.join(out, "")
+    if turned { "$TURN$run" } else { run }
+}
+
+/// A line for a window that sets every run from left to right: the letters as they stand, each in the shape its neighbours give it.
+fn left_line(line: str, turn: bool) -> str {
+    let pieces = seen(line, turn)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < pieces.len() {
+        let p = pieces[i]
+        i += 1
+        if p.level % 2 == 0 {
+            out.push("${line[p.from..p.to]}")
+            continue
+        }
+        if mirrored(p.cp) is .Some(m) {
+            out.push(std.text.from_scalar(m))
+            continue
+        }
+        let s = shape(p.cp, rtl_at(pieces, i), if i > 1 { rtl_at(pieces, i - 2) } else { 0 })
+        let one = if rtl_at(pieces, i) == LAM { with_lam(p.cp, rtl_at(pieces, i + 1)) } else { 0u32 }
+        if one != 0 {
+            // The marks of both stand over the one shape.
+            out.push(std.text.from_scalar(one))
+            out.push("${line[pieces[i].from + 2..pieces[i].to]}${line[p.from + 2..p.to]}")
+            i += 1
+            continue
+        }
+        if s == 0 {
+            out.push("${line[p.from..p.to]}")
+            continue
+        }
+        // The marks over and under the letter stay with it.
+        out.push(std.text.from_scalar(s))
+        let lead = std.text.from_scalar(p.cp).len()
+        out.push("${line[p.from + lead..p.to]}")
+    }
+    std.text.join(out, "")
+}
+
+/// `own`: each line starts at the side that its own first letter asks for. Without it, every line starts at the left.
+fn laid_on(words: str, way: Way, own: bool) -> str {
+    if way == .Whole || !any_rtl(words) { return words.clone() }
+    let lines: Vec<str> = []
+    for line in words.split("\n") {
+        let turn = own && starts_rtl(line)
+        lines.push(if way == .First { first_line(line, turn) } else { left_line(line, turn) })
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Words as this system's window has to be given them. Words without a right-to-left letter are given as they are.
+pub fn laid(words: str) -> str { laid_here(words, false) }
+
+/// The same for a name that stands by itself, which starts at the right when its first letter is Arabic or Hebrew: "العربية B" has its B on the left.
+pub fn laid_name(name: str) -> str { laid_here(name, true) }
+
+fn laid_here(words: str, own: bool) -> str {
+    match std.os.target() {
+        .Linux => laid_on(words, .First, own)
+        .Windows => laid_on(words, .Left, own)
+        _ => words.clone()
+    }
+}

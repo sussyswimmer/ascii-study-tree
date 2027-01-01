@@ -43,8 +43,7 @@ pub fn items(t: rules.Trash) -> Vec<Item> {
 
 /// `text` as it fits in `room` on one line: whole, or cut with an ellipsis at its end. "" when there is no room for any of it.
 priv fn cut(mut v: ui.View<app.settings.Msg>, text: str, plain: ui.Font, room: f32) -> str {
-    let font = app.faces.of(plain, text)
-    if text == "" || v.measure_text(text, font) <= room { return text.clone() }
+    if text == "" || app.faces.width(mut v, text, plain) <= room { return text.clone() }
     let marks: Vec<u32> = []
     for c: u32 in text.chars() { marks.push(c) }
     let lo = 0u64
@@ -56,7 +55,7 @@ priv fn cut(mut v: ui.View<app.settings.Msg>, text: str, plain: ui.Font, room: f
         let parts: Vec<str> = []
         for k in 0..mid { parts.push(std.text.from_scalar(marks[k])) }
         let tried = "${std.text.join(parts, "").trim_end()}\u{2026}"
-        if v.measure_text(tried, font) <= room {
+        if app.faces.width(mut v, tried, plain) <= room {
             lo = mid
             best = tried
         } else { hi = mid - 1 }
@@ -110,7 +109,7 @@ priv fn item_row(mut v: ui.View<app.settings.Msg>, it: Item, ruled: bool, room: 
             let font = ui.Font { line_height: app.theme.T_BODY * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }
             // One line: a long name is cut before the word that says what it is, and a keyword rule's words give way first.
             let kind_w = v.measure_text(it.text.kind, font)
-            let name_w = v.measure_text(it.name, app.faces.of(font, it.name))
+            let name_w = app.faces.width(mut v, it.name, font)
             let name = cut(mut v, it.name, font, room - kind_w)
             let words = if name == it.name { cut(mut v, it.text.words, font, room - kind_w - name_w) } else { "" }
             v.row("name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
