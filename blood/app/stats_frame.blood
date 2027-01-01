@@ -20,9 +20,19 @@ const HEAD_TOP: f32 = 10.0
 const HEAD_FOOT: f32 = 6.0
 const HEAD_GAP: f32 = 14.0
 const HEAD_ROW_GAP: f32 = 6.0
+/// The same once the export has gone to a line under the name: both lines stand closer.
+const HEAD_LINE_TWO: f32 = 28.0
+const HEAD_TOP_TWO: f32 = 9.0
+const HEAD_FOOT_TWO: f32 = 5.0
+/// The days the range comes to, on a line of their own.
+const DAYS_H: f32 = 12.0
 /// A tab, the room beside its word and between two.
 const TAB_H: f32 = 32.0
 const TAB_PAD: f32 = 9.0
+/// Beside the word of a range. Both it and a tab close up in a window this narrow.
+const RANGE_PAD: f32 = 10.0
+const NARROW_PAD: f32 = 7.0
+const NARROW_W: f32 = 800.0
 const TAB_GAP: f32 = 2.0
 /// A filter's list gives way down to the first before the days at the row's end go to a line of their own, and is never wider than the second.
 const SELECT_MIN: f32 = 132.0
@@ -88,12 +98,18 @@ pub fn Frame.spot(f: Frame, of: app.stats.Pick) -> Option<Spot> {
 
 priv fn width(font: Option<scene.font.Font>, text: str, px: f32) -> f32 { app.stats_page.text_w(font, text, px.to_f64()).ceil().to_f32() }
 
+priv fn range_pad(s: app.State) -> f32 { if s.room.w <= NARROW_W { NARROW_PAD } else { RANGE_PAD } }
+priv fn tab_pad(s: app.State) -> f32 { if s.room.w <= NARROW_W { NARROW_PAD } else { TAB_PAD } }
+
+/// How tall a line of the filters is.
+priv fn line_h(line: [Cell]) -> f32 { if line.len() == 1 && line[0] == .Days { DAYS_H } else { ROW_H } }
+
 priv fn ranges_w(s: app.State) -> f32 {
     let w: f32 = 4.0
     let labels = rules.shell_stats.STATS_RANGE_LABELS
     for i in 0..labels.len() {
         let on = rules.shell_stats.STATS_RANGE_IDS[i] == s.stats.shown.range.word()
-        w += width(if on { s.stats.fonts.semi } else { s.stats.fonts.sans }, labels[i], app.theme.T_SMALL) + 20.0 + (if i > 0 { 1.0 } else { 0.0 })
+        w += width(if on { s.stats.fonts.semi } else { s.stats.fonts.sans }, labels[i], app.theme.T_SMALL) + range_pad(s) * 2.0 + (if i > 0 { 1.0 } else { 0.0 })
     }
     w
 }
@@ -102,7 +118,7 @@ priv fn small_button_w(s: app.State, word: str) -> f32 { width(s.stats.fonts.med
 
 priv fn tab_w(s: app.State, i: u64) -> f32 {
     let font = if i == s.stats.tab { s.stats.fonts.semi } else { s.stats.fonts.sans }
-    app.stats_page.text_w(font, rules.shell_stats.STATS_TAB_LABELS[i], app.theme.T_BODY.to_f64()).to_f32() + TAB_PAD * 2.0
+    app.stats_page.text_w(font, rules.shell_stats.STATS_TAB_LABELS[i], app.theme.T_BODY.to_f64()).to_f32() + tab_pad(s) * 2.0
 }
 
 /// Whether the quiet "Tracking" line stands over the composer: a session the tracker noticed is under way.
@@ -131,7 +147,7 @@ pub fn frame(s: app.State) -> Frame {
     let title_room = w - PAD - 8.0 - app.theme.ICON_BTN - 8.0
     let title_w = width(st.fonts.mono, TITLE, app.theme.T_TITLE) + (if known { HEAD_GAP + ranges_w(s) } else { 0.0 })
     let export_under = title_w + HEAD_GAP + small_button_w(s, EXPORT) > title_room
-    let head_h = HEAD_TOP + HEAD_LINE + HEAD_FOOT + (if export_under { HEAD_ROW_GAP + ROW_H } else { 0.0 })
+    let head_h = if export_under { HEAD_TOP_TWO + HEAD_LINE_TWO + HEAD_ROW_GAP + ROW_H + HEAD_FOOT_TWO } else { HEAD_TOP + HEAD_LINE + HEAD_FOOT }
 
     let dates = known && (st.shown.range == .Term || st.shown.range == .Custom)
     let cells: Vec<Cell> = []
@@ -181,8 +197,8 @@ pub fn frame(s: app.State) -> Frame {
         select_w.push(each)
         lines.push(move line)
     }
-    let rows = lines.len().to_f32() + (if dates { 1.0 } else { 0.0 })
-    let filters_h = if known { rows * ROW_H + (rows - 1.0).max(0.0) * ROW_GAP + ROW_GAP } else { 0.0 }
+    let filters_h: f32 = if dates { ROW_H + ROW_GAP } else { 0.0 }
+    for line in lines { filters_h += line_h(line) + ROW_GAP }
 
     let tab_widths: Vec<f64> = []
     for i in 0..rules.shell_stats.STATS_TAB_LABELS.len() { tab_widths.push(tab_w(s, i).to_f64()) }
@@ -298,13 +314,13 @@ priv fn export_button(s: app.State, mut v: ui.View<app.stats.Msg>) {
 }
 
 priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: HEAD_TOP, right: 8.0, bottom: HEAD_FOOT } })
-    v.row("head", ui.Box { style: pad, w: .Fill, h: .Fixed(f.head_h), gap: 8.0 }) { mut v =>
+    let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: if f.export_under { HEAD_TOP_TWO } else { HEAD_TOP }, right: 8.0, bottom: if f.export_under { HEAD_FOOT_TWO } else { HEAD_FOOT } } })
+    v.row("head", ui.Box { style: pad, w: .Fill, h: .Fixed(f.head_h), gap: 8.0, align: .Center }) { mut v =>
         v.col("title", ui.Box { w: .Fill, h: .Hug, gap: HEAD_ROW_GAP }) { mut v =>
-            v.row("line", ui.Box { w: .Fill, h: .Fixed(HEAD_LINE), gap: HEAD_GAP, align: .Center }) { mut v =>
+            v.row("line", ui.Box { w: .Fill, h: .Fixed(if f.export_under { HEAD_LINE_TWO } else { HEAD_LINE }), gap: HEAD_GAP, align: .Center }) { mut v =>
                 app.kit.text(mut v, "name", TITLE, ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
                 v.describe_heading()
-                if !(s.stats.data is .None) { app.kit.segments(mut v, "ranges", "Range", rules.shell_stats.STATS_RANGE_LABELS, range_at(s), in_range) }
+                if !(s.stats.data is .None) { app.kit.segments(mut v, "ranges", "Range", rules.shell_stats.STATS_RANGE_LABELS, range_at(s), in_range, range_pad(s)) }
                 if !f.export_under {
                     v.spacer("gap", .Fill, .Fixed(0.0))
                     export_button(s, mut v)
@@ -379,7 +395,7 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
             }
         }
         for li in 0..f.lines.len() {
-            v.row_at("line", li, ui.Box { w: .Fill, h: .Fixed(ROW_H), gap: GAP, align: .Center }) { mut v =>
+            v.row_at("line", li, ui.Box { w: .Fill, h: .Fixed(line_h(f.lines[li])), gap: GAP, align: .Center }) { mut v =>
                 for c in f.lines[li] {
                     match c {
                         .Select(of) => select(s, mut v, of, f.select_w[li])

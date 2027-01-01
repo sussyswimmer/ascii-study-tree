@@ -221,6 +221,27 @@ test "Stats: beside the pinned sidebar the card is narrower, stands clear of it,
     assert d.there(app.stats_frame.tab_id(s, 8))
 }
 
+test "Stats: beside the pinned sidebar in the smallest window the lines over the view are as close as the original's" {
+    let (s, d) = open_at(760.0, 520.0)
+    s.sidebar.pinned = true
+    d.turn(mut s)
+    let f = app.stats_frame.frame(s)
+    assert f.w == 456.0
+    // The export has gone under the name, and the two lines close up to 78.
+    assert f.export_under
+    assert f.head_h == 78.0
+    // The days stand on a line of their own, no taller than their letters.
+    assert f.filters_h == 58.0
+    assert f.tab_rows.len() == 2
+    assert f.tabs_h == 64.0
+    // In a window this narrow a range and a tab keep 7 beside their words, and in a wider one 10 and 9.
+    let id = app.stats_frame.tab_id(s, 0)
+    let .Some(narrow) = d.w.rect_of(id) else { assert false; return }
+    let (s2, d2) = open_at(801.0, 520.0)
+    let .Some(wide) = d2.w.rect_of(app.stats_frame.tab_id(s2, 0)) else { assert false; return }
+    assert (wide.w - narrow.w - 4.0).abs() < 0.1
+}
+
 test "Stats: the smallest window and smaller ones keep every control in the card and the keyboard free" {
     // Smaller than the window can be made: nothing is asked of it but to lay out and draw.
     for size in [[520.0f32, 360.0f32], [400.0f32, 300.0f32], [300.0f32, 200.0f32], [120.0f32, 90.0f32]] {

@@ -548,7 +548,7 @@ pub fn step_button<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, ca
 
 /// One choice out of a few, side by side in one ruled box: the picked one in inverse video. A group of radio buttons named `label`.
 /// Left and Right move the pick. Choice `i` is the child at index `i`, and its button is "cell"/"b" in it.
-pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], picked: u64, send: |u64| -> Msg) {
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], picked: u64, send: |u64| -> Msg, pad_x: f32 = 10.0) {
     let n = options.len()
     let frame = v.style(ui.Style { radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), clip_children: true, pad: ui.Insets.all(1.0) })
     v.row(key, ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
@@ -577,7 +577,7 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], 
                         v.on_key(.Right, ui.Mods {}, send((picked + 1) % n))
                         v.on_key(.Left, ui.Mods {}, send((picked + n - 1) % n))
                     }
-                    let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
+                    let pad = v.style(ui.Style { pad: ui.Insets.xy(pad_x, 0.0) })
                     v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         v.decorative()
                         let font = if on { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
