@@ -27,7 +27,7 @@ pub fn set(on: bool) -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } 
     if program.len == 0 { return .Some("Launch at login was not changed: this program's own file is not known.") }
     if desk.Sys.raw_login(program) == FILE || entry_file() is .Some {
         let file = entry_file() ?? return .Some("Launch at login was not changed: there is no home folder.")
-        if write_entry(file, on, program) is .Some(why) { return .Some("Launch at login was not changed: $why.") }
+        if write_entry(file, on, program, std.os.target() is .MacOs) is .Some(why) { return .Some("Launch at login was not changed: $why.") }
     } else if desk.Sys.raw_set_login(if on { 1 } else { 0 }, program) != 1 {
         return .Some("Launch at login was not changed.")
     }
@@ -42,7 +42,7 @@ pub fn renew() -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
     let file = entry_file()?
     let text = (try std.sys.Fs.read_text(file)).ok()?
     let there = (try std.sys.Fs.exists(program_of(text)?)).ok() ?? true
-    if there { .None } else { write_entry(file, true, program()) }
+    if there { .None } else { write_entry(file, true, program(), true) }
 }
 
 /// The program that the entry starts: this one, or the AppImage it is unpacked from, whose own folder is gone once it quits.
@@ -60,15 +60,15 @@ priv fn entry_file() -> Option<str> needs { desk.Sys, std.sys.Env } {
     }
 }
 
-/// Writes the entry, or takes it away. Gives the reason when it could not.
-priv fn write_entry(file: str, on: bool, program: str) -> Option<str> needs { std.sys.Fs } {
+/// Writes the entry, a Mac's or the other kind, or takes it away. Gives the reason when it could not.
+priv fn write_entry(file: str, on: bool, program: str, mac: bool) -> Option<str> needs { std.sys.Fs } {
     try {
         if !on {
             if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
             return .None
         }
         if std.path.parent_view_in(std.path.host_flavor(), file) is .Some(dir) { std.sys.Fs.make_dir_all(dir.to_owned())? }
-        std.sys.Fs.write(file, std.bytes.of_str(entry_text(program, std.os.target() is .MacOs)))?
+        std.sys.Fs.write(file, std.bytes.of_str(entry_text(program, mac)))?
         .None
     } catch { std.sys.IoError { kind, .. } => .Some("$kind") }
 }

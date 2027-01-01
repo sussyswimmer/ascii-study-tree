@@ -89,7 +89,7 @@ pub fn user_dir(text: str, home: str, name: str) -> Option<str> {
         if value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { continue }
         let inside: view str = value[1..value.len() - 1]
         if inside == r"$HOME/" { continue }
-        if inside.starts_with(r"$HOME/") { return .Some(under(home, unescaped(inside[r"$HOME/".len()..]))) }
+        if inside.starts_with(r"$HOME/") { return .Some(std.path.join_in(.Posix, home, unescaped(inside[r"$HOME/".len()..]))) }
         if inside.starts_with("/") { return .Some(unescaped(inside)) }
     }
     .None

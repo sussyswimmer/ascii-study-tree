@@ -33,15 +33,18 @@ test "a path with marks in it is one word of the Exec line" {
 test "the entry is written, seen and taken away" {
     provide { std.sys.MemFs } {
         let file = "/home/a/.config/autostart/Tilth.desktop"
-        assert write_entry(file, true, "/opt/tilth") is .None
+        assert write_entry(file, true, "/opt/tilth", false) is .None
         assert std.sys.Fs.read_text(file)?.contains("Exec=/opt/tilth --hidden\n")
         // Once more changes nothing, and the folder may be there already.
-        assert write_entry(file, true, "/opt/tilth") is .None
-        assert write_entry(file, false, "/opt/tilth") is .None
+        assert write_entry(file, true, "/opt/tilth", false) is .None
+        assert write_entry(file, false, "/opt/tilth", false) is .None
         assert !std.sys.Fs.exists(file)?
-        assert write_entry(file, false, "/opt/tilth") is .None
+        assert write_entry(file, false, "/opt/tilth", false) is .None
+        let agent = "/Users/a/Library/LaunchAgents/Tilth.plist"
+        assert write_entry(agent, true, "/Applications/Tilth.app/Contents/MacOS/tilth", true) is .None
+        assert program_of(std.sys.Fs.read_text(agent)?) == .Some("/Applications/Tilth.app/Contents/MacOS/tilth")
         // A file stands where the folder should be.
         std.sys.Fs.write("/home/b", std.bytes.of_str(""))?
-        assert write_entry("/home/b/autostart/Tilth.desktop", true, "/opt/tilth") is .Some
+        assert write_entry("/home/b/autostart/Tilth.desktop", true, "/opt/tilth", false) is .Some
     }
 }
