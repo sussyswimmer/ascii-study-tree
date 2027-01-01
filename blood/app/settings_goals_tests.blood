@@ -52,3 +52,22 @@ test "settings daily goal is stepped, typed, and goes back when it is refused" {
     d.press(mut b, app.settings.day(5, "less"))
     assert b.w.garden.goals[5] == 0
 }
+
+test "settings marks a goal or a time whole as the keyboard comes to it, so typing replaces it" {
+    let (d, b) = app.settings.open()
+    // A first press marks it. A second puts the caret where it lands.
+    d.press(mut b, app.settings.goal_field(0))
+    d.type(mut b, "abc")
+    assert app.settings.said(d, app.settings.goal_field(0)) == "Goal for Monday, text field, abc"
+    d.key(mut b, .Escape)
+    d.press(mut b, app.settings.goal_field(2))
+    d.press(mut b, app.settings.goal_field(2))
+    d.type(mut b, "5")
+    assert app.settings.said(d, app.settings.goal_field(2)).len() == "Goal for Wednesday, text field, 2:005".len()
+    d.key(mut b, .Escape)
+    d.go(mut b, 4)
+    d.press(mut b, app.settings_desk.time_id(false))
+    d.type(mut b, "8:30")
+    d.key(mut b, .Enter)
+    assert b.w.desktop.notify.quiet == "08:30-08:00"
+}

@@ -825,8 +825,8 @@ test "a sidebar the mouse was used in shuts without a focus ring or a tip on the
     let r = rig()
     r.hover_open()
     r.wait(rules.shell.THROUGH_MS + 40)
-    r.press(nav_id("rules"))
-    assert r.s.panel is .Rules
+    r.press(nav_id("home"))
+    assert r.s.panel is .None
     r.move_to(700.0, 300.0)
     r.wait(rules.shell.CLOSE_AFTER_MS + WATCH_MS + 200)
     assert !r.s.sidebar.is_open()
@@ -834,6 +834,17 @@ test "a sidebar the mouse was used in shuts without a focus ring or a tip on the
     assert !r.there(app.over_at("nav-over").child("tip"))
     // The keyboard goes on from the mark all the same, and its next key shows where it is.
     assert r.w.focused() == opener_id()
+    // Where a card was opened from it the keyboard is in the card, and the mark is as quiet.
+    let c = rig()
+    c.hover_open()
+    c.wait(rules.shell.THROUGH_MS + 40)
+    c.press(nav_id("rules"))
+    assert c.s.panel is .Rules
+    c.move_to(700.0, 300.0)
+    c.wait(rules.shell.CLOSE_AFTER_MS + WATCH_MS + 200)
+    assert !c.s.sidebar.is_open()
+    assert c.w.focused() == c.s.card_id()
+    assert !c.there(app.over_at("nav-over").child("tip"))
     let k = rig()
     k.key_open()
     k.turn()
@@ -880,4 +891,38 @@ test "a long name keeps to one line in its row, and is read out whole" {
     r.move_to(name.x + 4.0, name.y + name.h / 2.0)
     let .Some(under) = r.w.rect_of(named) else { assert false; return }
     assert under.w == name.w && under.h == name.h
+}
+
+test "a name opened to be changed is marked whole, and so is a field Tab comes to" {
+    let r = rig()
+    r.key_open()
+    r.focus(row_more_id(r.s, "sub-1"))
+    r.key(.Enter)
+    r.turn()
+    r.key(.Down)
+    r.key(.Enter)
+    r.turn()
+    assert r.s.sidebar.edit == Edit.RenameSubject("sub-1")
+    assert r.w.focused() == app.sidebar_lists.field_at(r.s)
+    r.type_in("Calculus")
+    assert r.s.sidebar.typed == "Calculus"
+    r.type_in(" B")
+    r.key(.Enter)
+    r.settle()
+    let .Some(now) = r.subject("Calculus B") else {
+        assert false
+        return
+    }
+    assert now.id == "sub-1"
+    r.key(.Escape)
+    r.wait(400)
+    // The composer's box, with words in it.
+    r.focus(rail_button("settings"))
+    r.key(.Tab)
+    r.type_in("abc")
+    r.key_with(.Tab, ui.Mods { shift: true })
+    r.key(.Tab)
+    assert r.say(r.w.focused()).contains("abc")
+    r.type_in("x")
+    assert !r.say(r.w.focused()).contains("abc")
 }

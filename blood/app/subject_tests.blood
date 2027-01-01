@@ -185,7 +185,7 @@ test "Rename turns the name into a field: Enter saves, and the keyboard goes bac
     assert d.w.focused() == name_id()
     assert d.w.a11y.speak(name_id()) == "New name for Economics, text field, Economics"
     assert d.w.rect_of(card_id().child("head").child("title")) is .None
-    d.clear(mut r, 9)
+    // The name is marked whole, so typing replaces it.
     d.type_in(mut r, "Kinh t\u{1ebf} h\u{1ecd}c")
     assert r.s.subject.name == "Kinh t\u{1ebf} h\u{1ecd}c"
     d.key(mut r, .Enter)
@@ -227,7 +227,7 @@ test "a name left empty or as it was is put away, by Enter, by Escape, by Rename
     d.focus(mut r, start_id())
     assert r.s.subject.mode is .Main
     d.press(mut r, action_id("rename"))
-    d.type_in(mut r, "s")
+    d.type_in(mut r, "Economicss")
     d.focus(mut r, start_id())
     assert r.s.subject.mode is .Rename && r.s.subject.name == "Economicss"
 }

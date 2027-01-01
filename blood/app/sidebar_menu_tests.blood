@@ -85,7 +85,7 @@ test "the arrows, Home and End move through a menu and Enter chooses" {
     r.turn()
     assert r.w.focused() == app.sidebar_lists.field_at(r.s)
     assert r.say(app.sidebar_lists.field_at(r.s)).starts_with("New name for Economics")
-    r.type_in(" HL")
+    r.type_in("Economics HL")
     r.key(.Enter)
     assert r.subject("Economics HL") is .Some(_)
     r.turn()
@@ -300,7 +300,7 @@ test "a section's menu renames it in place and deletes it, leaving its subjects 
     assert r.s.sidebar.edit == app.sidebar.Edit.RenameSection("sec-2")
     assert r.s.sidebar.typed == "Languages"
     assert r.w.focused() == app.sidebar_lists.field_at(r.s)
-    r.type_in(" B")
+    r.type_in("Languages B")
     r.key(.Enter)
     assert r.world.garden.sections[1].name == "Languages B"
     r.turn()

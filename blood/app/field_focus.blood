@@ -1,0 +1,32 @@
+/// What a field does as the keyboard comes to it. A short value and a name opened to be changed are marked whole, so that typing
+/// replaces them, and so is any field that Tab comes to. In the others the caret stays where the pointer put it.
+namespace app.field_focus
+
+/// The fields whose whole text is marked however the keyboard comes: the goals, the quiet hours and Idle after.
+priv fn is_value(s: app.State, at: ui.Id) -> bool {
+    match s.panel {
+        .Settings => {
+            if at == app.settings_desk.time_id(false) || at == app.settings_desk.time_id(true) { return true }
+            for day in 0..7u64 { if at == app.settings_goals.field_id(app.settings.block_id(0), day) { return true } }
+            false
+        }
+        .Rules => at == app.rulebook.idle_field()
+        _ => false
+    }
+}
+
+/// A name or a rule's words that were just opened to be changed.
+priv fn is_rename(s: app.State, at: ui.Id) -> bool {
+    if !(s.sidebar.edit is .None) && at == app.sidebar_lists.field_at(s) { return true }
+    if !(s.panel is .Subject(_)) { return false }
+    if s.subject.words.editing is .Some(rule) { if at == app.keywords.words_at(app.subject.words_id(), rule) { return true } }
+    at == app.subject.name_id()
+}
+
+/// After a turn in which the keyboard moved to `at`: marks the field's text where it is to be marked. True when something was marked.
+pub fn arrived(s: app.State, mut w: ui.Scene<app.Msg>, at: ui.Id) -> bool {
+    let .Some(n) = w.a11y.node(at) else { return false }
+    if !(n.role is .TextField) || n.value_len == 0 { return false }
+    if at != s.tab_moved && !is_value(s, at) && (w.eph.pointer_focus || !is_rename(s, at)) { return false }
+    w.eph.select(at, 0, n.value_len)
+}

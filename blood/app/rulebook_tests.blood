@@ -285,7 +285,7 @@ test "rules card: idle after steps by 30 seconds and takes m:ss" {
     // Typed, and saved with Enter.
     d.press(mut r, idle_in())
     assert d.w.focused() == idle_in()
-    d.wipe(mut r, 4)
+    // A press marks it whole, so typing replaces it.
     d.type(mut r, "5:00")
     assert r.s.rulebook.idle.typed == .Some("5:00")
     d.key(mut r, .Enter)

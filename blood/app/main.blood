@@ -139,6 +139,10 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
         if w.scroll_of(body) != 0.0 && w.set_host_scroll(body, 0.0, .Settled, t_ns) { side = true }
     }
     if s.follow_menu(mut w, t_ns) { side = true }
+    if w.focused() != s.focus_seen {
+        if app.field_focus.arrived(s, mut w, w.focused()) { side = true }
+        s.tab_moved = ui.Id.none()
+    }
     if app.tabs.look(mut s, w) { side = true }
     app.card_focus.look(mut s, mut w)
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
@@ -321,7 +325,10 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.panel = Panel.None
             app.card_focus.closed(mut s, mut cmds)
         }
-        .TabTo(id) => cmds.focus(id)
+        .TabTo(id) => {
+            s.tab_moved = id
+            cmds.focus(id)
+        }
         .Widget(on) => s.ask(.Shell, "", .SetWidget { on })
         .Overlay(on) => { s.overlay_on = on }
         .Still(on) => {

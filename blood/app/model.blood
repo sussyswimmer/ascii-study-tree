@@ -186,9 +186,10 @@ pub struct State {
     pub focus_given: ui.Id = ui.Id.none()
     /// Whether that control is typed in, or is in the open card: news that comes then leaves the keyboard where it is.
     pub focus_busy: bool = false
-    /// Where Tab and Shift+Tab go from it, where the window's own order would stop at something that is no control.
+    /// Where Tab and Shift+Tab are told to go from it, and where the last one pressed went.
     pub tab_on: ui.Id = ui.Id.none()
     pub tab_back: ui.Id = ui.Id.none()
+    pub tab_moved: ui.Id = ui.Id.none()
     /// Where it goes as the card opens and closes.
     pub card_focus: app.card_focus.State = app.card_focus.State {}
 
@@ -254,7 +255,7 @@ pub enum Msg {
     /// The shell's own: open a card (the same one again closes it), close it, show or put away the widget and the overlay.
     Open(Panel)
     Close
-    /// Tab, to the control after things that are none.
+    /// Tab or Shift+Tab, to the control it goes to.
     TabTo(ui.Id)
     Widget(bool)
     Overlay(bool)

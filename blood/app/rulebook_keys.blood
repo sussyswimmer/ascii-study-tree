@@ -28,6 +28,9 @@ priv fn form_stops(form: ui.Id, busy: bool, mut out: Vec<ui.Id>) {
     out.push(form.child("acts").child("cancel").child("action"))
 }
 
+/// Where Idle after is typed.
+pub fn idle_field() -> ui.Id { inner().child("detect").child("idle").child("ctl").child("col").child("step").child("in") }
+
 /// Every control of the card that Tab can stop on, in the order Tab takes them. A control that is switched off is left out, as Tab
 /// leaves it out. Those that are not drawn as things stand are named too: `tab_look` passes over what has no place.
 pub fn stops(s: app.State) -> Vec<ui.Id> {
@@ -42,7 +45,7 @@ pub fn stops(s: app.State) -> Vec<ui.Id> {
     let idle = inner().child("detect").child("idle").child("ctl").child("col").child("step")
     let shown = s.rulebook.idle.shown
     if rules.shell_detect.step_idle(shown, -1).is_some() { out.push(idle.child("less").child("action")) }
-    out.push(idle.child("in"))
+    out.push(idle_field())
     if rules.shell_detect.step_idle(shown, 1).is_some() { out.push(idle.child("more").child("action")) }
     out.push(inner().child("detect").child("lockin").child("ctl").child("switch").child("action"))
     let tried = inner().child("try")
@@ -137,6 +140,7 @@ priv fn keys_to(mut s: app.State, tries: u8, mut cmds: ui.Cmds<app.Msg>) {
     }
     if s.rulebook.keys_seen {
         s.rulebook.keys_to = ui.Id.none()
+        s.tab_moved = to
         cmds.focus(to)
     } else if tries < KEYS_TRIES {
         cmds.after(KEYS_AFTER, app.Msg.Rules(Msg.KeysTo(tries + 1)))
