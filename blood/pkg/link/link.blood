@@ -1,0 +1,233 @@
+/// How the link lock reaches the browser. `link.Driver` runs the lock for the app; `link.pipe` is the connection, `link.host` the program a browser starts, and
+/// `link.setup` what is written for the browsers.
+namespace link
+
+/// The C functions of c/link.h, which says what each of them does on each system.
+pub extern service Sys {
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_listen(name: [u8]) -> i64 = "tilth_link_listen"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_accept(ear: i64) -> i64 = "tilth_link_accept"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_deafen(ear: i64) = "tilth_link_deafen"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_connect(name: [u8]) -> i64 = "tilth_link_connect"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_read(end: i64, mut into: [u8]) -> i64 = "tilth_link_read"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_write(end: i64, bytes: [u8]) -> i64 = "tilth_link_write"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_close(end: i64) = "tilth_link_close"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_wait(end: i64, writing: i32) -> i32 = "tilth_link_wait"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_input(mut into: [u8]) -> i64 = "tilth_link_input"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_parent() -> i64 = "tilth_link_parent"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_register(key: [u8], value: [u8]) -> i64 = "tilth_link_register"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_registered(key: [u8], mut out: [u8]) -> i64 = "tilth_link_registered"
+}
+
+// What the browser's side said that is none of its messages. What it was is not repeated anywhere.
+priv const UNKNOWN: str = "tilth: the browser's extension said something Tilth does not know."
+
+/// How often `Driver.step` is best called, in ms: often enough to hear the browser at once while a session is locked to a link, else often enough to let one in.
+pub const LOCKED_EVERY_MS: i64 = 50
+pub const IDLE_EVERY_MS: i64 = 250
+
+/// What the app does about a change, in order.
+@derive(Eq, Show)
+pub enum Out {
+    /// Put the overlay over the app in front, or take it down.
+    Cover(bool),
+    /// The lock came to be, or is over: the hotkey is held and the widget shows for as long as it lasts.
+    Locked(bool),
+    /// How the lock stands now. The composer, the widget and the overlay say so.
+    Changed(rules.LinkState),
+}
+
+/// The lock as the app runs it: `rules.link.Lock`, with the browsers that are connected and the looks at the app in front. One thread uses all of it, and nothing
+/// here waits. The link is in its memory for as long as the session, and goes nowhere but to the browser.
+///
+/// Every `now` is in ms of a clock nobody can set (`std.sys.Clock.now` counts in ns), because the system's may be set while the user is away.
+pub struct Driver {
+    priv lock: rules.link.Lock = rules.link.Lock.new()
+    priv server: link.pipe.Server = link.pipe.Server.none()
+    priv version: str = link.setup.version()
+    priv looked_at: i64 = 0
+    /// Something changed since the last look, so the next step looks at once.
+    priv woken: bool = false
+}
+
+/// Starts listening for browsers, for the garden in the folder `dir`, which this copy of Tilth has to itself. `setup.refresh` is for the same moment.
+pub fn start(dir: str) -> Driver needs { Sys, std.sys.Fs, std.sys.Stdio } {
+    let d = Driver { }
+    d.server = link.pipe.listen(dir) catch { e => {
+        std.sys.Stdio.eprintln("tilth: no browser can reach Tilth, so no link can be locked: ${e.message}")
+        link.pipe.Server.none()
+    } }
+    d
+}
+
+/// Stops listening. The browsers hear that Tilth went, and let go of the link.
+pub fn Driver.stop(mut d: Driver) needs { Sys } { d.server.close() }
+
+/// How long to wait for the next step, in ms.
+pub fn Driver.every(d: Driver) -> i64 { if d.active() { LOCKED_EVERY_MS } else { IDLE_EVERY_MS } }
+
+/// Hears the browsers, and looks where the user is when it is time to. `is_open` says whether the session is the open one still: one that cannot be read has not
+/// ended. `front` says what is in front (`link.front_of` the tracker's look), and `overlay` whether Tilth's window in front is the overlay; both are asked only
+/// while the user is away.
+pub fn Driver.step(mut d: Driver, now: i64, is_open: |str| -> bool, front: || -> rules.link.Front, overlay: || -> bool) -> Vec<Out> needs { desk.Sys, Sys, std.sys.Stdio } {
+    let out: Vec<Out> = []
+    for e in d.server.step(now) {
+        match e {
+            .Opened(id) => {
+                let before = d.lock.state()
+                d.lock.opened(id)
+                d.follow([], before, mut out)
+            }
+            .Line(id, text) => {
+                if rules.link.read_said(text) is .Some(said) {
+                    let before = d.lock.state()
+                    let todo = d.lock.heard(id, said, d.version, now)
+                    d.follow(todo, before, mut out)
+                } else { std.sys.Stdio.eprintln(UNKNOWN) }
+            }
+            .Closed(id) => {
+                let before = d.lock.state()
+                let todo = d.lock.closed(id)
+                d.follow(todo, before, mut out)
+            }
+        }
+    }
+    let .Some(every) = d.lock.look_every() else {
+        d.woken = false
+        return out
+    }
+    if !d.woken && now - d.looked_at < every { return out }
+    d.woken = false
+    d.looked_at = now
+    let before = d.lock.state()
+    // Stop ends the lock itself. This is for a session that ended any other way.
+    if !is_open(d.lock.session_id() ?? "") {
+        let todo = d.lock.end()
+        d.follow(todo, before, mut out)
+    } else if d.lock.away() {
+        let there = front()
+        let (pid, browser) = d.lock.browser()
+        let place = rules.link.place(there, there is .Own && overlay(), pid, browser)
+        let todo = d.lock.look(place, now)
+        d.follow(todo, before, mut out)
+    }
+    out
+}
+
+// Does what follows from a change, and adds what the app has to do.
+priv fn Driver.follow(mut d: Driver, todo: Vec<rules.link.Do>, before: rules.LinkState, mut out: Vec<Out>) needs { desk.Sys, Sys } {
+    for one in todo {
+        match one {
+            .Tell(id, text) => d.server.say(id, text)
+            .Raise(pid) => { let _ = desk.forward(pid) }
+            .Cover(on) => out.push(.Cover(on))
+            .Locked(on) => out.push(.Locked(on))
+        }
+    }
+    let after = d.lock.state()
+    if after != before {
+        out.push(.Changed(after))
+        d.woken = true
+    }
+}
+
+/// What the tracker says is in front, as the lock reads it.
+pub fn front_of(seen: desk.tracker.InFront) -> rules.link.Front {
+    match seen {
+        .Nobody => .Nobody
+        .Own => .Own
+        .Other { pid, app } => .Other { pid: pid ?? 0, app: app.clone() }
+    }
+}
+
+/// How the lock stands. Never the link.
+pub fn Driver.state(d: Driver) -> rules.LinkState { d.lock.state() }
+/// Whether a session is locked to a link, let go of for now or not.
+pub fn Driver.active(d: Driver) -> bool { !(d.lock.state().phase is .Off) }
+/// Whether the user is on the link: none without a lock that is on. For the tracker.
+pub fn Driver.where_is(d: Driver) -> Option<bool> { d.lock.where_is() }
+
+/// A link to lock a session to, before the session starts: checked, with a browser there to hold it. The app then takes the hotkey that unlocks it
+/// (`rules.desktop.Table.hold_link`), starts the session, and gives both to `begin`, or calls `not_begun`.
+pub fn Driver.prepare(d: Driver, address: str) -> str fails { rules.names.Refused } {
+    let clean = rules.link.clean_link(address)?
+    d.lock.check_ready()?
+    clean
+}
+
+/// Locks the session that has just started, to what `prepare` gave. `keys` is the hotkey that unlocks it, as it is shown.
+pub fn Driver.begin(mut d: Driver, session: str, address: str, whole: bool, keys: str) -> Vec<Out> needs { desk.Sys, Sys } {
+    let before = d.lock.state()
+    let todo = d.lock.begin(session, address, whole, keys)
+    d.after(todo, before)
+}
+
+/// The session did not start after all: what `prepare` took is given back, unless one that runs is locked.
+pub fn Driver.not_begun(d: Driver) -> Vec<Out> { if d.active() { [] } else { [.Locked(false)] } }
+
+/// The session was stopped.
+pub fn Driver.end(mut d: Driver) -> Vec<Out> needs { desk.Sys, Sys } {
+    let before = d.lock.state()
+    let todo = d.lock.end()
+    d.after(todo, before)
+}
+
+/// The hotkey was pressed.
+pub fn Driver.turn(mut d: Driver) -> Vec<Out> needs { desk.Sys, Sys } {
+    let before = d.lock.state()
+    let todo = d.lock.turn()
+    d.after(todo, before)
+}
+
+/// The hotkey was changed.
+pub fn Driver.keys_changed(mut d: Driver, keys: str) -> Vec<Out> needs { desk.Sys, Sys } {
+    let before = d.lock.state()
+    d.lock.keys_changed(keys)
+    d.after([], before)
+}
+
+/// "Lock again" after an unlock, "Back to your link", or "Lock this page". Unlocking is the hotkey's alone.
+pub fn Driver.act(mut d: Driver, action: rules.LinkAction, now: i64) -> Vec<Out> needs { desk.Sys, Sys } fails { rules.names.Refused } {
+    let before = d.lock.state()
+    let todo = d.lock.act(action, now)?
+    d.after(todo, before)
+}
+
+priv fn Driver.after(mut d: Driver, todo: Vec<rules.link.Do>, before: rules.LinkState) -> Vec<Out> needs { desk.Sys, Sys } {
+    let out: Vec<Out> = []
+    d.follow(todo, before, mut out)
+    out
+}
+
+/// Writes the extension's files, tells the browsers who answers it, and shows the folder.
+pub fn set_up_link(dir: str) needs { desk.Sys, Sys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { rules.names.Refused } {
+    must_stay_put(std.os.target() is .MacOs, desk.exe())?
+    link.setup.reveal(link.setup.set_up(dir)?)
+}
+
+// A Mac's browser would look for Tilth where it is now: on its disk image, or where macOS moves a fresh download to.
+priv fn must_stay_put(mac: bool, exe: str) fails { rules.names.Refused } {
+    if mac && !desk.mac.stays_put(exe) { fail rules.names.Refused { message: rules.desktop.MOVE_FIRST } }
+}

@@ -6,10 +6,10 @@ name: Blood
 
 on:
   pull_request:
-    paths: ["blood/**", "assets/**", "extension/**", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
   push:
     branches: [main]
-    paths: ["blood/**", "assets/**", "extension/**", ".github/workflows/blood.yml"]
+    paths: ["blood/**", "assets/**", "extension/**", "scripts/fixtures/**", "src-tauri/migrations/**", "src-tauri/installer/**", "src-tauri/tests/fixtures/**", ".github/workflows/blood.yml"]
   workflow_dispatch:
 
 permissions:

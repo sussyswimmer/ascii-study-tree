@@ -1,0 +1,168 @@
+namespace link
+
+// A browser's side of the connection, with everything it was told.
+priv struct Fake { wire: link.pipe.Wire, told: Vec<str> = [] }
+
+priv fn Fake.say(mut f: Fake, text: str) needs { Sys } {
+    f.wire.say(text)
+    let _ = f.wire.send()
+}
+
+priv fn Fake.hear(mut f: Fake) needs { Sys } {
+    while f.wire.take() { }
+    let broken = false
+    while f.wire.line(mut broken) is .Some(t) { f.told.push(t.clone()) }
+}
+
+// Steps until `done`, or too long has passed. Nobody asks what is in front.
+priv fn settle(mut d: Driver, mut f: Fake, now: i64, done: |Driver, Fake, Vec<Out>| -> bool) -> Vec<Out> needs { desk.Sys, Sys, std.sys.Clock, std.sys.Stdio } {
+    let out: Vec<Out> = []
+    for _ in 0..500 {
+        for one in d.step(now, { _ => true }, { => rules.link.Front.Own }, { => false }) { out.push(one.clone()) }
+        f.hear()
+        if done(d, f, out) { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    out
+}
+
+priv const LINK: str = "https://example.com/notes?tab=2"
+
+test "a session is locked, left, brought back, covered, unlocked and ended" {
+    provide { desk.Sys, Sys, std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("link")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let d = start(temp.path())
+        defer { d.stop() }
+        assert d.every() == IDLE_EVERY_MS
+        // With no browser there is nothing to lock.
+        assert (try { d.prepare(LINK)? } catch { e => e.message }) == rules.link.NOT_READY
+        assert (try { d.prepare("no link")? } catch { e => e.message }) == rules.link.NOT_A_LINK
+        assert d.not_begun() == [Out.Locked(false)]
+
+        let .Some(wire) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        let f = Fake { wire }
+        // Process 0 stands for none that is known, so that nothing on this screen is brought forward.
+        f.say("{\"is\":\"host\",\"pid\":0}")
+        f.say("not a message, with $LINK in it")
+        f.say("{\"is\":\"hello\",\"browser\":\"Google Chrome\",\"version\":\"${link.setup.version()}\"}")
+        let out = settle(mut d, mut f, 0, { d, _, _ => d.state().browser is .Some(_) })
+        assert out == [Out.Changed(d.state())]
+        assert d.state().browser == .Some("Google Chrome")
+        assert f.told.is_empty()
+
+        let address = d.prepare(" $LINK ")?
+        assert address == LINK
+        let begun = d.begin("s1", address, false, "Ctrl+Alt+Shift+U")
+        assert begun == [Out.Locked(true), Out.Changed(d.state())]
+        assert d.active() && d.every() == LOCKED_EVERY_MS
+        assert d.state().phase is .Waiting
+        assert d.not_begun().is_empty()
+        let _ = settle(mut d, mut f, 100, { _, f, _ => !f.told.is_empty() })
+        assert f.told == ["{\"do\":\"lock\",\"link\":\"$LINK\",\"whole\":false}"]
+        f.told.clear()
+
+        f.say("{\"is\":\"state\",\"phase\":\"on\",\"here\":true,\"stuck\":false}")
+        let _ = settle(mut d, mut f, 200, { d, _, _ => d.state().phase is .On })
+        assert d.where_is() == .Some(true)
+
+        // Another app. The extension says so, and the looks go by the time.
+        f.say("{\"is\":\"state\",\"phase\":\"on\",\"here\":false,\"stuck\":false}")
+        let _ = settle(mut d, mut f, 300, { d, _, _ => d.lock.away() })
+        let covered: Vec<i64> = []
+        let t: i64 = 300
+        while t <= 3300 {
+            for one in d.step(t, { s => s == "s1" }, { => rules.link.Front.Other { pid: 7, app: "notepad" } }, { => true }) { if one == Out.Cover(true) { covered.push(t) } }
+            t = t + 50
+        }
+        // Brought back once after the grace, and covered when that was no help.
+        assert covered.len() == 1
+        assert covered[0] >= 300 + rules.link.GRACE_MS + rules.link.GIVE_UP_MS && covered[0] <= 300 + rules.link.GRACE_MS + rules.link.GIVE_UP_MS + 600
+        assert d.where_is() == .Some(false)
+        let _ = settle(mut d, mut f, 3300, { _, f, _ => !f.told.is_empty() })
+        assert f.told[0] == "{\"do\":\"back\"}"
+        f.told.clear()
+
+        // The hotkey lets go, and the overlay goes with it.
+        let free = d.turn()
+        assert free.contains(Out.Cover(false))
+        assert d.state().phase is .Unlocked
+        let again = d.act(.Relock, 3400)?
+        assert again.contains(Out.Changed(d.state()))
+        assert d.keys_changed("Ctrl+Alt+U").len() == 1
+        assert d.state().keys == "Ctrl+Alt+U"
+        assert d.keys_changed("Ctrl+Alt+U").is_empty()
+
+        let over = d.end()
+        assert over.contains(Out.Locked(false)) && !d.active()
+        assert (try {
+            let _ = d.act(.Back, 3500)?
+            ""
+        } catch { e => e.message }) == rules.link.NO_LOCK
+        let _ = settle(mut d, mut f, 3500, { _, f, _ => f.told.contains("{\"do\":\"end\"}") })
+        assert f.told.contains("{\"do\":\"unlock\"}") && f.told.contains("{\"do\":\"relock\"}") && f.told.contains("{\"do\":\"end\"}")
+        f.wire.close()
+        let gone = settle(mut d, mut f, 3600, { d, _, _ => d.state().browser is .None })
+        assert gone.contains(Out.Changed(d.state()))
+    }
+}
+
+test "a session that ended any other way ends its lock, and one that cannot be asked about does not" {
+    provide { desk.Sys, Sys, std.sys.Host } {
+        let d = Driver { }
+        let _ = d.begin("s1", LINK, true, "")
+        assert d.step(0, { _ => true }, { => rules.link.Front.Own }, { => false }).is_empty()
+        // Asked once a second, not at every step.
+        assert d.step(999, { _ => false }, { => rules.link.Front.Own }, { => false }).is_empty()
+        assert d.step(1000, { _ => true }, { => rules.link.Front.Own }, { => false }).is_empty() && d.active()
+        let over = d.step(2000, { s => s != "s1" }, { => rules.link.Front.Own }, { => false })
+        assert over == [Out.Locked(false), Out.Changed(d.state())]
+        assert !d.active()
+        // Without a lock nobody is asked anything.
+        assert d.step(9000, { _ => false }, { => rules.link.Front.Own }, { => false }).is_empty()
+    }
+}
+
+test "an extension with other files is told once to take the new ones" {
+    provide { desk.Sys, Sys, std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("link")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let d = start(temp.path())
+        defer { d.stop() }
+        let .Some(wire) = link.pipe.connect(temp.path()) else { return std.test.fail_msg("nobody listens") }
+        let f = Fake { wire }
+        f.say("{\"is\":\"hello\",\"browser\":\"Brave\",\"version\":\"0\"}")
+        let _ = settle(mut d, mut f, 0, { _, f, _ => !f.told.is_empty() })
+        f.say("{\"is\":\"hello\",\"browser\":\"Brave\",\"version\":\"0\"}")
+        f.say("{\"is\":\"seen\"}")
+        for _ in 0..20 { let _ = settle(mut d, mut f, 0, { _, _, _ => true }) }
+        assert f.told == ["{\"do\":\"reload\"}"]
+        f.wire.close()
+    }
+}
+
+test "where nobody can listen, nothing can be locked and nothing else is wrong" {
+    provide { desk.Sys, Sys, std.sys.Host } {
+        let d = start("/nowhere/at/all")
+        assert d.step(0, { _ => true }, { => rules.link.Front.Nobody }, { => false }).is_empty()
+        assert (try { d.prepare(LINK)? } catch { e => e.message }) == rules.link.NOT_READY
+        d.stop()
+    }
+}
+
+test "what the tracker sees is what the lock reads" {
+    assert front_of(.Nobody) == rules.link.Front.Nobody
+    assert front_of(.Own) == rules.link.Front.Own
+    assert front_of(.Other { pid: .Some(7), app: "code" }) == rules.link.Front.Other { pid: 7, app: "code" }
+    assert front_of(.Other { pid: .None, app: "code" }) == rules.link.Front.Other { pid: 0, app: "code" }
+}
+
+test "on a Mac Tilth is moved to Applications first" {
+    let said = try {
+        must_stay_put(true, "/Volumes/Tilth/Tilth.app/Contents/MacOS/tilth")?
+        ""
+    } catch { e => e.message }
+    assert said == rules.desktop.MOVE_FIRST
+    must_stay_put(true, "/Applications/Tilth.app/Contents/MacOS/tilth")?
+    must_stay_put(false, "/Volumes/tilth")?
+}

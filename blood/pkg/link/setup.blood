@@ -1,0 +1,190 @@
+/// Setting up the browser's half of the link lock: the extension's files, which the user loads into the browser by hand, and the note that tells each browser
+/// which program answers the extension (`link.host`).
+///
+/// - Nothing is written until the user asks for it (`set_up`). After that each launch puts right what a new version or a moved app has made old (`refresh`).
+/// - All of it is the user's own: the extension in Tilth's data folder, and the notes where browsers look for those of one user. On a Mac and Linux that is a file in
+///   the folder of each browser that has one; on Windows a registry key for each browser, all naming one file. The uninstaller removes the keys.
+/// - Chrome, Edge, Brave and Chromium. Safari and Firefox have no such extension.
+namespace link.setup
+
+/// What the extension calls the host.
+pub const HOST_NAME: str = "com.tilth.app"
+/// The extension's id, which follows from the key in its manifest.
+pub const EXTENSION: str = "ancjjjnjhjpdjpbbhbeoceehfkcabobj"
+/// In the data folder. The user sees its name.
+pub const FOLDER: str = "Tilth link lock"
+
+pub const NO_BROWSER: str = "Tilth found no Chrome, Edge or Brave for this user."
+
+/// The extension's files: what each is called and what it holds.
+pub fn files() -> Vec<(str, Vec<u8>)> {
+    [
+        ("manifest.json", bytes_of(assets.LINK_MANIFEST)),
+        ("worker.js", bytes_of(assets.LINK_WORKER)),
+        ("link.js", bytes_of(assets.LINK_RULES)),
+        ("icon-32.png", assets.LINK_ICON_32.to_vec()),
+        ("icon-128.png", assets.LINK_ICON_128.to_vec()),
+    ]
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+/// The version of the extension this app has, as its manifest says it.
+pub fn version() -> str {
+    let manifest = (try std.json.Value.parse(assets.LINK_MANIFEST)).ok()
+    if manifest is .Some(m) && m.get_view("version") is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// Writes the files and the notes for the garden in `dir`. Gives the extension's folder, for the user to load.
+pub fn set_up(dir: str) -> str needs { desk.Sys, link.Sys, std.sys.Env, std.sys.Fs } fails { rules.names.Refused } {
+    let folder = desk.folders.under(dir, FOLDER)
+    let any = try {
+        write_files(folder)?
+        register(dir, note(program()?), true)?
+    } catch { e => fail rules.names.Refused { message: "The link lock was not set up (${e.why})." } }
+    if !any { fail rules.names.Refused { message: NO_BROWSER } }
+    folder
+}
+
+/// Puts right what an earlier version, or this app somewhere else, has written. Nothing where the lock was never set up.
+pub fn refresh(dir: str) needs { desk.Sys, link.Sys, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let folder = desk.folders.under(dir, FOLDER)
+    if kind(folder) is .None { return }
+    try {
+        write_files(folder)?
+        let _ = register(dir, note(program()?), false)?
+    } catch { e => std.sys.Stdio.eprintln("tilth: the link lock's files were not brought up to date: ${e.why}") }
+}
+
+// Why something was not written, in the system's words.
+priv struct Unwritten { why: str }
+
+priv fn unwritten(e: std.sys.IoError) -> Unwritten { Unwritten { why: "${e.kind}" } }
+
+priv fn program() -> str needs { desk.Sys } fails { Unwritten } {
+    let exe = desk.exe()
+    if exe.is_empty() { fail Unwritten { why: "where Tilth is cannot be read" } }
+    exe
+}
+
+// What is at `path`, a link followed to what it names.
+priv fn kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    (try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.kind }).ok()
+}
+
+priv fn write_files(folder: str) needs { std.sys.Fs } fails { Unwritten } {
+    make(folder)?
+    for (name, bytes) in files() { write(desk.folders.under(folder, name), bytes)? }
+}
+
+priv fn make(folder: str) needs { std.sys.Fs } fails { Unwritten } {
+    std.sys.Fs.make_dir_all(folder) catch { e => fail unwritten(e) }
+}
+
+// Leaves a file that is right already as it is.
+priv fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Unwritten } {
+    if (try std.sys.Fs.read(path)).ok() is .Some(there) && there == bytes { return }
+    std.sys.Fs.write(path, bytes) catch { e => fail unwritten(e) }
+}
+
+/// What a browser reads about the host, the program `exe`.
+pub fn note(exe: str) -> str {
+    let out: Vec<str> = [
+        "{"
+        "  \"allowed_origins\": ["
+        "    \"chrome-extension://$EXTENSION/\""
+        "  ],"
+        "  \"description\": \"Tilth link lock\","
+        "  \"name\": \"$HOST_NAME\","
+        "  \"path\": ${std.json.encode(exe)},"
+        "  \"type\": \"stdio\""
+        "}"
+    ]
+    std.text.join(out, "\n")
+}
+
+/// The folders each browser keeps for one user, under the system's folder for such.
+priv fn browsers(mac: bool) -> Vec<str> {
+    if mac { ["Google/Chrome", "Microsoft Edge", "BraveSoftware/Brave-Browser", "Chromium"] } else { ["google-chrome", "microsoft-edge", "BraveSoftware/Brave-Browser", "chromium"] }
+}
+
+/// The keys browsers read on Windows. The uninstaller has the same list.
+pub fn keys() -> Vec<str> {
+    [
+        r"Software\Google\Chrome\NativeMessagingHosts"
+        r"Software\Microsoft\Edge\NativeMessagingHosts"
+        r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts"
+        r"Software\Chromium\NativeMessagingHosts"
+    ]
+}
+
+// Tells the browsers about the host: with `all` every browser there is, else only those told before. Says whether there was one.
+priv fn register(dir: str, note: str, all: bool) -> bool needs { desk.Sys, link.Sys, std.sys.Env, std.sys.Fs } fails { Unwritten } {
+    if std.os.target() is .Windows { return register_keys(dir, note, all)? }
+    let mac = std.os.target() is .MacOs
+    let place = if mac { desk.folders.home().map({ move h => desk.folders.under(h, "Library/Application Support") }) } else { desk.folders.config() }
+    let .Some(there) = place else { fail Unwritten { why: "the system names no folder for the browsers" } }
+    let any = false
+    for browser in browsers(mac) { if tell(desk.folders.under(there, browser), note, all)? { any = true } }
+    any
+}
+
+priv fn tell(browser: str, note: str, all: bool) -> bool needs { std.sys.Fs } fails { Unwritten } {
+    let hosts = desk.folders.under(browser, "NativeMessagingHosts")
+    let file = desk.folders.under(hosts, "$HOST_NAME.json")
+    if kind(file) is .None && !(all && kind(browser) is .Some(.Dir)) { return false }
+    make(hosts)?
+    write(file, bytes_of(note))?
+    true
+}
+
+priv fn register_keys(dir: str, note: str, all: bool) -> bool needs { link.Sys, std.sys.Fs } fails { Unwritten } {
+    let file = desk.folders.under(dir, "$HOST_NAME.json")
+    if !all && kind(file) is .None { return false }
+    write(file, bytes_of(note))?
+    for key in keys() {
+        let said = link.Sys.raw_register("$key\\$HOST_NAME", file)
+        if said != 0 { fail Unwritten { why: link.pipe.why(said) } }
+    }
+    true
+}
+
+/// Shows the folder in Finder, or whatever shows folders here, to be dragged into the browser. Nobody waits for it.
+pub fn reveal(folder: str) needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("explorer.exe")
+    cmd.args = ["/select,", folder.clone()]
+    if !(std.os.target() is .Windows) {
+        cmd.program = "/bin/sh"
+        cmd.args = shown_by(std.os.target() is .MacOs, folder)
+    }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    if let_go(cmd) is .Some(why) { std.sys.Stdio.eprintln("tilth: the folder could not be shown: $why") }
+}
+
+// What shows the folder, started by a shell that is gone at once, so that nothing is left to wait for.
+priv const SHOW: str = "command -v \"$$1\" >/dev/null 2>&1 || exit 127; \"$$@\" </dev/null >/dev/null 2>&1 &"
+
+priv fn shown_by(mac: bool, folder: str) -> Vec<str> {
+    if mac { ["-c", SHOW, "tilth-show", "/usr/bin/open", "-R", folder.clone()] } else { ["-c", SHOW, "tilth-show", "xdg-open", (try std.path.parent(folder)).ok() ?? folder] }
+}
+
+// Runs it without waiting for what it opens. Says why it did not start.
+priv fn let_go(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    if !(std.os.target() is .Windows) {
+        let done = std.sys.Process.run_status(cmd) catch { e => return .Some("${e.kind}") }
+        return if done.status is .Code(127) { .Some("no program here shows folders") } else { .None }
+    }
+    let started = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { e => return .Some("${e.kind}") }
+    match move started.detach() {
+        .Ok(_) => .None
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, error } = move e
+            move left.abort()
+            .Some("${error.kind}")
+        }
+    }
+}

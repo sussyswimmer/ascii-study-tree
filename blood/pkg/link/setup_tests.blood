@@ -1,0 +1,147 @@
+namespace link.setup
+
+test "the extension is written whole, and only once" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("link")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let folder = temp.join(FOLDER)?
+        write_files(folder)?
+        for (name, bytes) in files() { assert std.sys.Fs.read(desk.folders.under(folder, name))? == bytes }
+        assert std.sys.Fs.list(folder)?.len() == 5
+        let rules_at = desk.folders.under(folder, "link.js")
+        let before = std.sys.Fs.stat(rules_at)?.modified
+        std.sys.Fs.write(desk.folders.under(folder, "worker.js"), b"old".to_vec())?
+        std.sys.Clock.sleep(std.time.millis(20))
+        write_files(folder)?
+        assert std.sys.Fs.stat(rules_at)?.modified == before
+        assert std.sys.Fs.read_text(desk.folders.under(folder, "worker.js"))? == assets.LINK_WORKER
+    }
+    assert version() == "1"
+}
+
+test "the note lets in Tilth's extension and no other" {
+    let exe = "/Applications/Tilth \"2\".app/tilth"
+    let note = std.json.Value.parse(note(exe))?
+    assert note.get("name")?.as_str() == .Some(HOST_NAME)
+    assert note.get("type")?.as_str() == .Some("stdio")
+    assert note.get("path")?.as_str() == .Some(exe)
+    assert note.get("description")?.as_str() == .Some("Tilth link lock")
+    let origins = note.get("allowed_origins")?
+    assert origins.len() == 1
+    assert origins.at(0)?.as_str() == .Some("chrome-extension://$EXTENSION/")
+    assert EXTENSION.len() == 32
+}
+
+test "only a browser that is there is told" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("link")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let chrome = temp.join("Google/Chrome")?
+        // No such browser.
+        assert !tell(chrome, "{}", true)?
+        assert kind(chrome) is .None
+        std.sys.Fs.make_dir_all(chrome)?
+        // Never set up, so a launch writes nothing.
+        assert !tell(chrome, "{}", false)?
+        assert tell(chrome, "{}", true)?
+        let file = desk.folders.under(chrome, "NativeMessagingHosts/com.tilth.app.json")
+        assert tell(chrome, "{\"path\":\"moved\"}", false)?
+        assert std.sys.Fs.read_text(file)? == "{\"path\":\"moved\"}"
+        // Taken away by the user: a launch does not bring it back.
+        std.sys.Fs.remove(file)?
+        assert !tell(chrome, "{}", false)?
+    }
+}
+
+test "setting up writes for the browsers of this user, and a launch puts right what is old" {
+    if !(std.os.target() is .Linux) { return }
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("link")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let config = temp.join("config")?
+        let dir = temp.join("com.tilth.app")?
+        let env = std.sys.EnvMap.from([("XDG_CONFIG_HOME", config.clone())])?
+        provide { desk.Sys, link.Sys, std.sys.Env.Fixed(move env) } {
+            // Nothing was set up, so a launch writes nothing.
+            refresh(dir)
+            assert kind(dir) is .None
+            let said = try { set_up(dir)? } catch { e => e.message }
+            assert said == NO_BROWSER
+            std.sys.Fs.make_dir_all(desk.folders.under(config, "chromium"))?
+            assert set_up(dir)? == desk.folders.under(dir, FOLDER)
+            let file = desk.folders.under(config, "chromium/NativeMessagingHosts/com.tilth.app.json")
+            assert std.sys.Fs.read_text(file)? == note(desk.exe())
+            assert kind(desk.folders.under(config, "google-chrome")) is .None
+            // Tilth is somewhere else now, and the extension is an older one.
+            std.sys.Fs.write(file, b"{}".to_vec())?
+            let worker = desk.folders.under(dir, "$FOLDER/worker.js")
+            std.sys.Fs.write(worker, b"old".to_vec())?
+            refresh(dir)
+            assert std.sys.Fs.read_text(file)? == note(desk.exe())
+            assert std.sys.Fs.read_text(worker)? == assets.LINK_WORKER
+        }
+        // A folder that cannot be made.
+        let blocked = temp.join("blocked")?
+        std.sys.Fs.write(blocked, b"a file".to_vec())?
+        let why = try {
+            write_files(desk.folders.under(blocked, FOLDER))?
+            ""
+        } catch { e => e.why }
+        assert !why.is_empty() && !why.contains("blocked")
+    }
+}
+
+test "the folder is shown by what the system has for it" {
+    let mac: Vec<str> = ["-c", SHOW, "tilth-show", "/usr/bin/open", "-R", "/data/Tilth link lock"]
+    assert shown_by(true, "/data/Tilth link lock") == mac
+    let linux: Vec<str> = ["-c", SHOW, "tilth-show", "xdg-open", "/data"]
+    assert shown_by(false, "/data/Tilth link lock") == linux
+}
+
+test "the uninstaller clears the same keys" {
+    provide { std.sys.Host } {
+        let hooks = std.sys.Fs.read_text("../src-tauri/installer/hooks.nsh")?
+        for key in keys() { assert hooks.contains("DeleteRegKey HKCU \"$key\\$HOST_NAME\"") }
+    }
+}
+
+test "the extension and the app agree" {
+    provide { std.sys.Host } {
+        // What is carried is what the folder has.
+        for (name, bytes) in files() { assert std.sys.Fs.read("../extension/$name")? == bytes }
+    }
+    let manifest = std.json.Value.parse(assets.LINK_MANIFEST)?
+    // A browser makes an extension's id from its key: the first 16 bytes of its hash, each half a letter from a to p.
+    let key = std.enc.base64_decode_vec(manifest.get("key")?.as_str() ?? "", .Standard)?
+    let letters: [u8] = "abcdefghijklmnop"
+    let id: Vec<u8> = []
+    for b in std.crypto.sha256(key)[..16] {
+        for half in [b >> 4, b & 15] { id.push(letters[half.to_u64()]) }
+    }
+    std.test.assert_eq("the id", std.text.from_utf8_lossy(id), EXTENSION)
+    assert assets.LINK_WORKER.contains("\"$HOST_NAME\"")
+    assert HOST_NAME == desk.folders.APP_ID
+
+    let asked: Vec<str> = []
+    let list = manifest.get("permissions")?
+    for i in 0..list.len() { asked.push(list.at(i)?.as_str() ?? "") }
+    asked.sort()
+    let wanted: Vec<str> = ["alarms", "nativeMessaging", "tabs", "webNavigation"]
+    assert asked == wanted
+    // No page's words are within its reach.
+    assert manifest.get_view("host_permissions") is .None
+    assert manifest.get_view("content_scripts") is .None
+
+    let carried: Vec<str> = []
+    for (name, _) in files() { carried.push(name.clone()) }
+    let worker = manifest.get("background")?.get("service_worker")?.as_str() ?? ""
+    assert carried.contains(worker)
+    let icons = manifest.get("icons")?
+    for size in ["32", "128"] { assert carried.contains(icons.get(size)?.as_str() ?? "") }
+    assert icons.len() == 2
+    assert assets.LINK_WORKER.contains("./link.js") && carried.contains("link.js")
+    for never in ["fetch(", "XMLHttpRequest", "WebSocket", "chrome.storage", "console.log"] {
+        assert !assets.LINK_WORKER.contains(never)
+        assert !assets.LINK_RULES.contains(never)
+    }
+}

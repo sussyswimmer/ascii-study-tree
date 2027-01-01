@@ -1,4 +1,4 @@
-/// Run from `blood/` after a change to anything in `assets/` or to a migration: `blood run embed.main`.
+/// Run from `blood/` after a change to anything in `assets/` or `extension/` or to a migration: `blood run embed.main`.
 namespace embed
 
 /// Each constant's name and the file it comes from.
@@ -19,7 +19,28 @@ priv fn texts() -> Vec<(str, str)> {
     ("M004", "../src-tauri/migrations/004_plants.sql"),
     ("M005", "../src-tauri/migrations/005_detection.sql"),
     ("M006", "../src-tauri/migrations/006_block_responses.sql"),
+    ("LINK_MANIFEST", "../extension/manifest.json"),
+    ("LINK_WORKER", "../extension/worker.js"),
+    ("LINK_RULES", "../extension/link.js"),
 ]
+}
+
+/// The same for files that are not text.
+priv fn pictures() -> Vec<(str, str)> {
+    [
+    ("LINK_ICON_32", "../extension/icon-32.png"),
+    ("LINK_ICON_128", "../extension/icon-128.png"),
+]
+}
+
+// The bytes as a literal holds them.
+priv fn escaped(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes {
+        out.push("\\x")
+        out.push(std.enc.hex_str([b]))
+    }
+    out
 }
 
 pub fn main() -> u8 {
@@ -29,6 +50,10 @@ pub fn main() -> u8 {
             for t in texts() {
                 let text = std.sys.Fs.read_text(t.1)?
                 out = "$out\n/// ${t.1}\npub const ${t.0}: str = r##\"$text\"##\n"
+            }
+            for t in pictures() {
+                let bytes = std.sys.Fs.read(t.1)?
+                out = "$out\n/// ${t.1}\npub const ${t.0}: [u8; ${bytes.len()}] = b\"${escaped(bytes)}\"\n"
             }
             std.sys.Fs.write("pkg/assets/gen.blood", std.bytes.of_str(out))?
             std.sys.Stdio.write_out("pkg/assets/gen.blood: ${out.len()} bytes\n")?
