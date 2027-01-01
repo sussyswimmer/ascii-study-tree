@@ -306,8 +306,8 @@ priv fn subjects(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, 
     }
     gap(mut v, "g-templates", between)
     v.row("templates", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-        app.kit.text(mut v, "from", "Or start from", app.theme.small())
-        v.spacer("air", .Fixed(4.0), .Fixed(0.0))
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+        v.row("label", ui.Box { style: pad, w: .Hug, h: .Hug }) { mut v => app.kit.text(mut v, "from", "Or start from", app.theme.small()) }
         let all = rules.shell_onboard.templates()
         for i in 0..all.len() {
             let done = s.onboarding.applied.contains(all[i].id)
