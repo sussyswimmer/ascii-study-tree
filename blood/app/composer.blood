@@ -360,9 +360,12 @@ pub fn slip(s: app.State, g: rules.Garden) -> Slip {
 // ---- drawing ----
 
 /// The composer: what stands over its bar, then the bar, 16 from the window's foot.
+/// How wide the bar is in a window this wide: beside an open sidebar it has what the sidebar leaves.
+pub fn bar_w(s: app.State, window_w: f32) -> f32 { if s.sidebar.is_open() { app.sidebar.composer_room(window_w) } else { composer_w(window_w) } }
+
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let vp = v.vp()
-    let w = if s.sidebar.is_open() { app.sidebar.composer_room(vp.w) } else { composer_w(vp.w) }
+    let w = bar_w(s, vp.w)
     let .Some(g) = s.read else {
         app.kit.card(mut v, "bar", ui.Box { w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H) }, ui.Insets.zero()) { mut v => let _ = v.vp() }
         return

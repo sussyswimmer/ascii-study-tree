@@ -243,3 +243,40 @@ test "the system's wish for less motion ends what moves at once, and when it goe
         assert s.still && s.held_still()
     }
 }
+
+test "a part of the shell that is coming, under its veil, is as bright as a page's opacity shows it, and so is the garden behind it" {
+    for share in [0.05f64, 0.118, 0.3, 0.5, 0.7, 0.905, 0.98] {
+        let part = coming(ui.Style {}, share).opacity
+        let left = 1.0 - veil(share).a
+        // What shows of the part, and what the part and its veil let through of the garden.
+        assert (left * part - fade_light(share)).abs() < 0.0001
+        assert (left * (1.0 - part) - fade_through(share)).abs() < 0.0001
+        // Turf behind it comes out as a page mixes it: the part's share of the ground's number and the rest of the turf's.
+        let page = fade_curve(share * FADE_GROUND + (1.0 - share) * FADE_TURF)
+        assert (fade_through(share).to_f64() * fade_curve(FADE_TURF) + fade_curve(share * FADE_GROUND) - page).abs() < 0.0001
+        // The top line's words have no ground to hide the garden: they are only as faint.
+        assert coming_bare(ui.Style {}, share).opacity == fade_light(share)
+    }
+    // Half its share is far less than half the light: a fifth of it. The numbers are the ground's own.
+    assert fade_light(0.5) > 0.2 && fade_light(0.5) < 0.23
+    assert (fade_curve(FADE_GROUND).to_f32() - app.theme.ground().r).abs() < 0.0002
+    // Arrived, it is itself and no veil is left; before it starts there is neither. From its first moment it can be pressed.
+    assert coming(ui.Style {}, 1.0).opacity == 1.0 && veil(1.0).a == 0.0
+    assert coming(ui.Style {}, 0.0).opacity == 0.0 && veil(0.0).a == 0.0
+    assert coming(ui.Style {}, 0.0001).opacity > 0.0
+}
+
+test "the slip with the garden's name fades as a page's opacity would: its ground lets the garden through, its words are as faint" {
+    let ground = app.theme.ground()
+    assert fade_solid(ground, 1.0) == ground && fade_solid(ground, 0.0).a == 0.0
+    assert fade_ink(app.theme.ink(), 1.0) == app.theme.ink() && fade_ink(app.theme.ink(), 0.0).a == 0.0
+    for share in [0.259f64, 0.5, 0.966] {
+        let c = fade_solid(app.theme.rim(), share)
+        // The garden behind it keeps what the page leaves of it, and the hairline gives what the page shows of it.
+        assert ((1.0 - c.a) - fade_through(share)).abs() < 0.0001
+        assert (c.a * c.r - ui.Color.over_srgb(app.theme.black(), app.theme.rim(), share.to_f32()).r).abs() < 0.0001
+        assert fade_ink(app.theme.ink2(), share).a == fade_light(share)
+    }
+    // Half way, the garden is more than half hidden and the words are a fifth as bright.
+    assert fade_solid(ground, 0.5).a > 0.55 && fade_solid(ground, 0.5).a < 0.7
+}

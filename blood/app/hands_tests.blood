@@ -311,6 +311,22 @@ test "the shell's parts come in from where each belongs: the rail and the sideba
                 }
                 let .Some(c) = t.w.rect_of(app.composer.bar_id()) else { assert false; return }
                 assert (c.y + c.h - (720.0 - app.theme.COMPOSER_GAP) - short_of(come.composer, 12.0)).abs() < 0.51
+                // While a part comes, its veil lies on its own place and nowhere else; arrived, there is none.
+                let rail_veil = t.w.rect_of(ui.key("root").child("left-veil").child("veil"))
+                if come.rail < 1.0 {
+                    let .Some(k) = rail_veil else { assert false; return }
+                    assert (k.x - r.x).abs() < 0.01 && k.y == r.y && k.w == r.w && k.h == r.h
+                    if pinned {
+                        let .Some(side) = t.w.rect_of(app.sidebar.over_id().child("side").child("clip")) else { assert false; return }
+                        let .Some(ks) = t.w.rect_of(app.sidebar.over_id().child("side-veil").child("veil")) else { assert false; return }
+                        assert (ks.x - side.x).abs() < 0.01 && ks.w == side.w && ks.h == side.h
+                    }
+                } else { assert rail_veil is .None }
+                let bar_veil = t.w.rect_of(ui.key("root").child("foot-veil").child("veil"))
+                if come.composer < 1.0 {
+                    let .Some(k) = bar_veil else { assert false; return }
+                    assert (k.x - c.x).abs() < 0.01 && (k.y - c.y).abs() < 0.01 && k.w == c.w && k.h == c.h
+                } else { assert bar_veil is .None }
                 t.frame(mut s)
             }
             assert seen && !s.garden.in_opening()

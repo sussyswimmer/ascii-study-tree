@@ -77,15 +77,16 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         // The what's-new card lies on the garden, under every other part of the shell.
         v.scope("news", { (move m: app.visits.Msg) -> Msg => Msg.Visits(move m) }, { mut c => app.visits.draw(s, mut c) })
 
-        let left = v.style(arriving(ui.Style {}, come.rail))
+        let left = v.style(coming(ui.Style {}, come.rail))
         v.row("left", ui.Box { style: left, w: .Fill, h: .Fill }) { mut v =>
             from_left(mut v, come.rail)
             v.scope("nav", { (move m: app.sidebar.Msg) -> Msg => Msg.Sidebar(move m) }, { mut c => app.sidebar.draw(s, mut c) })
         }
+        veil_left(mut v, "left-veil", come.rail, app.theme.RAIL, false)
         // The top line, pushed left by a card beside it, or in its own strip above the card where there is no room beside it.
         let beside = s.beside()
         let push: f32 = if beside is .None || strip(beside, vp.w) { 0.0 } else { beside_w(beside, vp.w) + 16.0 }
-        let line = v.style(arriving(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: 10.0 - short_of(come.top, 8.0), right: 14.0 + push, bottom: 0.0 } }, come.top))
+        let line = v.style(coming_bare(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 14.0, top: 10.0 - short_of(come.top, 8.0), right: 14.0 + push, bottom: 0.0 } }, come.top))
         v.row("line", ui.Box { style: line, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
             v.scope("notes", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw(s, mut c) })
@@ -115,10 +116,20 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
 
 /// The composer at the foot of the window, `lead` in from its left.
 priv fn draw_foot(s: State, mut v: ui.View<Msg>, lead: f32, come: f64) {
-    let foot = v.style(arriving(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come, 12.0) } }, come))
+    let at = ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come, 12.0) }
+    let foot = v.style(coming(ui.Style { pad: at }, come))
     v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("lead", .Fixed(0.0), .Fill)
         v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
+    }
+    // The veil of a bar that is still coming lies on the bar alone, not on what stands over it.
+    if come >= 1.0 { return }
+    let under = v.style(ui.Style { pad: at })
+    v.col("foot-veil", ui.Box { style: under, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("lead", .Fixed(0.0), .Fill)
+        let black = v.style(ui.Style { bg: .Some(veil(come)), radius: app.theme.R_CARD })
+        v.rect("veil", ui.Box { style: black, w: .Fixed(app.composer.bar_w(s, v.vp().w)), h: .Fixed(app.theme.COMPOSER_H) })
+        v.decorative()
     }
 }
 

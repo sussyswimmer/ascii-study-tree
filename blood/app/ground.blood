@@ -133,24 +133,28 @@ priv fn draw_cost(s: State, mut v: ui.View<Msg>) {
 }
 
 /// The garden's name and a greeting by the time of day, for a moment at the opening: a slip lying where the composer is about to arrive.
-/// It is not read out, for the wait is short.
+/// It is not read out, for the wait is short. It comes and goes as a page's opacity would have it: the garden shows through the slip, and
+/// the words are as faint, as its share says there.
 priv fn draw_name(s: State, lead: f32, mut v: ui.View<Msg>) {
-    let share = s.garden.shares().title.to_f32()
+    let share = s.garden.shares().title
     if share <= 0.0 { return }
-    let foot = v.style(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 15.0 - (1.0 - share) * 10.0 }, opacity: share })
+    let foot = v.style(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 15.0 - short_of(share, 10.0) } })
     v.col("name", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("lead", .Fixed(0.0), .Fill)
-        let slip = v.style(ui.Style { pad: ui.Insets { left: 21.0, top: 1.0, right: 25.0, bottom: 1.0 }, ..app.theme.card() })
+        let slip = v.style(ui.Style {
+            pad: ui.Insets { left: 21.0, top: 1.0, right: 25.0, bottom: 1.0 }, bg: .Some(fade_solid(app.theme.ground(), share)),
+            border: .Some(fade_solid(app.theme.rim(), share)), ..app.theme.card()
+        })
         v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(54.0), gap: 11.0, align: .Center }) { mut v =>
-            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(15.0), app.theme.ink()))
+            app.kit.text(mut v, "mark", "\\|/", app.theme.text(app.theme.mono(15.0), fade_ink(app.theme.ink(), share)))
             v.decorative()
-            app.kit.text(mut v, "title", "Tilth", app.theme.text(app.theme.mono(17.0), app.theme.ink()))
+            app.kit.text(mut v, "title", "Tilth", app.theme.text(app.theme.mono(17.0), fade_ink(app.theme.ink(), share)))
             v.decorative()
             v.row("greeting", ui.Box { w: .Hug, h: .Hug, gap: 13.0, align: .Center }) { mut v =>
-                let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                let rule = v.style(ui.Style { bg: .Some(fade_solid(app.theme.line2(), share)) })
                 v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fixed(20.0) })
                 v.decorative()
-                app.kit.text(mut v, "words", s.garden.greeting(), app.theme.text(app.theme.sans(15.0), app.theme.ink2()))
+                app.kit.text(mut v, "words", s.garden.greeting(), app.theme.text(app.theme.sans(15.0), fade_ink(app.theme.ink2(), share)))
                 v.decorative()
             }
         }
@@ -166,8 +170,77 @@ pub fn from_left<M>(mut v: ui.View<M>, share: f64) {
     if off > 0.0 { v.margin_x(-off, off) }
 }
 
-/// A part of the shell that has arrived by this share: it fades in as one.
+/// A part of the shell that has arrived by this share: it fades in as one. Onboarding's card comes so.
 pub fn arriving(s: ui.Style, share: f64) -> ui.Style {
     if share >= 1.0 { return s }
     ui.Style { opacity: share.to_f32(), group_opacity: true, ..s }
 }
+
+// ---- how a part fades ----
+
+// The window adds up light where a page adds up the numbers of a colour. Left alone, a part at half its share is far brighter here than
+// on a page, and so is the garden behind it: the shell would seem to arrive sooner than it does. These give a part, and what shows
+// through it, the look its share has on a page.
+
+/// The light a colour's number gives, both 0 to 1.
+priv fn fade_curve(n: f64) -> f64 { if n <= 0.04045 { n / 12.92 } else { ((n + 0.055) / 1.055).pow(2.4) } }
+
+/// The light that `share` of a colour's number gives: what a page's opacity leaves of something bright that lies on black.
+priv fn fade_light(share: f64) -> f32 { fade_curve(share.max(0.0).min(1.0)).to_f32() }
+
+/// The number of the shell's ground, and of the turf the shell mostly lies on: a page adds the first to what it leaves of the second.
+const FADE_GROUND: f64 = 0.0549
+const FADE_TURF: f64 = 0.235
+
+/// How much of the garden's light a part with the shell's ground lets through at `share`, so that turf behind it is as bright as on a
+/// page. All of it before the part comes, none once it is there.
+priv fn fade_through(share: f64) -> f32 {
+    let s = share.max(0.0).min(1.0)
+    let own = fade_curve(s * FADE_GROUND)
+    ((fade_curve(s * FADE_GROUND + (1.0 - s) * FADE_TURF) - own) / fade_curve(FADE_TURF)).max(0.0).min(1.0).to_f32()
+}
+
+/// A part of the shell that has arrived by this share, for a part with a ground of its own. With `veil` over its place it is as bright
+/// as a page shows it, and the garden behind it as dim: the part lets through what the veil then leaves of the garden.
+pub fn coming(s: ui.Style, share: f64) -> ui.Style {
+    if share >= 1.0 { return s }
+    let on = fade_light(share)
+    // From its first moment it is there for the pointer, however faint.
+    let least: f32 = if share > 0.0 { 0.001 } else { 0.0 }
+    ui.Style { opacity: (on / (on + fade_through(share))).max(least), group_opacity: true, ..s }
+}
+
+/// The black that lies over the place of a part that is `coming`, and is gone when the part has arrived.
+pub fn veil(share: f64) -> ui.Color {
+    app.theme.black().with_alpha((1.0 - fade_light(share) - fade_through(share)).max(0.0).min(1.0))
+}
+
+/// Words that arrive with no ground of their own, such as the top line on its black: as faint as a page shows them.
+pub fn coming_bare(s: ui.Style, share: f64) -> ui.Style {
+    if share >= 1.0 { return s }
+    ui.Style { opacity: fade_light(share), ..s }
+}
+
+/// The veil over the rail or the sidebar, `wide` from the window's left edge, coming in from the left with it.
+pub fn veil_left<M>(mut v: ui.View<M>, key: str, share: f64, wide: f32, over: bool) {
+    if share >= 1.0 { return }
+    let layer = v.style(ui.Style { overlay: over, blocks_input: false })
+    v.row(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        from_left(mut v, share)
+        let black = v.style(ui.Style { bg: .Some(veil(share)) })
+        v.rect("veil", ui.Box { style: black, w: .Fixed(wide), h: .Fill })
+        v.decorative()
+    }
+}
+
+/// The colour of something solid that lies right on the garden at `share` of a page's opacity: it lets the garden through as the page
+/// would, and gives the light the page leaves of its own colour.
+priv fn fade_solid(c: ui.Color, share: f64) -> ui.Color {
+    let a = 1.0 - fade_through(share)
+    if a <= 0.0 { return ui.Color.clear() }
+    let own = ui.Color.over_srgb(app.theme.black(), c, share.to_f32())
+    ui.Color { r: (own.r / a).min(1.0), g: (own.g / a).min(1.0), b: (own.b / a).min(1.0), a }
+}
+
+/// The colour of words on something solid, at `share` of a page's opacity.
+priv fn fade_ink(c: ui.Color, share: f64) -> ui.Color { c.with_alpha(fade_light(share)) }
