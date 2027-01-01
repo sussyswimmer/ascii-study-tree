@@ -120,7 +120,7 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
     let current = s.panel == app.Panel.Subject(x.id.clone())
     let menu_open = s.sidebar.menu == app.sidebar.MenuFor.Subject(x.id.clone())
     let lifted = if s.sidebar.drag is .Some(d) { d.on && d.what == app.sidebar.Grip.Subject(x.id.clone()) } else { false }
-    let row = v.style(ui.Style { opacity: if lifted { 0.4 } else { 1.0 } })
+    let row = v.style(ui.Style { opacity: if lifted { app.theme.faint(0.4) } else { 1.0 } })
     v.stack("s:${x.id}", ui.Box { style: row, w: .Fill, h: .Fixed(app.theme.ROW_H) }) { mut v =>
         let here = v.scope_id()
         let more = here.child("tail").child("more").child("action")
@@ -176,7 +176,7 @@ priv fn none_yet(mut v: ui.View<app.sidebar.Msg>) {
 priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, sec: rules.Section, subjects: [u64]) {
     let shut = s.sidebar.is_folded(sec.id)
     let lifted = if s.sidebar.drag is .Some(d) { d.on && d.what == app.sidebar.Grip.Section(sec.id.clone()) } else { false }
-    let block = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, opacity: if lifted { 0.4 } else { 1.0 } })
+    let block = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, opacity: if lifted { app.theme.faint(0.4) } else { 1.0 } })
     v.col("g:${sec.id}", ui.Box { style: block, w: .Fill, h: .Hug }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed(app.theme.HEAD_H), gap: 2.0, align: .Center }) { mut v =>
             if s.sidebar.edit == app.sidebar.Edit.RenameSection(sec.id.clone()) {

@@ -56,6 +56,37 @@ pub fn press() -> ui.Color { over(ground(), PRESS) }
 /// A filled button's fill with the pointer on it.
 pub fn lit(fill: ui.Color) -> ui.Color { ui.Color.over_srgb(fill, white(), LIT) }
 
+// ---- what shows through ----
+
+// The window adds up light where a page adds up the numbers of a colour, so the same share of ink looks far brighter here and the same
+// share of black far thinner. These give a layer the look its share has on a page.
+
+/// The opacity of something bone on the ground that is to be as faint as `share` is on a page.
+pub fn faint(share: f32) -> f32 {
+    let g = ground().r
+    (over(ground(), share).r - g) / (ink().r - g)
+}
+
+/// Black over the garden, or over anything, that takes `share` of its brightness.
+pub fn dim(share: f32) -> ui.Color { black().with_alpha(1.0 - ui.Color.over_srgb(white(), black(), share).r) }
+
+/// A colour of something that lies on the ground at `share`, mixed here so a dark word on a bright fill keeps its place between them.
+pub fn faded(c: ui.Color, share: f32) -> ui.Color { if c.a == 0.0 { c } else { ui.Color.over_srgb(ground(), c, share) } }
+
+priv fn faded_if(c: Option<ui.Color>, share: f32) -> Option<ui.Color> { if c is .Some(x) { .Some(faded(x, share)) } else { .None } }
+
+/// A button that does nothing for now: its own look at `share`, the same with the pointer on it.
+pub fn dead(look: ui.Style, share: f32) -> ui.Style {
+    let bg = faded_if(look.bg, share)
+    let border = faded_if(look.border, share)
+    let color = faded_if(look.color, share)
+    ui.Style { bg, hover_bg: bg, pressed_bg: bg, border, hover_border: border, color, hover_color: color, ..look }
+}
+
+/// How faint a button is that cannot be pressed, and a switch.
+pub const DEAD: f32 = 0.45
+pub const DEAD_SWITCH: f32 = 0.55
+
 // ---- type ----
 
 /// IBM Plex Sans carries running words, in three weights. JetBrains Mono names things and carries figures, times, counts and keys.

@@ -78,3 +78,38 @@ test "the typefaces are looked for where the program is" {
         assert set.len() == 4
     }
 }
+
+/// How far apart two colours are, in steps of 255, at their furthest channel.
+fn apart(a: ui.Color, r: u8, g: u8, b: u8) -> f64 {
+    gap(a.r, r).max(gap(a.g, g)).max(gap(a.b, b))
+}
+fn gap(x: f32, y: u8) -> f64 { (ui.linear_to_srgb_u8(x).to_f64() - y.to_f64()).abs() }
+
+/// What the window shows of a layer over what is there: light added up.
+fn laid(under: ui.Color, top: ui.Color, share: f32) -> ui.Color {
+    let a = top.a * share
+    ui.Color { r: under.r + (top.r - under.r) * a, g: under.g + (top.g - under.g) * a, b: under.b + (top.b - under.b) * a, a: 1.0 }
+}
+
+test "what shows through looks as it does on a page" {
+    // rgba(0, 0, 0, 0.62) over bone and over white, and 0.6 over white.
+    assert apart(laid(ink(), dim(0.62), 1.0), 90u8, 87u8, 81u8) <= 3.0
+    assert apart(laid(white(), dim(0.62), 1.0), 97u8, 97u8, 97u8) <= 1.0
+    assert apart(laid(white(), dim(0.6), 1.0), 102u8, 102u8, 102u8) <= 1.0
+    // Bone at 0.45 on the ground.
+    assert apart(laid(ground(), ink(), faint(0.45)), 114u8, 110u8, 102u8) <= 2.0
+    assert faint(1.0) == 1.0 && faint(0.0) == 0.0
+}
+
+test "a button that can do nothing is as dim as on a page, and its word stays apart from its fill" {
+    let look = ui.Style { bg: .Some(ink()), color: .Some(ground()), hover_bg: .Some(white()), pressed_bg: .Some(white()) }
+    let d = dead(look, DEAD)
+    assert apart(d.bg ?? white(), 114u8, 110u8, 102u8) <= 1.0
+    assert apart(d.color ?? white(), 14u8, 13u8, 11u8) <= 1.0
+    // The pointer changes nothing, and nothing is left for the window to mix.
+    assert d.hover_bg == d.bg && d.pressed_bg == d.bg && d.opacity == 1.0
+    let b = d.bg ?? white()
+    assert b.a == 1.0
+    // A look with nothing behind its word has nothing behind it here either.
+    assert dead(ui.Style { color: .Some(ink()) }, DEAD).bg is .None
+}

@@ -15,7 +15,7 @@ pub fn small_icon(mut v: ui.View<app.composer.Msg>, key: str, which: app.kit.Ico
 priv fn check(mut v: ui.View<app.composer.Msg>, key: str, label: str, on: bool, dead: bool) {
     let words = app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink())
     let w = 18.0 + 8.0 + std.f32.ceil(v.measure_text(label, words.font))
-    let fade = v.style(ui.Style { opacity: if dead { 0.55 } else { 1.0 } })
+    let fade = v.style(ui.Style { opacity: if dead { app.theme.faint(app.theme.DEAD_SWITCH) } else { 1.0 } })
     v.stack(key, ui.Box { style: fade, w: .Fixed(w), h: .Fixed(32.0) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })

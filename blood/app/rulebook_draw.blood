@@ -403,7 +403,7 @@ priv fn list_body(mut v: ui.View<ListMsg>, l: ListState, kind: rules.RuleKind, m
 priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: bool, lifted: bool, mark_before: bool, mark_after: bool) {
     let id = r.id.clone()
     v.stack(r.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        let fade = v.style(ui.Style { opacity: if lifted { 0.4 } else { 1.0 } })
+        let fade = v.style(ui.Style { opacity: if lifted { app.theme.faint(0.4) } else { 1.0 } })
         v.col("line", ui.Box { style: fade, w: .Fill, h: .Hug }) { mut v =>
             app.kit.rule(mut v, "top")
             gap(mut v, "over", 7.0)

@@ -496,7 +496,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.onboarding.Msg>) {
     let short = vp.h <= SHORT_H
     let edge: f32 = if short { 12.0 } else { 24.0 }
     // The card's hairline lies outside its place, so it starts one point sooner.
-    let dim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.6)), pad: ui.Insets.all(edge - 1.0) })
+    let dim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(app.theme.dim(0.6)), pad: ui.Insets.all(edge - 1.0) })
     v.row("wrap", ui.Box { style: dim, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         let pad = if short { ui.Insets.xy(22.0, 14.0) } else { ui.Insets { left: 30.0, top: 24.0, right: 30.0, bottom: 22.0 } }
         // As wide as the window lets it be, up to its own width.

@@ -192,10 +192,11 @@ priv fn tool(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, nea
 /// child "action". While the widget waits for an answer it is dimmed and a press does nothing; it keeps the keyboard's focus, which a
 /// button that says it is disabled would lose.
 priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style, busy: bool, move msg: Msg) {
+    let look = if busy { app.theme.dead(look, app.theme.DEAD) } else { look }
     v.stack(key, ui.Box { w: .Hug, h: .Fixed(GO_H) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = if busy {
-            v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, focus_for: id, ..look })
+            v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
         } else {
             let under = v.is_hovered(id)
             v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..app.kit.quiet_focus(look, under) })
@@ -205,7 +206,7 @@ priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style,
         let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, min_w: GO_MIN_W, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: look.color, font: look.font, opacity: if busy { 0.45 } else { 1.0 } })
+            let t = v.style(ui.Style { color: look.color, font: look.font })
             v.text("word", word, t)
         }
     }
@@ -231,14 +232,14 @@ priv fn stop_focus(mut v: ui.View<Msg>, busy: bool) {
             bg: .Some(app.theme.ground())
             hover_bg: .Some(if busy { app.theme.ground() } else { app.theme.raise() })
             pressed_bg: .Some(if busy { app.theme.ground() } else { app.theme.raise() })
-            opacity: if busy { 0.5 } else { 1.0 }
+            opacity: if busy { app.theme.faint(0.5) } else { 1.0 }
             focus_for: id
         }
         let under = v.is_hovered(id)
         let st = v.style(app.kit.quiet_focus(look, under))
         v.button_box("action", "", .Fill, .Fill, st, .StopFocus)
         v.describe_label(rules.link_ui.STOP_FOCUS)
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 12.0, top: 0.0, bottom: 0.0 }, opacity: if busy { 0.5 } else { 1.0 } })
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 12.0, top: 0.0, bottom: 0.0 }, opacity: if busy { app.theme.faint(0.5) } else { 1.0 } })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
             v.decorative()
             // The mark's three strokes stand a point closer than the face sets them.

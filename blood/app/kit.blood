@@ -383,11 +383,12 @@ pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, s
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
 priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, move msg: Msg) {
     let hugs = w is .Hug
+    let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
         let st = if dead {
-            v.style(ui.Style { pad: none, opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+            v.style(ui.Style { pad: none, ..look })
         } else {
             v.style(ui.Style { pad: none, focus_for: id, ..look })
         }
@@ -400,7 +401,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: look.font, opacity: if dead { 0.45 } else { 1.0 } })
+            let t = v.style(ui.Style { color: .Some(ink), font: look.font })
             v.text("word", word, t)
         }
     }
@@ -432,8 +433,8 @@ pub const SWITCH_H: f32 = 32.0
 /// An on/off switch: a track and a knob, with its state in a word beside it, so colour and place are never the only cue.
 /// `label` names it for a screen reader. Its focus and its action are on the child "action".
 pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, disabled: bool, move msg: Msg) {
-    let fade = v.style(ui.Style { opacity: if disabled { 0.55 } else { 1.0 } })
-    v.stack(key, ui.Box { style: fade, w: .Fixed(SWITCH_W), h: .Fixed(SWITCH_H) }) { mut v =>
+    let share: f32 = if disabled { app.theme.DEAD_SWITCH } else { 1.0 }
+    v.stack(key, ui.Box { w: .Fixed(SWITCH_W), h: .Fixed(SWITCH_H) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style {
             radius: app.theme.R_CTL
@@ -450,17 +451,17 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, disabled
         let face = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 4.0, bottom: 0.0 } })
         v.row("face", ui.Box { style: face, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.decorative()
-            let word = v.style(app.theme.text(app.theme.righted(app.theme.medium(app.theme.T_SMALL)), if on { app.theme.ink() } else { app.theme.ink3() }))
+            let word = v.style(app.theme.text(app.theme.righted(app.theme.medium(app.theme.T_SMALL)), app.theme.faded(if on { app.theme.ink() } else { app.theme.ink3() }, share)))
             v.text_box("word", if on { "On" } else { "Off" }, .Fixed(22.0), .Hug, word)
             let track = v.style(ui.Style {
                 pad: ui.Insets { left: if on { 20.0 } else { 4.0 }, top: 4.0, right: 0.0, bottom: 0.0 }
                 radius: app.theme.R_CTL
                 border_w: 1.0
-                border: .Some(if on { app.theme.ink() } else { app.theme.edge_line() })
-                bg: .Some(if on { app.theme.ink() } else { app.theme.well() })
+                border: .Some(app.theme.faded(if on { app.theme.ink() } else { app.theme.edge_line() }, share))
+                bg: .Some(app.theme.faded(if on { app.theme.ink() } else { app.theme.well() }, share))
             })
             v.row("track", ui.Box { style: track, w: .Fixed(36.0), h: .Fixed(20.0) }) { mut v =>
-                let knob = v.style(ui.Style { radius: 1.0, bg: .Some(if on { app.theme.ground() } else { app.theme.edge_line() }) })
+                let knob = v.style(ui.Style { radius: 1.0, bg: .Some(app.theme.faded(if on { app.theme.ground() } else { app.theme.edge_line() }, share)) })
                 v.rect("knob", ui.Box { style: knob, w: .Fixed(12.0), h: .Fixed(12.0) })
             }
         }
@@ -1088,7 +1089,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                         v.describe_label(it.label)
                         let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
                         v.describe(flags, "")
-                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { 0.6 } else { 1.0 } })
+                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { app.theme.faint(0.6) } else { 1.0 } })
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
                             let words = v.style(app.theme.text(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
@@ -1171,7 +1172,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                         v.describe_label(it.label)
                         let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
                         v.describe(flags, "")
-                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { 0.6 } else { 1.0 } })
+                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { app.theme.faint(0.6) } else { 1.0 } })
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
                             lead(mut v, i)
@@ -1227,12 +1228,13 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         .Quiet => app.theme.button_quiet(h)
     }
     let dead = spec.disabled
+    let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
     let hugs = spec.w is .Hug
     v.stack(key, ui.Box { w: spec.w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
         let st = if dead {
-            v.style(ui.Style { pad: none, opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+            v.style(ui.Style { pad: none, ..look })
         } else {
             v.style(ui.Style { pad: none, focus_for: id, ..look })
         }
@@ -1245,7 +1247,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: look.font, opacity: if dead { 0.45 } else { 1.0 } })
+            let t = v.style(ui.Style { color: .Some(ink), font: look.font })
             v.text("word", label, t)
         }
     }

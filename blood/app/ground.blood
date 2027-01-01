@@ -109,7 +109,8 @@ priv fn draw_words(s: State, mut v: ui.View<Msg>) {
     for w in s.garden.words() {
         let at = v.style(ui.Style { pad: ui.Insets { left: w.x, top: w.y, right: 0.0, bottom: 0.0 } })
         v.stack_ix(i, ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
-            let ink = ui.Color.srgb(w.r, w.g, w.b, w.light.to_f32())
+            // As much of it shows as of the letters in the grid beside it, which are dimmed by the numbers of their colour.
+            let ink = ui.Color.srgb(w.r, w.g, w.b, ui.Color.over_srgb(app.theme.black(), app.theme.white(), w.light.to_f32()).r)
             v.row("cells", ui.Box { w: .Fixed(w.w), h: .Fixed(w.h), align: .Center, justify: .Center }) { mut v =>
                 app.kit.text(mut v, "word", w.text, app.theme.text(ui.Font.sized(w.size, 0u8), ink))
                 v.decorative()

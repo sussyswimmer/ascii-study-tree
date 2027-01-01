@@ -243,7 +243,7 @@ pub fn draw(s: app.State, at: i64, mut v: ui.View<app.visits.Msg>) {
         }
         v.stack("scrim", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.decorative()
-            let dim = ui.Color.from_rgb(0x000000u32, 0.62)
+            let dim = app.theme.dim(0.62)
             let boxes = scrim_boxes(rules.visits.scrim_points(w, h, cut))
             for i in 0..boxes.len() { slab(mut v, i, boxes[i].x.to_f32(), boxes[i].y.to_f32(), boxes[i].w.to_f32(), boxes[i].h.to_f32(), dim) }
         }

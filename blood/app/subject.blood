@@ -145,10 +145,11 @@ priv fn note(mut v: ui.View<Msg>, key: str, words: str, lead: f32, under: f32, c
 /// A button of the card's own: Start is taller than the kit's buttons and takes the subject's colour, and Colour says whether its
 /// pigments are showing. Drawn as the kit draws a button, with the press, the focus and the name on the child "action".
 priv fn own_button(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, h: f32, dead: bool, flags: u8, value: str, move msg: Msg) {
+    let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = if dead {
-            v.style(ui.Style { pad: ui.Insets.zero(), opacity: 0.45, hover_bg: look.bg, pressed_bg: look.bg, hover_border: look.border, ..look })
+            v.style(ui.Style { pad: ui.Insets.zero(), ..look })
         } else {
             v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
         }

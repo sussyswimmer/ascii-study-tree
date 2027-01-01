@@ -253,14 +253,14 @@ pub fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool
             bg: .Some(clear)
             hover_bg: .Some(if can { app.theme.hover() } else { clear })
             pressed_bg: .Some(if can { app.theme.press() } else { clear })
-            opacity: if can { 1.0 } else { 0.45 }
+            opacity: if can { 1.0 } else { app.theme.faint(app.theme.DEAD) }
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
         if !can { v.describe(ui.DISABLED, "") }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(app.theme.ink()), font: app.theme.centered(app.theme.mono(16.0)), opacity: if can { 1.0 } else { 0.45 } })
+            let t = v.style(ui.Style { color: .Some(app.theme.ink()), font: app.theme.centered(app.theme.mono(16.0)), opacity: if can { 1.0 } else { app.theme.faint(app.theme.DEAD) } })
             v.text("word", sign, t)
         }
     }

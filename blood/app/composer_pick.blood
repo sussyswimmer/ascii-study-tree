@@ -83,8 +83,9 @@ pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app
             let id = v.scope_id().child("action")
             // A block that has the keyboard shows it by its ring alone, so the fill that a press and the keyboard share stands still then.
             let pressed = if b.ringed { b.fill } else { app.theme.over(b.over, app.theme.PRESS) }
+            let fill = app.theme.faded(b.fill, if b.dead { 0.5 } else { 1.0 })
             let st = if b.dead {
-                v.style(ui.Style { bg: .Some(b.fill), hover_bg: .Some(b.fill), pressed_bg: .Some(b.fill), opacity: 0.5, pad: ui.Insets.zero() })
+                v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill), pressed_bg: .Some(fill), pad: ui.Insets.zero() })
             } else {
                 v.style(ui.Style { bg: .Some(b.fill), hover_bg: .Some(b.over), pressed_bg: .Some(pressed), pad: ui.Insets.zero() })
             }
@@ -102,7 +103,7 @@ pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app
             }
             v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                let t = v.style(ui.Style { color: .Some(b.ink), font: block_font(), opacity: if b.dead { 0.5 } else { 1.0 } })
+                let t = v.style(ui.Style { color: .Some(app.theme.faded(b.ink, if b.dead { 0.5 } else { 1.0 })), font: block_font() })
                 v.text("word", b.word, t)
             }
         }
