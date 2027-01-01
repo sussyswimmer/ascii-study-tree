@@ -159,7 +159,9 @@ priv fn take_in(mut h: store.backup.Home, now: i64) needs { std.sys.Fs, std.sys.
         }
     }
     // Told whether or not the new garden took its place: either way the garden open now is not the one the app last heard from.
-    let count = store.rows.inbox_count(mut h.garden) catch { _ => -1 }
+    let count = store.rows.inbox_count(mut h.garden) catch {
+        rules.names.Refused { message } => { note("the inbox could not be counted after the import: $message"); -1 }
+    }
     if count >= 0 { h.garden.tell(.Inbox(rules.InboxEvent { count })) }
     if swapped is .Err(e) { fail e }
 }

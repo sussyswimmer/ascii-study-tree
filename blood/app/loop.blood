@@ -161,14 +161,20 @@ priv fn tell_time(mut s: State, mut c: app.clock.Clock) needs { std.sys.Clock } 
     }
 }
 
-/// The font the garden's glyphs are cut from. Without it the garden stays black, and the shell works on.
-pub fn garden_font() -> Option<scene.font.Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let Some(dir) = app.theme.font_dir() else { return .None }
+/// The font the garden's glyphs are cut from. Without it the garden stays black and the shell works on, and the log says why.
+pub fn garden_font() -> Option<scene.font.Font> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let .Some(dir) = app.theme.font_dir() else {
+        std.sys.Stdio.eprintln("tilth: its fonts were not found beside the program, so the garden cannot be drawn")
+        return .None
+    }
     let file = std.path.join_in(std.path.host_flavor(), dir, GARDEN_FONT)
     try {
         let bytes = std.sys.Fs.read(file)?
         .Some(scene.font.Font.parse(bytes)?)
-    } catch { _ => .None }
+    } catch { _ => {
+        std.sys.Stdio.eprintln("tilth: $GARDEN_FONT could not be read, so the garden cannot be drawn")
+        .None
+    } }
 }
 
 /// The folder everything is kept in, made if it is not there. None where the system names no place for it.
