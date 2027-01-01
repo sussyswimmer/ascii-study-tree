@@ -20,7 +20,7 @@ const SCRIPTS: [Script; 28] = [
     Script { from: 0x0700, to: 0x074f, more_from: 0x0860, more_to: 0x086f, letters: ["ܐܒܓܕ", "ܐ"] }
     Script { from: 0x0780, to: 0x07bf, more_from: 0, more_to: 0, letters: ["ދިވެހި", "ދ"] }
     Script { from: 0x07c0, to: 0x07ff, more_from: 0, more_to: 0, letters: ["ߒߞߏ", "ߒ"] }
-    Script { from: 0x0600, to: 0x08ff, more_from: 0xfb50, more_to: 0xfeff, letters: ["العربيةپگ", "العربية"] }
+    Script { from: 0x0600, to: 0x08ff, more_from: 0xfb50, more_to: 0xfdff, letters: ["العربيةپگ", "العربية"] }
     Script { from: 0x0900, to: 0x097f, more_from: 0xa8e0, more_to: 0xa8ff, letters: ["हिन्दी", "ह"] }
     Script { from: 0x0980, to: 0x09ff, more_from: 0, more_to: 0, letters: ["বাংলা", "ব"] }
     Script { from: 0x0a00, to: 0x0a7f, more_from: 0, more_to: 0, letters: ["ਪੰਜਾਬੀ", "ਪ"] }
@@ -43,7 +43,10 @@ const SCRIPTS: [Script; 28] = [
     Script { from: 0xa980, to: 0xa9df, more_from: 0x1b00, more_to: 0x1b7f, letters: ["ꦧꦱꦗꦮ", "ꦧ"] }
 ]
 
-fn held(s: Script, cp: u32) -> bool { (cp >= s.from && cp <= s.to) || (cp >= s.more_from && cp <= s.more_to) }
+/// Arabic's shapes lie on both sides of the marks that turn a sign into a picture (U+FE0F), which are no script's.
+fn held(s: Script, cp: u32) -> bool {
+    (cp >= s.from && cp <= s.to) || (cp >= s.more_from && cp <= s.more_to) || (s.from == 0x0600 && cp >= 0xfe70 && cp <= 0xfefe)
+}
 
 /// The script that words ask a typeface for, or none for what Tilth's own hold. Korean and Japanese go before Chinese, whose letters they use too.
 fn script_of(words: str) -> Option<u64> {

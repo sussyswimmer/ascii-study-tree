@@ -26,6 +26,15 @@ test "faces: words in another script ask for that script's, and mixed ones for t
     }
 }
 
+test "faces: a picture beside a name does not choose its typeface" {
+    std.test.assert_eq("bengali", asked("\u{270f}\u{fe0f} বাংলা"), asked("বাংলা"))
+    std.test.assert_eq("hindi", asked("\u{2764}\u{fe0f} हिन्दी"), asked("हिन्दी"))
+    for words in ["Art \u{270f}\u{fe0f}", "\u{feff}Art", "\u{fe0e}"] {
+        std.test.assert_eq(words, of_on(app.theme.sans(14.0), words, true).face, app.theme.SANS)
+    }
+    for words in ["\u{fb56}", "\u{fe91}\u{fe90}", "\u{fefc}"] { std.test.assert_eq(words, asked(words), asked("العربية")) }
+}
+
 test "faces: a heavier word stays heavy, nothing else of the font changes, and other systems choose for themselves" {
     let font = app.theme.centered(app.theme.prose(13.0))
     let east = of_on(font, "中文", true)
