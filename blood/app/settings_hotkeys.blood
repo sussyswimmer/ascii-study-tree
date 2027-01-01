@@ -36,6 +36,8 @@ pub enum Msg {
     Again(rules.HotkeyAction)
     /// A key went down or came up while a row records. `key` and `code` are as `rules.settings_ui.KeyPress` has them.
     Key { down: bool, key: str, code: str, mods: u8, repeat: bool }
+    /// A key that types went down: the window gives its text and no key.
+    Typed { text: str, mods: u8 }
     /// The modifiers held changed.
     Mods(u8)
     /// The keyboard left the field.
@@ -122,6 +124,8 @@ priv fn heard(move e: ui.InputEvent, mac: bool) -> ui.Reply<app.settings.Msg> {
             let .Some((k, code)) = key_names(key) else { return .Take }
             .Send(app.settings.Msg.Hot(.Key { down: false, key: k, code, mods, repeat: false }))
         }
+        // A key that types is heard as its text: with none of Ctrl, Alt and Win there is nothing else to wait for.
+        .Text { text } => .Send(app.settings.Msg.Hot(.Typed { text, mods }))
         .Mods => .Send(app.settings.Msg.Hot(.Mods(mods)))
         .Blur => .Send(app.settings.Msg.Hot(.Left))
         _ => .Pass
@@ -295,6 +299,15 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             } else {
                 step(mut s, false, press(key, code, mods, false))
                 mods_to(mut s, mods)
+            }
+        }
+        .Typed { text, mods } => {
+            mods_to(mut s, mods)
+            for ch: u32 in text.chars() {
+                let .Some((key, code)) = key_names(.Char { ch }) else { return }
+                step(mut s, true, press(key, code, mods, false))
+                step(mut s, false, press(key, code, mods, false))
+                return
             }
         }
         .Mods(mods) => mods_to(mut s, mods)

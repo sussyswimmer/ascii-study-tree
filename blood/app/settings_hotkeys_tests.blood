@@ -135,6 +135,23 @@ test "settings hotkeys that do not work say why and can be tried again" {
     assert d.w.focused() == app.settings.rec(.Widget)
 }
 
+test "settings answers a key that types on its own" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    // A bare letter or digit reaches the window as text. It goes to the store as any other keys do, and the row says what it lacks.
+    for (typed, keys) in [("k", "K"), ("5", "Digit5")] {
+        d.press(mut b, app.settings.rec(.Open))
+        assert b.s.settings.hot.live == .Some(.Open)
+        b.hold = true
+        d.type(mut b, typed)
+        let asked = d.refuse(mut b, rules.desktop.bad_keys(false))
+        assert asked.len() == 1 && asked[0].ask == app.Ask.SetHotkey { action: .Open, keys: keys.clone() }
+        assert b.s.settings.hot.live is .None
+        assert app.settings.reads(d, app.settings.hot_part(.Open, "error").child("slip").child("body").child("words"), rules.desktop.bad_keys(false))
+        b.hold = false
+    }
+}
+
 test "settings names keys as the rules read them" {
     assert app.settings_hotkeys.key_names(.Char { ch: 103u32 }) == .Some(("g", "KeyG"))
     assert app.settings_hotkeys.key_names(.Char { ch: 71u32 }) == .Some(("G", "KeyG"))
