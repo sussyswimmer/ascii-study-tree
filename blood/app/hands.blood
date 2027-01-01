@@ -11,6 +11,10 @@ pub const NOTCH: f64 = 100.0 / 120.0
 /// (the picture owes one of its own while the land is still to build or a flash dies away).
 pub fn State.ticking(s: State) -> bool { s.in_sight() && (!s.held_still() || s.owed || (s.garden.owes() && !s.paint)) }
 
+/// Whether the loop may leave a moment between its turns: no frame of the garden is to come, no thread is waited for, and nobody has just done something. The
+/// widget's ten frames a second leave room for it.
+pub fn State.at_rest(s: State) -> bool { !s.ticking() && !s.paint && !s.wait.poll && !s.wait.stirred }
+
 /// The hands on the picture, as messages. A press with another button than the left is taken and does nothing.
 priv fn hand(move e: ui.InputEvent) -> ui.Reply<Msg> {
     match e.kind {

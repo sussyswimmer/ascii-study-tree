@@ -243,6 +243,7 @@ priv fn draw_over(s: State, mut v: ui.View<Msg>) {
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     let had = cmds.len()
+    if !(m is .Due(_)) { s.wait.stirred = true }
     take_in(mut s, move m, mut cmds)
     if cmds.len() > had { note_given(mut s, mut cmds) }
 }

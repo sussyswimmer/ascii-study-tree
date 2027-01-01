@@ -77,6 +77,8 @@ pub struct Wait {
     pub stop_fd: i32 = -1
     /// A thread is at work, or a script runs: what comes of it is looked for many times a second.
     pub poll: bool = false
+    /// The user did something in this turn of the loop, so what comes of it is shown at once.
+    pub stirred: bool = false
 }
 
 /// What the command line says of the garden: where it is kept, and how time goes in it.

@@ -7,6 +7,9 @@ priv fn garden_room(i: ui.WindowInfo) -> Msg { Msg.Room(.Garden, Room { w: i.w, 
 
 /// Ten frames a second at most in the widget, and none at rest.
 const WIDGET_MS: i64 = 100
+/// With two windows open the window system is asked for news sixty times a second, however little there is. At rest the loop leaves this much between, short enough
+/// that nobody feels it: the widget stays on the desktop all day.
+priv const PAUSE_MS: u64 = 34
 
 /// The windows that are up and the timers that run, from the state alone.
 pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
@@ -267,7 +270,8 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
         if !r.next(mut s, windows, draw, on) { break }
         s.now_ns = r.now_ns()
         tell_time(mut s, mut clock)
-        if !settle(mut r, mut w, mut s, mut script, jobs, done) { r.wake_now() }
+        let settled = settle(mut r, mut w, mut s, mut script, jobs, done)
+        if !settled { r.wake_now() }
         w.see_windows(mut s, mut r)
         // The signal wakes the loop by itself. It is asked for here as well, so that one the window missed on its way still ends Tilth.
         if told_to_go(signals) { s.quit = true }
@@ -304,6 +308,8 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
             let _ = r.with_window(.Garden, { mut win => { shown = app.stats.upload(mut s, mut win) } })
             if shown { r.invalidate(.Garden) }
         }
+        if settled && r.open_count() > 1 && w.wait_ms(s) > PAUSE_MS && s.at_rest() { std.sys.Clock.sleep(std.time.millis(PAUSE_MS.to_i64())) }
+        s.wait.stirred = false
     }
     tell_time(mut s, mut clock)
     // An import on its way is let finish, so the garden it has is never cut off halfway.

@@ -428,6 +428,23 @@ test "a frame is painted only while the window is up, and with motion paused onl
     assert !s.paint
 }
 
+test "the loop rests between its turns only when nothing is to come" {
+    let s = fresh()
+    let cmds = ui.Cmds.new<Msg>()
+    // The garden moves.
+    assert !s.at_rest()
+    s.shown = false
+    assert s.at_rest()
+    // What the system's own timers bring is no hand on the app; a press is.
+    app.on(mut s, .Due(.System), mut cmds)
+    assert s.at_rest()
+    app.on(mut s, .Widget(true), mut cmds)
+    assert !s.at_rest()
+    s.wait.stirred = false
+    s.wait.poll = true
+    assert !s.at_rest()
+}
+
 test "a new size or scale gives the picture new room and owes a frame" {
     let s = fresh()
     let cmds = ui.Cmds.new<Msg>()
