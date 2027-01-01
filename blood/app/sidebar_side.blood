@@ -138,7 +138,7 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
         }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
             dot(mut v, x.color, studying)
             let ink = if x.archived { app.theme.ink3() } else { app.theme.ink() }
-            let st = v.style(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, ink))
+            let st = v.style(app.faces.styled(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, ink), x.name))
             v.text_box("name", x.name, .Fill, .Hug, st)
             if !x.archived && !tools {
                 if studying { figure(mut v, "fig", "now", app.theme.ink()) } else { figure(mut v, "fig", rules.shell.minutes_text(x.minutes7d), app.theme.ink3()) }
@@ -196,7 +196,7 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
             }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                 app.sidebar_rail.arrow(mut v, !shut, app.theme.ink3())
                 let lit = v.hover_within(here.child("main"))
-                let st = v.style(app.theme.text(app.theme.semi(app.theme.T_SMALL), if lit { app.theme.ink() } else { app.theme.ink3() }))
+                let st = v.style(app.faces.styled(app.theme.text(app.theme.semi(app.theme.T_SMALL), if lit { app.theme.ink() } else { app.theme.ink3() }), sec.name))
                 v.text_box("name", sec.name, .Fill, .Hug, st)
             })
             let hide = v.style(ui.Style { opacity: shown(tools) })

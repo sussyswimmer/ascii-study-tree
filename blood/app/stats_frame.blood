@@ -328,7 +328,7 @@ pub fn cut(font: Option<scene.font.Font>, text: str, px: f32, room: f32) -> str 
     let used: f32 = 0.0
     let bytes: u64 = 0
     for cp: u32 in text.chars() {
-        let w = if font is .Some(f) { (f.advance_of(cp) * px.to_f64()).to_f32() } else { px * 0.56 }
+        let w = (app.stats_page.advance(font, cp) * px.to_f64()).to_f32()
         if used + w + dots > room { break }
         used += w
         bytes += if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
@@ -353,7 +353,7 @@ priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, 
         let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 9.0, bottom: 0.0 } })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
             v.decorative()
-            let words = v.style(app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink()))
+            let words = v.style(app.faces.styled(app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink()), value))
             v.text_box("words", cut(s.stats.fonts.sans, value, app.theme.T_SMALL, w - 44.0), .Fill, .Hug, words)
             app.stats_dates.mark(mut v, "mark", app.stats_dates.MARK_DOWN, 16.0, app.theme.ink())
         }

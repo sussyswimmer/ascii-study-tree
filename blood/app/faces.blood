@@ -1,0 +1,110 @@
+/// Which typeface a run of words is written in. Tilth's own two hold Latin, Greek and Cyrillic letters. On Windows and a Mac the system finds the rest by
+/// itself, letter by letter. On Linux the window writes a run in one typeface and looks for what that lacks in one more, a letter at a time, so words in any
+/// other script ask for an installed typeface of that script as a whole: Chinese is then no row of boxes, and Arabic joins.
+namespace app.faces
+
+/// A script with a typeface of its own: where its letters lie, and the letters its typeface must hold, best first. Where two hold a letter the earlier has it.
+struct Script { from: u32, to: u32, more_from: u32, more_to: u32, letters: [str; 2] }
+
+/// Where the scripts' typefaces are kept: two for each, regular and semibold, after Tilth's own.
+pub const FIRST: u8 = 24
+/// Chinese, Japanese and Korean come first: nothing stands in for their letters, so words with any of them are theirs.
+const HAN: u64 = 0
+const KANA: u64 = 1
+const HANGUL: u64 = 2
+const SCRIPTS: [Script; 28] = [
+    Script { from: 0x2e80, to: 0xa4cf, more_from: 0x20000, more_to: 0x3ffff, letters: ["中文学習ㄅ", "中文"] }
+    Script { from: 0x3040, to: 0x30ff, more_from: 0xff66, more_to: 0xff9f, letters: ["かなカナ漢字", "かなカナ"] }
+    Script { from: 0xac00, to: 0xd7ff, more_from: 0x1100, more_to: 0x11ff, letters: ["한국어ㄱ中", "한국어"] }
+    Script { from: 0x0590, to: 0x05ff, more_from: 0xfb1d, more_to: 0xfb4f, letters: ["עברית", "א"] }
+    Script { from: 0x0700, to: 0x074f, more_from: 0x0860, more_to: 0x086f, letters: ["ܐܒܓܕ", "ܐ"] }
+    Script { from: 0x0780, to: 0x07bf, more_from: 0, more_to: 0, letters: ["ދިވެހި", "ދ"] }
+    Script { from: 0x07c0, to: 0x07ff, more_from: 0, more_to: 0, letters: ["ߒߞߏ", "ߒ"] }
+    Script { from: 0x0600, to: 0x08ff, more_from: 0xfb50, more_to: 0xfeff, letters: ["العربيةپگ", "العربية"] }
+    Script { from: 0x0900, to: 0x097f, more_from: 0xa8e0, more_to: 0xa8ff, letters: ["हिन्दी", "ह"] }
+    Script { from: 0x0980, to: 0x09ff, more_from: 0, more_to: 0, letters: ["বাংলা", "ব"] }
+    Script { from: 0x0a00, to: 0x0a7f, more_from: 0, more_to: 0, letters: ["ਪੰਜਾਬੀ", "ਪ"] }
+    Script { from: 0x0a80, to: 0x0aff, more_from: 0, more_to: 0, letters: ["ગુજરાતી", "ગ"] }
+    Script { from: 0x0b00, to: 0x0b7f, more_from: 0, more_to: 0, letters: ["ଓଡ଼ିଆ", "ଓ"] }
+    Script { from: 0x0b80, to: 0x0bff, more_from: 0, more_to: 0, letters: ["தமிழ்", "த"] }
+    Script { from: 0x0c00, to: 0x0c7f, more_from: 0, more_to: 0, letters: ["తెలుగు", "త"] }
+    Script { from: 0x0c80, to: 0x0cff, more_from: 0, more_to: 0, letters: ["ಕನ್ನಡ", "ಕ"] }
+    Script { from: 0x0d00, to: 0x0d7f, more_from: 0, more_to: 0, letters: ["മലയാളം", "മ"] }
+    Script { from: 0x0d80, to: 0x0dff, more_from: 0, more_to: 0, letters: ["සිංහල", "ස"] }
+    Script { from: 0x0e00, to: 0x0e7f, more_from: 0, more_to: 0, letters: ["ภาษาไทย", "ภ"] }
+    Script { from: 0x0e80, to: 0x0eff, more_from: 0, more_to: 0, letters: ["ພາສາລາວ", "ພ"] }
+    Script { from: 0x0f00, to: 0x0fff, more_from: 0, more_to: 0, letters: ["བོད་སྐད", "བ"] }
+    Script { from: 0x1000, to: 0x109f, more_from: 0xa9e0, more_to: 0xa9ff, letters: ["မြန်မာ", "မ"] }
+    Script { from: 0x1200, to: 0x139f, more_from: 0x2d80, more_to: 0x2ddf, letters: ["አማርኛ", "አ"] }
+    Script { from: 0x13a0, to: 0x13ff, more_from: 0xab70, more_to: 0xabbf, letters: ["ᏣᎳᎩ", "Ꮳ"] }
+    Script { from: 0x1400, to: 0x167f, more_from: 0x18b0, more_to: 0x18ff, letters: ["ᐃᓄᒃᑎᑐᑦ", "ᐃ"] }
+    Script { from: 0x1780, to: 0x17ff, more_from: 0x19e0, more_to: 0x19ff, letters: ["ខ្មែរ", "ខ"] }
+    Script { from: 0x1800, to: 0x18af, more_from: 0, more_to: 0, letters: ["ᠮᠣᠩᠭᠣᠯ", "ᠮ"] }
+    Script { from: 0xa980, to: 0xa9df, more_from: 0x1b00, more_to: 0x1b7f, letters: ["ꦧꦱꦗꦮ", "ꦧ"] }
+]
+
+fn held(s: Script, cp: u32) -> bool { (cp >= s.from && cp <= s.to) || (cp >= s.more_from && cp <= s.more_to) }
+
+/// The script that words ask a typeface for, or none for what Tilth's own hold. Korean and Japanese go before Chinese, whose letters they use too.
+fn script_of(words: str) -> Option<u64> {
+    let first: Option<u64> = .None
+    let east: Option<u64> = .None
+    for cp: u32 in words.chars() {
+        if cp < 0x0590 { continue }
+        if held(SCRIPTS[HANGUL], cp) || (cp >= 0x3130 && cp <= 0x318f) { return .Some(HANGUL) }
+        if held(SCRIPTS[KANA], cp) { east = .Some(KANA) }
+        else if (held(SCRIPTS[HAN], cp) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xff65)) { if east is .None { east = .Some(HAN) } }
+        else if first is .None {
+            for i in 3..SCRIPTS.len() {
+                if !held(SCRIPTS[i], cp) { continue }
+                first = .Some(i)
+                break
+            }
+        }
+    }
+    if east is .None { first } else { east }
+}
+
+/// The typeface for these words, on a system that leaves the choice to Tilth (`linux`) or on one that does not.
+fn of_on(font: ui.Font, words: str, linux: bool) -> ui.Font {
+    if !linux { return font }
+    let .Some(i) = script_of(words) else { return font }
+    let heavy: u64 = if font.face == app.theme.SANS_SEMI { 1 } else { 0 }
+    ui.Font { face: FIRST + (i * 2 + heavy).to_u8(), ..font }
+}
+
+/// The same font in the typeface that these words need. Words are measured and drawn in what this gives.
+pub fn of(font: ui.Font, words: str) -> ui.Font {
+    match std.os.target() {
+        .Linux => of_on(font, words, true)
+        _ => font
+    }
+}
+
+/// A style whose words these are.
+pub fn styled(style: ui.Style, words: str) -> ui.Style { ui.Style { font: of(style.font, words), ..style } }
+
+/// Adds the scripts' typefaces to Tilth's own. A script with none on this computer gets those too, so the rest of a name keeps its look.
+pub fn add(mut fonts: ui.app.FontSet) needs { desk.Sys } {
+    match std.os.target() {
+        .Linux => {}
+        _ => return
+    }
+    let own = ""
+    let own_semi = ""
+    for f in fonts.items {
+        if f.face == app.theme.SANS { own = f.spec.clone() }
+        if f.face == app.theme.SANS_SEMI { own_semi = f.spec.clone() }
+    }
+    for i in 0..SCRIPTS.len() {
+        let face = FIRST + (i * 2).to_u8()
+        let family = desk.words.family([SCRIPTS[i].letters[0].clone(), SCRIPTS[i].letters[1].clone()])
+        if family is .Some(name) {
+            fonts.add(face, name, 0u8)
+            fonts.add(face + 1, name, 2u8)
+        } else {
+            fonts.add(face, own, 0u8)
+            fonts.add(face + 1, own_semi, 0u8)
+        }
+    }
+}

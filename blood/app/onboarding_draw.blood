@@ -78,7 +78,7 @@ pub fn row_order(s: app.State) -> Vec<i64> {
 priv fn gap(mut v: ui.View<app.onboarding.Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed(h)) }
 
 priv fn words(mut v: ui.View<app.onboarding.Msg>, key: str, text: str, pt: f32, line: f32, ink: ui.Color) {
-    let st = v.style(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..app.theme.sans(pt) }, ink))
+    let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..app.theme.sans(pt) }, ink), text))
     v.text_box(key, text, .Fill, .Hug, st)
 }
 
@@ -91,7 +91,7 @@ priv fn field(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, value: st
         let look = app.theme.field()
         // An empty field shows its hint in the style's own colour, so that is the quiet one until something is typed.
         let ink: Option<ui.Color> = if value == "" { .Some(app.theme.ink3()) } else { look.color }
-        let st = v.style(ui.Style { font: if heavy { app.theme.semi(app.theme.T_BODY) } else { look.font }, color: ink, ..look })
+        let st = v.style(ui.Style { font: app.faces.of(if heavy { app.theme.semi(app.theme.T_BODY) } else { look.font }, value), color: ink, ..look })
         v.field("in", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(h), style: st }, send)
         v.describe_label(if wrong { "$name, needs a fix" } else { name })
         if move enter is .Some(msg) { v.on_key(.Enter, ui.Mods {}, move msg) }

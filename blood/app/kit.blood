@@ -19,9 +19,9 @@ pub fn solid<Msg>(mut v: ui.View<Msg>) {
 
 // ---- words and rules ----
 
-/// Words in a style of the theme.
+/// Words in a style of the theme, in the typeface their letters need.
 pub fn text<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
-    let st = v.style(style)
+    let st = v.style(app.faces.styled(style, words))
     v.text(key, words, st)
 }
 
@@ -88,7 +88,7 @@ pub fn disc<Msg>(mut v: ui.View<Msg>, key: str, short: str, color: str, current:
         v.decorative()
         let face = v.style(ui.Style { bg: .Some(t.fill()), corners: .Circle })
         v.col("face", ui.Box { style: face, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            let st = v.style(ui.Style { color: .Some(t.ink()), font: ui.Font { letter_spacing: -0.2, ..app.theme.centered(app.theme.mono(11.0)) } })
+            let st = v.style(ui.Style { color: .Some(t.ink()), font: app.faces.of(ui.Font { letter_spacing: -0.2, ..app.theme.centered(app.theme.mono(11.0)) }, short) })
             v.text("name", short, st)
         }
     }
@@ -408,7 +408,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: look.font })
+            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
             v.text("word", word, t)
         }
     }
@@ -601,7 +601,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: s
 /// The same with Enter and Escape of its own: Enter saves, Escape cancels, while the field has the keyboard.
 pub fn field_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, w: ui.Sizing, send: |move str| -> Msg, move enter: Option<Msg>, move escape: Option<Msg>) {
     v.stack(key, ui.Box { w, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
-        let st = v.style(app.theme.field_look(value == ""))
+        let st = v.style(app.faces.styled(app.theme.field_look(value == ""), value))
         // The field shows the words it is declared with while it is empty, and is named apart from them.
         v.field("in", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, send)
         v.describe_label(label)
@@ -704,7 +704,7 @@ pub fn slip<Msg>(mut v: ui.View<Msg>, key: str, words: str, how: Slip) {
     v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         v.decorative()
         text(mut v, "mark", "\u{25c6}", app.theme.text(app.theme.mono(10.0), app.theme.leaf()))
-        let font = ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }
+        let font = app.faces.of(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words)
         let face = v.style(app.theme.text(font, app.theme.ink()))
         let room = how.max_w - 24.0 - 9.0 - v.measure_text("\u{25c6}", app.theme.mono(10.0))
         if how.max_w > 0.0 && v.measure_text(words, font) > room {
@@ -918,7 +918,7 @@ pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move 
 
 /// The words of a row, in the weight its state asks for. They give way to what stands beside them.
 pub fn row_name<Msg>(mut v: ui.View<Msg>, key: str, words: str, current: bool) {
-    let st = v.style(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, app.theme.ink()))
+    let st = v.style(app.theme.text(app.faces.of(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, words), app.theme.ink()))
     v.text_box(key, words, .Fill, .Hug, st)
 }
 
@@ -1045,7 +1045,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
     let font = app.theme.sans(app.theme.T_ROW)
     let widest: f32 = 0.0
     for it in items {
-        let w = v.measure_text(it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        let w = v.measure_text(it.label, app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label)) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
         if w > widest { widest = w }
     }
     let w = (widest + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
@@ -1102,7 +1102,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                         let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { app.theme.faint(0.6) } else { 1.0 } })
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
-                            let words = v.style(app.theme.text(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
+                            let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
                             v.text_box("words", it.label, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
@@ -1127,7 +1127,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
     let font = app.theme.sans(app.theme.T_ROW)
     let widest: f32 = 0.0
     for it in items {
-        let w = v.measure_text(it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        let w = v.measure_text(it.label, app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label)) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
         if w > widest { widest = w }
     }
     let w = (widest + 8.0).max(more.min_w + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
@@ -1186,7 +1186,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
                             v.decorative()
                             lead(mut v, i)
-                            let words = v.style(app.theme.text(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
+                            let words = v.style(app.theme.text(app.faces.of(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, it.label), if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
                             v.text_box("words", it.label, .Fill, .Hug, words)
                             if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
                         }
@@ -1257,7 +1257,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
         v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: look.font })
+            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, label) })
             v.text("word", label, t)
         }
     }
@@ -1343,8 +1343,10 @@ pub fn panel_room(window_w: f32, wide: bool) -> f32 {
     app.theme.panel_w(window_w, wide).min((window_w - app.theme.RAIL - 32.0).max(120.0)) - 32.0
 }
 
-/// Words kept to one line of `room` points: a name too long for its row is cut at a letter, with an ellipsis at the cut.
-pub fn clipped<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
+/// Words kept to one line of `room` points: a name too long for its row is cut at a letter, with an ellipsis at the cut. Measured in the
+/// typeface that the whole of it needs.
+pub fn clipped<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -> str {
+    let font = app.faces.of(plain, words)
     if v.measure_text(words, font) <= room { return words.clone() }
     let cuts: Vec<u64> = []
     let i: u64 = 0

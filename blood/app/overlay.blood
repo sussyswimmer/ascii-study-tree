@@ -219,7 +219,7 @@ priv fn top(by: f32) -> ui.Insets { ui.Insets { left: 0.0, right: 0.0, top: by, 
 priv fn words(mut v: ui.View<Msg>, key: str, text: str, above: f32, font: ui.Font, line: f32, ink: ui.Color) {
     let room = v.style(ui.Style { pad: top(above) })
     v.col(key, ui.Box { style: room, w: .Fill, h: .Hug }) { mut v =>
-        let st = v.style(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..font }, ink))
+        let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..font }, ink), text))
         v.text_box("words", text, .Fill, .Hug, st)
     }
 }

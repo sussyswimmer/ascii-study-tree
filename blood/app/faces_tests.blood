@@ -1,0 +1,57 @@
+namespace app.faces
+
+test "faces: words in Latin, Greek and Cyrillic letters keep Tilth's own typeface" {
+    for words in ["", "Economics", "Kinh tế Việt", "Ελληνικά", "Русский Ё", "\u{25cf} 1:12 \u{2026}"] {
+        std.test.assert_eq(words, of_on(app.theme.sans(14.0), words, true).face, app.theme.SANS)
+        std.test.assert_eq(words, of_on(app.theme.mono(11.0), words, true).face, app.theme.MONO)
+    }
+}
+
+/// Which script's typeface words ask for.
+fn asked(words: str) -> u64 { (of_on(app.theme.sans(14.0), words, true).face - FIRST).to_u64() / 2 }
+
+test "faces: words in another script ask for that script's, and mixed ones for the letters nothing else holds" {
+    assert asked("中文 B") == HAN
+    assert asked("Chinese 中文 B") == HAN
+    assert asked("ㄅㄆㄇ") == HAN
+    assert asked("日本") == HAN
+    assert asked("日本の") == KANA
+    assert asked("数学 カタカナ") == KANA
+    assert asked("한국어") == HANGUL
+    assert asked("中文 한국어") == HANGUL
+    assert asked("العربية 中文") == HAN
+    for pair in [("עברית", 0x05d0u32), ("العربية", 0x0627u32), ("हिन्दी", 0x0939u32), ("বাংলা", 0x09acu32), ("ภาษาไทย", 0x0e01u32), ("ខ្មែរ", 0x1781u32)] {
+        let i = asked(pair.0)
+        std.test.assert_eq(pair.0, i > HANGUL && held(SCRIPTS[i], pair.1), true)
+    }
+}
+
+test "faces: a heavier word stays heavy, nothing else of the font changes, and other systems choose for themselves" {
+    let font = app.theme.centered(app.theme.prose(13.0))
+    let east = of_on(font, "中文", true)
+    assert east.size_pt == font.size_pt && east.line_height == font.line_height && east.align == font.align
+    assert of_on(app.theme.semi(14.0), "中文", true).face == east.face + 1
+    assert of_on(app.theme.medium(14.0), "中文", true).face == east.face
+    assert of_on(font, "中文", false).face == font.face
+}
+
+test "faces: every script's own sample asks for it, and its typefaces have places of their own" {
+    for i in 0..SCRIPTS.len() {
+        for letters in SCRIPTS[i].letters { std.test.assert_eq(letters, script_of(letters) == .Some(i), true) }
+    }
+    assert FIRST > app.theme.MONO
+    assert FIRST.to_u64() + 2 * SCRIPTS.len() <= 255
+}
+
+test "faces: every script gets a typeface, whatever is installed" {
+    provide { desk.Sys } {
+        let fonts = app.theme.font_set("fonts")
+        let own = fonts.len()
+        add(mut fonts)
+        match std.os.target() {
+            .Linux => assert fonts.len() == own + 2 * SCRIPTS.len()
+            _ => assert fonts.len() == own
+        }
+        for f in fonts.items { assert f.spec != "" }
+    }
+}

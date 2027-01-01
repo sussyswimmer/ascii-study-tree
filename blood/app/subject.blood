@@ -136,7 +136,7 @@ priv fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str) {
 priv fn note(mut v: ui.View<Msg>, key: str, words: str, lead: f32, under: f32, color: ui.Color) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if lead > 0.0 { v.spacer("lead", .Fill, .Fixed(lead)) }
-        let st = v.style(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5), color))
+        let st = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.theme.T_SMALL * 1.5), color), words))
         v.text_box("words", words, .Fill, .Hug, st)
         if under > 0.0 { v.spacer("under", .Fill, .Fixed(under)) }
     }
@@ -254,7 +254,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
                 v.spacer("lead", .Fill, .Fixed(18.0))
                 app.kit.rule(mut v, "rule")
                 v.spacer("air", .Fill, .Fixed(14.0))
-                let st = v.style(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.5), app.theme.ink()))
+                let st = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.5), app.theme.ink()), x.name))
                 v.text_box("ask", "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings.", .Fill, .Hug, st)
                 v.spacer("under", .Fill, .Fixed(12.0))
                 v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>

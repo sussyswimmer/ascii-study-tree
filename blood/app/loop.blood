@@ -264,13 +264,15 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
-    match app.theme.font_dir() {
-        .Some(dir) => r.set_fonts(app.theme.font_set(dir))
+    let fonts = match app.theme.font_dir() {
+        .Some(dir) => app.theme.font_set(dir)
         .None => {
             std.sys.Stdio.eprintln("Tilth: its typefaces were not found. Set TILTH_FONTS to the folder that holds them.")
-            r.set_fonts(app.theme.font_names())
+            app.theme.font_names()
         }
     }
+    app.faces.add(mut fonts)
+    r.set_fonts(move fonts)
     if app.theme.font_dir() is .Some(dir) { s.stats.fonts = app.stats.fonts_from(dir) }
     let small = WidgetView.new()
     if garden_font() is .Some(f) {

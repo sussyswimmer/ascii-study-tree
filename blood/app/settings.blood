@@ -326,7 +326,7 @@ pub fn refused(mut v: ui.View<Msg>, key: str, words: str) {
 
 /// What went wrong, on the warm ground with its bar, as wide as its words. `live` has it read out when it comes.
 pub fn slip(mut v: ui.View<Msg>, key: str, words: str, max_w: f32, live: bool) {
-    let font = app.theme.prose(app.theme.T_SMALL)
+    let font = app.faces.of(app.theme.prose(app.theme.T_SMALL), words)
     let wide = (v.measure_text(words, font).ceil() + 1.0).min(max_w - 22.0)
     let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
     v.row(key, ui.Box { style: ground, w: .Hug, h: .Hug }) { mut v =>

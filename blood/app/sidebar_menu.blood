@@ -319,7 +319,8 @@ priv const SWATCH_CELL: f32 = 42.0
 priv fn note_font() -> ui.Font { ui.Font { line_height: NOTE_LINE, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) } }
 
 /// How many lines words take in a width, broken at spaces.
-priv fn lines_in(mut v: ui.View<app.sidebar.Msg>, words: str, font: ui.Font, width: f32) -> f32 {
+priv fn lines_in(mut v: ui.View<app.sidebar.Msg>, words: str, plain: ui.Font, width: f32) -> f32 {
+    let font = app.faces.of(plain, words)
     let lines: f32 = 1.0
     let line = ""
     for word in words.split(" ") {
@@ -346,7 +347,7 @@ priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str) {
     if words == "" { return }
     let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 8.0 } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
-        let st = v.style(app.theme.text(note_font(), app.theme.ink2()))
+        let st = v.style(app.faces.styled(app.theme.text(note_font(), app.theme.ink2()), words))
         v.text_box("words", words, .Fill, .Hug, st)
     }
 }

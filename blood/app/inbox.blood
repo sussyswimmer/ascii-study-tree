@@ -171,7 +171,7 @@ priv fn small_font() -> ui.Font { app.kit.lined(app.theme.sans(app.theme.T_SMALL
 
 /// A quiet sentence of a form.
 priv fn note(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color) {
-    let st = v.style(app.theme.text(small_font(), color))
+    let st = v.style(app.faces.styled(app.theme.text(small_font(), color), words))
     v.text_box(key, words, .Fill, .Hug, st)
 }
 
@@ -383,7 +383,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                                 app.kit.text(mut v, "to", rules.shell_detect.time_text(x.ended_at, s.zone), ends)
                             }
                             v.spacer("ends-under", .Fill, .Fixed(8.0))
-                            let st = v.style(app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink()))
+                            let st = v.style(app.faces.styled(app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink()), words))
                             v.text_box("preview", words, .Fill, .Hug, st)
                             v.spacer("preview-under", .Fill, .Fixed(8.0))
                             note(mut v, "rule", "A part under 10 focused minutes is discarded.", app.theme.ink3())

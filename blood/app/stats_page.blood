@@ -63,14 +63,16 @@ pub struct Fonts {
     semi: Option<scene.font.Font> = .None
 }
 
+/// How wide a letter is in a face, in ems. One the face lacks comes from another typeface and is taken at its script's usual width.
+pub fn advance(font: Option<scene.font.Font>, cp: u32) -> f64 {
+    let .Some(f) = font else { return 0.56 }
+    if f.has(cp) { f.advance_of(cp) } else { app.visits_words.advance(cp, .Sans).to_f64() / 1000.0 }
+}
+
 /// How wide a text is in a face at a size, in the screen's own units.
 pub fn text_w(font: Option<scene.font.Font>, text: str, px: f64) -> f64 {
     let w: f64 = 0.0
-    if font is .Some(f) {
-        for cp: u32 in text.chars() { w += f.advance_of(cp) * px }
-        return w
-    }
-    for _cp: u32 in text.chars() { w += px * 0.56 }
+    for cp: u32 in text.chars() { w += advance(font, cp) * px }
     w
 }
 

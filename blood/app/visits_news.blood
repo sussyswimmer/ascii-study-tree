@@ -25,10 +25,15 @@ pub fn look(size: u8) -> Look {
     Look { w, pad_x: 16.0, pad_top: 14.0, pad_bottom: 12.0, pt: app.theme.T_BODY.to_f64(), line: 19.6, narrow: false }
 }
 
+/// How much wider than Tilth's own a script's typeface may set the Latin letters of a line, so that a line broken by Tilth's stays in the card.
+const ROOMIER: f32 = 1.15
+
 /// A line of the card broken to the card's width. A plant of a new species is in heavier type.
 pub fn broken(line: rules.visits.NewsLine, k: Look) -> Vec<str> {
     let face: app.visits_words.Face = if line.kind is .Plant && line.fresh { .Semi } else { .Sans }
-    app.visits_words.wrap(line.text, (k.w - 2.0 * k.pad_x - MARK_W).to_f32(), k.pt.to_f32(), face)
+    let plain = app.theme.sans(k.pt.to_f32())
+    let pt = if app.faces.of(plain, line.text).face == plain.face { plain.size_pt } else { plain.size_pt * ROOMIER }
+    app.visits_words.wrap(line.text, (k.w - 2.0 * k.pad_x - MARK_W).to_f32(), pt, face)
 }
 
 /// How tall the card's list is.
@@ -92,7 +97,7 @@ priv fn entry(mut v: ui.View<app.visits.Msg>, i: u64, line: rules.visits.NewsLin
         mark(mut v, line, k)
         let heavy = line.kind is .Plant && line.fresh
         let face = if heavy { app.theme.semi(k.pt.to_f32()) } else { app.theme.sans(k.pt.to_f32()) }
-        let st = v.style(app.theme.text(ui.Font { line_height: k.line.to_f32(), trim_line_height: false, ..face }, app.theme.ink()))
+        let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: k.line.to_f32(), trim_line_height: false, ..face }, app.theme.ink()), line.text))
         v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.decorative()
             let parts = broken(line, k)

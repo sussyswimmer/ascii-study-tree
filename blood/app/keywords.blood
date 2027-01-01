@@ -330,7 +330,7 @@ pub fn draw(mut v: ui.View<Msg>, k: State, subject: rules.Subject, room: f32) {
                     app.kit.rule(mut v, "top")
                     v.spacer("over", .Fill, .Fixed(5.0))
                     if editing {
-                        let st = v.style(ui.Style { border: .Some(if k.edit_error != "" { app.theme.warn() } else { app.theme.edge_line() }), ..app.theme.field() })
+                        let st = v.style(ui.Style { border: .Some(if k.edit_error != "" { app.theme.warn() } else { app.theme.edge_line() }), ..app.faces.styled(app.theme.field(), k.edit_text) })
                         v.stack("words", ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
                             v.field("in", "", k.edit_text, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, edit_typed)
                             v.describe_label(EDIT_LABEL)

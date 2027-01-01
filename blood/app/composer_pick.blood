@@ -17,7 +17,8 @@ priv const KEY_FROM_W_BESIDE: f32 = 880.0
 pub fn cap_fits(s: app.State, window_w: f32) -> bool { window_w > (if s.sidebar.is_open() { KEY_FROM_W_BESIDE } else { KEY_FROM_W }) }
 
 /// Words cut to the room they have, with an ellipsis where they were cut. Nothing is cut mid-letter.
-pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
+pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -> str {
+    let font = app.faces.of(plain, words)
     if v.measure_text(words, font) <= room { return words.clone() }
     let all: Vec<u32> = []
     for c: u32 in words.chars() { all.push(c) }
@@ -143,7 +144,7 @@ priv fn chip_hears(move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> {
 /// The chip at the bar's left: the subject Start will start, ruled off from the question. A press opens the list; the keyboard's way is the
 /// arrow keys in the question, so it is no stop of its own.
 priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
-    let font = app.theme.medium(app.theme.T_ROW)
+    let font = app.faces.of(app.theme.medium(app.theme.T_ROW), sub.name)
     // Dot, name and arrow with their gaps, inside 16 and 10, and the rule.
     let fixed: f32 = 16.0 + 10.0 + 9.0 + 9.0 + 14.0 + 10.0 + 1.0
     let room = std.num.max<f32>(0.0, most - fixed)
@@ -227,7 +228,7 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
         v.row("row", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center }) { mut v =>
             v.spacer("lead", .Fixed(0.0), .Fixed(0.0))
             // The question stands quieter than what is typed over it.
-            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if c.text == "" { app.theme.ink3() } else { app.theme.ink() }), caret_ink: .Some(app.theme.ink()), font: app.theme.sans(15.0), pad: ui.Insets.zero() })
+            let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if c.text == "" { app.theme.ink3() } else { app.theme.ink() }), caret_ink: .Some(app.theme.ink()), font: app.faces.of(app.theme.sans(15.0), c.text), pad: ui.Insets.zero() })
             v.field("ask", app.composer.QUESTION, c.text, ui.FieldSpec { w: .Fill, h: .Fixed(40.0), style: look }, typed)
             v.describe_label(app.composer.QUESTION)
             v.describe(if listed { ui.EXPANDED } else { 0u8 }, c.text)

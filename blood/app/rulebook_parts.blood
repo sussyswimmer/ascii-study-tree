@@ -117,7 +117,7 @@ pub fn choice<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, w: ui.
         let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 9.0, bottom: 0.0 } })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
             v.decorative()
-            let words = v.style(app.theme.body())
+            let words = v.style(app.faces.styled(app.theme.body(), value))
             v.text_box("value", value, .Fill, .Hug, words)
             down_arrow(mut v, "arrow", 14.0, app.theme.ink())
         }
@@ -131,7 +131,7 @@ pub fn down_arrow<Msg>(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color) 
 }
 
 /// How wide a chip with these words is.
-pub fn chip_w<Msg>(mut v: ui.View<Msg>, words: str) -> f32 { v.measure_text(words, app.theme.mono(12.0)) + 12.0 }
+pub fn chip_w<Msg>(mut v: ui.View<Msg>, words: str) -> f32 { v.measure_text(words, app.faces.of(app.theme.mono(12.0), words)) + 12.0 }
 
 /// Which chips start a new line, so that none runs past `room`: chip `i` starts one when `out[i]` is true.
 pub fn chip_lines(widths: [f32], room: f32, gap: f32) -> Vec<bool> {
@@ -176,7 +176,7 @@ pub fn chips<Msg>(mut v: ui.View<Msg>, key: str, words: [str], room: f32, dim: b
 
 /// A quiet note in small words.
 pub fn note<Msg>(mut v: ui.View<Msg>, key: str, words: str, ink: ui.Color) {
-    let st = v.style(app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, ink))
+    let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, ink), words))
     v.text_box(key, words, .Fill, .Hug, st)
 }
 
@@ -309,7 +309,7 @@ pub fn led_break<Msg>(mut v: ui.View<Msg>, rest: str, font: ui.Font, left: f32) 
         if !full {
             let tried = if first == "" { word.clone() } else { "$first $word" }
             // A first word too long for the line stands there all the same, and is cut by it.
-            if first == "" || v.measure_text(tried, font) <= left { first = tried } else { full = true }
+            if first == "" || v.measure_text(tried, app.faces.of(font, tried)) <= left { first = tried } else { full = true }
         }
         if full { after = if after == "" { word.clone() } else { "$after $word" } }
     }
@@ -335,7 +335,7 @@ pub fn led<Msg>(mut v: ui.View<Msg>, key: str, spec: Led) {
             if first != "" { app.kit.text(mut v, "rest", first, app.theme.text(spec.rest_font, spec.rest_ink)) }
         }
         if after != "" {
-            let st = v.style(app.theme.text(spec.rest_font, spec.rest_ink))
+            let st = v.style(app.faces.styled(app.theme.text(spec.rest_font, spec.rest_ink), after))
             v.text_box("after", after, .Fill, .Hug, st)
             v.decorative()
         }
