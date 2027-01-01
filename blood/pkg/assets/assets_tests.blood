@@ -1,0 +1,6 @@
+namespace assets
+test "the catalogues read back" {
+    let v = std.json.decode<std.json.Value>(assets.SPECIES)?
+    assert v.get_view("species") is .Some(_)
+    assert assets.M001.len() > 2000
+}

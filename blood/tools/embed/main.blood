@@ -1,0 +1,40 @@
+/// Run from `blood/` after a change to anything in `assets/` or to a migration: `blood run embed.main`.
+namespace embed
+
+/// Each constant's name and the file it comes from.
+priv fn texts() -> Vec<(str, str)> {
+    [
+    ("BROWSERS", "../assets/browsers.json"),
+    ("SEEDS", "../assets/seeds.json"),
+    ("TEMPLATES", "../assets/templates.json"),
+    ("ANIMALS", "../assets/catalog/animals.json"),
+    ("DECORATIONS", "../assets/catalog/decorations.json"),
+    ("DEMO", "../assets/catalog/demo.json"),
+    ("SPECIES", "../assets/catalog/species.json"),
+    ("VISITORS", "../assets/catalog/visitors.json"),
+    ("TITLE", "../assets/banners/tilth.txt"),
+    ("M001", "../src-tauri/migrations/001_init.sql"),
+    ("M002", "../src-tauri/migrations/002_one_open_session.sql"),
+    ("M003", "../src-tauri/migrations/003_session_days.sql"),
+    ("M004", "../src-tauri/migrations/004_plants.sql"),
+    ("M005", "../src-tauri/migrations/005_detection.sql"),
+    ("M006", "../src-tauri/migrations/006_block_responses.sql"),
+]
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let out = "/// Written by tools/embed. Do not edit.\nnamespace assets\n"
+            for t in texts() {
+                let text = std.sys.Fs.read_text(t.1)?
+                out = "$out\n/// ${t.1}\npub const ${t.0}: str = r##\"$text\"##\n"
+            }
+            std.sys.Fs.write("pkg/assets/gen.blood", std.bytes.of_str(out))?
+            std.sys.Stdio.write_out("pkg/assets/gen.blood: ${out.len()} bytes\n")?
+            0u8
+        } catch {
+            _ => { std.sys.Stdio.eprintln("embed: a file could not be read or written; run it from blood/"); 1u8 }
+        }
+    }
+}

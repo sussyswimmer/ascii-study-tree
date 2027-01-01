@@ -1,0 +1,115 @@
+namespace base.zone
+
+@derive(std.Json)
+priv struct WantTime { ms: i64, offset_s: i64, day: str, hour: i64, minute: i64, week_hour: i64, next_hour: i64, clock: str }
+@derive(std.Json)
+priv struct WantStart { day: str, ms: i64 }
+@derive(std.Json)
+priv struct WantApart { from: i64, to: i64, days: i64 }
+@derive(std.Json)
+priv struct WantSpan { from_ms: i64, offset_s: i64 }
+@derive(std.Json)
+priv struct WantZone { name: str, spans: Vec<WantSpan>, times: Vec<WantTime>, starts: Vec<WantStart>, apart: Vec<WantApart> }
+@derive(std.Json)
+priv struct WantDate { date: str, n: i64, weekday: i64, monday: str, next: str, last: str, far: str }
+@derive(std.Json)
+priv struct Want { zones: Vec<WantZone>, dates: Vec<WantDate> }
+
+priv fn zone_of(w: WantZone) -> base.zone.Zone {
+    let spans: Vec<base.zone.Span> = []
+    for s in w.spans { spans.push(base.zone.Span { from_ms: s.from_ms, offset_s: s.offset_s }) }
+    Zone.of(move spans)
+}
+
+test "the local clock reads as Node's does in every zone" {
+    provide { std.sys.Host } {
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/base/vectors/zone.json")?)?
+        assert want.zones.len() == 10
+        for w in want.zones {
+            let z = zone_of(w)
+            for t in w.times {
+                let note = "${w.name} ${t.ms}"
+                assert "$note ${z.offset_s(t.ms)}" == "$note ${t.offset_s}"
+                assert "$note ${z.day(t.ms)}" == "$note ${t.day}"
+                assert "$note ${z.hour(t.ms)}" == "$note ${t.hour}"
+                assert "$note ${z.minute(t.ms)}" == "$note ${t.minute}"
+                assert "$note ${z.week_hour(t.ms)}" == "$note ${t.week_hour}"
+                assert "$note ${z.next_hour(t.ms)}" == "$note ${t.next_hour}"
+                assert "$note ${z.clock_text(t.ms)}" == "$note ${t.clock}"
+                assert z.weekday(t.ms) == weekday_of(t.day)
+                // A day holds every moment from its start to the next day's.
+                assert z.day_start(t.day) <= t.ms
+                assert z.day_start(add_days(t.day, 1)) > t.ms
+            }
+            for s in w.starts { assert "${w.name} ${s.day} ${z.day_start(s.day)}" == "${w.name} ${s.day} ${s.ms}" }
+            for a in w.apart { assert "${w.name} ${z.days_apart(a.from, a.to)}" == "${w.name} ${a.days}" }
+        }
+        for d in want.dates {
+            assert day_number(d.date) == d.n
+            assert date_of_number(d.n) == d.date
+            assert "${d.date} ${weekday_of(d.date)}" == "${d.date} ${d.weekday}"
+            assert "${d.date} ${monday_of(d.date)}" == "${d.date} ${d.monday}"
+            assert add_days(d.date, 1) == d.next
+            assert add_days(d.date, -1) == d.last
+            assert add_days(d.date, 400) == d.far
+            assert days_between(d.date, d.far) == 400
+            assert days_between(d.far, d.date) == -400
+        }
+    }
+}
+
+test "only a date that exists is a date" {
+    for good in ["2026-01-02", "2024-02-29", "0001-01-01", "9999-12-31"] { assert is_date(good) }
+    for bad in ["", "nope", "2026-1-2", "2026-02-29", "2026-13-01", "2026-00-10", "2026-04-31", "2026-04-00", "2026-04-010", " 2026-04-01", "2026/04/01", "２026-04-1"] {
+        assert "$bad ${is_date(bad)}" == "$bad false"
+    }
+}
+
+test "a fixed zone and no spans at all" {
+    let z = Zone.fixed(25200)
+    assert z.day(0) == "1970-01-01"
+    assert z.day(-25200001) == "1969-12-31"
+    assert z.day_start("2026-12-21") == 1797786000000
+    assert z.clock_text(1797786000000) == "00:00"
+    let none = Zone.of([])
+    assert none.day_start("1970-01-02") == 86400000
+    assert none.offset_s(5) == 0
+    assert Zone.utc().next_hour(3600000) == 7200000
+    assert Zone.utc().days_apart(86400000, 0) == 0
+}
+
+/// A clock in a made-up zone: two changes within one month, one an hour and one half an hour, and two within a day.
+priv layer Made: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let s = std.i64.div_floor(t.ns, 1000000000)
+        if s < 1775314800 { 39600 } else if s < 1777000001 { 37800 } else if s < 1777030000 { 3600 } else { 7200 }
+    }
+    fn sleep(_d: std.time.Duration) { }
+}
+
+test "the computer's zone is found change by change" {
+    provide { Made } {
+        let z = Zone.local(1770000000500, 1790000000000)?
+        assert z.spans.len() == 4
+        assert z.spans[0] == base.zone.Span { from_ms: 1770000000000, offset_s: 39600 }
+        assert z.spans[1] == base.zone.Span { from_ms: 1775314800000, offset_s: 37800 }
+        assert z.spans[2] == base.zone.Span { from_ms: 1777000001000, offset_s: 3600 }
+        assert z.spans[3] == base.zone.Span { from_ms: 1777030000000, offset_s: 7200 }
+        assert Zone.local(std.i64.MAX, 0)?.spans.len() == 1
+    }
+}
+
+test "the real clock agrees with the zone read from it" {
+    provide { std.sys.Host } {
+        let from: i64 = 1735689600000
+        let z = Zone.local(from, from + 1100 * DAY_MS)?
+        for i: i64 in 0..2000 {
+            let ms = from + i * 47000000 + 123
+            assert z.offset_s(ms) == std.sys.Clock.zone_offset(std.time.Timestamp { ns: ms * 1000000 })?
+        }
+        // So a run with TZ set shows which zone it checked.
+        std.sys.Stdio.write_out("zone changes: ${z.spans.len() - 1}\n")?
+    }
+}

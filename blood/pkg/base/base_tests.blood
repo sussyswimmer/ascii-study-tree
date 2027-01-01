@@ -1,0 +1,21 @@
+namespace base
+
+test "hash and stream match the garden's" {
+    assert base.hash32(0, 0) == 2926543089u32
+    assert base.hash32(7, 123456) == 2574973435u32
+    let r = base.Rng.new(7)
+    assert r.next() == 0.011704753153026104
+    assert r.next() == 0.06195825757458806
+    assert base.fnv1a("a") == 0xe40c292cu32
+    assert base.key_of("toán 😀") == 3258604900u32
+}
+
+test "vectors" {
+    let v = base.v3(1.0, 2.0, 2.0)
+    assert v.len() == 3.0
+    assert v.perp().dot(v).abs() < 0.000000000001
+    let t = base.v3(1.0, 0.0, 0.0).turn(base.UP, std.f64.HALF_PI)
+    assert (t.z + 1.0).abs() < 0.000000000001
+    assert base.hex("#ff8000") == base.v3(1.0, 128.0 / 255.0, 0.0)
+    assert base.hex("red") == base.v3(0.0, 0.0, 0.0)
+}

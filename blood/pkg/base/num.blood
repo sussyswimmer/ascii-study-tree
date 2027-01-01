@@ -1,0 +1,65 @@
+/// Numbers as the garden needs them: seeded hashes and streams that give the same garden on every machine, and rounding.
+namespace base
+
+@overflow(wrap)
+priv fn mix32(h0: u32) -> u32 {
+    let h = h0
+    h = (h ^ (h >> 16)) * 0x7feb352du32
+    h = (h ^ (h >> 15)) * 0x846ca68bu32
+    h ^ (h >> 16)
+}
+
+/// Two numbers hashed into one, evenly spread. Every plot, limb and roll comes from it, so it may never change.
+pub fn hash32(a: u32, b: u32) -> u32 { mix32(mix32(a ^ 0x9e3779b9u32) ^ b) }
+
+/// `hash32` as a number in [0, 1).
+pub fn unit32(h: u32) -> f64 { h.to_f64() / 4294967296.0 }
+
+/// A text's UTF-8 bytes hashed with FNV-1a 32.
+@overflow(wrap)
+pub fn fnv1a(text: str) -> u32 {
+    let h: u32 = 0x811c9dc5u32
+    let bytes: [u8] = text
+    for b in bytes { h = (h ^ b.to_u32()) * 0x01000193u32 }
+    h
+}
+
+/// A text hashed by its UTF-16 units, as the tree keys its subjects. The same as `fnv1a` for plain ASCII, such as an id.
+@overflow(wrap)
+pub fn key_of(text: str) -> u32 {
+    let h: u32 = 0x811c9dc5u32
+    for p: u32 in text.chars() {
+        if p > 0xffffu32 {
+            let q = p - 0x10000u32
+            h = (h ^ (0xd800u32 + (q >> 10))) * 0x01000193u32
+            h = (h ^ (0xdc00u32 + (q & 0x3ffu32))) * 0x01000193u32
+        } else {
+            h = (h ^ p) * 0x01000193u32
+        }
+    }
+    h
+}
+
+/// A small seeded stream (mulberry32). The same seed always gives the same numbers.
+@derive(Copy)
+pub struct Rng { a: u32 }
+
+pub fn Rng.new(seed: u32) -> base.Rng { base.Rng { a: seed } }
+
+/// The next number in [0, 1).
+@overflow(wrap)
+pub fn Rng.next(mut r: base.Rng) -> f64 {
+    r.a = r.a + 0x6d2b79f5u32
+    let t = r.a
+    t = (t ^ (t >> 15)) * (t | 1)
+    t = t ^ (t + (t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// The nearest whole number, halves toward plus infinity.
+pub fn round_up(x: f64) -> f64 { (x + 0.5).floor() }
+
+pub fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// From `a` to `b` by the share `t`.
+pub fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }

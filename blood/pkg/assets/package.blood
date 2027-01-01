@@ -1,0 +1,2 @@
+/// The catalogues, seeds and migrations as constants. `tools/embed` writes `gen_*.blood`; edit the files in the repository's `assets/`, not these.
+Package { name: "assets", version: "0.1.0" }

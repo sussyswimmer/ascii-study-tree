@@ -1,0 +1,2 @@
+/// Writes `pkg/assets/gen_*.blood` from the repository's `assets/` and `src-tauri/migrations/`. Blood has no way to read a file at build time.
+Package { name: "embed", version: "0.1.0", entry: "embed.main", src: "." }
