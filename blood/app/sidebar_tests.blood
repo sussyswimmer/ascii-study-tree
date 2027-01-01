@@ -313,6 +313,26 @@ test "a click that comes before the sidebar that slid out has been drawn still m
     assert r.s.sidebar.through is .None
 }
 
+test "a click that lands just as the sidebar opens, before it is drawn, is still the rail button's" {
+    for gap in 0..3 {
+        let r = rig()
+        let (x, y) = r.mid(rail_button("stats"))
+        r.move_to(x, y)
+        // The timer runs, and the press comes before the window is drawn again.
+        r.at += rules.shell.OPEN_AFTER_MS + 30
+        r.s.now_ns = r.at.to_u64() * 1000000u64
+        r.w.input_with(mut r.s, .Tick { now_ns: r.s.now_ns }, t_draw, t_drive)
+        assert r.s.sidebar.is_open()
+        r.w.input_with(mut r.s, .Down { x, y }, t_draw, t_drive)
+        if gap == 1 { r.show() }
+        if gap == 2 { r.wait(60) }
+        r.w.input_with(mut r.s, .Up { x, y }, t_draw, t_drive)
+        r.settle()
+        assert r.s.panel is .Stats
+        assert r.s.sidebar.rail_down is .None
+    }
+}
+
 test "a drag out from the window's left edge pulls the sidebar open" {
     let r = rig()
     r.input(.Down { x: 3.0, y: 500.0 })
