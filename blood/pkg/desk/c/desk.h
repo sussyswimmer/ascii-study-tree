@@ -159,6 +159,7 @@ enum {
     TILTH_EVENT_TRAY = 6,         // value: 1 when the tray icon can be seen from now on, 0 when it cannot
     TILTH_EVENT_SETTINGS = 7,     // Settings was picked in the app's own menu (Mac)
     TILTH_EVENT_QUIT = 8,         // the user signs out or the computer shuts down: save and end now (Windows)
+    TILTH_EVENT_ASKED = 9,        // value: 1 when the question of tilth_desk_ask_titles came up, 0 when nothing did (Mac)
 };
 
 typedef struct TilthEvent {
@@ -272,7 +273,12 @@ enum {
 };
 // Whether window titles may be read: the Accessibility permission, or Screen Recording.
 int32_t tilth_desk_titles(void);
-// The system's own question, else the pane where it is given. Returns 1 when one of them is up.
+enum {
+    TILTH_ASK_NO = 0,     // it cannot be asked here
+    TILTH_ASK_UP = 1,     // there is nothing to ask, or it is being asked already
+    TILTH_ASK_LATER = 2,  // it is under way, and TILTH_EVENT_ASKED says how it went
+};
+// The system's own question, else the pane where it is given. Which of them comes up takes a second or two to tell.
 int32_t tilth_desk_ask_titles(void);
 // The system's version as major * 1000 + minor. 0 where nobody needs it.
 int32_t tilth_desk_os_version(void);

@@ -1224,7 +1224,7 @@ int64_t tilth_desk_pid(void) { return (int64_t)GetCurrentProcessId(); }
 // ---- what only a Mac asks for ----
 
 int32_t tilth_desk_titles(void) { return TILTH_TITLES_ALWAYS; }
-int32_t tilth_desk_ask_titles(void) { return 0; }
+int32_t tilth_desk_ask_titles(void) { return TILTH_ASK_NO; }
 int32_t tilth_desk_os_version(void) { return 0; }
 void tilth_desk_stay_awake(int32_t on) { (void)on; }
 void tilth_desk_dock(int32_t shown) { (void)shown; }

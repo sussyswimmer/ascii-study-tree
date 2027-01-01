@@ -48,6 +48,12 @@ test "what the system says comes back as what it was asked" {
     assert event_of(6, 0) == .Some(Event.Tray(false))
     assert event_of(7, 0) == .Some(Event.Settings)
     assert event_of(8, 0) == .Some(Event.Quit)
+    assert event_of(9, 1) == .Some(Event.Asked(true))
+    assert event_of(9, 0) == .Some(Event.Asked(false))
+}
+
+test "asking for the window titles is over at once, goes on, or cannot be done" {
+    assert asking_of(1) == .Up && asking_of(2) == .Later && asking_of(0) == .No && asking_of(-1) == .No
 }
 
 test "nothing comes of a click on the first line, or of what is not known" {

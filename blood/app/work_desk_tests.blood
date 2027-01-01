@@ -96,6 +96,62 @@ test "desktop: the garden says what the system lets Tilth read from its first re
     }
 }
 
+priv fn titles_ask(tag: str) -> Asked { Asked { who: .Rules, tag: tag.clone(), ask: .AskTitles } }
+
+/// A screen asks, and a Mac says that it will tell later.
+priv fn begin_asking(mut w: Work, tag: str) {
+    let held = std.mem.take(mut w.outside)
+    if move held is .Some(d) {
+        d.ask_titles(titles_ask(tag), .Later)
+        w.outside = .Some(move d)
+    }
+}
+
+/// It tells.
+priv fn end_asking(mut w: Work, up: bool) {
+    let held = std.mem.take(mut w.outside)
+    if move held is .Some(d) {
+        d.titles_asked(up)
+        w.outside = .Some(move d)
+    }
+}
+
+test "desktop: a screen that has a Mac asked for the window titles hears when nothing came up" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("asked")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        let _ = w.take_replies()
+        // Until the system has said how it went there is no answer, and then it is the screen's that asked.
+        begin_asking(mut w, "t1")
+        w.around(mut s)
+        assert w.take_replies().is_empty()
+        end_asking(mut w, false)
+        w.around(mut s)
+        let replies = w.take_replies()
+        assert replies.len() == 1 && replies[0].who == .Rules && replies[0].tag == "t1" && replies[0].answer is .Bad(why) && why.contains("System Settings did not open")
+        // Said once.
+        end_asking(mut w, false)
+        w.around(mut s)
+        assert w.take_replies().is_empty()
+        // One that came up is just done.
+        begin_asking(mut w, "t2")
+        end_asking(mut w, true)
+        w.around(mut s)
+        let up = w.take_replies()
+        assert up.len() == 1 && up[0].tag == "t2" && up[0].answer == .Good(.Done)
+        // Where nobody has to be asked, that is the answer at once.
+        if !w.mac {
+            w.carry(mut s, titles_ask("t3"))
+            w.around(mut s)
+            let free = w.take_replies()
+            assert free.len() == 1 && free[0].tag == "t3" && free[0].answer == .Good(.Done)
+        }
+        w.close(s)
+    }
+}
+
 /// The work as it is on a Mac, as far as it goes by that alone.
 priv fn as_mac(mut w: Work) {
     w.mac = true

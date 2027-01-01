@@ -109,6 +109,11 @@ pub fn Work.carry(mut w: Work, mut s: State, move a: Asked) needs { std.sys.Env,
     if for_desk(a.ask) && !in_settings(a.ask) {
         let held = std.mem.take(mut w.outside)
         if move held is .Some(outside) {
+            if a.ask is .AskTitles {
+                outside.ask_titles(move a, desk.ask_titles())
+                w.outside = .Some(move outside)
+                return
+            }
             let answer = outside.carry(mut s, a.ask, mut w.news)
             w.outside = .Some(move outside)
             w.reply(a.who, a.tag, move answer)

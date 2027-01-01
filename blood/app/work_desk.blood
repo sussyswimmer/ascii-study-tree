@@ -27,6 +27,10 @@ pub struct Outside {
     seen_at: i64 = -1000
     covered_at: i64 = 0
     stepped_at: i64 = -1000
+    /// The screen that waits to hear whether a Mac's question about window titles came up.
+    asker: Option<Asked> = .None
+    /// Answers that are ready to go out.
+    replies: Vec<Reply> = []
 }
 
 pub fn Outside.new() -> Outside needs { desk.Sys } {
@@ -135,6 +139,7 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
     let held = std.mem.take(mut w.outside)
     let .Some(d) = move held else { return }
     d.hear_system(mut s, mut w.news)
+    for r in std.mem.take(mut d.replies) { w.replies.push(r.clone()) }
     s.wait.system_fd = desk.wait_fd() ?? -1
     s.close_hides = d.here.tray && s.read.is_some() && s.recovery is .None && closes_to_tray(s)
     if s.stand.leaving.is_some() && s.way_out(desk.own().full) { desk.leave_full() }
@@ -237,6 +242,18 @@ pub fn Outside.answer(d: Outside, mut s: State) -> Answer {
     if s.desktop.desktop is .Some(seen) { .Good(.Desktop(seen.clone())) } else { .Bad(store.backup.SHUT) }
 }
 
+/// A screen had the system asked for the window titles. What the system said of it is the answer, or it says so later and `titles_asked` has it.
+pub fn Outside.ask_titles(mut d: Outside, move a: Asked, said: desk.Asking) {
+    match said {
+        .Later => { d.asker = .Some(move a) }
+        .Up => d.replies.push(Reply { who: a.who, tag: a.tag.clone(), answer: .Good(.Done) })
+        .No => d.replies.push(Reply { who: a.who, tag: a.tag.clone(), answer: .Bad(desk.mac.no_pane(d.here.titles_list)) })
+    }
+}
+
+/// The question came up, or nothing did.
+pub fn Outside.titles_asked(mut d: Outside, up: bool) { if move (std.mem.take(mut d.asker)) is .Some(a) { d.ask_titles(move a, if up { .Up } else { .No }) } }
+
 /// Answers one of the desktop's asks.
 pub fn Outside.carry(mut d: Outside, mut s: State, ask: Ask, mut news: Vec<News>) -> Answer needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, desk.Sys, link.Sys } {
     match ask {
@@ -266,7 +283,6 @@ pub fn Outside.carry(mut d: Outside, mut s: State, ask: Ask, mut news: Vec<News>
         .SetUpLink => {
             try { link.set_up_link(d.dir)? } catch { e => return .Bad(e.message) }
         }
-        .AskTitles => { if !desk.titles_allowed() && !desk.ask_titles() { return .Bad(desk.mac.no_pane(d.here.titles_list)) } }
         .Restart => {
             if !d.mac { return .Bad(desk.mac.NO_RESTART) }
             if !desk.mac.start_after(desk.pid(), desk.exe(), desk.folders.APP_ID) {
@@ -352,6 +368,7 @@ pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) ne
             .TrayClick => d.open_garden(mut s, false, mut news)
             .NoteClick => d.open_garden(mut s, false, mut news)
             .Quit => { s.quit = true }
+            .Asked(up) => d.titles_asked(up)
         }
     }
 }

@@ -297,7 +297,8 @@ priv fn id_of(a: rules.HotkeyAction) -> i32 {
 // ---- what has happened ----
 
 /// What the system had to say. `TrayClick` is a click on the icon that does not open its menu, `Show` another copy of Tilth that was started, `Tray` whether
-/// the icon can be seen from now on, `Settings` the entry in a Mac's own menu, and `Quit` that the user signs out or the computer shuts down.
+/// the icon can be seen from now on, `Settings` the entry in a Mac's own menu, `Quit` that the user signs out or the computer shuts down, and `Asked` whether what
+/// `ask_titles` began came up.
 @derive(Copy, Eq, Show)
 pub enum Event {
     Hotkey(rules.HotkeyAction)
@@ -308,6 +309,7 @@ pub enum Event {
     Tray(bool)
     Settings
     Quit
+    Asked(bool)
 }
 
 priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
@@ -332,6 +334,7 @@ priv fn event_of(kind: i32, value: i32) -> Option<desk.Event> {
         6 => .Some(.Tray(value != 0))
         7 => .Some(.Settings)
         8 => .Some(.Quit)
+        9 => .Some(.Asked(value != 0))
         _ => .None
     }
 }
@@ -419,8 +422,20 @@ pub fn pid() -> i64 needs { Sys } { Sys.raw_pid() }
 /// Whether Tilth may read window titles. Always, where no permission is needed.
 pub fn titles_allowed() -> bool needs { Sys } { Sys.raw_titles() != 0 }
 
-/// Asks the user for it: the system's own question, or the page of its settings. False when neither came up.
-pub fn ask_titles() -> bool needs { Sys } { Sys.raw_ask_titles() == 1 }
+/// How asking for it went: there was nothing to ask or it is being asked already, it is under way and `Event.Asked` says how it went, or it cannot be asked.
+@derive(Copy, Eq, Show)
+pub enum Asking { Up, Later, No }
+
+priv fn asking_of(said: i32) -> Asking {
+    match said {
+        1 => .Up
+        2 => .Later
+        _ => .No
+    }
+}
+
+/// Asks the user for it: the system's own question, or the page of its settings where that does not come up.
+pub fn ask_titles() -> Asking needs { Sys } { if titles_allowed() { .Up } else { asking_of(Sys.raw_ask_titles()) } }
 
 /// What this macOS calls the permission's list; none on another system.
 pub fn titles_list() -> Option<rules.TitlesList> needs { Sys } {

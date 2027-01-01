@@ -70,13 +70,20 @@ static bool at_home(void) {
     return true;
 }
 
-// Runs /usr/bin/open and does not wait for it. Foundation sees to what is left of it.
-static bool open_with_finder(NSString *what) {
+// Runs /usr/bin/open and does not wait for it. Foundation sees to what is left of it. `after`, when there is one, hears on the main thread whether it
+// could be opened, unless this says already that it could not be tried.
+static bool open_with_finder(NSString *what, void (^after)(bool opened)) {
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
     task.arguments = @[ what ];
     task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
     task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if (after) {
+        task.terminationHandler = ^(NSTask *over) {
+            bool opened = over.terminationReason == NSTaskTerminationReasonExit && over.terminationStatus == 0;
+            dispatch_async(dispatch_get_main_queue(), ^{ after(opened); });
+        };
+    }
     return [task launchAndReturnError:NULL];
 }
 
@@ -389,7 +396,7 @@ int32_t tilth_desk_forward(int64_t pid) {
     if (pid <= 0 || pid > INT32_MAX) return 0;
     @autoreleasepool {
         NSString *bundle = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid].bundleURL.path;
-        return bundle && open_with_finder(bundle) ? 1 : 0;
+        return bundle && open_with_finder(bundle, nil) ? 1 : 0;
     }
 }
 
@@ -1015,6 +1022,11 @@ int32_t tilth_desk_titles(void) { return may_ask_apps() || CGPreflightScreenCapt
 // One press at a time.
 static bool asking;
 
+static void asked(bool up) {
+    asking = false;
+    push(TILTH_EVENT_ASKED, up ? 1 : 0);
+}
+
 // Looks for macOS's prompt every 150 ms. Where none comes up in a second and a half, as on a Mac
 // that has asked before, the pane of System Settings is opened.
 static void watch_prompt(NSData *before, int looks) {
@@ -1027,14 +1039,18 @@ static void watch_prompt(NSData *before, int looks) {
             watch_prompt(before, looks - 1);
             return;
         }
-        asking = false;
-        if (!up) (void)open_with_finder(@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+        if (up) {
+            asked(true);
+            return;
+        }
+        NSString *pane = @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+        if (!open_with_finder(pane, ^(bool opened) { asked(opened); })) asked(false);
     });
 }
 
 int32_t tilth_desk_ask_titles(void) {
-    if (!at_home()) return 0;
-    if (asking || tilth_desk_titles() == TILTH_TITLES_ON) return 1;
+    if (!at_home()) return TILTH_ASK_NO;
+    if (asking || tilth_desk_titles() == TILTH_TITLES_ON) return TILTH_ASK_UP;
     @autoreleasepool {
         size_t n = 0u;
         MacSeen *seen = read_windows(window_list(), &n);
@@ -1045,7 +1061,7 @@ int32_t tilth_desk_ask_titles(void) {
         (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
         asking = true;
         watch_prompt(before, 10);
-        return 1;
+        return TILTH_ASK_LATER;
     }
 }
 
