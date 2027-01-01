@@ -845,11 +845,12 @@ priv const PEEK: f32 = 12.0
 
 /// Brings the control that has the keyboard's focus into sight, when it is in the body of the panel `card` and scrolled out of it.
 /// With `on`, the control after it and the one before it come as far into sight as Tab needs, where the body has the room.
+/// What the pointer pressed is in sight already, and nothing may move from under it.
 /// Called when the focus has moved; `given` says the app moved it and not a key, and then a control in sight stays where it is. True when
 /// the body was scrolled.
 pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, given: bool, on: bool, t_ns: u64) -> bool {
     let at = w.focused()
-    if at.is_none() || !w.focus_visible() { return false }
+    if at.is_none() || w.eph.pointer_focus { return false }
     let body = card.child("body")
     if at == card || !inside(w, at, card) || at == card.child("head").child("close").child("action") { return false }
     let .Some(f) = w.rect_of(at) else { return false }

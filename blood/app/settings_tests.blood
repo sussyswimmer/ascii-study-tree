@@ -417,3 +417,21 @@ test "settings gives the keyboard every one of its controls, however low the win
     assert tab_stops(app.WINDOW_H) == all
     assert tab_stops(app.WINDOW_MIN_H) == all
 }
+
+test "settings keeps still when a field near the edge of the card is pressed" {
+    let (d, b) = open()
+    d.go(mut b, 4)
+    let to = app.settings_desk.time_id(true)
+    for _ in 0..40 {
+        let .Some(r) = d.w.rect_of(to) else { assert false; return }
+        let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+        if r.y < body.y + 60.0 { break }
+        d.w.input_with(mut b, .Wheel { x: r.x, y: body.y + 100.0, dy: 20.0, dx: 0.0 }, both_draw, both_drive)
+        d.show(mut b)
+    }
+    let low = d.w.scroll_of(body_id())
+    assert low > 0.0
+    d.press(mut b, to)
+    assert d.w.focused() == to
+    assert d.w.scroll_of(body_id()) == low
+}
