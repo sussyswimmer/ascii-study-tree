@@ -851,3 +851,26 @@ test "a save whose flush failed is not lost, and not counted twice" {
         }
     }
 }
+
+test "a minute whose flush failed is counted once, whether it reached the file or not" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        provide { Disk.Made } {
+            provide { Fs.Filling } {
+                let h = Home.open(temp.path(), utc(), T0)?
+                defer h.close()
+                let econ = store.subjects.create_subject(mut h.garden, "Econ", .None, .None, T0)?
+                let _ = store.sessions.start_session(mut h.garden, econ.id, T0)?
+                let _ = store.sessions.tick(mut h.garden, 60, T0 + 60000)?
+                Disk.set(.Flush)
+                let second = try store.sessions.tick(mut h.garden, 60, T0 + 120000)
+                assert second is .Err(_) && h.garden.db.is_poisoned()
+                h.ready()?
+                // Nobody heard that the second minute was kept, so the third comes with it.
+                let _ = store.sessions.tick(mut h.garden, 120, T0 + 180000)?
+                std.test.assert_eq("focused", h.garden.number("SELECT focused_s FROM sessions", [])?, 180)
+            }
+        }
+    }
+}

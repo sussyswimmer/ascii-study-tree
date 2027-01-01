@@ -191,9 +191,10 @@ pub fn credit_tx(mut s: store.Store, feed: store.live.Feed, now: i64) -> store.l
     let secs: i64 = 0
     match feed {
         .Clock(given) => {
-            secs = std.num.max(0, given)
-            let changes = live.engine.add_clock(secs * 1000, now)
+            let changes = live.engine.add_clock(given * 1000, now)
             write_runs_tx(mut s, mut live, changes)?
+            // Counted from the row, so a tick that reached the file though its save was reported as failed is not counted again with the next one.
+            secs = std.num.max(0, live.engine.focus_s() - row.focused_s)
         }
         .Samples => { secs = std.num.max(0, live.engine.focus_s() - row.focused_s) }
     }
