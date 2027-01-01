@@ -27,7 +27,7 @@ pub fn Outside.ready_for(mut d: Outside, address: str) -> str needs { desk.Sys }
 }
 
 /// The session started: it is locked to the address from now on.
-pub fn Outside.begin_link(mut d: Outside, mut s: State, session: str, address: str, whole: bool, keys: str, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+pub fn Outside.begin_link(mut d: Outside, mut s: State, session: str, address: str, whole: bool, keys: str, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
     let held = std.mem.take(mut d.driver)
     if move held is .Some(l) {
         let outs = l.begin(session, address, whole, keys)
@@ -37,13 +37,13 @@ pub fn Outside.begin_link(mut d: Outside, mut s: State, session: str, address: s
 }
 
 /// The session did not start after all: the hotkey is let go.
-pub fn Outside.not_begun(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys } {
+pub fn Outside.not_begun(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys } {
     let outs: Vec<link.Out> = if d.driver is .Some(l) { l.not_begun() } else { [.Locked(false)] }
     d.carry_out(mut s, move outs, mut news)
 }
 
 /// The hotkey that unlocks the link, and locks it again.
-pub fn Outside.turn_link(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+pub fn Outside.turn_link(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
     let held = std.mem.take(mut d.driver)
     if move held is .Some(l) {
         let outs = l.turn()
@@ -53,7 +53,7 @@ pub fn Outside.turn_link(mut d: Outside, mut s: State, mut news: Vec<News>) need
 }
 
 /// The keys in Settings changed, and the lines that name them with it.
-pub fn Outside.tell_link_keys(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+pub fn Outside.tell_link_keys(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
     let keys = d.link_keys()
     let held = std.mem.take(mut d.driver)
     if move held is .Some(l) {
@@ -64,7 +64,7 @@ pub fn Outside.tell_link_keys(mut d: Outside, mut s: State, mut news: Vec<News>)
 }
 
 /// What the user can do about the lock from a window: lock again, go back, or take the page in front.
-pub fn Outside.link_do(mut d: Outside, mut s: State, action: rules.LinkAction, mut news: Vec<News>) -> Answer needs { desk.Sys, link.Sys } {
+pub fn Outside.link_do(mut d: Outside, mut s: State, action: rules.LinkAction, mut news: Vec<News>) -> Answer needs { std.sys.Stdio, desk.Sys, link.Sys } {
     let held = std.mem.take(mut d.driver)
     let .Some(l) = move held else { return .Bad(rules.link.NO_LOCK) }
     let did: Vec<link.Out> = []
@@ -76,7 +76,7 @@ pub fn Outside.link_do(mut d: Outside, mut s: State, action: rules.LinkAction, m
 }
 
 /// Carries out what the lock wants.
-pub fn Outside.carry_out(mut d: Outside, mut s: State, move outs: Vec<link.Out>, mut news: Vec<News>) needs { desk.Sys } {
+pub fn Outside.carry_out(mut d: Outside, mut s: State, move outs: Vec<link.Out>, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys } {
     for o in move outs {
         match move o {
             .Cover(on) => {
@@ -84,7 +84,10 @@ pub fn Outside.carry_out(mut d: Outside, mut s: State, move outs: Vec<link.Out>,
                 s.overlay_on = on || s.lockin.is_some()
             }
             .Locked(on) => {
-                if !on {
+                if on {
+                    // Held since before the session started, unless a lock that was still up let go of it just now.
+                    let _ = d.hotkeys.hold_link({ ask => desk.hotkey(ask) }) catch { e => { std.sys.Stdio.eprintln("tilth: the link's hotkey is not held: ${e.message}"); "" } }
+                } else {
                     d.hotkeys.free_link({ ask => desk.hotkey(ask) })
                     s.stand.cover = false
                     s.overlay_on = s.lockin.is_some()

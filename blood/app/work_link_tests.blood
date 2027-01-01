@@ -1,0 +1,42 @@
+/// The link lock in the running app: the hotkey that unlocks it, and a lock that ends with its session. No browser answers here, and none is needed for that.
+namespace app
+
+priv const ADDRESS: str = "https://example.com/notes"
+priv const UNLOCK: str = "Ctrl+Alt+Shift+U"
+
+/// Gives the desktop's side a driver that no browser has reached yet, and its table the unlock hotkey as held. The system is not asked, so it does not matter
+/// whether this one would give it.
+priv fn with_lock(mut d: Outside, dir: str) needs { std.sys.Fs, std.sys.Stdio, link.Sys } {
+    d.driver = .Some(link.start(dir))
+    for r in mut d.hotkeys.rows {
+        if r.action is .Link {
+            r.keys = UNLOCK
+            r.held = rules.desktop.parse_keys(UNLOCK)
+        }
+    }
+    d.hotkeys.link = true
+}
+
+/// What became of the unlock hotkey: held, refused by this system when it was asked for, or let go.
+priv fn unlock_key(d: Outside) -> str {
+    for r in d.hotkeys.rows { if r.action is .Link { return if r.held is .Some(_) { "held" } else if r.problem is .Some(_) { "refused" } else { "let go" } } }
+    "no row"
+}
+
+test "link: a lock that follows one still up asks for the hotkey that unlocks it again" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("lock")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let d = Outside.new()
+        with_lock(mut d, temp.path())
+        let news: Vec<News> = []
+        d.begin_link(mut s, "s1", ADDRESS, false, UNLOCK, mut news)
+        std.test.assert_eq("held all along", unlock_key(d), "held")
+        // The first session ended unseen, and the lock has not looked since.
+        d.begin_link(mut s, "s2", ADDRESS, false, UNLOCK, mut news)
+        std.test.assert_eq("locked", d.locked(), true)
+        std.test.assert_eq("asked for again", unlock_key(d) != "let go", true)
+        d.end_link()
+    }
+}

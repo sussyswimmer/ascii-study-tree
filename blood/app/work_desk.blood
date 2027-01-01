@@ -305,7 +305,7 @@ pub fn Work.carry_kept(mut w: Work, mut k: app.keeper.Keeper, mut d: Outside, mu
 }
 
 /// Reads everything that has happened since the last time.
-pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) needs { desk.Sys, link.Sys } {
+pub fn Outside.hear_system(mut d: Outside, mut s: State, mut news: Vec<News>) needs { std.sys.Stdio, desk.Sys, link.Sys } {
     while desk.next() is .Some(e) {
         match e {
             .Show => d.open_garden(mut s, false, mut news)
