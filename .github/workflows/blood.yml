@@ -176,7 +176,7 @@ jobs:
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'desk_win_test.exe'
           & "$env:ProgramFiles\LLVM\bin\clang.exe" -std=c23 -DWIN32_LEAN_AND_MEAN -DNOMINMAX -DUNICODE -D_UNICODE -DCOBJMACROS -Wall -Wextra -o $exe `
-            pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore -luuid
+            pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c pkg/desk/c/words_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore -lusp10 -luuid
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $exe
           exit $LASTEXITCODE

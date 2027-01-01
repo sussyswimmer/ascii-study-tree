@@ -294,6 +294,18 @@ int64_t tilth_desk_dialog_picked(uint8_t *out, size_t room);
 // Puts away the one that is open, as Cancel does.
 void tilth_desk_dialog_drop(void);
 
+// ---- words in letters that the app's own typefaces lack ----
+
+// The installed family to draw these letters in, as the system would pick it for the user. 0 where no one
+// font holds them all, and on Windows and a Mac, whose own text finds such letters by itself.
+uint64_t tilth_desk_family(const uint8_t *letters, size_t letters_len, uint8_t *out, size_t out_cap);
+// Draws a run as the system would in a plain sans, `em` pixels to the em, its first letter's origin at
+// (x, base) of a mask of w * h bytes (at most `cap`) that comes cleared. A byte is how much of its pixel
+// is covered. What falls outside is cut, so a mask of no size only measures. `width` is the run's advance
+// in pixels, from its left end whichever way it reads. 1, or 0 where no installed font holds it.
+int32_t tilth_desk_words(const uint8_t *text, size_t len, uint32_t em, uint32_t x, uint32_t base, uint8_t *mask, size_t cap,
+                         uint32_t w, uint32_t h, double *width);
+
 // ---- what only a Mac asks for ----
 
 enum {

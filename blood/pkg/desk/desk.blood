@@ -126,6 +126,12 @@ pub shareable extern service Sys {
 
     @target(os = "macos", os = "linux", os = "windows")
     fn raw_spare_keys(on: i32) -> i32 = "tilth_desk_spare_keys"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_family(letters: [u8], mut out: [u8]) -> u64 = "tilth_desk_family"
+
+    @target(os = "macos", os = "linux", os = "windows")
+    fn raw_words(text: [u8], em: u32, x: u32, baseline: u32, mut mask: [u8], w: u32, h: u32, mut width: f64) -> i32 = "tilth_desk_words"
 }
 
 @repr(C)

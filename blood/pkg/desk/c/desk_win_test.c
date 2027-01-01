@@ -1,6 +1,6 @@
 // Checks desk_win.c on Windows or under Wine, which needs a screen and a window manager (Xvfb and openbox will do). No package builds this file: blood.yml does, on GitHub's Windows machine. To run it here:
 //   x86_64-w64-mingw32-gcc -std=c2x -DUNICODE -D_UNICODE -DCOBJMACROS -Wall -Wextra -o <somewhere>/desk_win_test.exe
-//     pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore
+//     pkg/desk/c/desk_win_test.c pkg/desk/c/desk_win.c pkg/desk/c/words_win.c -luser32 -lshell32 -lole32 -ladvapi32 -lgdi32 -ldwmapi -lversion -lshcore -lusp10
 //   wine <somewhere>/desk_win_test.exe
 #include "desk.h"
 
@@ -17,6 +17,45 @@ static bool told(int32_t kind) {
         while (tilth_desk_next(&e))
             if (e.kind == kind) return true;
     return false;
+}
+
+// A run in letters that Tilth's own typefaces lack is drawn whole or not at all. Which scripts there are fonts for is the machine's own affair; Windows has
+// the Latin ones always. `named` runs are saved as pictures beside the program when it is given a folder.
+static void words_are_drawn(const char *folder) {
+    static const struct { const char *name, *text; } RUNS[] = {
+        {"latin", "Hgj"}, {"han", "\xe7\xbb\x8f\xe6\xb5\x8e"}, {"kana", "\xe3\x81\xab\xe3\x81\xbb"}, {"hangul", "\xed\x95\x9c\xea\xb5\xad"},
+        {"arabic", "\xd8\xa7\xd9\x84\xd8\xb9\xd8\xb1\xd8\xa8\xd9\x8a\xd8\xa9"}, {"hebrew", "\xd7\xa2\xd7\x91\xd7\xa8\xd7\x99\xd7\xaa"},
+        {"hindi", "\xe0\xa4\xb9\xe0\xa4\xbf\xe0\xa4\xa8\xe0\xa5\x8d\xe0\xa4\xa6\xe0\xa5\x80"}, {"thai", "\xe0\xb8\xa0\xe0\xb8\xb2\xe0\xb8\xa9\xe0\xb8\xb2"},
+    };
+    static uint8_t mask[600 * 176];
+    for (size_t i = 0; i < sizeof RUNS / sizeof *RUNS; i++) {
+        const uint8_t *text = (const uint8_t *)RUNS[i].text;
+        double width = 0, again = 0;
+        int32_t there = tilth_desk_words(text, strlen(RUNS[i].text), 64, 0, 0, NULL, 0, 0, 0, &width);
+        printf("words: %s %s, %.0f wide\n", RUNS[i].name, there ? "drawn" : "has no font here", width);
+        CHECK(i > 0 || there);
+        if (!there) continue;
+        memset(mask, 0, sizeof mask);
+        CHECK(tilth_desk_words(text, strlen(RUNS[i].text), 64, 24, 112, mask, sizeof mask, 600, 176, &again) == 1);
+        CHECK(width > 30 && width < 550 && again == width);
+        int above = 0, below = 0, past = 0;
+        for (int at = 0; at < 600 * 176; at++) {
+            if (mask[at] < 128) continue;
+            if (at / 600 < 112) above++; else below++;
+            if (at % 600 > 24 + width + 16) past++;
+        }
+        CHECK(above > 200 && above > below && past == 0);
+        if (folder) {
+            char path[600];
+            snprintf(path, sizeof path, "%s\\%s.pgm", folder, RUNS[i].name);
+            FILE *f = fopen(path, "wb");
+            if (f) fprintf(f, "P5 600 176 255\n"), fwrite(mask, 1, sizeof mask, f), fclose(f);
+        }
+    }
+    double width = 1;
+    CHECK(tilth_desk_words((const uint8_t *)"\xf0\xa0\x80\x80", 4, 64, 0, 0, NULL, 0, 0, 0, &width) == 0);
+    CHECK(tilth_desk_words((const uint8_t *)"", 0, 64, 0, 0, NULL, 0, 0, 0, &width) == 0);
+    CHECK(tilth_desk_words((const uint8_t *)"H", 1, 64, 0, 0, mask, 10, 600, 176, &width) == 0);
 }
 
 static DWORD WINAPI end_session(void *w) {
@@ -203,7 +242,9 @@ static void spare_keys_are_heard(void) {
     (void)DestroyWindow(garden);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    words_are_drawn(argc > 1 ? argv[1] : NULL);
+    if (argc > 2) return failed != 0;  // the words alone
     motion_follows_the_system();
     panels_take_the_keyboard();
     the_file_dialog_waits_alone();

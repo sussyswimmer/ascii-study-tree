@@ -1,0 +1,45 @@
+/// Names in letters that Tilth's own typefaces lack: what a run of them looks like as the system writes it, and on Linux the installed family to write a script in.
+/// The garden and the charts are drawn by Tilth itself and need the picture; the window's own text needs the family, because there it looks no further than one more
+/// font. Nothing here is kept or sent.
+namespace desk.words
+
+/// The size a run is drawn at, in pixels to the em. Large enough that every size the garden and the charts set it in is smaller.
+pub const EM: u32 = 64
+/// How far the mask reaches above and below the baseline, and past either end of the run. The tallest scripts stack marks an em above their letters.
+priv const ABOVE: u32 = 112
+priv const BELOW: u32 = 64
+priv const ASIDE: u32 = 24
+/// The widest run drawn. A name holds 40 characters.
+priv const WIDEST: f64 = 8192.0
+
+/// A run as the system drew it: how much of each pixel is covered, row by row, where its baseline starts in that, and how far it carries the pen.
+pub struct Drawn {
+    pub mask: Vec<u8>
+    pub w: u32
+    pub h: u32
+    pub x: u32
+    pub baseline: u32
+    pub width: f64
+}
+
+/// Draws a run `EM` pixels to the em. None where no installed font holds all of it, or the system cannot say.
+pub fn draw(text: str) -> Option<Drawn> needs { desk.Sys } {
+    let width: f64 = 0.0
+    let none: Vec<u8> = []
+    if desk.Sys.raw_words(std.bytes.of_str(text), EM, 0, 0, mut none, 0, 0, mut width) != 1 || !(width > 0.0) || width > WIDEST { return .None }
+    let w = width.ceil().to_u32() + 2 * ASIDE
+    let h = ABOVE + BELOW
+    let mask: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64(), 0u8)
+    if desk.Sys.raw_words(std.bytes.of_str(text), EM, ASIDE, ABOVE, mut mask, w, h, mut width) != 1 { return .None }
+    .Some(Drawn { mask, w, h, x: ASIDE, baseline: ABOVE, width })
+}
+
+/// The installed family that holds the letters of the first of `samples` that any does.
+pub fn family(samples: Vec<str>) -> Option<str> needs { desk.Sys } {
+    for letters in samples {
+        let room: Vec<u8> = Vec.filled(512, 0)
+        let n = desk.Sys.raw_family(std.bytes.of_str(letters), mut room)
+        if n > 0 && n <= room.len() { return .Some(std.text.from_utf8_lossy(room[..n])) }
+    }
+    .None
+}
