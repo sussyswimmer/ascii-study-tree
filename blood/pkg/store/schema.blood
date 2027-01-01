@@ -68,6 +68,8 @@ pub fn prepare(mut s: store.Store, now: i64) needs { std.sys.Fs } fails { rules.
     // The first read of the file. A newer garden is refused before anything is written to it, its journal mode included.
     let _ = version(mut s)?
     pragma(mut s, "PRAGMA journal_mode = WAL")?
+    // A save is on the disk once it is said to be. On a Mac the database would otherwise leave that to the next checkpoint, and a power cut would take it.
+    pragma(mut s, "PRAGMA synchronous = FULL")?
     migrate_to(mut s, SCHEMA)?
     set_device(mut s, now)?
     seed(mut s, now)?

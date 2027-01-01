@@ -105,6 +105,22 @@ test "a file keeps its data, its device and its seed" {
     }
 }
 
+// The connection is first put at less, as a Mac's is from the start, so this fails on every system without the pragma.
+test "every save is flushed to the disk" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("store")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let path = temp.join("garden.db")?
+        let (_, _) = first_visit(path)?
+        let s = open(path, base.zone.Zone.utc(), START + 1)?
+        defer store.Store.close(move s)
+        assert words(mut s, "PRAGMA journal_mode")? == "wal" && s.number("PRAGMA synchronous", [])? == 2
+        s.script("PRAGMA synchronous = NORMAL")?
+        prepare(mut s, START + 2)?
+        assert s.number("PRAGMA synchronous", [])? == 2
+    }
+}
+
 test "a garden of a newer Tilth is refused and left alone" {
     provide { std.sys.Host } {
         let temp = std.test.TempDir.with_prefix("store")?
