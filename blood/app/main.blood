@@ -93,18 +93,27 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         }
         // The note under the top line and the result of a Stop over the composer, both under the cards.
         v.scope("slips", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw_slips(s, mut c, push) })
+        // The card lies over what stands over the composer: the hint, a quiet line, a cue. Only the list of subjects and the link's slip come
+        // out over a card, and the result of a Stop over the wide one. Under it, the composer also comes before the card for the Tab key.
+        let over = app.composer.over_card(s)
+        if !over { draw_foot(s, mut v, lead, come.composer) }
         // The card at the top right. Its hairline lies outside its place, so it starts one point sooner.
         let top = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 15.0, top: s.card_top() - 1.0, right: 15.0, bottom: 0.0 } })
         v.row("top", ui.Box { style: top, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
             draw_card(s, mut v)
         }
-        let foot = v.style(arriving(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come.composer, 12.0) } }, come.composer))
-        v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            v.spacer("lead", .Fixed(0.0), .Fill)
-            v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
-        }
+        if over { draw_foot(s, mut v, lead, come.composer) }
         draw_over(s, mut v)
+    }
+}
+
+/// The composer at the foot of the window, `lead` in from its left.
+priv fn draw_foot(s: State, mut v: ui.View<Msg>, lead: f32, come: f64) {
+    let foot = v.style(arriving(ui.Style { pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come, 12.0) } }, come))
+    v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("lead", .Fixed(0.0), .Fill)
+        v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
     }
 }
 

@@ -318,6 +318,28 @@ test "the top line says the streak and today against the goal, and moves left of
     assert s.card_top() == 16.0
 }
 
+test "an open card lies over the hint of a new garden, and the list of subjects lies over the card" {
+    let s = fresh()
+    s.read = .Some(sample(2, 0))
+    s.panel = .Collection
+    let d = open(s)
+    assert !app.composer.over_card(s)
+    // What is drawn later lies over what is drawn before it.
+    let .Some(card) = d.w.slab.v.decl.find(s.card_id()) else { assert false; return }
+    let .Some(bar) = d.w.slab.v.decl.find(composer_id()) else { assert false; return }
+    assert bar.to_u64() < card.to_u64()
+    s.composer.link_open = true
+    s.composer.link_panel = .Collection
+    assert app.composer.over_card(s)
+    s.composer.link_open = false
+    s.composer.list_open = true
+    assert app.composer.over_card(s)
+    let e = open(s)
+    let .Some(below) = e.w.slab.v.decl.find(s.card_id()) else { assert false; return }
+    let .Some(above) = e.w.slab.v.decl.find(composer_id()) else { assert false; return }
+    assert below.to_u64() < above.to_u64()
+}
+
 test "a control the keyboard moves to is scrolled into sight in its card, so Tab reaches the last one, and a wheel afterwards is left alone" {
     let s = fresh()
     s.gallery_on = true

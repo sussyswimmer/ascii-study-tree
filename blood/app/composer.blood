@@ -248,6 +248,13 @@ pub fn active_at(active: u64, rows: u64) -> u64 { if rows == 0 { 0 } else if act
 /// Whether the link's slip shows: it was opened, and no other card has been turned to since.
 pub fn slip_shown(s: app.State) -> bool { s.composer.link_open && s.panel == s.composer.link_panel }
 
+/// Whether the composer's part over its box lies over an open card: the list of subjects, the link's slip, and what Stop came to where
+/// the wide card covers it.
+pub fn over_card(s: app.State) -> bool {
+    if slip_shown(s) || (s.panel is .Stats && s.composer.result != "") { return true }
+    if s.read is .Some(g) { list_shown(s, g) } else { false }
+}
+
 /// A garden nobody has studied in yet says how to begin, until something is typed or picked.
 pub fn fresh(s: app.State, g: rules.Garden) -> bool {
     g.total_points <= 0 && target(s, g) is .None && s.composer.text == "" && !list_shown(s, g) && !slip_shown(s) && s.composer.error == ""
