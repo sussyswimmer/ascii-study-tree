@@ -279,6 +279,19 @@ test "the opening hides the shell, brings it in, and is over on time, or at once
     }
 }
 
+test "the shower --rain starts is counted like any other, so its drops are the first shower's" {
+    provide { std.sys.Host } {
+        let p = with(["--opening=0", "--rain"])
+        p.show(a_garden(), NOW)
+        assert !(p.rain_at is .None) && p.showers == 1u32
+        // With motion paused there is none.
+        let q = with(["--opening=0", "--rain", "--still"])
+        q.still(q.asked_still())
+        q.show(a_garden(), NOW)
+        assert q.rain_at is .None && q.showers == 0u32
+    }
+}
+
 test "a tick of study lights the new growth for a while, and the rain falls and is over" {
     provide { std.sys.Host } {
         let p = with(["--opening=0"])

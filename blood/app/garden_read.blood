@@ -74,7 +74,12 @@ priv fn plant(mut p: Picture, g: rules.Garden, wall_ms: i64) {
     p.lit = Set.new()
     p.lit_at = .None
     p.ring = .None
-    p.rain_at = if p.asked.rain && !p.paused { .Some(p.now) } else { .None }
+    // --rain is a shower like any other: it counts, and the count picks its drops.
+    p.rain_at = .None
+    if p.asked.rain && !p.paused {
+        p.showers += 1
+        p.rain_at = .Some(p.now)
+    }
     p.terrain = scene.terrain.Terrain.new(seed, p.land)
     p.bed = scene.plants.PlantBed.new(seed)
     p.plants = p.asked.planted(g)
