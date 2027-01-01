@@ -1,0 +1,142 @@
+/// What the garden's modules hand one another: meshes, the camera, and what is laid over a frame.
+namespace scene
+
+/// Steps of a surface's colour ramp.
+pub const TONES: u32 = 12
+/// Steps in the wind's sine table. A vertex only looks up its own.
+pub const WIND_STEPS: u32 = 64
+/// The island's radius, and how far its rim lies below its middle.
+pub const ISLAND: f64 = 5.3
+pub const RIM_DROP: f64 = 0.5
+/// The thinnest a tube is drawn.
+pub const MIN_R: f64 = 0.032
+
+/// How a vertex is lit: a solid, a petal or leaf lit on both sides, a drifting dot, or a clump of leaves lit as one mass.
+pub const SOLID: u8 = 0
+pub const SHEET: u8 = 1
+pub const SPECK: u8 = 2
+pub const BUSH: u8 = 3
+
+/// Geometry ready to draw. The per-vertex lists hold `verts` entries, three numbers each for places and normals.
+pub struct Mesh {
+    verts: u32 = 0
+    /// Resting place, x y z.
+    pos: Vec<f32>
+    /// Where the vertex starts its growth.
+    from: Vec<f32>
+    /// The bend between `from` and `pos`.
+    via: Vec<f32>
+    nrm: Vec<f32>
+    /// Grow value (0 to 1) at which the vertex appears.
+    birth: Vec<f32>
+    /// Grow it takes to travel from `from` to `pos`.
+    span: Vec<f32>
+    /// Baked light from 0 (buried) to 1 (open to the sky). Rims go a little over 1.
+    ao: Vec<f32>
+    /// How far the wind moves the vertex, in world units.
+    sway: Vec<f32>
+    /// Step of the frame's wind table the vertex follows.
+    gust: Vec<u8>
+    /// Place along the ramp, scaled to 0..TONES-1.
+    tone: Vec<f32>
+    kind: Vec<u8>
+    tris: u32 = 0
+    index: Vec<u32>
+    /// Ramp of each triangle, an index into the palette.
+    ramp: Vec<u16>
+    /// Vertices drawn as single dots, and the ramp of each.
+    dots: Vec<u32>
+    dot_ramp: Vec<u16>
+    /// Highest and lowest points, for framing.
+    top: f64 = 0.0
+    floor: f64 = 0.0
+    /// A ball that holds every vertex, sway included, so a mesh out of view is skipped whole.
+    ball: scene.Ball
+    /// 1 on the vertices of the newest growth, which glint once. Empty when the mesh has none.
+    fresh: Vec<u8>
+}
+
+@derive(Copy, Show)
+pub struct Ball { x: f64, y: f64, z: f64, r: f64 }
+
+/// How a mesh is drawn this frame. `scene.PLAIN` for one that stands where it was built and grows with the garden.
+@derive(Copy)
+pub struct Showing {
+    /// Its own grow value, for a part that grows in by itself while the garden is open.
+    grow: Option<f64>
+    /// Extra light on the whole mesh, for a part that has just arrived.
+    glint: f64
+    /// The share of its light it is drawn with.
+    dim: f64
+    /// A rotation with one uniform scale (its three rows) then a move, applied after growth and sway.
+    pose: Option<scene.Pose12>
+    /// The ball to cull by when it is posed, in world space.
+    ball: Option<scene.Ball>
+    /// Drawn cut out: a number from 1 to 254, the same for the parts of one thing. 0 for none.
+    halo: u8
+}
+pub const PLAIN: scene.Showing = scene.Showing { grow: .None, glint: 0.0, dim: 1.0, pose: .None, ball: .None, halo: 0 }
+
+@derive(Copy)
+pub struct Pose12 { m: [f32; 12] }
+
+/// Every colour ramp in the garden, TONES colours each, red green blue from 0 to 1. Builders ask it for a ramp by its stops and get an index; the same stops always share one.
+pub struct Palette {
+    /// Three numbers a colour, TONES colours a ramp.
+    rgb: Vec<f64>
+    of: Map<str, u16>
+}
+
+/// Where the eye is and how far it sees.
+@derive(Copy, Show)
+pub struct Camera {
+    yaw: f64
+    pitch: f64
+    dist: f64
+    target: base.V3
+    /// Device pixels per world unit at one unit of depth.
+    focal: f64
+    half_w: f64
+    half_h: f64
+    /// The distance the garden opens at.
+    home: f64
+    haze_from: f64
+    haze_depth: f64
+    far_from: f64
+    far_depth: f64
+    near: f64
+}
+
+/// The camera's axes, worked out once a frame: back, right (flat) and up.
+@derive(Copy, Show)
+pub struct View { bx: f64, by: f64, bz: f64, rx: f64, rz: f64, ux: f64, uy: f64, uz: f64 }
+
+/// What shows where the meshes leave a gap: the sky. One entry per cell, row by row.
+pub struct Backdrop {
+    /// Glyph level plus one. 0 leaves the cell black.
+    level: Vec<u8>
+    /// Colour, packed as scene.raster.pack gives it.
+    rgb: Vec<u32>
+}
+
+/// A ring spreading over the ground from a click. `age` runs from 0 to 1.
+@derive(Copy)
+pub struct Ripple { x: f64, y: f64, z: f64, age: f64 }
+
+/// The opening's sphere of light: nothing outside it is drawn, and just inside it runs a bright front.
+@derive(Copy)
+pub struct Wake { x: f64, y: f64, z: f64, r: f64, crest: f64 }
+
+/// One glyph laid over the picture in a cell.
+@derive(Copy)
+pub struct Mark { col: i32, row: i32, glyph: u8, rgb: u32 }
+
+/// What only the opening asks of a frame: how much of the sky is out (1 for all of it), and the seed's cells.
+pub struct Veil { sky: f64, marks: Vec<scene.Mark> }
+
+/// A line of text over the picture on a black plate, starting at a cell.
+pub struct Label { col: i32, row: i32, text: str, rgb: u32, light: f64 }
+
+/// A `'` of the goal's rain.
+@derive(Copy)
+pub struct Drop { id: u32, col: i32, row: i32 }

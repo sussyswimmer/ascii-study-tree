@@ -1,0 +1,396 @@
+namespace scene.charts
+
+const RED: str = "#ff6a55"
+const BLUE: str = "#6895ff"
+const LIME: str = "#d7ff76"
+const HUES: [str; 10] = [RED, BLUE, "#5cffc9", "#ffac35", "#ff88f2", "#53d9ff", LIME, "#ff639d", "#aabbcc", "#ccbbaa"]
+const LATIN: [str; 10] = ["Economics", "Physics", "SAT", "World history and politics of the last century", "Art", "Music", "Latin", "Biology", "Chemistry", "Drama"]
+/// Thursday 1 January 2026, as a day's number.
+const FIRST: i64 = 20454
+
+// ---- the recorded charts ----
+
+@derive(std.Json)
+priv struct VText { text: str, cells: i64, apart: str, cut: Vec<str> }
+@derive(std.Json)
+priv struct VDim { c: str, k: f64, out: str }
+@derive(std.Json)
+priv struct VPoint { tick: Option<str>, rank: Option<i64>, major: Option<str> }
+@derive(std.Json)
+priv struct VAxis { spans: Vec<Vec<str>>, week: bool, points: Vec<VPoint> }
+@derive(std.Json)
+priv struct VMean { values: Vec<f64>, ends: Vec<i64>, window: u64, least: u64, out: Vec<Option<f64>> }
+@derive(std.Json)
+priv struct VSize { dpr: f64, width: f64, cols: i64, at: Vec<i64> }
+@derive(std.Json)
+priv struct VSet { what: str, values: Vec<str>, wide: bool, widths: Vec<i64>, hashes: Vec<Vec<u32>> }
+@derive(std.Json)
+priv struct Vectors {
+    latin: Vec<str>,
+    wide: Vec<str>,
+    texts: Vec<VText>,
+    amounts: Vec<Vec<str>>,
+    dims: Vec<VDim>,
+    shades: Vec<Vec<str>>,
+    axes: Vec<VAxis>,
+    means: Vec<VMean>,
+    sizes: Vec<VSize>,
+    sets: Vec<VSet>,
+    fitted: Vec<Vec<i64>>,
+}
+/// A chart kept whole: its cells as runs of a word's place and how many, row after row.
+@derive(std.Json)
+priv struct VChart { cols: i64, rows: i64, words: Vec<str>, runs: Vec<u64>, hits: Vec<i64>, marks: Vec<str> }
+@derive(std.Json)
+priv struct VKept { what: str, asked: i64, charts: Vec<VChart> }
+
+priv fn recorded() -> Vectors needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Vectors>(std.sys.Fs.read_text("pkg/scene/vectors/charts.json")?)?
+}
+
+priv fn number_of(text: str) -> f64 {
+    if text == "nan" { return 0.0 / 0.0 }
+    if text == "inf" { return 1.0 / 0.0 }
+    std.num.parse_f64(text) ?? -1.0
+}
+priv fn numbers_of(texts: [str]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for t in texts { out.push(number_of(t)) }
+    out
+}
+
+/// A cell as one word: each of its layers, front first.
+priv fn word(c: Cell) -> str {
+    let out = "${c.ch}|${c.color}|${if c.wide { "1" } else { "0" }}|${c.mask};"
+    for u in c.under { out.push(word(u)) }
+    out
+}
+
+priv fn mix(h: u32, text: str) -> u32 {
+    let out = h
+    for i in 0..text.len() { out = (out ^ text.byte(i).to_u32()).wrapping_mul(0x01000193) }
+    out
+}
+
+priv fn hash_of(c: Chart) -> u32 {
+    let h = mix(0x811c9dc5, "${c.cols} ${c.rows}\n")
+    for cell in c.cells { h = mix(mix(h, word(cell)), "\n") }
+    for q in c.hits { h = mix(h, "${q.col} ${q.row} ${q.w} ${q.h} ${q.index}\n") }
+    for m in c.marks { h = mix(mix(h, m), "\n") }
+    h
+}
+
+// ---- the same charts, built here ----
+
+const KINDS: [str; 19] = ["bars", "columns", "stacked rows", "stacked columns", "lines", "donut", "calendar", "hours", "histogram", "tiles", "days", "weeks", "weeks, fitted", "histogram, fitted", "columns along time", "grouped columns", "bars out of", "histogram from", "tiles with meters"]
+
+priv fn span(from: i64, days: i64) -> Span { Span { from: base.zone.date_of_number(from), to: base.zone.date_of_number(from + days - 1) } }
+/// n days from 20 December 2025, so they cross a month and a year.
+priv fn day_axis(n: u64) -> Vec<Point> {
+    let spans: Vec<Span> = []
+    for i in 0..n { spans.push(span(FIRST - 12 + i.to_i64(), 1)) }
+    time_axis(spans, .Day)
+}
+/// n weeks from Monday 29 December 2025.
+priv fn week_axis(n: u64) -> Vec<Point> {
+    let spans: Vec<Span> = []
+    for i in 0..n { spans.push(span(FIRST - 3 + i.to_i64() * 7, 7)) }
+    time_axis(spans, .Week)
+}
+priv fn some_of(values: [f64]) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for v in values { out.push(.Some(v)) }
+    out
+}
+/// Points along an axis, named.
+priv fn named(points: [Point], axis: [Point]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for i in 0..points.len() { out.push(Point { label: points[i].label.clone(), tick: axis[i].tick.clone(), rank: axis[i].rank, major: axis[i].major.clone() }) }
+    out
+}
+
+/// The numbers every kind of chart is drawn from.
+priv struct Given { values: Vec<f64>, names: Vec<str>, points: Vec<Point>, bars: Vec<Bar>, series: Vec<Series>, goal: Vec<f64> }
+
+priv fn given(values: [f64], names: [str]) -> Given {
+    let g = Given { values: values.to_vec(), names: names.to_vec(), points: [], bars: [], series: [], goal: [] }
+    for i in 0..values.len() {
+        let name = names[i % names.len()]
+        g.points.push(Point { label: "$name $i" })
+        g.bars.push(Bar { label: name.clone(), value: values[i], color: .Some(HUES[i % 10].clone()) })
+        g.goal.push(if i % 7 > 4 { 60.0 } else { 120.0 })
+    }
+    for k in 0..3u64 {
+        let own: Vec<Option<f64>> = []
+        for i in 0..values.len() { own.push(.Some(if i % 5 == k { 0.0 } else { values[i] / (k + 1).to_f64() })) }
+        g.series.push(Series { name: names[k % names.len()].clone(), color: .Some(HUES[k].clone()), values: own })
+    }
+    g
+}
+priv fn line_of(s: Series, shown: LineAs) -> LineSeries { LineSeries { name: s.name.clone(), color: s.color.clone(), values: s.values.clone(), shown } }
+priv fn goal_of(g: Given) -> Option<Goal> { .Some(Goal { name: "goal", values: some_of(g.goal) }) }
+const RUNS: [str; 2] = ["run", "runs"]
+priv fn runs() -> Option<Noun> { .Some(Noun { one: RUNS[0].clone(), many: RUNS[1].clone() }) }
+
+/// One kind of chart over the same numbers.
+priv fn build(kind: u64, cols: i64, g: Given) -> Chart {
+    let n = g.values.len()
+    let fit: Option<i64> = .Some(6 + cols % 12)
+    let names = g.names
+    let many = names.len()
+    match kind {
+        0 => bar_chart(BarSpec { cols, unit: .Minutes, bars: g.bars.clone() }),
+        1 => bar_chart(BarSpec { cols, unit: .Count, bars: g.bars.clone(), direction: .Columns }),
+        2 => stacked_bar_chart(StackedSpec { cols, unit: .Minutes, points: g.points.clone(), series: g.series.clone() }),
+        3 => stacked_bar_chart(StackedSpec { cols, unit: .Minutes, points: g.points.clone(), series: g.series.clone(), direction: .Columns }),
+        4 => {
+            let broken = line_of(g.series[2], .Line)
+            for i in 0..n { if i % 4 == 0 { broken.values[i] = .None } }
+            line_chart(LineSpec { cols, unit: .Minutes, points: g.points.clone(), series: [line_of(g.series[0], .Columns), line_of(g.series[1], .Line), broken], goal: goal_of(g) })
+        }
+        5 => {
+            let slices: Vec<Slice> = []
+            for b in g.bars { slices.push(Slice { label: b.label.clone(), value: b.value, color: b.color.clone() ?? "" }) }
+            donut_chart(DonutSpec { cols, unit: .Minutes, slices, center: .Some("in all") })
+        }
+        6 => {
+            let days: Vec<Day> = []
+            for i in 0..n {
+                let date = base.zone.date_of_number(FIRST + i.to_i64())
+                days.push(Day { date: date.clone(), label: date, value: g.values[i] })
+            }
+            calendar_heatmap(CalendarSpec { cols, unit: .Minutes, days })
+        }
+        7 => {
+            let week: Vec<Vec<f64>> = []
+            for d in 0..7u64 {
+                let hours: Vec<f64> = []
+                for h in 0..24u64 { hours.push(if n == 0 { 0.0 } else { g.values[(d * 24 + h) % n] }) }
+                week.push(hours)
+            }
+            hour_heatmap(HourSpec { cols, unit: .Minutes, values: week })
+        }
+        8 => histogram(HistogramSpec { cols, unit: .Count, bins: g.bars.clone(), noun: runs() }),
+        9 => {
+            let tiles: Vec<Tile> = []
+            for i in 0..std.num.min(n, 9) {
+                tiles.push(Tile { label: names[i % many].clone(), value: if i % 3 == 2 { names[i % many].clone() } else { amount(g.values[i], .Minutes) }, note: .Some(names[(i + 1) % many].clone()) })
+            }
+            stat_tiles(cols, tiles)
+        }
+        10 => {
+            let days = line_of(g.series[0], .Columns)
+            for i in 0..n { days.lit.push(g.values[i] >= g.goal[i]) }
+            days.lit_name = .Some("goal met")
+            line_chart(LineSpec { cols, unit: .Minutes, points: named(g.points, day_axis(n)), series: [days, line_of(g.series[1], .Line)], goal: goal_of(g) })
+        }
+        11 => line_chart(LineSpec { cols, unit: .Minutes, points: named(g.points, week_axis(n)), series: [line_of(g.series[0], .Ground), line_of(g.series[1], .Line)], goal: goal_of(g) }),
+        12 => line_chart(LineSpec { cols, fit, unit: .Minutes, points: named(g.points, week_axis(n)), series: [line_of(g.series[0], .Ground), line_of(g.series[1], .Line)], goal: goal_of(g) }),
+        13 => histogram(HistogramSpec { cols, fit, unit: .Count, bins: g.bars.clone(), noun: runs() }),
+        14 => {
+            let bars = g.bars.clone()
+            let axis = week_axis(n)
+            for i in 0..n {
+                bars[i].tick = axis[i].tick.clone()
+                bars[i].rank = axis[i].rank
+                bars[i].major = axis[i].major.clone()
+            }
+            bar_chart(BarSpec { cols, unit: .Count, direction: .Columns, bars })
+        }
+        15 => {
+            let points = g.points.clone()
+            for i in 0..n {
+                points[i].group = .Some("${i / 3}")
+                points[i].tick = .Some("${i / 3 + 1}")
+                if i % 6 == 0 { points[i].major = .Some(names[i % many].clone()) }
+            }
+            stacked_bar_chart(StackedSpec { cols, unit: .Minutes, direction: .Columns, points, series: g.series.clone() })
+        }
+        16 => {
+            let bars = g.bars.clone()
+            for i in 0..n { bars[i].of = .Some((if bars[i].value.is_finite() { (bars[i].value + 0.5).floor() } else { 0.0 }).max(0.0) + (i % 3).to_f64()) }
+            bar_chart(BarSpec { cols, unit: .Count, bars })
+        }
+        17 => {
+            let bins = g.bars.clone()
+            for i in 0..n { bins[i].color = .None }
+            histogram(HistogramSpec { cols, unit: .Count, bins, color: .Some(RED), from: 2 })
+        }
+        _ => {
+            let tiles: Vec<Tile> = []
+            for i in 0..std.num.min(n, 4) {
+                let meter: Option<Progress> = if i % 2 == 1 { .None } else { .Some(Progress { value: g.values[i], of: 120.0 }) }
+                tiles.push(Tile { label: names[i % many].clone(), value: amount(g.values[i], .Minutes), note: .Some(names[(i + 1) % many].clone()), meter })
+            }
+            stat_tiles(cols, tiles)
+        }
+    }
+}
+
+/// Says where a chart built here parts from a recorded one, or nothing.
+priv fn parted(c: Chart, v: VChart) -> Option<str> {
+    if c.cols != v.cols || c.rows != v.rows { return .Some("${c.cols} by ${c.rows}, not ${v.cols} by ${v.rows}") }
+    let at: u64 = 0
+    for i in 0..v.runs.len() / 2 {
+        let want = v.words[v.runs[i * 2]]
+        for _ in 0..v.runs[i * 2 + 1] {
+            let got = word(c.cells[at])
+            if got != want { return .Some("row ${at / c.cols.to_u64()}, column ${at % c.cols.to_u64()}: $got, not $want") }
+            at += 1
+        }
+    }
+    if at != c.cells.len() { return .Some("$at cells recorded, ${c.cells.len()} here") }
+    if c.hits.len() * 5 != v.hits.len() { return .Some("${c.hits.len()} hits, not ${v.hits.len() / 5}") }
+    for i in 0..c.hits.len() {
+        let h = c.hits[i]
+        let want = "${v.hits[i * 5]} ${v.hits[i * 5 + 1]} ${v.hits[i * 5 + 2]} ${v.hits[i * 5 + 3]} ${v.hits[i * 5 + 4]}"
+        let got = "${h.col} ${h.row} ${h.w} ${h.h} ${h.index}"
+        if got != want { return .Some("hit $i: $got, not $want") }
+    }
+    if c.marks.len() != v.marks.len() { return .Some("${c.marks.len()} marks, not ${v.marks.len()}") }
+    for i in 0..c.marks.len() { if c.marks[i] != v.marks[i] { return .Some("mark $i: ${c.marks[i]}, not ${v.marks[i]}") } }
+    .None
+}
+
+/// The charts of one file, cell by cell: how many there were.
+priv fn check_kept(file: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let all = recorded()?
+    let done: u64 = 0
+    for kept in std.json.decode<Vec<VKept>>(std.sys.Fs.read_text("pkg/scene/vectors/charts-$file.json")?)? {
+        for s in all.sets {
+            if s.what != kept.what { continue }
+            assert kept.charts.len() == KINDS.len()
+            let g = given(numbers_of(s.values), if s.wide { all.wide } else { all.latin })
+            for k in 0..KINDS.len() {
+                if parted(build(k, kept.asked, g), kept.charts[k]) is .Some(why) { dbg("${KINDS[k]}, ${kept.what}, ${kept.asked} columns: $why"); assert false }
+                done += 1
+            }
+        }
+    }
+    done
+}
+
+test "charts of ten numbers, narrow and wider, are the recorded ones cell by cell" {
+    provide { std.sys.Host } { assert check_kept(1)? == 38 }
+}
+test "charts of ten numbers in a wide panel and of equal ones are the recorded ones cell by cell" {
+    provide { std.sys.Host } { assert check_kept(2)? == 38 }
+}
+test "charts with names in any script and of broken numbers are the recorded ones cell by cell" {
+    provide { std.sys.Host } { assert check_kept(3)? == 38 }
+}
+test "charts of huge numbers, too narrow, or of nothing are the recorded ones cell by cell" {
+    provide { std.sys.Host } { assert check_kept(4)? == 76 }
+}
+test "charts of a year of weeks are the recorded ones cell by cell" {
+    provide { std.sys.Host } { assert check_kept(5)? == 19 }
+}
+
+test "every chart from 36 to 160 columns has the recorded hash" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        let done: u64 = 0
+        let wrong: u64 = 0
+        for s in all.sets {
+            let g = given(numbers_of(s.values), if s.wide { all.wide } else { all.latin })
+            for w in 0..s.widths.len() {
+                for k in 0..KINDS.len() {
+                    if hash_of(build(k, s.widths[w], g)) != s.hashes[w][k] {
+                        wrong += 1
+                        if wrong < 12 { dbg("${KINDS[k]}, ${s.what}, ${s.widths[w]} columns") }
+                    }
+                    done += 1
+                }
+            }
+        }
+        assert wrong == 0
+        assert done == 19 * 181
+    }
+}
+
+/// Charts with a height over the same twelve numbers, by kind: lines with a goal, a histogram, columns, stacked columns.
+priv fn twelve(kind: u64, cols: i64, fit: Option<i64>) -> Chart {
+    let values: Vec<f64> = [30.0, 150.0, 60.0, 200.0, 120.0, 10.0, 95.0, 240.0, 15.0, 60.0, 75.0, 180.0]
+    let points: Vec<Point> = []
+    let lit: Vec<bool> = []
+    let bars: Vec<Bar> = []
+    let halves: Vec<f64> = []
+    for i in 0..12u64 {
+        points.push(Point { label: "Day ${i + 1}", tick: .Some("${i + 1}") })
+        lit.push(values[i] >= 120.0)
+        halves.push(values[i] / 2.0)
+        if kind == 2 || i < 8 { bars.push(Bar { label: if kind == 2 { "D$i" } else { "B$i" }, value: values[i] }) }
+    }
+    match kind {
+        0 => line_chart(LineSpec {
+            cols, fit, unit: .Minutes, points,
+            series: [
+                LineSeries { name: "focused", shown: .Columns, color: .Some(RED), values: some_of(values), lit, lit_name: .Some("goal met") },
+                LineSeries { name: "average", color: .Some(LIME), values: Vec.filled(12, .Some(100.0)) },
+            ],
+            goal: .Some(Goal { name: "goal", values: Vec.filled(12, .Some(120.0)) }),
+        }),
+        1 => histogram(HistogramSpec { cols, fit, unit: .Count, color: .Some(RED), bins: bars }),
+        2 => bar_chart(BarSpec { cols, fit, unit: .Count, direction: .Columns, height: .Some(8), color: .Some(RED), bars }),
+        _ => stacked_bar_chart(StackedSpec {
+            cols, fit, unit: .Minutes, direction: .Columns, height: .Some(10), points,
+            series: [Series { name: "Idle", color: .Some(RED), values: some_of(values) }, Series { name: "Distracted", color: .Some(BLUE), values: some_of(halves) }],
+        }),
+    }
+}
+
+test "charts fitted to a short window have the recorded hash" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        assert all.fitted.len() == 192
+        for f in all.fitted {
+            let same = hash_of(twelve(f[0].to_u64(), f[1], .Some(f[2]))).to_i64() == f[3]
+            if !same { dbg("kind ${f[0]}, ${f[1]} columns, ${f[2]} rows") }
+            assert same
+        }
+    }
+}
+
+test "words, colours, shades and the axis of time are the recorded ones" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        for t in all.texts {
+            assert cells_of(t.text) == t.cells
+            assert isolate(t.text) == t.apart
+            for max in 0..t.cut.len() { assert clip(t.text, max.to_i64()) == t.cut[max] }
+        }
+        for a in all.amounts {
+            let x = number_of(a[0])
+            assert amount(x, .Minutes) == a[1]
+            assert amount(x, .Count) == a[2]
+            assert amount(x, .Percent) == a[3]
+        }
+        for d in all.dims { assert dim(d.c, d.k) == d.out }
+        for n in 0..all.shades.len() {
+            for ring in [false, true] {
+                let out = ""
+                for i in 0..n + 1 { out.push(shade_for(i, n + 1, ring)) }
+                assert out == all.shades[n][if ring { 1 } else { 0 }]
+            }
+        }
+        for a in all.axes {
+            let spans: Vec<Span> = []
+            for s in a.spans { spans.push(Span { from: s[0].clone(), to: s[1].clone() }) }
+            let points = time_axis(spans, if a.week { .Week } else { .Day })
+            assert points.len() == a.points.len()
+            for i in 0..points.len() {
+                assert points[i].tick == a.points[i].tick
+                assert points[i].rank == a.points[i].rank
+                assert points[i].major == a.points[i].major
+            }
+        }
+        for m in all.means {
+            let out = trailing_mean(m.values, m.ends, m.window, m.least)
+            assert out.len() == m.out.len()
+            for i in 0..out.len() {
+                assert (out[i] is .Some(_)) == (m.out[i] is .Some(_))
+                assert ((out[i] ?? 0.0) - (m.out[i] ?? 0.0)).abs() < 0.000000001
+            }
+        }
+    }
+}

@@ -1,0 +1,67 @@
+/// What a frame costs: a made-up garden of 300 mounds, 145,200 vertices and 264,600 triangles in all, on 200 x 72 cells of 7 x 10 pixels.
+/// Run it with `blood bench pkg/scene -k raster`.
+namespace scene.raster
+
+const MOUNDS: u32 = 300
+const SIDE: u32 = 22
+
+/// A rough mound about 2 units wide, standing at `x`, `z`.
+priv fn mound(x: f64, z: f64, seed: u32) -> scene.Mesh {
+    let n = SIDE * SIDE
+    let size = n.to_u64()
+    let m = scene.Mesh {
+        verts: n, pos: [], from: [], via: [], nrm: [], birth: Vec.filled(size, 0.1f32), span: Vec.filled(size, 0.2f32), ao: Vec.filled(size, 0.8f32),
+        sway: Vec.filled(size, 0.02f32), gust: [], tone: [], kind: Vec.filled(size, 0u8), index: [], ramp: [], dots: [], dot_ramp: [],
+        ball: scene.Ball { x, y: 0.5, z, r: 2.2 }, fresh: [],
+    }
+    for i in 0..n {
+        let u = (i % SIDE).to_f64() / (SIDE - 1).to_f64() * 2.0 - 1.0
+        let v = (i / SIDE).to_f64() / (SIDE - 1).to_f64() * 2.0 - 1.0
+        let rough = ((i * 7919 + seed * 104729) % 97).to_f64() / 97.0
+        let y = (1.0 - u * u) * (1.0 - v * v) * 0.8 + rough * 0.25
+        for p in [x + u * 1.2, y, z + v * 1.2] { m.pos.push(p.to_f32()) }
+        for p in [x, 0.0, z] { m.from.push(p.to_f32()) }
+        for p in [x + u * 0.6, y * 0.5, z + v * 0.6] { m.via.push(p.to_f32()) }
+        for p in [u * 0.5, 0.8, v * 0.5] { m.nrm.push(p.to_f32()) }
+        m.gust.push((i % scene.WIND_STEPS).to_u8())
+        m.tone.push((rough * 11.0).to_f32())
+    }
+    for row in 0..SIDE - 1 {
+        for col in 0..SIDE - 1 {
+            let a = row * SIDE + col
+            for i in [a, a + SIDE, a + 1, a + 1, a + SIDE, a + SIDE + 1] { m.index.push(i) }
+            m.ramp.push((seed % 4).to_u16())
+            m.ramp.push((seed % 4).to_u16())
+            m.tris += 2
+        }
+    }
+    m
+}
+
+pub fn bench_frame(mut b: std.perf.Bencher) -> u64 {
+    let pal = scene.Palette { rgb: [], of: Map.new() }
+    for i in 0..4 * scene.TONES * 3 { pal.rgb.push((i % 31).to_f64() / 31.0) }
+    let meshes: Vec<scene.Mesh> = []
+    for i in 0..MOUNDS {
+        // A spiral, so the mounds lie thick near the middle and reach the haze.
+        let (at, turn) = ((i.to_f64() * 0.9).sqrt() * 0.7, i.to_f64() * 2.399963)
+        meshes.push(mound(at * turn.cos(), at * turn.sin(), i))
+    }
+    let cam = scene.Camera {
+        yaw: 0.4, pitch: 0.35, dist: 32.0, target: base.v3(0.0, 2.0, 0.0), focal: 1344.0, half_w: 700.0, half_h: 360.0, home: 32.0, haze_from: 2.0,
+        haze_depth: 30.0, far_from: 24.0, far_depth: 24.0, near: 0.5,
+    }
+    let r = Raster.new()
+    lay_out(mut r, 1400, 720, 7, 10)
+    let plain = Vec.filled(70, 120u8)
+    for level in 0u64..12 { set_mask(mut r, level, plain) }
+    let out = Vec.filled(1400 * 720 * 4, 0u8)
+    let time: f64 = 0.0
+    while b.step() {
+        time += 0.033
+        r.begin(cam, 1.0, time, 0.0, .None)
+        for m in meshes { r.draw(pal, m, scene.PLAIN) }
+        r.paint(mut out, .None, .None, [], [], .None)
+    }
+    r.verts.to_u64() + r.filled.to_u64()
+}

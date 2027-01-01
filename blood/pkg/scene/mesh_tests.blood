@@ -1,0 +1,228 @@
+/// Every primitive, head and pattern held to what the garden builds (tools/vectors/mesh.ts).
+namespace scene.mesh
+
+@derive(std.Json)
+priv struct WantMesh {
+    name: str, verts: u32, tris: u32, dots: u64, marks: f64,
+    index: f64, ramps: f64, dot: f64, dot_ramps: f64, gust: f64, kind: f64,
+    sums: Vec<f64>, bounds: Vec<f64>, at: Vec<Vec<f64>>,
+}
+@derive(std.Json)
+priv struct WantPalette { ramps: u64, sum: f64, at: Vec<f64> }
+@derive(std.Json)
+priv struct Want { edge: Vec<f64>, ground: Vec<Vec<f64>>, flats: Vec<u16>, kin: Vec<Vec<str>>, palette: WantPalette, meshes: Vec<WantMesh> }
+
+priv fn near(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+/// Every value weighted by its place in the list, so a swap shows.
+priv fn sum(list: [f64]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..list.len() { s += list[i] * (i % 89 + 1).to_f64() }
+    s
+}
+priv fn sum32(list: [f32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum8(list: [u8]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum16(list: [u16]) -> f64 { sum(list.map { x => x.to_f64() }) }
+priv fn sum_u32(list: [u32]) -> f64 { sum(list.map { x => x.to_f64() }) }
+
+/// Notes each way a mesh is not the one wanted.
+priv fn same(mut wrong: Vec<str>, m: scene.Mesh, w: WantMesh) {
+    if !(m.verts == w.verts) { wrong.push("${w.name}: verts") }
+    if !(m.tris == w.tris) { wrong.push("${w.name}: tris") }
+    if !(m.dots.len() == w.dots) { wrong.push("${w.name}: dots") }
+    if !(sum_u32(m.index) == w.index) { wrong.push("${w.name}: index") }
+    if !(sum16(m.ramp) == w.ramps) { wrong.push("${w.name}: ramp") }
+    if !(sum_u32(m.dots) == w.dot) { wrong.push("${w.name}: dots") }
+    if !(sum16(m.dot_ramp) == w.dot_ramps) { wrong.push("${w.name}: dot_ramp") }
+    if !(sum8(m.gust) == w.gust) { wrong.push("${w.name}: gust") }
+    if !(sum8(m.kind) == w.kind) { wrong.push("${w.name}: kind") }
+    if !((if m.fresh.len() == 0 { -1.0 } else { sum8(m.fresh) }) == w.marks) { wrong.push("${w.name}: fresh") }
+    // Each value may be a last place of an f32 off.
+    let slack = 1e-5 * m.verts.to_f64()
+    let sums = [sum32(m.pos), sum32(m.from), sum32(m.via), sum32(m.nrm), sum32(m.birth), sum32(m.span), sum32(m.ao), sum32(m.sway), sum32(m.tone)]
+    for i in 0..9 { if !(near(sums[i], w.sums[i], slack)) { wrong.push("${w.name} list ${i}: ${sums[i]} is not ${w.sums[i]}") } }
+    let bounds = [m.top, m.floor, m.ball.x, m.ball.y, m.ball.z, m.ball.r]
+    for i in 0..6 { if !(near(bounds[i], w.bounds[i], 1e-9)) { wrong.push("${w.name} bound ${i}") } }
+    for row in w.at {
+        let v = row[0].to_u64()
+        for i in 0..3 {
+            if !(near(m.pos[v * 3 + i].to_f64(), row[1 + i], 1e-5)) { wrong.push("${w.name} pos ${v}") }
+            if !(near(m.from[v * 3 + i].to_f64(), row[4 + i], 1e-5)) { wrong.push("${w.name} from ${v}") }
+            if !(near(m.via[v * 3 + i].to_f64(), row[7 + i], 1e-5)) { wrong.push("${w.name} via ${v}") }
+            if !(near(m.nrm[v * 3 + i].to_f64(), row[10 + i], 1e-5)) { wrong.push("${w.name} nrm ${v}") }
+        }
+        let rest = [m.birth[v].to_f64(), m.span[v].to_f64(), m.ao[v].to_f64(), m.sway[v].to_f64(), m.tone[v].to_f64(), m.kind[v].to_f64(), m.gust[v].to_f64()]
+        for i in 0..7 { if !(near(rest[i], row[13 + i], 1e-5)) { wrong.push("${w.name} vertex ${v} value ${i}") } }
+    }
+}
+
+priv fn p3(x: f64, y: f64, z: f64) -> base.V3 { base.v3(x, y, z) }
+
+/// One of everything the builder can do.
+priv fn prims(mut b: scene.mesh.Builder) {
+    let pi = std.f64.PI
+    let bark = b.ramp(["#1c140e", "#4a3626", "#7a5c40", "#b89a74"])
+    let green = b.ramp(["#0c3416", "#58b050"])
+    let line = [0.0f64, 1.0, 2.0, 3.0].map { i => scene.mesh.Node { p: p3(0.1 * i * i, 0.4 * i, -0.05 * i), t: p3(0.2 * i, 0.4, -0.05).norm(), r: 0.3 - 0.08 * i, birth: 0.1 * i, sway: 0.01 * i, fresh: i > 1.0 } }
+    b.tube(line, bark, .{ span: 0.1, ridges: 5.0, amp: 0.12, roots: 4.0, foot: 0.05 })
+    b.tube(line, bark, .{ span: 0.1, ridges: 3.0, amp: 0.08, steady: true })
+    b.tube(line, bark, .{ span: 0.2, sides: 5, origin: .Some(base.UP) })
+    b.tube(line.map { n => scene.mesh.Node { r: 0.9, ..n } }, bark, .{ span: 0.2 })
+    b.bead(p3(1.0, 2.0, 3.0), 0.2, green, p3(1.0, 1.8, 3.0), 0.4, 0.02)
+    b.sheet({ u, v => hill(u, v) }, 5, 4, green, .{ origin: p3(0.0, 0.0, 0.0), birth: 0.3, span: 0.1, sway: 0.03 }) { u, v, rng => .{ tone: u * 0.8 + rng.next() * 0.2, ao: 1.0 - 0.3 * v.abs() } }
+    b.sheet({ u, v => p3((u * pi).sin() * (v * pi).cos() + 3.0, (u * pi).cos(), (u * pi).sin() * (v * pi).sin()) }, 4, 7, green,
+        .{ origin: p3(3.0, 0.0, 0.0), birth: 0.3, span: 0.1, sway: 0.03, kind: scene.BUSH, clump: .Some(p3(3.0, 0.2, 0.0)), closed: true }) { _, _, _ => .{ tone: 1.2, ao: 0.9 } }
+    b.sheet_from({ u, v => hill(u, v) }, { u, v => p3(u, 0.1, v * 0.2) }, 2, 2, green, .{ origin: base.UP, birth: 0.3, span: 0.1, sway: 0.0 }) { u, _, _ => .{ tone: u, ao: 1.0 } }
+    b.leaf(base.UP, p3(1.0, 1.0, 0.3).norm(), 0.6 + 0.2 * b.rand(), 0.25, 0.2, green, 0.04, b.rand())
+    b.leaf(p3(0.0, 2.0, 0.0), base.UP, 0.5, 0.4, 0.2, green, 0.04, 0.3, .{ clump: .Some(p3(0.0, 1.5, 0.2)), ao: 0.7, nu: 3 })
+    let up = p3(0.3, 1.0, 0.2).norm()
+    let out = p3(1.0, -0.3, 0.0).norm()
+    let outlines: [fn(f64) -> f64; 6] = [scene.mesh.lance, scene.mesh.oblong, scene.mesh.ovate, scene.mesh.round, scene.mesh.wedge, scene.mesh.fan]
+    for k in 0..6 {
+        let i = k.to_f64()
+        let odd = k % 2 == 1
+        b.petal(p3(i, 1.0, 0.0), up, out,
+            .{ len: 1.0 + 0.1 * i, hw: 0.3, tilt: (20.0, 60.0 + 10.0 * i), pw: 0.7 + 0.3 * i, cup: 0.4 - 0.1 * i, ruffle: 0.05 * i, outline: outlines[k], notch: if k > 3 { 0.2 } else { 0.0 } },
+            (3.0, 12.0), green, 0.5, 0.05, if odd { 7 } else { 10 }, if odd { 4 } else { 6 }) { u, v, rng => .{ tone: 0.3 * u + 0.2 * v * v + 0.1 * rng.next(), ao: 0.5 + 0.5 * u } }
+    }
+    b.dome(p3(0.0, 3.0, 0.0), up, 0.4, 0.2, bark, 0.6, 0.02)
+    for k in 0..3 { b.speck(p3(k.to_f64(), 2.0, -k.to_f64()), green, 0.7, 0.1, 1.2) }
+}
+priv fn hill(u: f64, v: f64) -> base.V3 { p3(u * 2.0, 0.5 * (u * 3.0).sin() * (1.0 - v * v), v) }
+
+/// A number as JavaScript writes it.
+priv fn plain(x: f64) -> str { if x == x.floor() { "${x.to_i64()}" } else { "$x" } }
+
+/// What a pattern holds, in one line.
+priv fn told(f: scene.heads.Pattern) -> str {
+    let q = f.leaves
+    let line = ""
+    for c in f.petals { line.push("$c ") }
+    line.push("/ ")
+    for c in f.accent { line.push("$c ") }
+    line.push("/")
+    for x in [f.tall, f.size, f.nod] { line.push(" ${plain(x)}") }
+    line.push(" ${f.hang}")
+    for x in [q.count.to_f64(), q.len, q.wide, q.lo, q.hi, q.lift] { line.push(" ${plain(x)}") }
+    line
+}
+
+test "mesh: every primitive, head and pattern is the garden's" {
+    provide { std.sys.Host } {
+        let wrong: Vec<str> = []
+        let want = std.json.decode<Want>(std.sys.Fs.read_text("pkg/scene/vectors/mesh.json")?)?
+        let ms = want.meshes
+        let pal = scene.mesh.palette()
+        same(mut wrong, scene.mesh.build_with(mut pal, 7, 1.0, 1.0) { b => prims(mut b) }, ms[0])
+        same(mut wrong, scene.mesh.build_with(mut pal, 0xffffffff, 0.55, 1.3) { b => prims(mut b) }, ms[1])
+        same(mut wrong, scene.mesh.build_with(mut pal, 3, 1.0, 1.0) { b =>
+            let _ = b.ramp(["#000000", "#ffffff"])
+            b.speck(p3(1.0, 2.0, 3.0), 0, 0.0, 0.0, 1.0)
+        }, ms[2])
+        for k in 0u32..11 {
+            let s = scene.world.SPECIES[k.to_u64()]
+            let i = k.to_f64()
+            let kin = scene.heads.kin(s)
+            let lines = kin.map { f => told(f) }
+            assert lines == want.kin[k.to_u64()]
+            let f = kin[0].clone()
+            same(mut wrong, scene.mesh.build_with(mut pal, 100 + k, if k % 2 == 1 { 1.0 } else { 0.7 }, 1.0) { b =>
+                scene.heads.head(mut b, s, p3(0.5, 1.0, -0.5), p3(0.2, 1.0, 0.4).norm(), 0.8 + 0.05 * i, 0.3, 0.05, f.petals, f.accent)
+            }, ms[(3 + 2 * k).to_u64()])
+            same(mut wrong, scene.mesh.build_with(mut pal, 200 + k, 1.0, 1.0) { b =>
+                b.hue = 24.0 - 6.0 * i
+                let stems = b.ramp(scene.heads.STEMS)
+                let leaves = b.ramp(scene.heads.LEAVES)
+                let stand = scene.heads.Stand { base: p3(1.0, 0.2, -2.0), away: p3(0.6, 0.0, 0.8), face: p3(0.0, 0.0, 1.0), lean: 0.1 * (k % 3).to_f64(), start: 0.2, girth: 0.5 + 0.1 * i, sides: if k % 3 == 0 { 6 } else { 0 } }
+                scene.heads.flower(mut b, kin[kin.len() - 1], stand, stems, leaves)
+            }, ms[(4 + 2 * k).to_u64()])
+        }
+        // The island's thirteen, as they stood around the trunk.
+        same(mut wrong, scene.mesh.build_with(mut pal, 3663976969, 1.0, 1.0) { b =>
+            let stems = b.ramp(scene.heads.STEMS)
+            let leaves = b.ramp(scene.heads.LEAVES)
+            for i in 0..13 {
+                let spot = scene.heads.SPOTS[i]
+                let az = spot.az * scene.mesh.RAD
+                let away = p3(az.sin(), 0.0, az.cos())
+                let foot = p3(away.x * spot.dist, scene.mesh.ground_at(spot.dist), away.z * spot.dist)
+                scene.heads.flower(mut b, scene.heads.FLOWERS[i], .{ base: foot, away, face: p3(away.x * 0.5, 0.0, away.z * 0.5 + 0.85).norm(), start: 0.46 + i.to_f64() * 0.018 }, stems, leaves)
+            }
+        }, ms[25])
+        same(mut wrong, scene.mesh.build_with(mut pal, 99, 0.4, 0.62) { b =>
+            for k in 0..12 {
+                let i = k.to_f64()
+                let away = p3(i.sin(), 0.0, i.cos())
+                let stems = b.ramp(scene.heads.STEMS)
+                let leaves = b.ramp(scene.heads.LEAVES)
+                scene.heads.flower(mut b, scene.heads.WILD[k], .{ base: p3(i, 0.0, 0.0), away, face: away, lean: 0.2, start: 0.5, girth: 0.6 }, stems, leaves)
+            }
+        }, ms[26])
+        assert ms.len() == 27
+
+        // Ramps are numbered as they are first asked for, and the same colours are one ramp however they are given.
+        let b = scene.mesh.Builder.new(mut pal, 1, 1.0, 1.0)
+        let flats: Vec<u16> = []
+        for c in ["#102030", "#ffffff", "#102030"] { flats.push(b.flat(c)) }
+        b.hue = 40.0
+        flats.push(b.flat("#102030"))
+        flats.push(b.ramp(["#ff0000", "#00ff00"]))
+        flats.push(b.ramp_of([p3(1.0, 0.0, 0.0), p3(0.0, 1.0, 0.0)]))
+        b.hue = 0.0
+        flats.push(b.ramp(["#ff0000", "#00ff00"]))
+        let _ = b.finish(mut pal)
+        assert flats == want.flats
+        assert pal.rgb.len() == want.palette.ramps * 36
+        assert near(sum(pal.rgb), want.palette.sum, 1e-7)
+        for i in 0..want.palette.at.len() { assert near(pal.rgb[i * 53], want.palette.at[i], 1e-12) }
+
+        for g in want.ground {
+            assert near(scene.mesh.island_rim(g[0]), g[2], 1e-9)
+            assert near(scene.mesh.ground_at(g[1]), g[3], 1e-9)
+            let p = p3(g[0].sin() * g[1], 0.0, g[0].cos() * g[1])
+            assert near(scene.mesh.island_top(p.x, p.z) ?? 9.0, g[4], 1e-9)
+        }
+        for i in 0..40 {
+            let g = want.ground[i]
+            let p = p3(g[0].sin() * g[1], i.to_f64() * 0.3, g[0].cos() * g[1])
+            assert near(scene.mesh.wind_at(p), g[5], 1e-9)
+            assert near(scene.mesh.gust_at(p), g[6], 1e-9)
+        }
+        assert near(scene.mesh.ISLAND_EDGE.0, want.edge[0], 1e-12)
+        assert near(scene.mesh.ISLAND_EDGE.1, want.edge[1], 1e-12)
+        if wrong.len() > 0 { let _ = dbg(wrong.clone()) }
+        assert wrong.len() == 0
+    }
+}
+
+test "mesh: an aside list leaves the mesh alone" {
+    let pal = scene.mesh.palette()
+    let m = scene.mesh.build_with(mut pal, 5, 1.0, 1.0) { b =>
+        let green = b.ramp(scene.heads.LEAVES)
+        b.bead(base.UP, 0.1, green, base.UP, 0.0, 0.0)
+        let kept = std.mem.replace(mut b.parts, .{})
+        b.bead(base.UP.mul(9.0), 0.1, green, base.UP, 0.0, 0.0)
+        assert b.count() == 6
+        b.parts = move kept
+    }
+    assert m.verts == 6
+    assert near(m.top, 1.1, 1e-9)
+}
+
+test "mesh: a mesh of nothing" {
+    let pal = scene.mesh.palette()
+    let m = scene.mesh.build_with(mut pal, 5, 1.0, 1.0) { _ => () }
+    assert m.verts == 0
+    assert m.fresh.len() == 0
+}
+
+test "mesh: the same seed gives the same mesh, and its palette is handed back" {
+    let pal = scene.mesh.palette()
+    let one = scene.mesh.build_with(mut pal, 5, 1.0, 1.0) { b => prims(mut b) }
+    let held = pal.rgb.len()
+    let two = scene.mesh.build_with(mut pal, 5, 1.0, 1.0) { b => prims(mut b) }
+    assert held == 2 * 36
+    assert pal.rgb.len() == held
+    assert one.pos == two.pos
+    assert one.ramp == two.ramp
+}

@@ -1,0 +1,58 @@
+/// The goal rain (spec 2.9): when the day's goal is hit, a light rain of ' falls over the garden for a while.
+/// Pure: drops come from the shower's seed, the grid's size and the shower's age, so the same shower falls the same
+/// way every time and nothing is stored.
+namespace scene.rain
+
+/// How long the shower keeps starting drops, in ms. Drops already falling then finish their fall.
+pub const SHOWER_MS: f64 = 14000.0
+/// The shower builds up over this many ms and dies away over the last FADE_OUT.
+pub const FADE_IN: f64 = 1500.0
+pub const FADE_OUT: f64 = 4000.0
+/// Drops on screen per cell at the shower's height. Light rain: about one cell in 140.
+pub const DENSITY: f64 = 1.0 / 140.0
+/// Rows a drop falls in a second, at least and at most.
+pub const SLOW: f64 = 24.0
+pub const FAST: f64 = 36.0
+/// The glyph each drop is drawn with.
+pub const DROP: u8 = '\''
+
+/// How heavy the shower is at an age in ms, from 0 to 1: it builds up, holds and dies away, eased at both ends.
+pub fn shower_at(ms: f64) -> f64 {
+    if !(ms >= 0.0 && ms < SHOWER_MS) { return 0.0 }
+    let k = 1.0f64.min(ms / FADE_IN).min((SHOWER_MS - ms) / FADE_OUT)
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// When the last drop of a shower on a grid `rows` high has fallen out of sight, in ms after it began.
+pub fn shower_end(rows: i32) -> f64 { SHOWER_MS + ((rows.to_f64() + 2.0) / SLOW) * 1000.0 }
+
+/// The drops of a shower `ms` after it began, on a grid of `cols` by `rows` cells.
+/// Every drop falls straight down from just above the grid at its own speed, again and again, each fall in a new
+/// column. A fall happens only when a roll made for it is under the shower's weight at the moment the fall began, so
+/// drops never appear mid-air: they come in at the top as the shower builds and stop coming as it dies, and the ones
+/// already falling finish.
+pub fn rain_at(seed: u32, cols: i32, rows: i32, ms: f64) -> Vec<scene.Drop> {
+    let out: Vec<scene.Drop> = Vec.new()
+    if !(cols > 0 && rows > 0 && ms >= 0.0) || ms >= scene.rain.shower_end(rows) { return out }
+    // A fall runs from one row above the grid to one below it.
+    let fall = rows.to_f64() + 2.0
+    // Enough drops that at full weight, with a fall's time off screen counted, DENSITY of the cells hold one.
+    let most = (cols.to_f64() * fall * DENSITY).ceil().to_u32()
+    let t = ms / 1000.0
+    for id in 0u32..most {
+        let h = base.hash32(seed, id)
+        let speed = SLOW + (FAST - SLOW) * ((h & 0xffffu32).to_f64() / 65536.0)
+        // Where in a fall the drop would be at the shower's start, so the drops are spread out and not in a line.
+        let lead = ((h >> 16).to_f64() / 65536.0) * fall
+        let gone = t * speed + lead
+        let lap = (gone / fall).floor()
+        let began = ((lap * fall - lead) / speed) * 1000.0
+        let roll = base.unit32(base.hash32(h, lap.to_u32()))
+        if roll >= scene.rain.shower_at(began) { continue }
+        let row = (gone - lap * fall).floor().to_i32() - 1
+        if row < 0 || row >= rows { continue }
+        let col = base.hash32(h ^ 0x5bd1e995u32, lap.to_u32()) % cols.to_u32()
+        out.push(scene.Drop { id, col: col.to_i32(), row })
+    }
+    out
+}

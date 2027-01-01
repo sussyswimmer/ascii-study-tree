@@ -1,0 +1,91 @@
+/// The sky behind the garden: a sun by day, a moon and stars by night, laid out as cells for the rasteriser's
+/// backdrop.
+namespace scene.sky
+
+/// The sun is up between these hours.
+const DAWN: f64 = 6.0
+const DUSK: f64 = 18.0
+const STAR_SEED: u32 = 7
+const CELLS_PER_STAR: f64 = 260.0
+/// The moon's lamp: upper left and a little toward the viewer, like the garden's. Screen y points down.
+const MOON_LAMP: base.V3 = base.V3 { x: -0.72, y: -0.4, z: 0.57 }
+pub fn is_night(hour: f64) -> bool { hour < DAWN || hour >= DUSK }
+
+/// Scatters a cell's place into 0 to 1, so the halo thins out the same way on every frame.
+priv fn grain(col: i32, row: i32) -> f64 {
+    let a = (col.to_u64() * 73856093u64) & 0xffffffffu64
+    let b = (row.to_u64() * 19349663u64) & 0xffffffffu64
+    ((a ^ b) % 101u64).to_f64() / 101.0
+}
+
+priv fn put(mut sky: scene.Backdrop, cols: i32, col: i32, row: i32, lit: f64, cover: f64, colour: base.V3) {
+    let i = row.to_u64() * cols.to_u64() + col.to_u64()
+    sky.level[i] = scene.raster.level_for(lit, cover, col.to_u32(), row.to_u32()).to_u8() + 1
+    sky.rgb[i] = scene.raster.pack(colour, lit)
+}
+
+/// Builds the sky for an hour of the day (0 to 24) on a grid of `cols` by `rows` cells, each `cw` by `ch` device
+/// pixels. `size` is what the scene was fitted to.
+pub fn build_sky(hour: f64, cols: i32, rows: i32, cw: f64, ch: f64, size: f64) -> scene.Backdrop {
+    let sky = scene.Backdrop { level: Vec.new(), rgb: Vec.new() }
+    if cols <= 0 || rows <= 0 { return sky }
+    for _ in 0u64..(cols.to_u64() * rows.to_u64()) {
+        sky.level.push(0u8)
+        sky.rgb.push(0u32)
+    }
+    let night = scene.sky.is_night(hour)
+
+    if night {
+        // Stars come from one seed and sit at shares of the window, so they keep their places from one refresh to the
+        // next.
+        let rand = base.Rng.new(STAR_SEED)
+        let star = base.hex(scene.theme.SKY_STAR)
+        let count = base.round_up((cols.to_f64() * rows.to_f64()) / CELLS_PER_STAR).to_u32()
+        for _ in 0u32..count {
+            let col = (rand.next() * cols.to_f64()).floor().to_i32()
+            let row = (rand.next() * rows.to_f64()).floor().to_i32()
+            let bright = rand.next()
+            let cover = 0.4 * rand.next()
+            put(mut sky, cols, col, row, 0.2 + 0.8 * (bright * bright), cover, star)
+        }
+    }
+
+    // The disc climbs the left of the sky, where the garden leaves room, and stands highest at midday or midnight.
+    // The second wrap keeps t in [0, 2) for any hour, since % keeps the sign of its left side.
+    let since = hour - (if night { DUSK } else { DAWN })
+    let t = ((((since + 24.0) % 24.0) + 24.0) % 24.0) / 12.0
+    let cx = cols.to_f64() * cw * (0.07 + 0.14 * t)
+    let cy = rows.to_f64() * ch * (0.5 - 0.38 * (std.f64.PI * t).sin())
+    let r = size * (if night { 0.042 } else { 0.05 })
+    let reach = r * (if night { 1.7 } else { 2.3 })
+    // An hour or a size that is no number has no disc.
+    if !(cx.is_finite() && cy.is_finite() && reach.is_finite() && cw > 0.0 && ch > 0.0) { return sky }
+    let rim = base.hex(if night { scene.theme.SKY_MOON_RIM } else { scene.theme.SKY_SUN_RIM })
+    let middle = base.hex(if night { scene.theme.SKY_MOON_MIDDLE } else { scene.theme.SKY_SUN_MIDDLE })
+    let first_row = 0.0f64.max(((cy - reach) / ch).floor()).min(rows.to_f64()).to_i32()
+    let last_row = (rows.to_f64() - 1.0).min(((cy + reach) / ch).floor()).max(-1.0).to_i32()
+    let first_col = 0.0f64.max(((cx - reach) / cw).floor()).min(cols.to_f64()).to_i32()
+    let last_col = (cols.to_f64() - 1.0).min(((cx + reach) / cw).floor()).max(-1.0).to_i32()
+    for row in first_row..(last_row + 1) {
+        for col in first_col..(last_col + 1) {
+            let dx = (col.to_f64() + 0.5) * cw - cx
+            let dy = (row.to_f64() + 0.5) * ch - cy
+            let d = dx.hypot(dy)
+            if d < r {
+                // The disc is shaded as a ball. The sun is its own lamp and only dims toward its rim.
+                let out = d / r
+                let nz = (1.0 - out * out).sqrt()
+                let lit = if night { 0.06f64.max((dx * MOON_LAMP.x + dy * MOON_LAMP.y) / r + nz * MOON_LAMP.z) } else { 0.3 + 0.7 * nz * nz }
+                let k = if night { lit } else { nz }
+                let colour = base.v3(rim.x + (middle.x - rim.x) * k, rim.y + (middle.y - rim.y) * k, rim.z + (middle.z - rim.z) * k)
+                put(mut sky, cols, col, row, lit, 1.0f64.min((r - d) / cw + 0.5), colour)
+            } else if d < reach {
+                // A halo of small marks that thins out with distance.
+                let left = 1.0 - (d - r) / (reach - r)
+                let fade = left * left
+                if grain(col, row) < fade { put(mut sky, cols, col, row, 0.55 * fade, 0.2 * fade, rim) }
+            }
+        }
+    }
+    sky
+}

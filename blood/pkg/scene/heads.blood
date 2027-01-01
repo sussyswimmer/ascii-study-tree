@@ -1,0 +1,474 @@
+/// The garden's flowers: eleven heads, the leaves and colours that go with them, and a whole flower on its stem. The land's wild flowers and the base plants are built from these.
+///
+/// A head is built at `c`, its foot, facing `h`, with `size` scaling all of it. Its colours are stops written "#rrggbb" from the foot of a petal to its tip, turned by the builder's hue.
+namespace scene.heads
+
+/// Stops of the stem and leaf ramps the garden's flowers share.
+pub const STEMS: [str; 3] = ["#174a20", "#2f8a3c", "#6cc85a"]
+pub const LEAVES: [str; 4] = ["#0c3a1a", "#1a6a2e", "#36983e", "#78c860"]
+
+/// Golden centres, a poppy's seed pod, a cornflower's heart and a foxglove's spire.
+pub const EYE: [str; 3] = ["#fff06a", "#ffc21a", "#e07a00"]
+pub const POD: [str; 3] = ["#2c3c14", "#7c9438", "#dcdc7a"]
+pub const TUFT: [str; 3] = ["#2a0a3a", "#6a1a8a", "#b04ad0"]
+pub const SPIRE: [str; 3] = ["#174a20", "#2f8a3c", "#9ad06a"]
+
+/// A flower's leaves.
+@derive(Copy)
+pub struct Foliage {
+    count: u32
+    len: f64
+    /// Half width as a share of the length.
+    wide: f64
+    /// Stretch of the stem the leaves sit on, 0 at the ground and 1 at the head.
+    lo: f64
+    hi: f64
+    /// How steeply the leaves rise.
+    lift: f64
+}
+
+/// Where a flower stands and how it is built there.
+@derive(Copy)
+pub struct Stand {
+    base: base.V3
+    /// The way the stem curves, flat on the ground.
+    away: base.V3
+    /// The way the head tips to show its face, flat on the ground.
+    face: base.V3
+    /// Stem tilt from upright, in radians.
+    lean: f64 = 0.0
+    /// Grow value at which the stem starts to rise.
+    start: f64
+    /// Stem, leaf and sway size against the island's flowers, which are 1.
+    girth: f64 = 1.0
+    /// Sides of the stem. 0 for those its girth gives. A flower built smaller than its full size keeps its full-size stem's count, so the stream after it stays as it was.
+    sides: u32 = 0
+}
+
+/// A flower to build: its species, colours and leaves, and the head size its stem and leaves are drawn for.
+pub struct Pattern {
+    head: scene.world.Species
+    tall: f64
+    size: f64
+    /// How far the head leans over to show its face, in degrees.
+    nod: f64
+    /// Hanging species carry several heads along an arching stem.
+    hang: bool = false
+    leaves: scene.heads.Foliage
+    petals: Vec<str>
+    accent: Vec<str> = []
+}
+
+/// A flower's place on the island: degrees around the trunk (0 faces the first camera, 90 is to its right) and distance from it.
+@derive(Copy)
+pub struct Spot { az: f64, dist: f64 }
+
+/// The leaves each species has.
+pub fn foliage(s: scene.world.Species) -> scene.heads.Foliage {
+    match s {
+        .Lily => .{ count: 7, len: 0.95, wide: 0.13, lo: 0.12, hi: 0.8, lift: 0.7 },
+        .Daisy => .{ count: 5, len: 0.7, wide: 0.3, lo: 0.02, hi: 0.1, lift: 0.5 },
+        .Tulip => .{ count: 2, len: 2.1, wide: 0.15, lo: 0.03, hi: 0.08, lift: 2.4 },
+        .Rose => .{ count: 5, len: 0.6, wide: 0.42, lo: 0.2, hi: 0.8, lift: 0.5 },
+        .Bell => .{ count: 4, len: 1.7, wide: 0.07, lo: 0.02, hi: 0.06, lift: 2.6 },
+        .Poppy => .{ count: 5, len: 0.8, wide: 0.28, lo: 0.02, hi: 0.2, lift: 0.6 },
+        .Cosmos => .{ count: 7, len: 0.7, wide: 0.08, lo: 0.1, hi: 0.75, lift: 0.9 },
+        .Iris => .{ count: 4, len: 2.0, wide: 0.09, lo: 0.02, hi: 0.06, lift: 3.2 },
+        .Cornflower => .{ count: 6, len: 0.6, wide: 0.1, lo: 0.1, hi: 0.7, lift: 1.0 },
+        .Foxglove => .{ count: 6, len: 0.9, wide: 0.34, lo: 0.02, hi: 0.12, lift: 0.45 },
+        .Allium => .{ count: 3, len: 1.3, wide: 0.1, lo: 0.02, hi: 0.05, lift: 1.4 },
+    }
+}
+
+/// The island's thirteen flowers, which are the patterns of their species, and where each stands. Tall ones stand behind, short ones in front, and the arc straight ahead of the camera
+/// stays clear of the trunk. A kind with a wide face gets a smaller size, and a flower in front a smaller one than its like at the back, so no head outweighs the rest.
+pub const FLOWERS: [scene.heads.Pattern; 13] = [
+    .{ head: .Rose, tall: 1.0, size: 0.74, nod: 50.0, leaves: foliage(.Rose), petals: ["#3a0010", "#8e0024", "#e00a3c", "#ff4a70", "#ffb0c0"] },
+    .{ head: .Cosmos, tall: 1.4, size: 0.78, nod: 52.0, leaves: foliage(.Cosmos), petals: ["#7a0a50", "#d82a8a", "#ff62b4", "#ff9ed2", "#ffe0f2"], accent: ["#fff06a", "#ffc21a", "#e07a00"] },
+    .{ head: .Poppy, tall: 1.2, size: 0.9, nod: 48.0, leaves: foliage(.Poppy), petals: ["#0c0406", "#a80a10", "#f02414", "#ff5a2c", "#ffa66a"], accent: ["#2c3c14", "#7c9438", "#dcdc7a"] },
+    .{ head: .Daisy, tall: 1.3, size: 0.72, nod: 54.0, leaves: foliage(.Daisy), petals: ["#8f88c8", "#e4e0f8", "#ffffff"], accent: ["#fff06a", "#ffc21a", "#e07a00"] },
+    .{ head: .Cornflower, tall: 1.4, size: 0.83, nod: 46.0, leaves: foliage(.Cornflower), petals: ["#101a70", "#2038d0", "#3c68ff", "#78a4ff", "#cfe0ff"], accent: ["#2a0a3a", "#6a1a8a", "#b04ad0"] },
+    .{ head: .Tulip, tall: 1.1, size: 1.05, nod: 8.0, leaves: foliage(.Tulip), petals: ["#7a5a00", "#d8a800", "#ffd420", "#fff06a", "#fffbd0"] },
+    .{ head: .Lily, tall: 2.4, size: 0.9, nod: 55.0, leaves: foliage(.Lily), petals: ["#f6e27a", "#d03a00", "#ff7a10", "#ffb04a", "#fff0c0"], accent: ["#fff2c0", "#6a2a08"] },
+    .{ head: .Lily, tall: 2.5, size: 0.9, nod: 60.0, leaves: foliage(.Lily), petals: ["#c8e070", "#c0085a", "#ff2a86", "#ff86be", "#fff0f6"], accent: ["#dff5b0", "#c2560e"] },
+    .{ head: .Allium, tall: 1.9, size: 1.75, nod: 0.0, leaves: foliage(.Allium), petals: ["#3a1272", "#7a3ac8", "#b070ff", "#dcb4ff", "#f8ecff"] },
+    .{ head: .Foxglove, tall: 1.5, size: 1.3, nod: 5.0, leaves: foliage(.Foxglove), petals: ["#4a0a44", "#b0248a", "#e85ab4", "#ffa2da", "#fff0fa"], accent: ["#174a20", "#2f8a3c", "#9ad06a"] },
+    .{ head: .Iris, tall: 3.2, size: 1.25, nod: 12.0, leaves: foliage(.Iris), petals: ["#ffd040", "#2a1470", "#5632cc", "#9478ff", "#e4dcff"] },
+    .{ head: .Tulip, tall: 3.3, size: 1.2, nod: 10.0, leaves: foliage(.Tulip), petals: ["#5a0610", "#d0141e", "#ff3a2c", "#ff7a3a", "#ffd24a"] },
+    .{ head: .Bell, tall: 3.9, size: 0.85, nod: 0.0, hang: true, leaves: foliage(.Bell), petals: ["#3a4ce0", "#5a7cff", "#8fb0ff", "#dce8ff"] },
+]
+pub const SPOTS: [scene.heads.Spot; 13] = [
+    .{ az: -80.0, dist: 4.7 }, .{ az: -41.0, dist: 4.6 }, .{ az: -17.0, dist: 4.6 }, .{ az: 19.0, dist: 4.6 }, .{ az: 42.0, dist: 4.55 }, .{ az: 80.0, dist: 4.7 }, .{ az: -55.0, dist: 2.95 },
+    .{ az: 55.0, dist: 2.95 }, .{ az: -103.0, dist: 4.3 }, .{ az: -160.0, dist: 3.8 }, .{ az: 155.0, dist: 3.9 }, .{ az: 123.0, dist: 4.2 }, .{ az: 88.0, dist: 4.7 },
+]
+
+/// The island's first flower of a kind in other colours.
+priv fn wild(head: scene.world.Species, petals: [str], accent: [str]) -> scene.heads.Pattern {
+    let i: u64 = 0
+    while scene.heads.FLOWERS[i].head != head { i += 1 }
+    .{ petals: petals.to_vec(), accent: accent.to_vec(), ..scene.heads.FLOWERS[i].clone() }
+}
+
+/// Colourways that grow only out in the world. With the island's own flowers they are the patterns a plot's flower is built from.
+pub const WILD: [scene.heads.Pattern; 12] = [
+    wild(.Daisy, ["#e08a00", "#ffc81a", "#fff08a"], ["#b8742a", "#7a4212", "#3a1c08"]),
+    wild(.Rose, ["#6a2410", "#d0603a", "#ff9a6a", "#ffc8a0", "#fff4e4"], []),
+    wild(.Tulip, ["#2a0a52", "#6a2fc4", "#a468ff", "#cfa8ff", "#f6eaff"], []),
+    wild(.Poppy, ["#1a0a04", "#d04a00", "#ff8a10", "#ffb83a", "#ffe890"], scene.heads.POD),
+    wild(.Poppy, ["#2a0a1a", "#d0507a", "#ff8aa8", "#ffc4d0", "#fff4f4"], scene.heads.POD),
+    wild(.Cosmos, ["#a0105a", "#f060a8", "#ffc0e0", "#fff0f8", "#ffffff"], scene.heads.EYE),
+    wild(.Cosmos, ["#3a0018", "#8a0a3a", "#c8145a", "#f04a8a", "#ff9ac0"], scene.heads.EYE),
+    wild(.Iris, ["#b05a00", "#c89a00", "#f0c81a", "#ffe45a", "#fff8c0"], []),
+    wild(.Iris, ["#ffc830", "#3a5ac0", "#8aa8f0", "#d0e0ff", "#ffffff"], []),
+    wild(.Cornflower, ["#5a0a40", "#b02a80", "#e860b0", "#ffa0d4", "#ffe0f2"], scene.heads.TUFT),
+    wild(.Foxglove, ["#8a7a50", "#e0d8b0", "#fff8e0", "#ffffff"], scene.heads.SPIRE),
+    wild(.Allium, ["#5a6a5a", "#b8c8b8", "#f0f8f0", "#ffffff"], []),
+]
+
+/// The patterns of a species: the island's flowers first, then the wild colourways. Every species has one at least.
+pub fn kin(s: scene.world.Species) -> Vec<scene.heads.Pattern> {
+    let out: Vec<scene.heads.Pattern> = []
+    for p in scene.heads.FLOWERS { if p.head == s { out.push(p.clone()) } }
+    for p in scene.heads.WILD { if p.head == s { out.push(p.clone()) } }
+    out
+}
+
+/// The pattern a flower of this species and variant takes its colours and leaves from.
+pub fn like(s: scene.world.Species, variant: u32) -> scene.heads.Pattern {
+    let all = scene.heads.kin(s)
+    all[variant.to_u64() % all.len()].clone()
+}
+
+// ---- heads ----
+
+/// The head of a species.
+pub fn head(mut b: scene.mesh.Builder, s: scene.world.Species, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    match s {
+        .Lily => scene.heads.lily(mut b, c, h, size, birth, sway, petals, accent),
+        .Daisy => scene.heads.daisy(mut b, c, h, size, birth, sway, petals, accent),
+        .Tulip => scene.heads.tulip(mut b, c, h, size, birth, sway, petals),
+        .Bell => scene.heads.bell(mut b, c, h, size, birth, sway, petals),
+        .Rose => scene.heads.rose(mut b, c, h, size, birth, sway, petals),
+        .Poppy => scene.heads.poppy(mut b, c, h, size, birth, sway, petals, accent),
+        .Cosmos => scene.heads.cosmos(mut b, c, h, size, birth, sway, petals, accent),
+        .Iris => scene.heads.iris(mut b, c, h, size, birth, sway, petals),
+        .Cornflower => scene.heads.cornflower(mut b, c, h, size, birth, sway, petals, accent),
+        .Foxglove => scene.heads.foxglove(mut b, c, h, size, birth, sway, petals, accent),
+        .Allium => scene.heads.allium(mut b, c, h, size, birth, sway, petals),
+    }
+}
+
+/// Whether a whole number is odd, as 0 or 1: petals alternate between two layers.
+priv fn odd(k: u32) -> f64 { (k % 2).to_f64() }
+
+/// A place `z` along `h` from `c` and `r` out from that line, turned by `a`.
+priv fn around(c: base.V3, h: base.V3, rho: base.V3, tau: base.V3, z: f64, r: f64, a: f64) -> base.V3 {
+    c.add_by(h, z).add_by(rho, r * a.cos()).add_by(tau, r * a.sin())
+}
+
+/// Six long pointed petals that curl back, a dark throat, a deep stripe down each, six stamens and a pistil. Two accents: filament and anther.
+pub fn lily(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let filament = b.flat(accent[0])
+    let anther = b.flat(accent[1])
+    let rho = h.perp()
+    for k in 0u32..6 {
+        let inner = odd(k)
+        b.petal(c, h, rho.turn(h, k.to_f64() * 60.0 * scene.mesh.RAD),
+            .{ len: (1.55 - inner * 0.1) * size, hw: (0.25 + inner * 0.05) * size, tilt: (30.0 + inner * 5.0, 110.0), pw: 1.7, cup: 0.5, ruffle: 0.07, outline: scene.mesh.lance },
+            (3.0, 12.0), tones, birth + k.to_f64() * 0.005, sway, 14, 6) { u, v, _ =>
+            .{ tone: if u < 0.07 { 0.0 } else { 0.22 + 0.3 * u + 0.3 * v * v - (if v == 0.0 { 0.1 } else { 0.0 }) }, ao: (0.35 + 0.65 * base.clamp01(u * 2.4)) * (1.0 - inner * 0.1) }
+        }
+    }
+    for k in 0u32..7 {
+        // The seventh is the pistil: straight up the middle and a little longer.
+        let stamen = k < 6
+        let away = if stamen { rho.turn(h, (k.to_f64() * 60.0 + 30.0) * scene.mesh.RAD) } else { h }
+        let reach = (if stamen { 0.92 } else { 1.12 }) * size
+        let bow = if stamen { size } else { 0.0 }
+        let nodes = [0.0f64, 0.34, 0.67, 1.0].map { s =>
+            scene.mesh.Node { p: filament_at(c, h, away, reach, bow, s), t: filament_at(c, h, away, reach, bow, s + 0.05).sub(filament_at(c, h, away, reach, bow, s - 0.05)).norm(), r: 0.02 * size, birth: birth + 0.05, sway }
+        }
+        b.tube(nodes, filament, .{ span: 0.14, origin: .Some(c) })
+        b.bead(filament_at(c, h, away, reach, bow, 1.03), (if stamen { 0.085 } else { 0.06 }) * size, if stamen { anther } else { filament }, c, birth + 0.06, sway)
+    }
+}
+
+priv fn filament_at(c: base.V3, h: base.V3, away: base.V3, reach: f64, bow: f64, s: f64) -> base.V3 { c.add_by(h, reach * s).add_by(away, (0.3 * s * s + 0.05 * s) * bow) }
+
+/// A flat ring of narrow rays in two layers around a domed disc of the accent's colours.
+pub fn daisy(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let disc = b.ramp(accent)
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    for k in 0u32..17 {
+        let back = odd(k)
+        let away = rho.turn(h, k.to_f64() / 17.0 * std.f64.TAU)
+        b.petal(c.add_by(away, 0.26 * size), h, away,
+            .{ len: (1.0 + back * 0.08) * size, hw: 0.125 * size, tilt: (74.0 + back * 8.0, 90.0 + back * 8.0), cup: 0.3, ruffle: 0.05, outline: scene.mesh.oblong },
+            (2.0, 14.0), tones, birth + back * 0.02, sway, 6, 2) { u, _, _ =>
+            .{ tone: 0.3 + 0.7 * u.sqrt(), ao: (0.5 + 0.5 * base.clamp01(u * 2.0)) * (1.0 - back * 0.3) }
+        }
+    }
+    let wide = 0.36 * size
+    let rows = b.cut(5)
+    let columns = b.cut_even(14)
+    b.sheet({ u, v =>
+        let a = u * std.f64.PI / 2.0
+        around(c, h, rho, tau, 0.2 * size * a.cos() + 0.02, wide * a.sin(), v * std.f64.PI)
+    }, rows, columns, disc, .{ origin: c, birth, span: 0.14, sway, closed: true }, { u, _, rng => .{ tone: u * 0.8 + rng.next() * 0.25, ao: 1.05 - 0.25 * u } })
+}
+
+/// Six broad petals in two whorls, closed into an egg-shaped cup with pointed tips.
+pub fn tulip(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    for k in 0u32..6 {
+        let inner = odd(k)
+        b.petal(c.add_by(h, inner * 0.04), h, rho.turn(h, k.to_f64() * 60.0 * scene.mesh.RAD),
+            .{ len: (1.8 - inner * 0.12) * size, hw: 0.6 * size, tilt: (74.0, -14.0), pw: 0.55, cup: 0.8, ruffle: 0.04, outline: scene.mesh.ovate },
+            (42.0, -30.0), tones, birth + inner * 0.02, sway, 10, 6) { u, v, _ =>
+            .{ tone: 0.08 + 0.72 * u.pow(1.3) + 0.1 * v.abs(), ao: (0.5 + 0.5 * u) * (1.0 - inner * 0.22) }
+        }
+    }
+}
+
+/// A rolled spiral of petal with a bright upper edge, held in a cup of broad outer petals.
+pub fn rose(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    let rows = b.cut(84)
+    let columns = b.cut_even(4)
+    b.sheet_from({ u, v => coil(c, h, rho, tau, size, u, v) }, { u, v => coil(c, h, rho, tau, size * 0.4, u, v) }, rows, columns, tones, .{ origin: c, birth: birth + 0.02, span: 0.17, sway }, { u, v, _ =>
+        let s = (v + 1.0) / 2.0
+        .{ tone: 0.1 + 0.35 * u + 0.5 * s * s * s, ao: (0.22 + 0.78 * s * s) * (0.7 + 0.3 * u) * (if v == 1.0 { 1.35 } else { 1.0 }) }
+    })
+    for k in 0u32..7 {
+        let f = k.to_f64() / 6.0
+        let away = rho.turn(h, k.to_f64() * 2.4)
+        b.petal(c.add_by(away, (0.3 + 0.1 * f) * size), h, away,
+            .{ len: (0.82 + 0.3 * f) * size, hw: (0.5 + 0.16 * f) * size, tilt: (38.0 + 22.0 * f, 52.0 + 66.0 * f), pw: 2.2, cup: 0.9 - 0.3 * f, ruffle: 0.1, outline: scene.mesh.round },
+            (2.0, 6.0), tones, birth + f * 0.03, sway, 8, 6) { u, _, _ =>
+            .{ tone: 0.25 + 0.5 * u.pow(1.4) + 0.08 * f, ao: 0.4 + 0.6 * u }
+        }
+    }
+}
+
+/// A rose's heart: u winds outward along the spiral, v climbs the wall from its foot to its edge.
+priv fn coil(c: base.V3, h: base.V3, rho: base.V3, tau: base.V3, k: f64, u: f64, v: f64) -> base.V3 {
+    let a = u * 3.1 * std.f64.TAU
+    let s = (v + 1.0) / 2.0
+    let scallop = 1.0 + 0.07 * (a * 2.6).sin()
+    let r = k * (0.05 + 0.5 * u.pow(0.85)) * (0.4 + 0.6 * s.pow(1.6)) * scallop
+    around(c, h, rho, tau, k * (0.2 + (0.78 - 0.22 * u) * s) * scallop, r, a)
+}
+
+/// A hanging bell with a flared, six-lobed lip.
+pub fn bell(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    let rows = b.cut(8)
+    let columns = b.cut_even(18)
+    b.sheet_from({ u, v => cup_of_bell(c, h, rho, tau, size, u, v) }, { u, v => cup_of_bell(c, h, rho, tau, 0.35 * size, u, v) }, rows, columns, tones, .{ origin: c, birth, span: 0.17, sway, closed: true }, { u, _, _ =>
+        .{ tone: 0.15 + 0.6 * u + (if u > 0.9 { 0.25 } else { 0.0 }), ao: (0.8 + 0.2 * u) * (if u > 0.9 { 1.3 } else { 1.0 }) }
+    })
+}
+
+priv fn cup_of_bell(c: base.V3, h: base.V3, rho: base.V3, tau: base.V3, k: f64, u: f64, v: f64) -> base.V3 {
+    let a = v * std.f64.PI
+    let wide = 0.07 + 0.2 * (1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)) + 0.2 * u.pow(8.0)
+    around(c, h, rho, tau, k * 1.25 * u, k * wide * (1.0 + 0.22 * u.pow(6.0) * (a * 6.0).cos()), a)
+}
+
+/// Six broad crinkled petals in a shallow bowl, black at the foot, around a seed pod of the accent's colours.
+pub fn poppy(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    for k in 0u32..6 {
+        let inner = odd(k)
+        b.petal(c, h, rho.turn(h, k.to_f64() * 60.0 * scene.mesh.RAD),
+            .{ len: (1.1 - inner * 0.12) * size, hw: 0.7 * size, tilt: (52.0 - inner * 10.0, 76.0 - inner * 12.0), cup: 0.4, ruffle: 0.2, outline: scene.mesh.round },
+            (10.0, -8.0), tones, birth + inner * 0.02, sway, 8, 6) { u, v, _ =>
+            .{ tone: if u < 0.3 { 0.0 } else { 0.3 + 0.58 * u + 0.1 * v * v }, ao: (0.5 + 0.5 * base.clamp01(u * 2.0)) * (1.0 - inner * 0.15) }
+        }
+    }
+    let pod = b.ramp(accent)
+    b.dome(c.add_by(h, 0.04 * size), h, 0.2 * size, 0.26 * size, pod, birth + 0.03, sway)
+}
+
+/// Eight broad flat petals with squared, toothed tips in one ring around a small eye of the accent's colours.
+pub fn cosmos(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    for k in 0u32..8 {
+        let back = odd(k)
+        let away = rho.turn(h, k.to_f64() / 8.0 * std.f64.TAU)
+        // Each petal is pleated along its length, deep in colour at the foot and pale at the teeth.
+        b.petal(c.add_by(away, 0.15 * size), h, away,
+            .{ len: 1.02 * size, hw: 0.33 * size, tilt: (76.0 + back * 6.0, 84.0 + back * 8.0), cup: 0.25, ruffle: 0.06, outline: scene.mesh.wedge, notch: 0.14 },
+            (4.0, 16.0), tones, birth + back * 0.015, sway, 6, 6) { u, v, _ =>
+            .{ tone: 0.1 + 0.8 * u.pow(0.8) - 0.1 * (v * std.f64.PI * 1.5).sin().abs(), ao: (0.55 + 0.45 * base.clamp01(u * 2.0)) * (1.0 - back * 0.2) }
+        }
+    }
+    let eye = b.ramp(accent)
+    b.dome(c, h, 0.21 * size, 0.14 * size, eye, birth, sway)
+}
+
+/// Three broad falls that arch out and hang, each with a golden beard, under three pale standards closed into a flame.
+pub fn iris(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    for k in 0u32..3 {
+        b.petal(c, h, rho.turn(h, k.to_f64() * 120.0 * scene.mesh.RAD),
+            .{ len: 1.2 * size, hw: 0.44 * size, tilt: (45.0, 172.0), pw: 1.2, cup: -0.25, ruffle: 0.12, outline: scene.mesh.ovate },
+            (6.0, 14.0), tones, birth, sway, 10, 6) { u, v, _ =>
+            .{ tone: if u < 0.5 && v.abs() < 0.4 { 0.0 } else { 0.2 + 0.28 * u + 0.12 * v * v }, ao: 0.55 + 0.45 * base.clamp01(u * 2.5) }
+        }
+        b.petal(c.add_by(h, 0.05 * size), h, rho.turn(h, (k.to_f64() * 120.0 + 60.0) * scene.mesh.RAD),
+            .{ len: 1.15 * size, hw: 0.46 * size, tilt: (38.0, -18.0), pw: 0.7, cup: 0.7, ruffle: 0.1, outline: scene.mesh.ovate },
+            (10.0, -12.0), tones, birth + 0.02, sway, 8, 6) { u, _, _ => .{ tone: 0.55 + 0.4 * u, ao: 0.65 + 0.35 * u } }
+    }
+}
+
+/// A frilly wheel of flared, deep-toothed florets around a tufted heart of the accent's colours.
+pub fn cornflower(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let heart = b.ramp(accent)
+    let rho = h.perp()
+    for k in 0u32..10 {
+        let up = odd(k)
+        let away = rho.turn(h, k.to_f64() / 10.0 * std.f64.TAU)
+        b.petal(c.add_by(away, 0.12 * size), h, away,
+            .{ len: (0.92 + 0.14 * up) * size, hw: 0.31 * size, tilt: (52.0 + up * 10.0, 70.0 + up * 12.0), cup: 0.5, ruffle: 0.14, outline: scene.mesh.fan, notch: 0.3 },
+            (5.0, 10.0), tones, birth + up * 0.02, sway, 5, 6) { u, _, _ => .{ tone: 0.08 + 0.82 * u, ao: 0.5 + 0.5 * u } }
+    }
+    for i in 0u32..7 {
+        let k = i.to_f64()
+        b.petal(c, h, rho.turn(h, k * 2.4),
+            .{ len: (0.56 - 0.02 * k) * size, hw: 0.11 * size, tilt: (6.0 + 4.0 * k, 16.0 + 6.0 * k), cup: 0.3, outline: scene.mesh.lance },
+            (2.0, 6.0), heart, birth + 0.03, sway, 3, 2) { u, _, _ => .{ tone: 0.25 + 0.7 * u, ao: 0.8 + 0.2 * u } }
+    }
+}
+
+/// A spire of drooping bells with pale lips, largest at the foot and tapering to buds. The accent is its stem's.
+pub fn foxglove(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str], accent: [str]) {
+    let tones = b.ramp(petals)
+    let green = b.ramp(accent)
+    let rho = h.perp()
+    let tall = 1.7 * size
+    let stem = [0.0f64, 0.5, 1.0].map { s => scene.mesh.Node { p: c.add_by(h, tall * s), t: h, r: (0.04 - 0.02 * s) * size, birth: birth + 0.04 * s, sway } }
+    b.tube(stem, green, .{ span: 0.1, sides: 4, origin: .Some(c) })
+    let rows = b.cut(4)
+    let columns = b.cut_even(8)
+    for k in 0u32..10 {
+        let s = k.to_f64() / 10.0
+        // The golden angle carries the bells round the spire, so none hangs straight over another.
+        let dir = rho.turn(h, k.to_f64() * 2.4).mul(0.9).add_by(h, -0.5).norm()
+        let side = dir.perp()
+        let up = dir.cross(side)
+        let foot = c.add_by(h, tall * (0.06 + 0.8 * s))
+        let big = size * (0.64 - 0.34 * s)
+        b.sheet_from({ u, v => thimble(foot, dir, side, up, big, u, v) }, { u, v => thimble(foot, dir, side, up, big * 0.35, u, v) }, rows, columns, tones,
+            .{ origin: foot, birth: birth + 0.02 + 0.05 * s, span: 0.15, sway, closed: true }, { u, _, _ =>
+            .{ tone: 0.18 + 0.45 * u + (if u > 0.8 { 0.3 } else { 0.0 }), ao: (0.75 + 0.25 * u) * (if u > 0.8 { 1.25 } else { 1.0 }) }
+        })
+    }
+    for i in 0u32..3 {
+        let k = i.to_f64()
+        b.bead(c.add_by(h, tall * (0.88 + 0.06 * k)), (0.09 - 0.02 * k) * size, green, c, birth + 0.08, sway)
+    }
+}
+
+/// One bell of a foxglove.
+priv fn thimble(foot: base.V3, dir: base.V3, side: base.V3, up: base.V3, m: f64, u: f64, v: f64) -> base.V3 {
+    around(foot, dir, side, up, m * 0.95 * u, m * (0.14 + 0.3 * (1.0 - (1.0 - u) * (1.0 - u)) + 0.14 * u.pow(6.0)), v * std.f64.PI)
+}
+
+/// A round ball of small pointed florets on a bare stem.
+pub fn allium(mut b: scene.mesh.Builder, c: base.V3, h: base.V3, size: f64, birth: f64, sway: f64, petals: [str]) {
+    let tones = b.ramp(petals)
+    let rho = h.perp()
+    let tau = h.cross(rho)
+    let wide = 0.62 * size
+    let heart = c.add_by(h, wide)
+    let rows = b.cut(4)
+    let columns = b.cut_even(8)
+    // A dark core keeps the ball from being seen through.
+    b.sheet({ u, v =>
+        let r = 0.6 * wide
+        let ring = (u * std.f64.PI).sin()
+        around(heart, h, rho, tau, (u * std.f64.PI).cos() * r, ring * r, v * std.f64.PI)
+    }, rows, columns, tones, .{ origin: c, birth, span: 0.12, sway, kind: scene.SOLID, closed: true }, { _, _, _ => .{ tone: 0.15, ao: 0.75 } })
+    let florets = b.cut(56)
+    for i in 0..florets {
+        let j = i.to_f64()
+        let y = 1.0 - (j + 0.5) / florets.to_f64() * 2.0
+        let ring = (1.0 - y * y).sqrt()
+        let foot = around(heart, h, rho, tau, y * 0.5 * wide, ring * 0.5 * wide, j * 2.4)
+        let tip = around(heart, h, rho, tau, y * wide, ring * wide, j * 2.4)
+        b.leaf(foot, tip.sub(foot).norm(), 0.5 * wide, 0.5, birth + 0.02 + 0.04 * b.rand(), tones, sway, 0.3 + b.rand() * 0.5, .{ ao: 0.85 + 0.3 * base.clamp01((y + 0.7) / 1.4), nu: 2 })
+    }
+}
+
+// ---- a flower on its stem ----
+
+/// The line a stem takes, `s` from 0 at the ground to 1 at the head.
+@derive(Copy)
+priv struct Stem { base: base.V3, away: base.V3, hang: bool, tall: f64, rise: f64, tilt: f64, girth: f64 }
+
+priv fn Stem.at(t: Stem, s: f64) -> base.V3 {
+    // Hanging stems climb, then arch over so the bells clear the stem.
+    let p = if t.hang { t.base.add_by(base.UP, t.tall * (s * 2.4).sin()).add_by(t.away, t.tall * 0.6 * s * s) } else { t.base.add_by(base.UP, t.rise * s).add_by(t.away, t.tall * 0.1 * s * s) }
+    p.add_by(t.away, t.tilt * s)
+}
+priv fn Stem.along(t: Stem, s: f64) -> base.V3 { t.at(s + 0.01).sub(t.at(s - 0.01)).norm() }
+priv fn Stem.sway(t: Stem, s: f64) -> f64 { (0.012 + 0.07 * s * s) * t.girth }
+
+/// Grow it takes a stem to rise.
+const RISE: f64 = 0.13
+
+/// A stem with its leaves and its head, or four heads under an arch for a kind that hangs.
+pub fn flower(mut b: scene.mesh.Builder, f: scene.heads.Pattern, stand: scene.heads.Stand, stems: u16, leaves: u16) {
+    let Stand { away, start, girth, .. } = stand
+    let rising = scene.heads.RISE
+    let stem = Stem { base: stand.base, away, hang: f.hang, tall: f.tall, rise: f.tall * stand.lean.cos(), tilt: f.tall * stand.lean.sin(), girth }
+    let segs = b.cut(12)
+    let nodes: Vec<scene.mesh.Node> = Vec.with_capacity(segs.to_u64() + 1)
+    for k in 0..segs + 1 {
+        let s = k.to_f64() / segs.to_f64()
+        nodes.push(.{ p: stem.at(s), t: stem.along(s), r: (0.075 - 0.03 * s) * girth, birth: start + rising * s, sway: stem.sway(s) })
+    }
+    b.tube(nodes, stems, .{ span: 0.06, sides: stand.sides })
+
+    let spin = b.rand() * std.f64.TAU
+    let blade = b.cut(6)
+    let q = f.leaves
+    let last = if q.count > 1 { (q.count - 1).to_f64() } else { 1.0 }
+    for k in 0..q.count {
+        let s = q.lo + (q.hi - q.lo) * k.to_f64() / last
+        let axis = away.turn(base.UP, spin + k.to_f64() * 2.4).add_by(base.UP, q.lift).norm()
+        b.leaf(stem.at(s), axis, q.len * girth * (0.85 + b.rand() * 0.3), q.wide, start + rising * s, leaves, stem.sway(s), b.rand() * 0.3, .{ nu: blade })
+    }
+
+    if f.hang {
+        // Bells hang in a row under the arch, each a little to one side so none hides the next.
+        for i in 0u32..4 {
+            let k = i.to_f64()
+            let s = 0.5 + k * 0.155
+            let drop = base.v3(0.0, -1.0, 0.0).add_by(away.turn(base.UP, if i % 2 == 1 { 1.2 } else { -1.2 }), 0.22).norm()
+            let p = stem.at(s)
+            let c = p.add_by(drop, (0.25 + odd(i) * 0.3) * girth)
+            let birth = start + rising * s
+            let sway = stem.sway(s)
+            b.tube([.{ p, t: drop, r: 0.02, birth, sway }, .{ p: c, t: drop, r: 0.02, birth, sway }], stems, .{ span: 0.05, origin: .Some(p) })
+            scene.heads.head(mut b, f.head, c, drop, f.size * (1.0 - k * 0.08), birth + 0.04 + k * 0.015, sway * 1.3, f.petals, f.accent)
+        }
+        return
+    }
+    let nod = f.nod * scene.mesh.RAD
+    let h = base.UP.mul(nod.cos()).add_by(stand.face, nod.sin()).norm()
+    scene.heads.head(mut b, f.head, stem.at(1.0), h, f.size, start + rising, stem.sway(1.0), f.petals, f.accent)
+}

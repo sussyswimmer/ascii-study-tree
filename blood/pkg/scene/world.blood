@@ -1,0 +1,1051 @@
+/// Endless seeded country. Plot 0 is the island, the rest fill a seeded hex spiral outward. What a plot holds comes from smooth seeded fields over its place
+/// (woods, meadow, scrub, glade, rock, clearing), and plot `i` depends only on the seed and `i`, so growth never rewrites an old plot.
+namespace scene.world
+
+/// The flower species the renderer can build. The order of `SPECIES` keeps seeded picks the same from one release to the next, so new ones go at the end.
+@derive(Copy, Eq, Show)
+pub enum Species { Lily, Daisy, Tulip, Bell, Rose, Poppy, Cosmos, Iris, Cornflower, Foxglove, Allium }
+pub const SPECIES: [Species; 11] = [.Lily, .Daisy, .Tulip, .Bell, .Rose, .Poppy, .Cosmos, .Iris, .Cornflower, .Foxglove, .Allium]
+/// Species drawn from the garden's first stream. Later ones draw from their own, so adding a species never moves a garden's hills or woods.
+priv const FIRST_SPECIES: u64 = 5
+
+/// Growth points per new plot. 1 point is 1 focused minute.
+pub const POINTS_PER_PLOT: f64 = 4.0
+/// Plot 0's radius before its rim wavers, the same as the garden's island, so it lines up with the tree's foot.
+pub const ISLAND_RADIUS: f64 = scene.ISLAND
+/// Distance between neighbouring plot centres. 18/7 makes 600 points (150 plots) finish ring 7 at exactly 18 units.
+pub const SPACING: f64 = 18.0 / 7.0
+/// Samples per plot outline, evenly spaced in angle.
+pub const OUTLINE_POINTS: u64 = 32
+
+/// First lattice ring that holds plots. Ring 3's nearest cells sit 6.8 out, so what grows on them clears the island.
+priv const FIRST_RING: i64 = 3
+/// Largest seeded nudge of a plot's ground off its lattice cell, and the most for a plot of the first ring.
+pub const JITTER: f64 = 0.7
+priv const JITTER_FIRST: f64 = 0.3
+priv const ROOT3: f64 = 1.7320508075688772
+/// A lattice cell is a hexagon this far from middle to corner. Ground that covers its own cell leaves no gap, whatever its neighbours do.
+priv const CELL: f64 = SPACING / ROOT3
+/// Things grow inside this disc around the cell's middle. Neighbouring discs never meet, so trunks and stems of two plots never share a spot.
+priv const CORE: f64 = SPACING / 2.0
+/// Most a ground outline swings in and out around its mean, and the most a plot is scaled up past the least that covers its cell.
+priv const WOBBLE: f64 = 0.185
+priv const SIZE_MAX: f64 = 1.2
+/// Largest ground radius any plot can have, for culling.
+priv const GROUND_MAX: f64 = ((CELL + JITTER + 0.04) / (1.0 - WOBBLE)) * SIZE_MAX * (1.0 + WOBBLE)
+/// First-ring plots stretch the side that faces the island to this distance from the tree: well inside the rim, so no bare gap shows between island and ring.
+priv const TUCK: f64 = ISLAND_RADIUS * 0.85
+/// Longest stretch: straight at the tree, from the furthest a first-ring centre can sit.
+priv const TUCK_FROM: f64 = 3.0 * SPACING + JITTER_FIRST
+priv const TUCK_MAX: f64 = TUCK_FROM - TUCK
+/// Grass tufts on a meadow plot, as dense as the island's.
+priv const TUFTS: f64 = 34.0
+priv const TAU: f64 = std.f64.TAU
+/// Distance between two rows of the lattice.
+priv const ROW: f64 = SPACING * (ROOT3 / 2.0)
+
+/// Ground level around the island, under its rim (-0.5), and the level the land settles to further out. World y.
+priv const HOME_Y: f64 = -0.68
+priv const FIELD_Y: f64 = -0.38
+/// Most the hills rise or dip from FIELD_Y in any garden.
+priv const RELIEF: f64 = 0.55
+/// Things stand this far into the ground, so nothing floats where a plot's rim dips.
+priv const SINK: f64 = 0.06
+/// How far a plot's earth shows below its turf.
+priv const GROUND_DEPTH: f64 = 0.9
+/// No ground anywhere is higher than GROUND_TOP or lower than FLOOR. World y.
+pub const GROUND_TOP: f64 = FIELD_Y + RELIEF
+pub const FLOOR: f64 = FIELD_Y - RELIEF - GROUND_DEPTH
+/// A scenery tree is never taller than this share of its distance from the study tree, so the study tree stays the tallest thing in its own garden.
+pub const TREE_SLOPE: f64 = 0.2
+/// Tallest scenery tree, a landmark giant, and the tallest ordinary one.
+pub const TREE_MAX: f64 = 8.8
+pub const TREE_TALL: f64 = 7.2
+/// Furthest any tree reaches sideways from its foot: crown, lean and wind together.
+priv const TREE_REACH: f64 = 4.6
+/// Furthest anything on a plot reaches from the plot's centre, and the highest anything stands. For culling.
+pub const REACH_MAX: f64 = CORE + JITTER + TREE_REACH
+pub const TOP_MAX: f64 = GROUND_TOP + TREE_MAX
+/// How far a flower's head can stand above its stem, per unit of size. A foxglove's spire is the most, at 1.85.
+pub const HEAD_ROOM: f64 = 1.9
+/// Longest grass blade the renderer plants, and how far one at the rim can lean out past the ground.
+priv const BLADE: f64 = 0.72
+priv const BLADE_REACH: f64 = BLADE * 1.12 + 0.03
+/// Widest a flower may reach from its stem.
+priv const FLOWER_REACH: f64 = 0.88
+
+/// What kind of country a plot lies in. Chosen from smooth seeded fields, so neighbours mostly agree.
+@derive(Copy, Eq, Show)
+pub enum Biome { Woodland, Glade, Scrub, Meadow, Clearing, Rocky }
+pub const BIOMES: [Biome; 6] = [.Woodland, .Glade, .Scrub, .Meadow, .Clearing, .Rocky]
+/// Scenery trees. They never change with study; only the island's tree does.
+@derive(Copy, Eq, Show)
+pub enum TreeKind { Oak, Pine, Birch, Willow, Snag }
+pub const TREE_KINDS: [TreeKind; 5] = [.Oak, .Pine, .Birch, .Willow, .Snag]
+/// Everything else that grows or lies on a plot. A menhir is a standing stone and only comes in stone rings.
+@derive(Copy, Eq, Show)
+pub enum PropKind { Bush, Berry, Fern, Grass, Reed, Mushroom, Boulder, Stones, Log, Stump, Menhir }
+pub const PROP_KINDS: [PropKind; 11] = [.Bush, .Berry, .Fern, .Grass, .Reed, .Mushroom, .Boulder, .Stones, .Log, .Stump, .Menhir]
+/// Rare places: a lone giant tree, a ring of standing stones, a fairy ring of mushrooms, a long mossy log.
+@derive(Copy, Eq, Show)
+pub enum Landmark { Giant, Stones, Fairy, Log }
+pub const LANDMARKS: [Landmark; 4] = [.Giant, .Stones, .Fairy, .Log]
+
+/// One flower on a plot. Places are world units; sizes are in the flower builder's units.
+@derive(Copy, Eq, Show)
+pub struct FlowerSpec {
+    species: Species
+    /// Where the stem meets the ground.
+    x: f64
+    y: f64
+    z: f64
+    /// Head size.
+    scale: f64
+    /// Stem height.
+    tall: f64
+    /// Direction the stem leans and the head faces, radians; 0 points to +z, a quarter turn to +x.
+    yaw: f64
+    /// Stem tilt from upright, radians.
+    lean: f64
+    /// How far the head tips over to show its face, degrees.
+    nod: f64
+    /// Hue shift for the species palette, degrees.
+    hue: f64
+    /// Palette pick, 0 to 255; the renderer takes it modulo its palette count.
+    variant: u32
+    /// Horizontal reach of the whole flower from (x, z). The builder must keep stem and head inside it.
+    reach: f64
+}
+
+/// One scenery tree.
+@derive(Copy, Eq, Show)
+pub struct TreeSpec {
+    kind: TreeKind
+    /// Where the trunk meets the ground.
+    x: f64
+    y: f64
+    z: f64
+    /// Foot to the highest leaf. The builder keeps the whole tree under it.
+    height: f64
+    /// How far the foliage (or a snag's branches) spreads from the trunk's line.
+    crown: f64
+    /// Trunk radius at the foot.
+    girth: f64
+    /// Direction the trunk leans, radians; 0 points to +z, a quarter turn to +x.
+    yaw: f64
+    /// Trunk tilt from upright, radians.
+    lean: f64
+    /// Hue shift for bark and leaves, degrees.
+    hue: f64
+    /// Shape and palette pick, 0 to 255.
+    variant: u32
+    /// Horizontal reach of the whole tree from (x, z), wind included. The builder must keep every vertex inside it.
+    reach: f64
+}
+
+/// A bush, fern, stone, log or other small thing on a plot.
+@derive(Copy, Eq, Show)
+pub struct PropSpec {
+    kind: PropKind
+    x: f64
+    y: f64
+    z: f64
+    /// The kind's own measure: a bush's or boulder's radius, a frond's or blade's length, a reed's or standing stone's height, half a log's length.
+    size: f64
+    yaw: f64
+    hue: f64
+    variant: u32
+    /// Horizontal reach from (x, z) and height above y. The builder must keep every vertex inside both.
+    reach: f64
+    rise: f64
+}
+
+/// One patch of ground and what grows on it.
+@derive(Eq)
+pub struct Plot {
+    index: u32
+    /// Centre of the ground, world units.
+    x: f64
+    z: f64
+    /// Bounding radius of the ground: no point of the outline is further than this from the centre.
+    radius: f64
+    /// Ground edge: distance from the centre at angle k * TAU / OUTLINE_POINTS, measured as (sin a, cos a) in (x, z).
+    outline: [f64; 32]
+    /// Ground level at the centre, world y. The island's middle is 0 and its rim -0.5. The land rolls, so use `Land.ground_at` for any other spot.
+    height: f64
+    /// Ground colour shift from -1 (cool, dark) to 1 (warm, dry).
+    tint: f64
+    biome: Biome
+    landmark: Option<Landmark>
+    trees: Vec<TreeSpec>
+    props: Vec<PropSpec>
+    flowers: Vec<FlowerSpec>
+    /// Grass tufts to scatter on the ground.
+    tufts: u32
+    /// Bounds of the ground and everything on it, wind included: nothing is further than `reach` from the centre sideways, or higher than `top` (world y).
+    /// The lowest point is FLOOR. For plot 0 they cover the turf only; the study tree has its own.
+    reach: f64
+    top: f64
+}
+
+// ---- growth curve ----
+
+/// Most points the world counts (about 19,000 years of study), so plot numbers fit 32 bits.
+pub const MAX_POINTS: f64 = 10000000000.0
+
+/// Raw points as a usable count: what is not a number and what is below 0 are 0, and huge values stop at MAX_POINTS.
+priv fn usable(points: f64) -> f64 { if points > 0.0 { points.min(MAX_POINTS) } else { 0.0 } }
+
+/// Plots that exist at these points, the island included, so a new garden still has ground under its tree.
+pub fn plot_count(points: f64) -> u32 { 1 + (usable(points) / POINTS_PER_PLOT).floor().to_u32() }
+
+/// Rings filled so far as a smooth number. 0 points gives the last ring under the island.
+priv fn rings_at(points: f64) -> f64 {
+    let n = usable(points) / POINTS_PER_PLOT
+    (-1.0 + (1.0 + (4.0 * n) / 3.0 + (4 * FIRST_RING * (FIRST_RING - 1)).to_f64()).sqrt()) / 2.0
+}
+
+/// How far the landmass reaches: the corner distance of the last finished ring, smooth in points so the camera eases out.
+pub fn world_radius(points: f64) -> f64 { SPACING * rings_at(points) }
+
+// ---- a garden's own character ----
+
+/// The character of the garden grown from one seed: how its lattice is turned, its mix of flowers, its colours, and how its country is laid out.
+/// Make it once with `Land.of` and keep it: every question about the land is asked of it.
+pub struct Land {
+    seed: u32
+    priv cos: f64
+    priv sin: f64
+    priv mirror: bool
+    priv ring_key: u32
+    /// Species weights, summing to 1.
+    priv weights: [f64; 11]
+    priv hue: f64
+    priv size: f64
+    /// Width of the country's regions, world units: the cell of the noise that lays out woods and open land.
+    priv breadth: f64
+    /// How wooded, wet and stony this garden is against the average.
+    priv bias_wood: f64
+    priv bias_wet: f64
+    priv bias_rock: f64
+    /// Width of a hill, and how far hills rise and dip, world units.
+    priv hill: f64
+    priv relief: f64
+    /// The side of the island the nearest woods stand on, radians.
+    priv grove: f64
+    /// The way flower drifts run.
+    priv drift_cos: f64
+    priv drift_sin: f64
+    /// Which tree leads in each kind of stand.
+    priv stands: [TreeKind; 3]
+    /// Foliage hue lean of the whole garden, degrees.
+    priv leaf: f64
+    /// One key per field, so the fields are independent.
+    priv keys: [u32; 10]
+    /// Sine and cosine at the outline's sample angles.
+    priv ring_sin: [f64; 32]
+    priv ring_cos: [f64; 32]
+}
+
+/// A whole number from 0 up to but not including `n`, from a roll in [0, 1).
+priv fn below(u: f64, n: f64) -> u32 { (u * n).floor().to_u32() }
+
+priv fn angle_of(k: u64) -> f64 { (k.to_f64() / OUTLINE_POINTS.to_f64()) * TAU }
+
+/// One round of `base.hash32`'s mixing, which the garden's streams start from.
+@overflow(wrap)
+priv fn mixed(h0: u32) -> u32 {
+    let h = h0
+    h = (h ^ (h >> 16)) * 0x7feb352du32
+    h = (h ^ (h >> 15)) * 0x846ca68bu32
+    h ^ (h >> 16)
+}
+
+/// The land of a seed. The same seed always gives the same land.
+pub fn Land.of(seed: u32) -> Land {
+    let r = base.Rng.new(mixed(seed ^ 0xa511e9b3u32))
+    let turn = r.next() * TAU
+    let mirror = r.next() < 0.5
+    let ring_key = below(r.next(), 4294967296.0)
+    // Every species has a fair share, and each garden still leans toward a few.
+    // The species after the first five draw from their own stream, so adding one leaves a garden's land, country, trees and small things as they were.
+    let later = base.Rng.new(mixed(seed ^ 0x5bd1e995u32))
+    let weights: [f64; 11] = [0.0; 11]
+    let sum = 0.0
+    for i in 0..11u64 {
+        let u = if i < FIRST_SPECIES { r.next() } else { later.next() }
+        weights[i] = 0.3 + u * u
+        sum += weights[i]
+    }
+    for i in 0..11u64 { weights[i] = weights[i] / sum }
+    let hue = (r.next() - 0.5) * 60.0
+    let size = 0.85 + 0.3 * r.next()
+    let stands: [TreeKind; 3] = [.Oak, .Pine, .Birch]
+    for back in 0..2u64 {
+        let i = 2 - back
+        let j = below(r.next(), (i + 1).to_f64()).to_u64()
+        let held = stands[i]
+        stands[i] = stands[j]
+        stands[j] = held
+    }
+    let drift = r.next() * TAU
+    let breadth = 12.0 + 9.0 * r.next()
+    let bias_wood = (r.next() - 0.5) * 0.14
+    let bias_wet = (r.next() - 0.5) * 0.16
+    let bias_rock = (r.next() - 0.5) * 0.12
+    let hill = 14.0 + 8.0 * r.next()
+    let relief = 0.3 + (RELIEF - 0.3) * r.next()
+    let grove = r.next() * TAU
+    let leaf = (r.next() - 0.5) * 28.0
+    let keys: [u32; 10] = [0; 10]
+    for i in 0..10u64 { keys[i] = below(r.next(), 4294967296.0) }
+    let ring_sin: [f64; 32] = [0.0; 32]
+    let ring_cos: [f64; 32] = [0.0; 32]
+    for k in 0..OUTLINE_POINTS {
+        ring_sin[k] = angle_of(k).sin()
+        ring_cos[k] = angle_of(k).cos()
+    }
+    Land {
+        seed, cos: turn.cos(), sin: turn.sin(), mirror, ring_key, weights, hue, size, breadth, bias_wood, bias_wet, bias_rock, hill, relief, grove,
+        drift_cos: drift.cos(), drift_sin: drift.sin(), stands, leaf, keys, ring_sin, ring_cos
+    }
+}
+
+/// The species a roll lands on.
+priv fn pick(weights: [f64; 11], u: f64) -> Species {
+    let acc = 0.0
+    for i in 0..10u64 {
+        acc += weights[i]
+        if u < acc { return SPECIES[i] }
+    }
+    SPECIES[10]
+}
+
+// ---- smooth seeded fields: what the country is like at a place ----
+
+/// Eased step from 0 at `a` to 1 at `b`.
+priv fn ease(a: f64, b: f64, x: f64) -> f64 {
+    let k = base.clamp01((x - a) / (b - a))
+    k * k * (3.0 - 2.0 * k)
+}
+
+/// Value noise from 0 to 1: hashed grid corners eased between, so close places get close values.
+@overflow(wrap)
+priv fn noise(key: u32, x: f64, z: f64) -> f64 {
+    let fx = x.floor()
+    let fz = z.floor()
+    let u = (x - fx) * (x - fx) * (3.0 - 2.0 * (x - fx))
+    let v = (z - fz) * (z - fz) * (3.0 - 2.0 * (z - fz))
+    let xi = fx.to_i64().to_u32()
+    let zi = fz.to_i64().to_u32()
+    let west = base.hash32(key, xi)
+    let east = base.hash32(key, xi + 1)
+    let wn = base.hash32(west, zi).to_f64()
+    let en = base.hash32(east, zi).to_f64()
+    let wb = base.hash32(west, zi + 1).to_f64()
+    let eb = base.hash32(east, zi + 1).to_f64()
+    let near = wn + (en - wn) * u
+    let back = wb + (eb - wb) * u
+    (near + (back - near) * v) / 4294967296.0
+}
+
+/// Noise with finer copies laid over it, each half as strong. Still 0 to 1.
+@overflow(wrap)
+priv fn layered(key: u32, x: f64, z: f64, layers: u32) -> f64 {
+    let sum = 0.0
+    let amp = 1.0
+    let fine = 1.0
+    for o in 0..layers {
+        sum += amp * noise(key + o, x * fine, z * fine)
+        amp /= 2.0
+        fine *= 2.0
+    }
+    sum / (2.0 - 2.0 * amp)
+}
+
+/// Layered noise bunches around 0.5. This spreads it back over 0 to 1, so a threshold cuts off a steady share of the land.
+priv fn spread(v: f64, gain: f64) -> f64 { base.clamp01(0.5 + (v - 0.5) * gain) }
+
+/// Ground level at any place of the garden, world y. Flat under the island's rim, then low rolling hills and dips.
+/// Smooth, and the same for every plot that covers the place, so the land is one surface.
+pub fn Land.ground_at(t: Land, x: f64, z: f64) -> f64 {
+    let open = ease(9.0, 22.0, x.hypot(z))
+    if open == 0.0 { return HOME_Y }
+    HOME_Y + (FIELD_Y - HOME_Y + t.relief * (2.0 * layered(t.keys[0], x / t.hill, z / t.hill, 2) - 1.0)) * open
+}
+
+@derive(Copy)
+priv struct Country {
+    /// How wooded, wet and stony the place is, about 0 to 1.
+    wood: f64
+    wet: f64
+    rock: f64
+    /// Old growth near 1, young thicket near 0.
+    age: f64
+    /// Which tree leads the stand here.
+    stand: f64
+    /// Above DRIFT the place lies in a drift of flowers.
+    bloom: f64
+    /// Which flower the drifts around here are.
+    kin: f64
+}
+
+priv fn country_at(t: Land, x: f64, z: f64) -> Country {
+    let s = t.breadth
+    let far = x.hypot(z)
+    // A lean toward woods on one side of the island and open land on the other, so even a young garden has both in reach.
+    let grove = 0.22 * (x.atan2(z) - t.grove).cos() * ease(7.0, 13.0, far) * (1.0 - ease(30.0, 46.0, far))
+    // Drifts are long one way and narrow the other, and a slow bend keeps them from running straight.
+    let du = (x * t.drift_cos + z * t.drift_sin) / 15.0
+    let dv = (z * t.drift_cos - x * t.drift_sin) / 4.2
+    let bend = noise(t.keys[8], du * 0.7, dv * 0.3) - 0.5
+    Country {
+        wood: spread(layered(t.keys[1], x / s, z / s, 3), 2.4) + t.bias_wood + grove
+        wet: spread(layered(t.keys[2], x / (s * 1.4), z / (s * 1.4), 2), 2.2) + t.bias_wet
+        rock: spread(layered(t.keys[3], x / (s * 0.8), z / (s * 0.8), 2), 2.2) + t.bias_rock
+        age: noise(t.keys[4], x / (s * 0.5), z / (s * 0.5))
+        stand: noise(t.keys[5], x / (s * 0.9), z / (s * 0.9))
+        bloom: noise(t.keys[6], du + bend * 0.5, dv + bend * 1.8)
+        // Kinds change from one drift to the next: the field follows the drifts' own grain, a little wider than a drift.
+        kin: spread(noise(t.keys[7], du * 0.8 + 31.0, dv * 0.5 + 17.0), 1.25)
+    }
+}
+
+/// How far the landmass reaches from the tree toward (x, z). The rings are six-sided, so the middle of a side is nearer than a corner: 0.87 of `world_radius`.
+pub fn Land.reach(t: Land, points: f64, x: f64, z: f64) -> f64 {
+    let sixth = TAU / 6.0
+    // Angle away from the nearest corner's direction. One corner lies along the lattice's first axis, which the seed turns.
+    let a = z.atan2(x) - t.sin.atan2(t.cos)
+    let off = (a % sixth + sixth) % sixth - sixth / 2.0
+    (world_radius(points) * (sixth / 2.0).cos()) / off.cos()
+}
+
+// ---- hex spiral: axial (q, r) cells, ring k holds 6k cells ----
+
+priv const DQ: [i64; 6] = [1, 1, 0, -1, -1, 0]
+priv const DR: [i64; 6] = [0, -1, -1, 0, 1, 1]
+/// Spiral number of plot 1: the cells of the rings under the island come first.
+priv const BASE: i64 = 1 + 3 * FIRST_RING * (FIRST_RING - 1)
+/// Spiral number of ring k's first cell (the centre cell is 0).
+priv fn ring_start(k: i64) -> i64 { 1 + 3 * k * (k - 1) }
+
+priv fn ring_of(j: i64) -> i64 {
+    let k = ((3.0 + (12 * j - 3).to_f64().sqrt()) / 6.0).floor().to_i64()
+    // The float guess can be one off near ring edges; whole numbers stay exact.
+    while ring_start(k) > j { k -= 1 }
+    while ring_start(k + 1) <= j { k += 1 }
+    k
+}
+
+/// Where ring k starts filling, so each new ring opens at its own seeded place.
+priv fn ring_turn(t: Land, k: i64) -> i64 { base.hash32(t.ring_key, k.to_u32()).to_i64() % (6 * k) }
+
+/// The ring a cell lies on.
+priv fn ring_at(q: i64, r: i64) -> i64 {
+    let a = q.abs()
+    let b = r.abs()
+    let c = (q + r).abs()
+    if a >= b && a >= c { a } else if b >= c { b } else { c }
+}
+
+/// The lattice cell of a plot. Not for plot 0.
+priv fn cell_of(t: Land, index: u32) -> (i64, i64) {
+    let j = BASE + index.to_i64() - 1
+    let k = ring_of(j)
+    let p = (j - ring_start(k) + ring_turn(t, k)) % (6 * k)
+    let side = p / k
+    let step = p - side * k
+    let from = ((side + 4) % 6).to_u64()
+    let along = side.to_u64()
+    let q = k * DQ[from] + step * DQ[along]
+    let r = k * DR[from] + step * DR[along]
+    if t.mirror { (q, -q - r) } else { (q, r) }
+}
+
+/// Plot number of a lattice cell: 0 inside the island, otherwise the inverse of `cell_of`.
+priv fn index_of(t: Land, q: i64, r0: i64) -> i64 {
+    let r = if t.mirror { -q - r0 } else { r0 }
+    let k = ring_at(q, r)
+    if k < FIRST_RING { return 0 }
+    let p: i64 = -1
+    for side in 0..6u64 {
+        let from = (side + 4) % 6
+        let dq = q - k * DQ[from]
+        let dr = r - k * DR[from]
+        let step = if DQ[side] != 0 { dq * DQ[side] } else { dr * DR[side] }
+        if step >= 0 && step < k && dq == step * DQ[side] && dr == step * DR[side] {
+            p = side.to_i64() * k + step
+            break
+        }
+    }
+    let n = 6 * k
+    ring_start(k) + ((p - ring_turn(t, k)) % n + n) % n - BASE + 1
+}
+
+// ---- what grows, by kind ----
+
+@derive(Copy)
+priv struct Shape {
+    /// How wide the head looks per unit of size: across its face, or its height for a cup or a spire. A plot's flower is sized by this, so every kind looks about as big.
+    span: f64
+    /// Head reach per unit of size.
+    head: f64
+    /// Stem height per unit of size.
+    tall: f64
+    nod: f64
+    /// Outward stem curve per unit of height: 0.1 for upright stems, 0.6 for the bell's arch.
+    arch: f64
+    /// Reach of the whole built plant per unit of size, leaves and wind included, on top of 0.3 of its height. For culling.
+    wide: f64
+}
+
+priv fn shape_of(s: Species) -> Shape {
+    match s {
+        .Lily => Shape { span: 2.5, head: 1.4, tall: 3.0, nod: 58.0, arch: 0.1, wide: 1.5 }
+        .Daisy => Shape { span: 2.6, head: 1.3, tall: 2.4, nod: 53.0, arch: 0.1, wide: 1.15 }
+        .Tulip => Shape { span: 2.0, head: 0.7, tall: 2.8, nod: 9.0, arch: 0.1, wide: 1.1 }
+        .Bell => Shape { span: 2.6, head: 0.5, tall: 4.0, nod: 0.0, arch: 0.6, wide: 2.95 }
+        .Rose => Shape { span: 2.5, head: 1.3, tall: 1.2, nod: 50.0, arch: 0.1, wide: 1.55 }
+        .Poppy => Shape { span: 2.0, head: 1.0, tall: 1.7, nod: 42.0, arch: 0.1, wide: 1.35 }
+        .Cosmos => Shape { span: 2.3, head: 1.2, tall: 2.6, nod: 50.0, arch: 0.1, wide: 1.2 }
+        .Iris => Shape { span: 1.8, head: 0.95, tall: 1.9, nod: 12.0, arch: 0.1, wide: 1.05 }
+        .Cornflower => Shape { span: 2.2, head: 1.1, tall: 1.6, nod: 40.0, arch: 0.1, wide: 1.3 }
+        .Foxglove => Shape { span: 2.0, head: 0.75, tall: 1.3, nod: 6.0, arch: 0.1, wide: 0.8 }
+        .Allium => Shape { span: 1.3, head: 0.7, tall: 2.2, nod: 0.0, arch: 0.1, wide: 0.85 }
+    }
+}
+
+@derive(Copy)
+priv struct TreeForm {
+    /// Height of a sapling and of an old tree.
+    young: f64
+    old: f64
+    /// Crown radius as a share of the height: the least, and how much more a wide one adds.
+    crown: f64
+    wider: f64
+    /// Trunk radius: a fixed part and a part per unit of height.
+    girth: f64
+    thicker: f64
+    /// Furthest lean from upright, radians.
+    lean: f64
+}
+
+priv fn tree_form(k: TreeKind) -> TreeForm {
+    match k {
+        .Oak => TreeForm { young: 0.9, old: 6.8, crown: 0.34, wider: 0.12, girth: 0.035, thicker: 0.034, lean: 0.12 }
+        .Pine => TreeForm { young: 1.0, old: TREE_TALL, crown: 0.17, wider: 0.07, girth: 0.025, thicker: 0.028, lean: 0.06 }
+        .Birch => TreeForm { young: 1.0, old: 5.8, crown: 0.17, wider: 0.08, girth: 0.025, thicker: 0.016, lean: 0.22 }
+        .Willow => TreeForm { young: 1.2, old: 5.0, crown: 0.42, wider: 0.12, girth: 0.04, thicker: 0.042, lean: 0.16 }
+        .Snag => TreeForm { young: 1.0, old: 4.8, crown: 0.16, wider: 0.1, girth: 0.035, thicker: 0.032, lean: 0.28 }
+    }
+}
+
+@derive(Copy)
+priv struct PropForm {
+    /// Smallest and largest size.
+    least: f64
+    most: f64
+    /// Per unit of size: sideways reach, height, and the room it keeps from its neighbours on the plot.
+    reach: f64
+    rise: f64
+    foot: f64
+}
+
+priv fn prop_form(k: PropKind) -> PropForm {
+    match k {
+        .Bush => PropForm { least: 0.35, most: 0.95, reach: 1.2, rise: 1.5, foot: 0.5 }
+        .Berry => PropForm { least: 0.35, most: 0.8, reach: 1.2, rise: 1.5, foot: 0.5 }
+        .Fern => PropForm { least: 0.35, most: 0.8, reach: 1.1, rise: 0.9, foot: 0.3 }
+        .Grass => PropForm { least: 0.45, most: 1.2, reach: 1.0, rise: 1.1, foot: 0.25 }
+        .Reed => PropForm { least: 1.0, most: 2.0, reach: 0.7, rise: 1.1, foot: 0.15 }
+        .Mushroom => PropForm { least: 0.12, most: 0.34, reach: 1.4, rise: 1.7, foot: 1.0 }
+        .Boulder => PropForm { least: 0.25, most: 1.15, reach: 1.25, rise: 1.3, foot: 0.7 }
+        .Stones => PropForm { least: 0.3, most: 0.65, reach: 1.25, rise: 0.6, foot: 0.8 }
+        .Log => PropForm { least: 0.6, most: 1.2, reach: 1.15, rise: 0.6, foot: 0.3 }
+        .Stump => PropForm { least: 0.18, most: 0.4, reach: 1.9, rise: 1.7, foot: 1.2 }
+        .Menhir => PropForm { least: 0.55, most: 1.0, reach: 0.4, rise: 1.05, foot: 0.3 }
+    }
+}
+/// No prop keeps others further off than this, so rocks and bushes can press together as they do outdoors.
+priv const FOOT_MAX: f64 = 0.55
+
+/// What one kind of country holds.
+priv struct Ground {
+    /// What grows under and between the trees: how many of each to expect on one plot. Only the first `kinds` count.
+    under: [(PropKind, f64); 7]
+    kinds: u64
+    /// Grass tufts against a meadow's.
+    tufts: f64
+    /// The chance of a lone stand of flowers outside any drift.
+    stands: f64
+    /// The rare places it can hold.
+    marks: [Landmark; 4]
+}
+
+priv fn ground_of(b: Biome) -> Ground {
+    match b {
+        .Woodland => Ground {
+            under: [(.Fern, 0.5), (.Bush, 0.22), (.Mushroom, 0.14), (.Berry, 0.07), (.Log, 0.06), (.Stump, 0.05), (.Boulder, 0.05)], kinds: 7
+            tufts: 0.35, stands: 0.02, marks: [.Log, .Fairy, .Giant, .Log]
+        }
+        .Glade => Ground {
+            under: [(.Fern, 1.1), (.Mushroom, 0.3), (.Grass, 0.25), (.Stones, 0.16), (.Bush, 0.12), (.Log, 0.09), (.Boulder, 0.06)], kinds: 7
+            tufts: 0.6, stands: 0.05, marks: [.Log, .Fairy, .Fairy, .Stones]
+        }
+        .Scrub => Ground {
+            under: [(.Bush, 0.8), (.Grass, 0.45), (.Berry, 0.35), (.Stones, 0.12), (.Fern, 0.1), (.Boulder, 0.05), (.Stump, 0.04)], kinds: 7
+            tufts: 0.7, stands: 0.05, marks: [.Giant, .Stones, .Log, .Giant]
+        }
+        .Meadow => Ground {
+            under: [(.Grass, 0.7), (.Bush, 0.07), (.Fern, 0.05), (.Stones, 0.05), (.Boulder, 0.035), (.Berry, 0.03), (.Log, 0.0)], kinds: 6
+            tufts: 1.15, stands: 0.09, marks: [.Giant, .Stones, .Fairy, .Giant]
+        }
+        .Clearing => Ground {
+            under: [(.Grass, 0.16), (.Stones, 0.1), (.Boulder, 0.03), (.Mushroom, 0.03), (.Log, 0.0), (.Log, 0.0), (.Log, 0.0)], kinds: 4
+            tufts: 0.55, stands: 0.04, marks: [.Stones, .Giant, .Fairy, .Stones]
+        }
+        .Rocky => Ground {
+            under: [(.Boulder, 0.85), (.Stones, 0.6), (.Grass, 0.25), (.Fern, 0.08), (.Bush, 0.06), (.Stump, 0.03), (.Log, 0.0)], kinds: 6
+            tufts: 0.3, stands: 0.03, marks: [.Stones, .Stones, .Giant, .Log]
+        }
+    }
+}
+/// One plot in this many holds a landmark, and none stands nearer the tree than MARK_FROM. A giant needs GIANT_FROM to outgrow its neighbours.
+priv const MARK_ODDS: f64 = 46.0
+priv const MARK_FROM: f64 = 13.0
+priv const GIANT_FROM: f64 = 38.0
+/// Bloom above this lies in a drift of flowers.
+priv const DRIFT: f64 = 0.74
+
+// ---- plots ----
+
+/// The island. It asks no seed, so the tree always stands on the same ground. Its rim follows the garden's own island.
+pub fn island() -> Plot {
+    let outline: [f64; 32] = [0.0; 32]
+    let radius: f64 = 0.0
+    for k in 0..OUTLINE_POINTS {
+        let a = angle_of(k)
+        outline[k] = ISLAND_RADIUS * (1.0 + 0.04 * (a * 3.0 + 1.0).sin() + 0.025 * (a * 7.0).sin())
+        radius = radius.max(outline[k])
+    }
+    Plot {
+        index: 0, x: 0.0, z: 0.0, radius, outline, height: 0.0, tint: 0.0, biome: .Meadow, landmark: .None, trees: [], props: [], flowers: [], tufts: 260
+        reach: radius + BLADE_REACH, top: BLADE
+    }
+}
+
+/// The tree that leads the stand here.
+priv fn lead_of(t: Land, c: Country) -> TreeKind { t.stands[if c.stand < 0.42 { 0 } else if c.stand < 0.72 { 1 } else { 2 }] }
+
+/// The tree that grows at a place of this country, from a roll of 0 to 1. Stands are led by one kind, with others mixed in.
+priv fn tree_for(t: Land, biome: Biome, c: Country, u: f64) -> TreeKind {
+    let wet = c.wet > 0.55
+    match biome {
+        .Woodland => if u < 0.72 { lead_of(t, c) } else if u < 0.8 { if wet { .Willow } else { .Oak } } else if u < 0.96 { t.stands[((u - 0.8) / 0.16 * 3.0).floor().min(2.0).to_u64()] } else { .Snag }
+        .Glade => if u < 0.55 { if wet { .Willow } else { .Birch } } else if u < 0.85 { .Birch } else { lead_of(t, c) }
+        .Scrub => if u < 0.45 { .Birch } else if u < 0.72 { .Oak } else if u < 0.88 { .Pine } else { .Snag }
+        .Rocky => if u < 0.55 { .Pine } else if u < 0.9 { .Snag } else { .Birch }
+        .Meadow | .Clearing => if u < 0.65 { .Oak } else if u < 0.85 { if wet { .Willow } else { .Birch } } else { .Pine }
+    }
+}
+
+/// Part of the land, seen from above.
+@derive(Copy)
+priv struct Rect { x0: f64, z0: f64, x1: f64, z1: f64 }
+
+/// Whether a circle touches the rect.
+priv fn Rect.touches(w: Rect, x: f64, z: f64, radius: f64) -> bool {
+    let dx = (w.x0 - x).max(0.0).max(x - w.x1)
+    let dz = (w.z0 - z).max(0.0).max(z - w.z1)
+    dx * dx + dz * dz <= radius * radius
+}
+
+@derive(Copy)
+priv struct Spot { x: f64, z: f64 }
+
+/// A plot being filled: its stream of numbers, the middle of its cell, and what stands on it so far.
+priv struct Bed {
+    rand: base.Rng
+    cx: f64
+    cz: f64
+    /// x, z and foot of everything placed so far.
+    taken: Vec<(f64, f64, f64)>
+    trees: Vec<TreeSpec>
+    props: Vec<PropSpec>
+    flowers: Vec<FlowerSpec>
+}
+
+/// The bed's next number in [0, 1).
+priv fn Bed.roll(mut b: Bed) -> f64 { b.rand.next() }
+
+/// A free spot for something with this foot, or nothing after a few tries. It stays `keep` inside the plot's disc, and nothing may reach over the island.
+priv fn Bed.place(mut b: Bed, foot: f64, reach: f64, keep: f64) -> Option<Spot> {
+    if keep >= CORE { return .None }
+    for _ in 0..6u32 {
+        let a = b.roll() * TAU
+        let d = (CORE - keep) * b.roll().sqrt()
+        let x = b.cx + d * a.sin()
+        let z = b.cz + d * a.cos()
+        if x.hypot(z) - reach <= ISLAND_RADIUS + 0.02 { continue }
+        let free = for it in b.taken {
+            if (x - it.0).hypot(z - it.1) < foot + it.2 { break false }
+        } else { true }
+        if !free { continue }
+        b.taken.push((x, z, foot))
+        return .Some(Spot { x, z })
+    }
+    .None
+}
+
+/// The spot asked for, or a free one.
+priv fn Bed.settle(mut b: Bed, at: Option<Spot>, foot: f64, reach: f64) -> Option<Spot> {
+    if at is .Some(s) {
+        b.taken.push((s.x, s.z, foot))
+        return at
+    }
+    b.place(foot, reach, foot)
+}
+
+priv fn Bed.add_tree(mut b: Bed, t: Land, kind: TreeKind, height: f64, at: Option<Spot>) {
+    let k = tree_form(kind)
+    let girth = (k.girth + k.thicker * height) * (0.85 + 0.4 * b.roll())
+    // Most trees stand nearly straight; a few lean hard.
+    let bent = b.roll()
+    let lean = k.lean * (bent * bent)
+    let drift = height * lean.sin() + 0.0015 * height * height + 0.05
+    let crown = (height * (k.crown + k.wider * b.roll())).min(TREE_REACH - drift)
+    let yaw = b.roll() * TAU
+    let hue = t.leaf + (b.roll() - 0.5) * 30.0
+    let variant = below(b.roll(), 256.0)
+    let foot = (CORE - 0.02).min(girth * 2.2 + 0.08)
+    let .Some(s) = b.settle(at, foot, crown + drift) else { return }
+    b.trees.push(TreeSpec { kind, x: s.x, y: t.ground_at(s.x, s.z) - SINK, z: s.z, height, crown, girth, yaw, lean, hue, variant, reach: crown + drift })
+}
+
+/// A small thing facing any way.
+priv fn Bed.add_any(mut b: Bed, t: Land, kind: PropKind, size: f64, at: Option<Spot>) {
+    let yaw = b.roll() * TAU
+    let variant = below(b.roll(), 256.0)
+    b.add_prop(t, kind, size, at, yaw, variant)
+}
+
+priv fn Bed.add_prop(mut b: Bed, t: Land, kind: PropKind, size: f64, at: Option<Spot>, yaw: f64, variant: u32) {
+    let k = prop_form(kind)
+    let reach = size * k.reach + 0.06
+    let foot = FOOT_MAX.min(size * k.foot)
+    let .Some(s) = b.settle(at, foot, reach) else { return }
+    let hue = t.leaf + (b.roll() - 0.5) * 30.0
+    b.props.push(PropSpec { kind, x: s.x, y: t.ground_at(s.x, s.z) - SINK, z: s.z, size, yaw, hue, variant, reach, rise: size * k.rise })
+}
+
+/// How many things stand for an expected number: its whole part, and one more by chance.
+priv fn Bed.count(mut b: Bed, expect: f64) -> u32 {
+    let whole = expect.floor()
+    whole.to_u32() + (if b.roll() < expect - whole { 1 } else { 0 })
+}
+
+/// A rare place: one old tree, a ring of stones or mushrooms, or a great fallen log.
+priv fn Bed.add_landmark(mut b: Bed, t: Land, mark: Landmark, c: Country, far: f64) {
+    let cx = b.cx
+    let cz = b.cz
+    match mark {
+        .Giant => {
+            // One old tree with the ground to itself, in whichever of the two long-lived kinds leads here.
+            let kind: TreeKind = if lead_of(t, c) == TreeKind.Pine { .Pine } else { .Oak }
+            let height = TREE_MAX.min(TREE_SLOPE * far) * (0.92 + 0.08 * b.roll())
+            let x = cx + (b.roll() - 0.5) * 0.4
+            let z = cz + (b.roll() - 0.5) * 0.4
+            b.add_tree(t, kind, height, .Some(Spot { x, z }))
+        }
+        .Stones | .Fairy => {
+            let stones = mark == Landmark.Stones
+            let count: u32 = if stones { 6 + below(b.roll(), 4.0) } else { 7 + below(b.roll(), 5.0) }
+            let ring = if stones { 0.8 + 0.15 * b.roll() } else { 0.75 + 0.3 * b.roll() }
+            let turn = b.roll() * TAU
+            let variant = below(b.roll(), 256.0)
+            // One stone is missing from every ring, as if it fell long ago.
+            let gap = if stones { below(b.roll(), count.to_f64()) } else { count }
+            for k in 0..count {
+                let a = turn + (k.to_f64() / count.to_f64()) * TAU + (b.roll() - 0.5) * 0.25
+                let size = if stones { 0.55 + 0.45 * b.roll() } else { 0.12 + 0.1 * b.roll() }
+                if k == gap { continue }
+                let kind: PropKind = if stones { .Menhir } else { .Mushroom }
+                b.add_prop(t, kind, size, .Some(Spot { x: cx + ring * a.sin(), z: cz + ring * a.cos() }), a, variant)
+            }
+        }
+        .Log => {
+            let yaw = b.roll() * TAU
+            let size = 1.05 + 0.15 * b.roll()
+            let variant = 1 + 2 * below(b.roll(), 128.0)
+            b.add_prop(t, .Log, size, .Some(Spot { x: cx, z: cz }), yaw, variant)
+            // Mushrooms and ferns crowd the old log's sides.
+            for k in 0..4u32 {
+                let along = (b.roll() - 0.5) * 1.6
+                let side = (if k % 2 == 1 { 1.0 } else { -1.0 }) * (0.3 + 0.2 * b.roll())
+                let at = Spot { x: cx + along * yaw.sin() + side * yaw.cos(), z: cz + along * yaw.cos() - side * yaw.sin() }
+                if k < 2 {
+                    let small = 0.14 + 0.12 * b.roll()
+                    b.add_any(t, .Mushroom, small, .Some(at))
+                } else {
+                    let frond = 0.4 + 0.3 * b.roll()
+                    b.add_any(t, .Fern, frond, .Some(at))
+                }
+            }
+        }
+    }
+}
+
+/// The trees of ordinary country and the small things under them.
+priv fn Bed.add_growth(mut b: Bed, t: Land, biome: Biome, ground: Ground, c: Country, wood: f64, far: f64) {
+    // A scenery tree is no taller than the study tree was when this ground appeared, so the rings by the island stay low and open.
+    let tallest = TREE_TALL.min(TREE_SLOPE * far)
+    // Small things stay smaller still beside the island's bouquet.
+    let grown = 0.6 + 0.4 * ease(7.0, 16.0, far)
+    let share = match biome { .Woodland => 1.0, .Glade => 0.7, .Scrub => 0.75, _ => 0.0 }
+    let lone = match biome { .Meadow => 0.07, .Rocky => 0.28, .Clearing => 0.012, _ => 0.0 }
+    let density = (share * 2.2 * ease(0.36, 0.8, wood) + lone) * ease(8.0, 13.0, far)
+    let n = b.count(density)
+    let count: u32 = if n > 3 { 3 } else { n }
+    for _ in 0..count {
+        let kind = tree_for(t, biome, c, b.roll())
+        let k = tree_form(kind)
+        // Old stands and young thickets come in patches, with every age mixed in.
+        let age = base.clamp01(b.roll() * 0.85 + c.age * 0.5 - 0.15)
+        let hi = k.old.min(tallest)
+        let lo = k.young.min(hi * 0.6)
+        b.add_tree(t, kind, lo + (hi - lo) * age.pow(1.4), .None)
+    }
+    for i in 0..ground.kinds {
+        let (kind, expect) = ground.under[i]
+        let n = b.count(expect)
+        let k = prop_form(kind)
+        for _ in 0..n {
+            let size = (k.least + (k.most - k.least) * b.roll().pow(1.6)) * grown
+            b.add_any(t, kind, size, .None)
+        }
+    }
+    // Reeds mark the wettest ground, whatever else grows there.
+    if c.wet > 0.78 && biome != Biome.Rocky && biome != Biome.Woodland && b.roll() < (c.wet - 0.78) * 4.0 {
+        let n = 1 + below(b.roll(), 2.5)
+        for _ in 0..n {
+            let size = (1.0 + b.roll()) * grown
+            b.add_any(t, .Reed, size, .None)
+        }
+    }
+}
+
+/// Flowers come in drifts of one species, and now and then a lone stand. Most ground has none.
+priv fn Bed.add_flowers(mut b: Bed, t: Land, biome: Biome, ground: Ground, c: Country, ringed: bool) {
+    let blooms: u32 = 0
+    let species: Species = .Bell
+    let palette: u32 = 0
+    if c.bloom > DRIFT && biome != Biome.Rocky && !ringed {
+        blooms = 2 + (((c.bloom - DRIFT) / (1.0 - DRIFT)) * 3.0 + b.roll()).floor().to_u32()
+        if biome == Biome.Woodland { blooms = (blooms + 1) / 2 }
+        // Under trees bluebells lead the drifts, with foxgloves close behind; the rest follow the garden's own mix.
+        let shade = biome == Biome.Woodland || biome == Biome.Glade
+        species = if shade && c.kin < 0.5 { .Bell } else if shade && c.kin < 0.57 { .Foxglove } else { pick(t.weights, c.kin) }
+        palette = below(c.kin, 24.0)
+    } else if !ringed && b.roll() < ground.stands {
+        let few = b.roll()
+        blooms = 1 + below(few * few, 3.0)
+        species = pick(t.weights, b.roll())
+        palette = below(b.roll(), 256.0)
+    }
+    let s = shape_of(species)
+    for _ in 0..blooms {
+        // Sized by how big the head looks, so a wide-faced lily and a narrow tulip come out alike.
+        let scale = ((0.64 + 0.24 * b.roll()) * t.size) / s.span
+        let tall = scale * s.tall * (0.8 + 0.4 * b.roll())
+        let lean = 0.25 * b.roll()
+        let reach = scale * s.head + tall * (lean.sin() + s.arch)
+        if reach > FLOWER_REACH {
+            // Shrink the whole flower rather than let it sprawl over its neighbours.
+            let k = FLOWER_REACH / reach
+            scale *= k
+            tall *= k
+            reach *= k
+        }
+        let yaw = b.roll() * TAU
+        let nod = s.nod + (b.roll() - 0.5) * 20.0
+        let hue = t.hue + (b.roll() - 0.5) * 24.0
+        let variant = if b.roll() < 0.85 { palette } else { below(b.roll(), 256.0) }
+        // The whole flower stays in the disc, clear of the next plot's. Within a drift only the stems keep apart, so heads crowd together.
+        if b.place(reach * 0.3, reach, reach) is .Some(at) {
+            b.flowers.push(FlowerSpec { species, x: at.x, y: t.ground_at(at.x, at.z) - SINK, z: at.z, scale, tall, yaw, lean, nod, hue, variant, reach })
+        }
+    }
+}
+
+/// Plot `index`, or nothing when its ground does not touch `wanted`. The ground is drawn first, so a plot nobody wants costs little.
+priv fn build(t: Land, index: u32, wanted: Option<Rect>) -> Option<Plot> {
+    if index == 0 { return .Some(island()) }
+    let rand = base.Rng.new(base.hash32(t.seed, index))
+    let (q, r) = cell_of(t, index)
+    let lx = SPACING * (q.to_f64() + r.to_f64() / 2.0)
+    let lz = ROW * r.to_f64()
+    // The cell's own middle. What grows here is placed around it, not around the nudged ground, so two plots' things keep apart.
+    let cx = lx * t.cos - lz * t.sin
+    let cz = lx * t.sin + lz * t.cos
+    let first = ring_at(q, r) == FIRST_RING
+    let ja = rand.next() * TAU
+    // The ring by the island keeps close to its cells, so its stretched sides still meet under the rim.
+    let jm = (if first { JITTER_FIRST } else { JITTER }) * rand.next().sqrt()
+    let x = cx + jm * ja.sin()
+    let z = cz + jm * ja.cos()
+
+    // Three low harmonics give a blob, never a star. Its nearest edge still covers the plot's whole cell, so the land has no holes.
+    let a2 = 0.09 * rand.next()
+    let a3 = 0.06 * rand.next()
+    let a5 = 0.035 * rand.next()
+    let p2 = rand.next() * TAU
+    let p3 = rand.next() * TAU
+    let p5 = rand.next() * TAU
+    let big = rand.next()
+    let mean = ((CELL + jm + 0.04) / (1.0 - a2 - a3 - a5)) * (1.0 + (SIZE_MAX - 1.0) * (big * big))
+    // sin(h * a + p) from the tables of sine and cosine at the outline's own angles: this runs for every plot of every tile looked up.
+    let s2 = a2 * p2.cos()
+    let c2 = a2 * p2.sin()
+    let s3 = a3 * p3.cos()
+    let c3 = a3 * p3.sin()
+    let s5 = a5 * p5.cos()
+    let c5 = a5 * p5.sin()
+    let from = x.hypot(z)
+    let radius: f64 = 0.0
+    let outline: [f64; 32] = [0.0; 32]
+    for k in 0..OUTLINE_POINTS {
+        let k2 = (2 * k) % OUTLINE_POINTS
+        let k3 = (3 * k) % OUTLINE_POINTS
+        let k5 = (5 * k) % OUTLINE_POINTS
+        let edge = mean * (1.0 + s2 * t.ring_sin[k2] + c2 * t.ring_cos[k2] + s3 * t.ring_sin[k3] + c3 * t.ring_cos[k3] + s5 * t.ring_sin[k5] + c5 * t.ring_cos[k5])
+        // On the first ring, samples within 60 degrees of the way to the tree reach as far as the one that points straight at it.
+        // That wide an arc meets its neighbours' under the rim.
+        if first && -(x * t.ring_sin[k] + z * t.ring_cos[k]) / from > 0.5 { edge = edge.max(from - TUCK) }
+        outline[k] = edge
+        radius = radius.max(edge)
+    }
+    if wanted is .Some(w) && !w.touches(x, z, radius) { return .None }
+
+    let far = cx.hypot(cz)
+    let c = country_at(t, cx, cz)
+    // A little noise on the borders, so regions fray into each other instead of meeting on a line.
+    let fray = (rand.next() - 0.5) * 0.09
+    let wood = c.wood + fray
+    let biome: Biome = if c.rock + fray > 0.87 { .Rocky } else if wood > 0.6 { .Woodland } else if wood > 0.4 { if c.wet > 0.52 { .Glade } else { .Scrub } } else if wood > 0.2 { .Meadow } else { .Clearing }
+    let ground = ground_of(biome)
+    let tint = ((0.5 - c.wet) * 2.4 + (rand.next() - 0.5) * 0.5).min(1.0).max(-1.0)
+    let tufts = base.round_up(TUFTS * ground.tufts * (0.6 + 0.8 * rand.next())).to_u32()
+
+    let b = Bed { rand, cx, cz, taken: [], trees: [], props: [], flowers: [] }
+    let landmark: Option<Landmark> = .None
+    if far > MARK_FROM && b.roll() < 1.0 / MARK_ODDS {
+        let mark = ground.marks[below(b.roll(), 4.0).to_u64()]
+        if mark == Landmark.Giant && far < GIANT_FROM { mark = .Stones }
+        landmark = .Some(mark)
+        b.add_landmark(t, mark, c, far)
+    } else {
+        b.add_growth(t, biome, ground, c, wood, far)
+    }
+    let ringed = landmark is .Some(.Stones) || landmark is .Some(.Fairy)
+    b.add_flowers(t, biome, ground, c, ringed)
+
+    // Grass grows to the rim and leans out over it.
+    let reach = radius + BLADE_REACH
+    let top = GROUND_TOP + BLADE
+    for it in b.trees {
+        reach = reach.max((it.x - x).hypot(it.z - z) + it.reach)
+        top = top.max(it.y + it.height)
+    }
+    for it in b.props {
+        reach = reach.max((it.x - x).hypot(it.z - z) + it.reach)
+        top = top.max(it.y + it.rise)
+    }
+    for it in b.flowers {
+        // A flower's leaves spread wider than the head its `reach` keeps clear of its neighbours.
+        reach = reach.max((it.x - x).hypot(it.z - z) + it.scale * shape_of(it.species).wide + 0.3 * it.tall + 0.06)
+        top = top.max(it.y + it.tall + it.scale * HEAD_ROOM)
+    }
+    .Some(Plot { index, x, z, radius, outline, height: t.ground_at(x, z), tint, biome, landmark, trees: move b.trees, props: move b.props, flowers: move b.flowers, tufts, reach, top })
+}
+
+/// Plot `index` of the garden. It depends on the seed and the number alone, however big the garden is. The very last 32-bit number is no plot's.
+pub fn Land.plot(t: Land, index: u32) -> Plot
+    requires index < 0xffffffff
+{
+    // With no rect to miss there is always a plot.
+    match move build(t, index, .None) { .Some(p) => p, .None => island() }
+}
+
+/// Ground edge distance at any angle (as in `outline`), in a straight line between samples.
+pub fn outline_at(p: Plot, angle: f64) -> f64 {
+    let f = ((angle / TAU) % 1.0 + 1.0) % 1.0 * OUTLINE_POINTS.to_f64()
+    let k = f.floor().to_u64() % OUTLINE_POINTS
+    p.outline[k] + (p.outline[(k + 1) % OUTLINE_POINTS] - p.outline[k]) * (f - f.floor())
+}
+
+/// Every existing plot whose ground circle (centre and `radius`) touches the rect, by number. A tree on a plot can reach further: grow the rect by REACH_MAX to catch those.
+/// Walks only the lattice cells under the rect, clipped to the world, so the cost follows the rect and not the size of the garden.
+pub fn Land.plots_in(t: Land, points: f64, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> Vec<Plot> {
+    let count = plot_count(points).to_i64()
+    let rect = Rect { x0: min_x, z0: min_z, x1: max_x, z1: max_z }
+    let out: Vec<Plot> = []
+    let home = island()
+    if rect.touches(home.x, home.z, home.radius) { out.push(move home) }
+    if count < 2 { return out }
+
+    // Turn the rect, grown by the furthest a plot can spill past its cell, back into the lattice frame.
+    // Only the first ring's stretched plots spill further than plain ground, and only around the island.
+    let m = (if min_x.max(-max_x).max(min_z).max(-max_z) < TUCK_FROM + TUCK_MAX { GROUND_MAX.max(TUCK_MAX) } else { GROUND_MAX }) + JITTER
+    let lx0 = std.f64.INFINITY
+    let lx1 = std.f64.NEG_INFINITY
+    let lz0 = std.f64.INFINITY
+    let lz1 = std.f64.NEG_INFINITY
+    for corner in 0..4u32 {
+        let x = if corner % 2 == 0 { min_x - m } else { max_x + m }
+        let z = if corner < 2 { min_z - m } else { max_z + m }
+        let lx = x * t.cos + z * t.sin
+        let lz = z * t.cos - x * t.sin
+        lx0 = lx0.min(lx)
+        lx1 = lx1.max(lx)
+        lz0 = lz0.min(lz)
+        lz1 = lz1.max(lz)
+    }
+    // Clip to the outermost ring in use, so a huge rect costs no more than the world itself.
+    let edge = (ring_of(BASE + count - 2) + 1).to_f64() * SPACING
+    if lx0 > edge || lx1 < -edge || lz0 > edge || lz1 < -edge { return out }
+    let r0 = (lz0.max(-edge) / ROW).floor().to_i64()
+    let r1 = (lz1.min(edge) / ROW).ceil().to_i64()
+    for r in r0..r1 + 1 {
+        let half = r.to_f64() / 2.0
+        let q0 = (lx0.max(-edge) / SPACING - half).floor().to_i64()
+        let q1 = (lx1.min(edge) / SPACING - half).ceil().to_i64()
+        for q in q0..q1 + 1 {
+            let i = index_of(t, q, r)
+            if i < 1 || i >= count { continue }
+            // A cell whose middle is further from the rect than any ground reaches is passed over before its plot is drawn at all.
+            let mx = SPACING * (q.to_f64() + half)
+            let mz = ROW * r.to_f64()
+            if !rect.touches(mx * t.cos - mz * t.sin, mx * t.sin + mz * t.cos, m) { continue }
+            match move build(t, i.to_u32(), .Some(rect)) { .Some(p) => out.push(move p), .None => () }
+        }
+    }
+    out.sort_by({ a, b => a.index.cmp(b.index) })
+    out
+}
+
+// ---- the same questions asked of a seed ----
+// Each of these works out the seed's `Land` first. Code that asks many times keeps a `Land` and asks that.
+
+/// Plot `index` of the seed's garden.
+pub fn plot_at(seed: u32, index: u32) -> Plot { Land.of(seed).plot(index) }
+
+/// Ground level at any place of the seed's garden, world y.
+pub fn ground_at(seed: u32, x: f64, z: f64) -> f64 { Land.of(seed).ground_at(x, z) }
+
+/// How far the seed's landmass reaches from the tree toward (x, z) at these points.
+pub fn world_reach(seed: u32, points: f64, x: f64, z: f64) -> f64 { Land.of(seed).reach(points, x, z) }
+
+/// Every plot of the seed's garden at these points whose ground circle touches the rect, by number.
+pub fn plots_in_rect(seed: u32, points: f64, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> Vec<Plot> {
+    Land.of(seed).plots_in(points, min_x, min_z, max_x, max_z)
+}

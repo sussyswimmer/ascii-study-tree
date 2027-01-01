@@ -1,0 +1,120 @@
+/// Where branch labels go on the glyph grid (spec 2.2). Pure layout: places come in as cells, places go out as cells.
+namespace scene.labels
+
+/// A label that wants a place: the cell its middle should sit on (fractions allowed), how many cells wide its text is,
+/// and how much it matters when two collide.
+@derive(Copy, Show)
+pub struct Want { id: u32, col: f64, row: f64, cells: i32, weight: f64 }
+
+/// A label on the grid. `col` is the first cell of the text; its plate takes one cell more on each side.
+@derive(Copy, Eq, Show)
+pub struct Placed { id: u32, col: i32, row: i32, cells: i32 }
+
+/// The exact place a label last settled on, and the cell it was snapped to.
+@derive(Copy, Eq, Show)
+pub struct Held { col: i32, row: i32, at_col: f64, at_row: f64 }
+
+/// A label keeps its cell until its true place has moved this far, in cells.
+/// Without it the camera's idle drift makes labels jitter from cell to cell.
+const HOLD: f64 = 0.75
+/// A label this many cells outside the grid is gone, not pinned to the edge: zoomed in on the flowers, the boughs
+/// overhead have no label to show.
+const OFF: i32 = 4
+/// Rows a label may step aside, nearest first, when its own is taken.
+const STEPS: [i32; 7] = [0, -1, 1, -2, 2, -3, 3]
+
+priv fn lower(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+priv fn higher(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+/// The heaviest first, then by id.
+priv fn before(a: scene.labels.Want, b: scene.labels.Want) -> std.Ordering {
+    if a.weight > b.weight {
+        .Less
+    } else if a.weight < b.weight {
+        .Greater
+    } else if a.id < b.id {
+        .Less
+    } else if a.id > b.id {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn taken(placed: Vec<scene.labels.Placed>, col: i32, row: i32, cells: i32) -> bool {
+    // Plates may not touch: each needs its own cell of margin.
+    for p in placed {
+        if p.row == row && col - 1 <= p.col + p.cells && p.col - 1 <= col + cells { return true }
+    }
+    false
+}
+
+/// Places every label that fits: on the grid, one cell clear of the edges, and off each other's plates.
+/// The heaviest label is placed first, so a crowded tree keeps the labels of its most studied subjects.
+/// `held` carries each label's last place from frame to frame and is updated here.
+pub fn layout(wants: Vec<scene.labels.Want>, cols: i32, rows: i32, mut held: Map<u32, scene.labels.Held>) -> Vec<scene.labels.Placed> {
+    let placed: Vec<scene.labels.Placed> = Vec.new()
+    let seen: Map<u32, bool> = Map.new()
+    let order: Vec<scene.labels.Want> = Vec.new()
+    for w in wants { order.push(w) }
+    order.sort_by(|a: scene.labels.Want, b: scene.labels.Want| before(a, b))
+    let off = OFF.to_f64()
+    for w in order {
+        if w.cells + 2 > cols || rows < 3 { continue }
+        // A place that is no number is nowhere on the grid.
+        if !w.col.is_finite() || !w.row.is_finite() { continue }
+        if w.col < -off || w.col > cols.to_f64() + off || w.row < -off || w.row > rows.to_f64() + off { continue }
+        let at = scene.labels.Held { col: 0, row: 0, at_col: w.col, at_row: w.row }
+        let keep = false
+        if held.get_view(w.id) is .Some(last) {
+            if (last.at_col - w.col).abs() < HOLD && (last.at_row - w.row).abs() < HOLD {
+                at = scene.labels.Held { col: last.col, row: last.row, at_col: last.at_col, at_row: last.at_row }
+                keep = true
+            }
+        }
+        if !keep {
+            at.col = base.round_up(w.col - w.cells.to_f64() / 2.0).to_i32()
+            at.row = base.round_up(w.row).to_i32()
+        }
+        held.insert(w.id, at)
+        seen.insert(w.id, true)
+        let col = lower(cols - w.cells - 1, higher(1, at.col))
+        for step in STEPS {
+            let row = lower(rows - 2, higher(1, at.row)) + step
+            if row < 1 || row > rows - 2 { continue }
+            if taken(placed, col, row, w.cells) { continue }
+            placed.push(scene.labels.Placed { id: w.id, col, row, cells: w.cells })
+            break
+        }
+    }
+    let gone: Vec<u32> = Vec.new()
+    for id in held.keys_view() {
+        if !seen.contains(id) { gone.push(id) }
+    }
+    for id in gone { let _ = held.remove(id) }
+    placed
+}
+
+/// The label under a cell, if any. A label's plate and the rows just above and below it count, so the target is not
+/// one thin row. A label's own row comes first: where two labels are stacked, pointing at one's text never opens the
+/// other.
+pub fn label_at(placed: Vec<scene.labels.Placed>, col: i32, row: i32) -> Option<u32> {
+    for p in placed {
+        if p.row == row && col >= p.col - 1 && col <= p.col + p.cells { return .Some(p.id) }
+    }
+    for p in placed {
+        if (row - p.row).abs() == 1 && col >= p.col - 1 && col <= p.col + p.cells { return .Some(p.id) }
+    }
+    .None
+}
+
+/// Focused time as a label shows it: minutes under an hour, tenths of an hour under ten, whole hours after.
+pub fn hours_text(minutes: f64) -> str {
+    let m = if minutes > 0.0 { minutes.min(1000000000000000.0) } else { 0.0 }
+    if m < 60.0 { return "${m.floor().to_u64()}m" }
+    if m < 600.0 {
+        let tenths = (m / 6.0).floor().to_u64()
+        return "${tenths / 10}.${tenths % 10}h"
+    }
+    "${(m / 60.0).floor().to_u64()}h"
+}

@@ -1,0 +1,480 @@
+namespace scene.charts
+
+// What charts say and how they look: words in any script, the axis of time, emphasis, a short window, and contrast.
+
+test "amounts read well, and wide letters take two cells" {
+    let minutes: Vec<(f64, str)> = [(0.0, "0m"), (0.5, "under 1m"), (1.0, "1m"), (59.99, "59m"), (60.0, "1h 00m"), (65.0, "1h 05m"), (600.0, "10h 00m"), (6000.0, "100h"), (10000000.0, "166666h")]
+    for m in minutes { assert amount(m.0, .Minutes) == m.1 }
+    let counts: Vec<(f64, str)> = [(0.0, "0"), (7.0, "7"), (2.25, "2.3"), (-3.0, "0"), (number_of("nan"), "0")]
+    for m in counts { assert amount(m.0, .Count) == m.1 }
+    let shares: Vec<(f64, str)> = [(0.0, "0%"), (0.4, "under 1%"), (82.4, "82%"), (100.0, "100%")]
+    for m in shares { assert amount(m.0, .Percent) == m.1 }
+    let widths: Vec<(str, i64)> = [("", 0), ("SAT", 3), ("中文 B", 6), ("Tiếng Việt", 10), ("🌿", 2), ("한국어", 6)]
+    for w in widths { assert cells_of(w.0) == w.1 }
+    // An accent typed on its own takes no cell.
+    assert cells_of("Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t") == 10
+}
+
+const ARABIC: str = "\u{0627}\u{0644}\u{0644}\u{063a}\u{0629} \u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064a}\u{0629}"
+/// The same name cut after five letters, and after seven (the space among them).
+const ARABIC5: str = "\u{0627}\u{0644}\u{0644}\u{063a}\u{0629}"
+const ARABIC7: str = "\u{0627}\u{0644}\u{0644}\u{063a}\u{0629} \u{0627}"
+
+priv fn from_right(text: str) -> bool {
+    for c: u32 in text.chars() { if c >= 0x590 && c <= 0x8ff { return true } }
+    false
+}
+/// Whether the mark of a cut stands before a run written right to left that ends the text.
+priv fn cut_before_run(text: str) -> bool {
+    let after: i64 = -1
+    for c: u32 in text.chars() {
+        if c == 0x2026 { after = 0 } else if after >= 0 {
+            if (c < 0x590 || c > 0x8ff) && c != 0x20 { return false }
+            after += 1
+        }
+    }
+    after > 0
+}
+
+test "a long name is cut to fit, its mark where the missing end is" {
+    let names: Vec<str> = []
+    for n in LATIN { names.push(n.clone()) }
+    for n in WIDE { names.push(n.clone()) }
+    for name in names {
+        for max in 0..20i64 {
+            let cut = clip(name, max)
+            assert cells_of(cut) <= max
+            assert cut == name || cut == "" || cut.ends_with(ELLIPSIS) || (from_right(name) && cut_before_run(cut))
+        }
+    }
+    assert clip(ARABIC, 8) == "\u{2026}$ARABIC7"
+    // A cut in Latin letters after such a run stays at the end.
+    assert clip("IB $ARABIC", 9) == "IB \u{2026}$ARABIC5"
+    assert clip("$ARABIC5 reading", 9) == "$ARABIC5 re\u{2026}"
+    assert clip("\u{05de}\u{05ea}\u{05de}\u{05d8}\u{05d9}\u{05e7}\u{05d4}", 5) == "\u{2026}\u{05de}\u{05ea}\u{05de}\u{05d8}"
+}
+
+test "a name read from the right is set apart in a readout, and nothing invisible is drawn" {
+    assert isolate("Economics") == "Economics" && isolate("中文 B") == "中文 B"
+    let apart = "\u{2068}$ARABIC\u{2069}"
+    assert isolate(ARABIC) == apart
+    let bars = bar_chart(BarSpec { cols: 60, unit: .Minutes, bars: [Bar { label: ARABIC.clone(), value: 65.0, color: .Some(RED), note: .Some("40%, $ARABIC") }] })
+    assert bars.marks[0] == "$apart: 1h 05m. \u{2068}40%, $ARABIC\u{2069}."
+    let donut = donut_chart(DonutSpec { cols: 60, unit: .Minutes, slices: [Slice { label: ARABIC.clone(), value: 65.0, color: RED }] })
+    assert donut.marks[0] == "$apart: 1h 05m, 100%."
+    let stack = stacked_bar_chart(StackedSpec { cols: 60, unit: .Minutes, points: [Point { label: ARABIC.clone() }], series: [Series { name: ARABIC.clone(), color: .Some(RED), values: [.Some(65.0)] }, Series { name: "Idle", color: .Some(BLUE), values: [.Some(5.0)] }] })
+    assert stack.marks[0].contains("$apart 1h 05m")
+    let slices: Vec<Slice> = []
+    for i in 0..11i64 { slices.push(Slice { label: if i == 9 { ARABIC.clone() } else { "S$i" }, value: (11 - i).to_f64(), color: RED }) }
+    assert donut_chart(DonutSpec { cols: 90, unit: .Count, slices }).marks[SLICES - 1].contains("S8, $apart, S10")
+    for text in [all_text(bars), all_text(donut)] { assert !text.contains("\u{2068}") && !text.contains("\u{2069}") }
+}
+
+test "bars line up beside names in any script, and colours are let back into the ground" {
+    let bars: Vec<Bar> = []
+    for i in 0..10u64 { bars.push(Bar { label: WIDE[i].clone(), value: 10.0, color: .Some(HUES[i]) }) }
+    let c = bar_chart(BarSpec { cols: 80, unit: .Count, bars })
+    let first: i64 = -1
+    for i in 0..10i64 {
+        let start: i64 = -1
+        for col in 0..c.cols { if start < 0 && c.at(col, i * 2).ch == SOLID { start = col } }
+        assert start > 0 && (first < 0 || start == first)
+        first = start
+    }
+    assert GROUND == "#0e0d0b"
+    assert dim("#ff8000", 0.5) == "rgb(135 71 6)" && dim("rgb(255 128 0)", 0.5) == "rgb(135 71 6)" && dim("teal", 0.5) == "teal"
+    assert dim("#ff8000", 1.0) == "rgb(255 128 0)" && dim("#ff8000", 0.0) == "rgb(14 13 11)"
+}
+
+// ---- along time ----
+
+priv fn day_spans(from: str, n: i64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for i in 0..n { out.push(span(base.zone.day_number(from) + i, 1)) }
+    out
+}
+priv fn ticks_of(points: [Point]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in points { if p.tick is .Some(t) { out.push(t.clone()) } }
+    out
+}
+priv fn majors_of(points: [Point]) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in points { if p.major is .Some(t) { out.push(t.clone()) } }
+    out
+}
+priv fn long_weeks() -> Vec<Point> {
+    let spans: Vec<Span> = []
+    for i in 0..129i64 { spans.push(span(base.zone.day_number("2024-07-08") + i * 7, 7)) }
+    time_axis(spans, .Week)
+}
+priv fn weight_of(month: str) -> i64 { if month == "Jan" { 0 } else if month == "Jul" { 1 } else if month == "Apr" || month == "Oct" { 2 } else { 3 } }
+
+test "a week is named by its days, a month by its Mondays, years by their months" {
+    let week = time_axis(day_spans("2026-12-17", 7), .Day)
+    assert ticks_of(week) == ["Thu 17", "Fri 18", "Sat 19", "Sun 20", "Mon 21", "Tue 22", "Wed 23"]
+    assert week[0].major == .Some("Dec") && majors_of(week).len() == 1
+    let month = time_axis(day_spans("2026-11-24", 30), .Day)
+    assert ticks_of(month) == ["30", "7", "14", "21"]
+    assert majors_of(month) == ["Nov", "Dec"] && month[0].major == .Some("Nov") && month[7].major == .Some("Dec")
+    // Across New Year the first month and each January carry their year.
+    assert majors_of(time_axis(day_spans("2026-12-20", 30), .Day)) == ["Dec 2026", "Jan 2027"]
+    // Weeks: the week a month starts in names it, the years stand below, and January gives way last.
+    let weeks = long_weeks()
+    assert weeks[0].major == .Some("2024") && majors_of(weeks) == ["2024", "2025", "2026"]
+    assert ticks_of(weeks)[0..8] == ["Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
+    for i in 0..weeks.len() {
+        if weeks[i].tick is .Some(t) { assert weeks[i].rank == .Some(weight_of(t)) }
+        // A year is named on the week 1 January falls in.
+        assert weeks[i].major is .None || i == 0 || weeks[i].tick == .Some("Jan")
+    }
+    assert time_axis([], .Week).len() == 0
+}
+
+/// How often a text stands in a list.
+priv fn times(list: [str], text: str) -> u64 {
+    let n: u64 = 0
+    for t in list { if t == text { n += 1 } }
+    n
+}
+
+test "along years the months give way by rank, the years stay, and each has its line" {
+    let axis = long_weeks()
+    let all_ticks = ticks_of(axis)
+    let points: Vec<Point> = []
+    let values: Vec<Option<f64>> = []
+    let jan: u64 = 0
+    for i in 0..axis.len() {
+        points.push(Point { label: "Week ${i + 1}", tick: axis[i].tick.clone(), rank: axis[i].rank, major: axis[i].major.clone() })
+        values.push(.Some((60 + i * 37 % 90).to_f64()))
+        if axis[i].major == .Some("2026") { jan = i }
+    }
+    let thinned: u64 = 0
+    let ground = dim(RED, QUIET)
+    let cols: i64 = 36
+    while cols <= 160 {
+        let c = line_chart(LineSpec { cols, unit: .Minutes, points: points.clone(), series: [
+            LineSeries { name: "week's average", shown: .Ground, color: .Some(RED), values: values.clone() },
+            LineSeries { name: "smoothed", color: .Some(LIME), values: Vec.filled(axis.len(), .Some(100.0)) },
+        ] })
+        let plot = c.hits[0]
+        // The months on one line, the years on the next; nothing else.
+        let named = plain_words(line_text(c, plot.row + plot.h), true)
+        assert named.len() > 0
+        for m in named { assert times(MONTHS, m) == 1 }
+        let years = plain_words(line_text(c, plot.row + plot.h + 1), true)
+        for y in years { assert y.len() == 4 && is_digit(y.byte(0)) && is_digit(y.byte(3)) }
+        assert times(years, "2025") > 0 && times(years, "2026") > 0
+        // Those that stay are the heavier ones: no quarter month while a January is missing, no other month while a quarter is.
+        let full: Vec<bool> = [true, true, true, true]
+        let any: Vec<bool> = [false, false, false, false]
+        for m in MONTHS {
+            let r = weight_of(m).to_u64()
+            if times(named, m) != times(all_ticks, m) { full[r] = false }
+            if times(named, m) > 0 { any[r] = true }
+        }
+        for r in 1..4u64 { if any[r] { assert full[r - 1] && full[r] } }
+        if !any[3] { thinned += 1 }
+        // A year's hairline runs up the plot, behind the marks.
+        let place = plot
+        let last = plot
+        let exact = false
+        for h in c.hits {
+            if h.row != plot.row { continue }
+            last = h
+            if h.index == jan && !exact {
+                place = h
+                exact = true
+            } else if h.index <= jan && !exact { place = h }
+        }
+        assert area_in(c, GRID, place.col * SX - SX, (place.col + place.w) * SX + SX, plot.row * SY, plot.row * SY + 2 * SY) >= 2 * SY
+        // The ground is quiet, reaches the floor and has no line of its own; the line in front of it is whole and keeps its air.
+        let floor = (plot.row + plot.h) * SY
+        assert area_in(c, ground, 0, c.cols * SX, floor - 1, floor) > 8
+        assert area(c, RED) == 0
+        for x in plot.col * SX + 4..(last.col + last.w) * SX - 4 {
+            let seen = false
+            for y in plot.row * SY..floor {
+                if !shows(c, x, y, LIME) { continue }
+                seen = true
+                assert !shows(c, x, y - 1, ground) && !shows(c, x, y + 1, ground)
+            }
+            assert seen
+        }
+        cols += 4
+    }
+    assert thinned > 0
+}
+
+test "weeks are smoothed from their days" {
+    let daily: Vec<f64> = []
+    for i in 0..35u64 { daily.push(if i < 7 { 60.0 } else if i < 14 { 0.0 } else { 120.0 }) }
+    assert trailing_mean(daily, [6, 13, 20, 27, 34], 14, 14) == [.None, .Some(30.0), .Some(60.0), .Some(120.0), .Some(120.0)]
+    assert trailing_mean(daily, [6, 13, 20, 27, 34], 91, 28) == [.None, .None, .None, .Some((7.0 * 60.0 + 14.0 * 120.0) / 28.0), .Some((7.0 * 60.0 + 21.0 * 120.0) / 35.0)]
+    // A week with no day is nothing; one past the end stops at the end.
+    assert trailing_mean(daily, [-1, 99], 14, 1) == [.None, .Some(120.0)]
+    assert trailing_mean([], [0], 7, 1) == [.None]
+}
+
+// ---- emphasis ----
+
+const SIX: [f64; 6] = [30.0, 150.0, 60.0, 200.0, 120.0, 10.0]
+
+/// Six days as columns, some of them lit, and a line in front.
+priv fn six_days(lit: [bool]) -> Chart {
+    line_chart(LineSpec { cols: 80, unit: .Minutes, points: tick_points(6), series: [
+        LineSeries { name: "focused", shown: .Columns, color: .Some(RED), values: some_of(SIX), lit: lit.to_vec(), lit_name: .Some("goal met") },
+        LineSeries { name: "average", color: .Some(LIME), values: Vec.filled(6, .Some(100.0)) },
+    ] })
+}
+
+test "days that met the goal are lit, and named in the key only where they are drawn" {
+    let lit: Vec<bool> = []
+    for v in SIX { lit.push(v >= 120.0) }
+    let c = six_days(lit)
+    let bright = dim(RED, LIT)
+    let quiet = dim(RED, QUIET)
+    for i in 0..6u64 {
+        let h = c.hits[i]
+        assert h.row == c.hits[0].row
+        let on = area_in(c, bright, h.col * SX, (h.col + h.w) * SX, h.row * SY, c.rows * SY)
+        let off = area_in(c, quiet, h.col * SX, (h.col + h.w) * SX, h.row * SY, c.rows * SY)
+        assert if lit[i] { on > 0 && off == 0 } else { off > 0 && on == 0 }
+    }
+    assert all_text(c).contains("goal met") && all_text(c).contains("focused")
+    assert !all_text(six_days(Vec.filled(6, false))).contains("goal met")
+    assert LIT > QUIET * 1.5 && LIT < 1.0
+}
+
+priv fn four_bins(from: u64) -> Chart {
+    let bins: Vec<Bar> = []
+    let values: [f64; 4] = [5.0, 9.0, 7.0, 3.0]
+    for i in 0..4u64 { bins.push(Bar { label: "B$i", value: values[i] }) }
+    histogram(HistogramSpec { cols: 80, unit: .Count, color: .Some(RED), from, bins })
+}
+/// The fills of the whole cells of a colour, each once.
+priv fn fills_of(c: Chart, color: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for top in c.cells {
+        let layers: Vec<Cell> = [top.clone()]
+        for low in top.under { layers.push(low.clone()) }
+        for l in layers { if l.color == color && mask_of(l) == FULL && !out.contains(l.ch) { out.push(l.ch.clone()) } }
+    }
+    out
+}
+
+test "bins under a threshold are woven and fainter, the rest solid and full" {
+    let h = four_bins(2)
+    let faint = dim(RED, FAINT)
+    for i in 0..4u64 {
+        let b = h.hits[i]
+        assert b.row == h.hits[0].row
+        let low = across(h, faint, b.col * SX, (b.col + b.w) * SX)
+        let high = across(h, RED, b.col * SX, (b.col + b.w) * SX)
+        assert if i < 2 { low > 0 && high == 0 } else { high > 0 && low == 0 }
+    }
+    assert fills_of(h, faint) == [BIN] && fills_of(h, RED) == [SOLID]
+    // No threshold: every bin is the histogram's own weave.
+    assert fills_of(four_bins(0), RED) == [BIN]
+}
+
+/// How long a meter's fill is, and how much of its track shows.
+priv fn meter_at(value: f64, of: f64) -> (i64, i64) {
+    let t = stat_tiles(80, [Tile { label: "Today", value: "1h 00m", meter: .Some(Progress { value, of, color: .Some(RED) }) }, Tile { label: "Streak", value: "5" }])
+    assert t.rows == 6
+    assert area(t, RED) % BAR == 0
+    (area(t, RED) / BAR, area(t, dim(RED, TRACK)))
+}
+
+test "a meter is as long as its share, never past the whole" {
+    let long = TILE_METER * SX
+    assert meter_at(0.0, 120.0).0 == 0 && meter_at(0.0, 120.0).1 > 0
+    assert meter_at(60.0, 120.0).0 * 2 == long
+    assert meter_at(120.0, 120.0) == (long, 0)
+    assert meter_at(500.0, 120.0).0 == long
+    // Any time at all shows, and with no goal there is no fill.
+    assert meter_at(1.0, 12000.0).0 == 1
+    assert meter_at(60.0, 0.0).0 == 0
+    assert stat_tiles(80, [Tile { label: "A", value: "5" }]).rows == 5
+}
+
+/// How many of n columns say their value.
+priv fn saying(n: u64) -> u64 {
+    let bars: Vec<Bar> = []
+    for i in 0..n { bars.push(Bar { label: "D$i", value: (11 + i).to_f64() }) }
+    let c = bar_chart(BarSpec { cols: 140, unit: .Count, direction: .Columns, color: .Some(RED), bars })
+    let plot = c.hits[0]
+    let said: u64 = 0
+    for r in 0..plot.h {
+        for w in plain_words(words_in(c, plot.row + r, plot.col, c.cols), false) {
+            let v = std.num.parse_u64(w) ?? 0
+            if v >= 11 && v < 11 + n { said += 1 }
+        }
+    }
+    said
+}
+
+test "a few columns each say their value, many leave it to the tallest" {
+    assert saying(VALUED) == VALUED
+    assert saying(VALUED + 1) == 1
+}
+
+/// Ink of the ground line's colour just under it, where a mark between two groups hangs.
+priv fn marks_below(c: Chart) -> i64 {
+    let line = (c.hits[0].row + c.hits[0].h) * SY
+    area_in(c, BASE, 0, c.cols * SX, line + 1, line + SY / 2)
+}
+
+test "groups have a mark between them and are named once" {
+    let group: [u64; 10] = [0, 0, 0, 1, 2, 2, 3, 3, 3, 3]
+    let apart: Vec<Point> = []
+    let plain: Vec<Point> = []
+    for i in 0..10u64 {
+        apart.push(Point { label: "S$i", group: .Some("d${group[i]}"), tick: .Some("${group[i] + 10}") })
+        plain.push(Point { label: "S$i", tick: .Some("$i") })
+    }
+    let series: Vec<Series> = [Series { name: "Idle", color: .Some(RED), values: Vec.filled(10, .Some(5.0)) }]
+    let g = stacked_bar_chart(StackedSpec { cols: 100, unit: .Minutes, direction: .Columns, points: apart, series: series.clone() })
+    let p = stacked_bar_chart(StackedSpec { cols: 100, unit: .Minutes, direction: .Columns, points: plain, series })
+    // Four days have five marks.
+    assert marks_below(g) == 5 * (SY / 2 - 1)
+    assert marks_below(p) == 0
+    assert plain_words(line_text(g, g.hits[0].row + g.hits[0].h), false) == ["10", "11", "12", "13"]
+}
+
+/// The rows that name a slice, from the first of them.
+priv fn key_rows(n: u64, cols: i64) -> Vec<i64> {
+    let falling: Vec<f64> = []
+    for i in 0..n { falling.push((n - i).to_f64()) }
+    let d = donut_chart(DonutSpec { cols, unit: .Count, slices: slices_of(falling) })
+    let out: Vec<i64> = []
+    let first: i64 = -1
+    for r in 0..d.rows {
+        let named = false
+        for w in plain_words(line_text(d, r), true) { if w.len() > 1 && w.starts_with("S") && is_digit(w.byte(1)) { named = true } }
+        if !named { continue }
+        if first < 0 { first = r }
+        out.push(r - first)
+    }
+    out
+}
+
+test "a donut's key has a row of air between names beside the ring, and none under it" {
+    assert key_rows(5, 100) == [0, 2, 4, 6, 8]
+    assert key_rows(6, 100) == [0, 2, 4, 6, 8, 10]
+    // Twelve: five named, the rest one slice.
+    assert key_rows(12, 100) == [0, 2, 4, 6, 8]
+    assert key_rows(4, 40) == [0, 1, 2, 3]
+}
+
+// ---- a short window ----
+
+test "a chart with a height keeps to the rows it has, and its plot alone gives way" {
+    provide { std.sys.Host } {
+        let font = the_font()?
+        for kind in 0..4u64 {
+            for cols in [36i64, 60, 79, 84, 100, 140] {
+                let full = twelve(kind, cols, .None)
+                let tall = full.hits[0].h
+                let around = full.rows - tall
+                // With room to spare nothing changes, and a chart that just fits is left alone.
+                assert same(twelve(kind, cols, .Some(99)), full) && same(twelve(kind, cols, .Some(full.rows)), full)
+                for fit in 4..full.rows {
+                    let c = twelve(kind, cols, .Some(fit))
+                    let plot = c.hits[0]
+                    check_sound(c, cols, font, true)
+                    assert plot.h <= tall
+                    // A plot of a few rows is the least, and the axis may round it up by one.
+                    assert c.rows <= fit || plot.h <= PLOT_MIN + 1
+                    assert plot.h >= std.num.min(PLOT_MIN - 1, tall)
+                    assert c.rows - plot.h <= around
+                    assert c.marks == full.marks
+                    // Ticks are never closer than two rows.
+                    let last: i64 = -9
+                    for r in plot.row - 1..plot.row + plot.h {
+                        if plain_words(words_in(c, r, 0, plot.col), false).len() == 0 { continue }
+                        assert r - last >= 2
+                        last = r
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a short plot keeps its proportions" {
+    let c = bar_chart(BarSpec { cols: 100, fit: .Some(9), unit: .Count, direction: .Columns, color: .Some(RED), bars: [Bar { label: "D0", value: 10.0 }, Bar { label: "D1", value: 20.0 }, Bar { label: "D2", value: 40.0 }] })
+    let plot = c.hits[0]
+    let high: Vec<i64> = []
+    for i in 0..3u64 {
+        let x = (c.hits[i].col + c.hits[i].w / 2) * SX
+        high.push(area_in(c, RED, x, x + 1, plot.row * SY, (plot.row + plot.h) * SY))
+    }
+    assert high[2] > 0 && std.i64.abs(high[0] * 4 - high[2]) <= 2 && std.i64.abs(high[1] * 2 - high[2]) <= 2
+}
+
+// ---- contrast ----
+
+priv fn linear(color: str) -> [f64; 3] {
+    let c = rgb_of(color) ?? [-1.0, -1.0, -1.0]
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 {
+        assert c[i] >= 0.0
+        let v = c[i] / 255.0
+        out[i] = if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).pow(2.4) }
+    }
+    out
+}
+priv fn light_of(color: str) -> f64 {
+    let c = linear(color)
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+priv fn contrast(a: str, b: str) -> f64 {
+    let (x, y) = (light_of(a), light_of(b))
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+/// A colour in CIE L*a*b*.
+priv fn lab_of(color: str) -> [f64; 3] {
+    let c = linear(color)
+    let t: [f64; 3] = [(0.4124 * c[0] + 0.3576 * c[1] + 0.1805 * c[2]) / 0.95047, 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], (0.0193 * c[0] + 0.1192 * c[1] + 0.9505 * c[2]) / 1.08883]
+    let f: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3u64 { f[i] = if t[i] > 0.008856 { t[i].cbrt() } else { 7.787 * t[i] + 16.0 / 116.0 } }
+    [116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2])]
+}
+priv fn apart(a: str, b: str) -> f64 {
+    let (p, q) = (lab_of(a), lab_of(b))
+    ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])).sqrt()
+}
+
+test "every mark stands 3 to 1 off the ground, and text 4.5 to 1" {
+    assert (contrast("#ffffff", "#000000") - 21.0).abs() < 0.01 && contrast("#777777", "#777777") == 1.0
+    let quiet = dim(ACCENT, QUIET)
+    let marks: Vec<str> = [quiet.clone(), dim(ACCENT, LIT), dim(ACCENT, FAINT), REST, NONE, GOAL]
+    for k in HEAT { marks.push(dim(ACCENT, k)) }
+    for m in marks { assert contrast(m, GROUND) >= 3.0 }
+    assert contrast(BASE, GROUND) >= 2.0
+    assert contrast(dim(ACCENT, FAINT), GROUND) >= 4.0
+    // The goal's name beside its line is text too.
+    for ink in [INK, INK2, INK3, GOAL] { assert contrast(ink, GROUND) >= 4.5 }
+    // A lit column is told from a quiet one by more than a shade of difference, and a picked mark's outline shows against both.
+    assert contrast(dim(ACCENT, LIT), quiet) >= 2.0
+    assert contrast(PICK, GROUND) >= 4.5 && contrast(PICK, quiet) >= 3.0
+}
+
+test "the charts are drawn in the shell's own ground and inks" {
+    provide { std.sys.Host } { assert painted()?.tokens == [GROUND, INK, INK2, INK3] }
+}
+
+test "subjects stand off the ground and apart from one another" {
+    provide { std.sys.Host } {
+        let v = painted()?
+        assert v.pigments.len() == scene.theme.PIGMENTS.len() && v.odd.len() == 6
+        // Any colour a subject can be given still shows as a mark.
+        for c in v.odd { assert contrast(c, GROUND) >= 3.0 }
+        for i in 0..v.pigments.len() {
+            assert contrast(v.pigments[i], GROUND) >= 4.5
+            for j in i + 1..v.pigments.len() { assert apart(v.pigments[i], v.pigments[j]) >= 25.0 }
+            assert apart(v.pigments[i], ACCENT) >= 25.0 && apart(v.pigments[i], GOAL) >= 25.0
+        }
+    }
+}

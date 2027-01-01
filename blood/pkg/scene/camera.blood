@@ -1,0 +1,306 @@
+/// The camera: what it looks at, how far it may travel, and how the scene is fitted to the window.
+namespace scene.camera
+
+/// The camera's field of view, top to bottom.
+pub const FOV: f64 = 30.0 * (std.f64.PI / 180.0)
+/// How far the idle camera drifts to each side, in radians.
+pub const DRIFT: f64 = 0.3
+/// Height the camera settles on when it comes close: the flower heads.
+const HEADS: f64 = 1.9
+/// Share of a narrow window's width the scene may take.
+const WIDTH_SHARE: f64 = 0.65
+/// Height of the plane a click lands on where nothing is drawn: about where the plots' ground lies.
+pub const GROUND: f64 = -0.4
+/// What covers the foot of the garden's window: the shell's composer, its box and the gap under it, in logical pixels. The garden hands it to
+/// Rig.fit at the window's scale, with a row of glyphs over it. The widget covers nothing. The quiet "Tracking" line of a detected session
+/// stands a little higher and is not counted: it hides no plant, and the view should not move when it comes and goes.
+pub const COMPOSER_PX: f64 = 68.0
+/// The tilt a garden opens with. A covered band is framed for it, whatever the view has been turned to since.
+const TILT: f64 = 0.16
+/// The lowest and highest the view may be tilted.
+const TILT_LOW: f64 = -0.05
+const TILT_HIGH: f64 = 1.2
+/// The closest and furthest the view may stand, as shares of the home distance.
+const CLOSEST: f64 = 0.3
+const FURTHEST: f64 = 1.4
+/// Stiffness of the glide. A critically damped spring at 9 per second is within a hundredth of its goal after 0.74 s.
+const GLIDE: f64 = 9.0
+/// Width of the band inside the travel limit where a far goal is eased back, in world units.
+const SOFT_EDGE: f64 = 3.0
+
+/// The camera's axes for a frame: b points from the target back to the eye, r is screen right, u is screen up.
+pub fn view_of(cam: scene.Camera) -> scene.View {
+    let cp = cam.pitch.cos()
+    let sp = cam.pitch.sin()
+    let cy = cam.yaw.cos()
+    let sn = cam.yaw.sin()
+    scene.View { bx: sn * cp, by: sp, bz: cy * cp, rx: cy, rz: -sn, ux: -sn * sp, uy: cp, uz: -cy * sp }
+}
+
+/// Whether a ball can show in the window: in front of the eye, short of the far edge, and inside the four sides.
+pub fn sees(cam: scene.Camera, v: scene.View, x: f64, y: f64, z: f64, radius: f64) -> bool {
+    let dx = x - cam.target.x
+    let dy = y - cam.target.y
+    let dz = z - cam.target.z
+    let depth = cam.dist - (dx * v.bx + dy * v.by + dz * v.bz)
+    if depth + radius < 1.0 || depth - radius > cam.far_from + cam.far_depth { return false }
+    // Distance from each side plane, scaled by the plane's length so no square root is needed per ball.
+    let side = (dx * v.rx + dz * v.rz).abs() * cam.focal - depth * cam.half_w
+    if side > radius * cam.focal.hypot(cam.half_w) { return false }
+    let rise = (dx * v.ux + dy * v.uy + dz * v.uz).abs() * cam.focal - depth * cam.half_h
+    rise <= radius * cam.focal.hypot(cam.half_h)
+}
+
+/// The place on the ground (x, z) seen `right` and `up` of the window's middle, in device pixels.
+/// With a depth it is the surface drawn there. With 0 it is where the line of sight meets the ground plane.
+/// Nothing comes back for a line of sight that never comes down.
+pub fn ground_under(cam: scene.Camera, v: scene.View, right: f64, up: f64, depth: f64 = 0.0) -> Option<(f64, f64)> {
+    if scene.camera.point_under(cam, v, right, up, depth) is .Some(p) { .Some((p.x, p.z)) } else { .None }
+}
+
+/// The same place as ground_under, with its height: the surface's own for a depth, GROUND without one. A ripple starts there.
+pub fn point_under(cam: scene.Camera, v: scene.View, right: f64, up: f64, depth: f64 = 0.0) -> Option<base.V3> {
+    let zc = depth
+    if !(zc > 0.0) {
+        let fall = (v.uy * up) / cam.focal - v.by
+        if fall >= 0.0 { return .None }
+        zc = (GROUND - cam.target.y - v.by * cam.dist) / fall
+    }
+    let back = cam.dist - zc
+    let k = zc / cam.focal
+    .Some(base.v3(
+        cam.target.x + v.bx * back + (v.rx * right + v.ux * up) * k,
+        cam.target.y + v.by * back + v.uy * up * k,
+        cam.target.z + v.bz * back + (v.rz * right + v.uz * up) * k,
+    ))
+}
+
+/// The edge of the ground that has to show over a covered band: how far it lies from the scene's middle, toward the eye at any heading, and its height.
+@derive(Copy, Show)
+pub struct Edge { reach: f64, height: f64 }
+
+/// What the camera frames: the highest and lowest points of the scene.
+@derive(Copy, Show)
+pub struct Bounds {
+    top: f64
+    floor: f64
+    /// Height of what must stay in sight at the top when a band is covered (Rig.fit): the tree's head. What is over it may be given up. Left out, it is the top.
+    head: Option<f64> = .None
+    /// Left out, it is the floor under the middle.
+    edge: Option<scene.camera.Edge> = .None
+}
+
+/// How far from the tree the camera's target may travel.
+@derive(Copy, Show)
+pub enum Limit {
+    /// The same distance every way.
+    Round(f64)
+    /// As far as the land of this garden reaches that way, and the ring being filled.
+    Land { seed: u32, points: f64 }
+}
+
+/// Holds the camera and every rule about where it may go.
+pub struct Rig {
+    cam: scene.Camera
+    /// The heading the user chose. The idle drift is added on top of it.
+    heading: f64 = 0.0
+    /// How far the target may travel. The garden sets it as the land grows.
+    limit: scene.camera.Limit = .Round(0.0)
+    priv near: f64 = 0.0
+    priv middle: f64 = 0.0
+    priv bounds: scene.camera.Bounds
+    /// Device pixels at the window's foot that something covers.
+    priv covered: f64 = 0.0
+    /// Where the target is gliding to on the ground, and how fast it moves.
+    priv goal_x: f64 = 0.0
+    priv goal_z: f64 = 0.0
+    /// The place last asked for, before the soft edge eases it. Panning starts here, so a key and its opposite cancel out.
+    priv want_x: f64 = 0.0
+    priv want_z: f64 = 0.0
+    priv speed_x: f64 = 0.0
+    priv speed_z: f64 = 0.0
+}
+
+pub fn Rig.new(bounds: scene.camera.Bounds) -> scene.camera.Rig {
+    let cam = scene.Camera {
+        yaw: 0.0, pitch: TILT, dist: 1.0, target: base.v3(0.0, 0.0, 0.0), focal: 1.0, half_w: 1.0, half_h: 1.0, home: 1.0,
+        haze_from: 6.0, haze_depth: 16.0, far_from: 1.0, far_depth: 30.0, near: 1.0,
+    }
+    let rig = scene.camera.Rig { cam, bounds }
+    rig.place()
+    rig
+}
+
+/// Frames the scene between these heights. The tree grows, so this is called again when it does:
+/// the view keeps its zoom as a share of the home distance, and the gaze follows.
+pub fn Rig.frame(mut rig: scene.camera.Rig, bounds: scene.camera.Bounds) {
+    rig.bounds = bounds
+    rig.place()
+}
+
+/// Works out the home distance and the gaze from the scene's bounds, the window and what is covered at its foot.
+priv fn Rig.place(mut rig: scene.camera.Rig) {
+    let top = rig.bounds.top
+    let floor = rig.bounds.floor
+    let share = rig.cam.dist / rig.cam.home
+    // Stand far enough back that the island, the tree and a margin fit the height.
+    let home = (top - floor + 1.8) / (2.0 * (FOV / 2.0).tan())
+    // The island's near rim shows below its floor, so the gaze sits a little under the true middle.
+    let middle = (top + floor) / 2.0 - 0.25
+    if rig.covered > 0.0 {
+        // Something covers the window's foot (the garden's composer). Where the ground's edge would be drawn under it, the camera looks lower, by
+        // just what brings the edge up onto the band's top: a young tree has sky to spare over it and keeps its size. Only when the tree's head
+        // would then be drawn higher than the scene's top was does the camera stand back as well, by just what keeps it there. The two rules are
+        // one line each in the distance and the gaze and meet where the head comes to that height, so the view never jumps as the tree grows.
+        // Nothing else changes, so a window the scene does not fill is framed as before.
+        let rim = rig.bounds.edge ?? scene.camera.Edge { reach: 0.0, height: floor }
+        let reach = rim.reach
+        let ground = rim.height
+        let tall = top.min(rig.bounds.head ?? top)
+        let c = TILT.cos()
+        let s = TILT.sin()
+        let f = rig.cam.focal
+        // How far under the window's middle the edge may be drawn, and how far over it the top is.
+        let line = rig.cam.half_h - rig.covered
+        let head = ((top - middle) * c * f) / (home - (top - middle) * s)
+        let edge = (((middle - ground) * c + reach * s) * f) / (home + (middle - ground) * s - reach * c)
+        if edge > line {
+            middle = ground + (line * (home - reach * c) - reach * s * f) / (f * c - line * s)
+            let k = (f * c + head * s) / head
+            if (tall - middle) * k > home {
+                let drop = ((tall - ground) * (f * c - line * s) + reach * (f * s + line * c)) / (line * k - line * s + f * c)
+                middle = tall - drop
+                home = drop * k
+            }
+        }
+    }
+    rig.near = home * CLOSEST
+    rig.middle = middle
+    rig.cam.home = home
+    // The fade starts behind the island at the widest zoom, so the home view never thins.
+    rig.cam.far_from = home * FURTHEST + 16.0
+    rig.zoom_to(home * share)
+}
+
+/// Sets the distance. Coming closer lowers the gaze from mid-tree to the flowers at the foot.
+pub fn Rig.zoom_to(mut rig: scene.camera.Rig, dist: f64) {
+    rig.cam.dist = rig.within(dist)
+    rig.cam.target.y = rig.gaze(rig.cam.dist)
+}
+
+/// A distance held between the closest and the furthest the view may stand.
+priv fn Rig.within(rig: scene.camera.Rig, dist: f64) -> f64 { (rig.cam.home * FURTHEST).min(rig.near.max(dist)) }
+
+/// The height the gaze rests on at a distance: mid-scene from the opening distance out, the flower heads close up.
+priv fn Rig.gaze(rig: scene.camera.Rig, dist: f64) -> f64 {
+    let share = ((dist - rig.near) / (rig.cam.home - rig.near)).min(1.0)
+    HEADS + (rig.middle - HEADS) * (share * share)
+}
+
+/// The camera as it would be at `zoom` times its distance, turned by `yaw` and tilted by `pitch` radians from where it is: the opening's camera,
+/// which begins low and close and draws back. The rig itself is not moved, so with 1, 0 and 0 this is the rig's own camera, and whatever the
+/// user does meanwhile is kept. It comes no closer than the rig lets a zoom come.
+pub fn Rig.seen(rig: scene.camera.Rig, zoom: f64, yaw: f64, pitch: f64) -> scene.Camera {
+    let cam = rig.cam
+    if zoom == 1.0 && yaw == 0.0 && pitch == 0.0 { return cam }
+    cam.dist = rig.within(cam.dist * zoom)
+    cam.yaw = cam.yaw + yaw
+    cam.pitch = tilted(cam.pitch + pitch)
+    cam.target.y = rig.gaze(cam.dist)
+    cam
+}
+
+priv fn tilted(pitch: f64) -> f64 { TILT_HIGH.min(TILT_LOW.max(pitch)) }
+
+/// Turns by a drag of dx, dy pixels.
+pub fn Rig.turn(mut rig: scene.camera.Rig, dx: f64, dy: f64) {
+    rig.heading -= dx * 0.008
+    rig.cam.pitch = tilted(rig.cam.pitch + dy * 0.005)
+}
+
+/// Fits the scene to a window of device pixels: to its height, or to its width when it is narrow. Returns the fitted size. `covered` is how many
+/// pixels at the window's foot something covers (never counted past a quarter of its height): the scene is then framed in what is left above them,
+/// its ground's edge on the band's top or over it, and its head (Bounds.head) no higher in the window than the scene's top was.
+pub fn Rig.fit(mut rig: scene.camera.Rig, width: f64, height: f64, covered: f64 = 0.0) -> f64 {
+    let size = height.min(width * WIDTH_SHARE)
+    rig.cam.focal = size / (2.0 * (FOV / 2.0).tan())
+    rig.cam.half_w = width / 2.0
+    rig.cam.half_h = height / 2.0
+    let was = rig.covered
+    rig.covered = covered.min(height / 4.0).max(0.0)
+    // With nothing covered, now or before, the framing does not depend on the window.
+    if was > 0.0 || rig.covered > 0.0 { rig.place() }
+    size
+}
+
+/// Points the camera for a frame. `clock` is the motion shown so far in ms, so a pause holds the drift where it is.
+pub fn Rig.aim(mut rig: scene.camera.Rig, clock: f64) {
+    rig.cam.yaw = rig.heading + DRIFT * (clock * 0.00013).sin()
+}
+
+/// Sends the target to a place on the ground. The limit is soft because the world's reach is an easing value, not a hard edge: a goal in the
+/// last SOFT_EDGE units, or past them, is eased back so it never lands beyond the limit. Without `glide` the view is there at once.
+pub fn Rig.travel(mut rig: scene.camera.Rig, x: f64, z: f64, glide: bool) {
+    let limit = rig.limit.toward(x, z)
+    // A held key must not wind the raw request up without end, so it stops just past the soft band.
+    let reach = x.hypot(z)
+    let cap = if reach > limit + SOFT_EDGE { (limit + SOFT_EDGE) / reach } else { 1.0 }
+    rig.want_x = x * cap
+    rig.want_z = z * cap
+    let r = reach * cap
+    let free = (limit - SOFT_EDGE).max(0.0)
+    let eased = if r > free { free + (limit - free) * (1.0 - (-(r - free) / SOFT_EDGE).exp()) } else { r }
+    let k = if r > 0.0 { eased / r } else { 0.0 }
+    rig.goal_x = rig.want_x * k
+    rig.goal_z = rig.want_z * k
+    if !glide { rig.settle() }
+}
+
+/// Moves the goal across the ground as the screen shows it: `right` along the window, `ahead` into it.
+pub fn Rig.pan(mut rig: scene.camera.Rig, right: f64, ahead: f64, glide: bool) {
+    let sn = rig.cam.yaw.sin()
+    let cy = rig.cam.yaw.cos()
+    let x = rig.want_x + right * cy - ahead * sn
+    let z = rig.want_z - right * sn - ahead * cy
+    rig.travel(x, z, glide)
+}
+
+/// Ends a glide at its goal at once.
+pub fn Rig.settle(mut rig: scene.camera.Rig) {
+    rig.cam.target.x = rig.goal_x
+    rig.cam.target.z = rig.goal_z
+    rig.speed_x = 0.0
+    rig.speed_z = 0.0
+}
+
+/// Whether the target has yet to reach its goal.
+pub fn Rig.gliding(rig: scene.camera.Rig) -> bool { rig.cam.target.x != rig.goal_x || rig.cam.target.z != rig.goal_z }
+
+/// One axis of the glide after `t` seconds: where it is and how fast it moves. The spring is solved exactly, so a long frame cannot overshoot.
+priv fn spring(at: f64, goal: f64, speed: f64, t: f64) -> (f64, f64) {
+    let decay = (-GLIDE * t).exp()
+    let off = at - goal
+    let pull = (speed + GLIDE * off) * t
+    (goal + (off + pull) * decay, (speed - GLIDE * pull) * decay)
+}
+
+/// Moves the target toward its goal for `ms` of time.
+pub fn Rig.step(mut rig: scene.camera.Rig, ms: f64) {
+    let t = ms / 1000.0
+    let (x, vx) = spring(rig.cam.target.x, rig.goal_x, rig.speed_x, t)
+    let (z, vz) = spring(rig.cam.target.z, rig.goal_z, rig.speed_z, t)
+    rig.cam.target.x = x
+    rig.cam.target.z = z
+    rig.speed_x = vx
+    rig.speed_z = vz
+    let rest = (x - rig.goal_x).abs() < 0.004 && vx.abs() < 0.02 && (z - rig.goal_z).abs() < 0.004 && vz.abs() < 0.02
+    if rest { rig.settle() }
+}
+
+/// How far the target may travel toward (x, z), in world units.
+pub fn Limit.toward(limit: scene.camera.Limit, x: f64, z: f64) -> f64 {
+    match limit {
+        .Round(r) => r,
+        .Land { seed, points } => scene.world.world_reach(seed, points, x, z) + scene.world.SPACING,
+    }
+}

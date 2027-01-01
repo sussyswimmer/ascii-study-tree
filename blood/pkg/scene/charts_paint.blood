@@ -1,0 +1,201 @@
+namespace scene.charts
+
+// A chart laid out is drawn here into pixels: fills square by square and letters from the bundled font. What the font has no letter for is handed back, for
+// the app to lay over the picture as real text.
+
+/// The bundled font's advance and the height of its capitals, in thousandths of its size.
+const ADVANCE: f64 = 600.0
+const CAPITAL: f64 = 730.0
+
+/// Which of a fill's squares take ink, over two squares across (bit 0 and 1) and two down (bit 2 and 3), from light to full.
+const WEAVE: [u32; 4] = [0b1000, 0b1001, 0b0111, 0b1111]
+
+/// A cell in device pixels: whole, so letters stay crisp and full blocks meet without a seam.
+@derive(Copy, Eq, Show)
+pub struct CellSize { w: i64, h: i64 }
+
+/// A cell's size on a screen with `scale` device pixels to one of its own.
+pub fn cell_size(scale: f64) -> CellSize {
+    CellSize { w: std.num.max(round(CELL_W.to_f64() * scale), 1), h: std.num.max(round(CELL_H.to_f64() * scale), 1) }
+}
+
+/// The size in device pixels a chart's letters are set at, for a cell this wide.
+pub fn letter_px(cell_w: i64) -> f64 { cell_w.to_f64() / ADVANCE * 1000.0 }
+
+/// How far below a cell's top its letters stand. Capitals are centred top to bottom.
+pub fn baseline_of(cell_w: i64, cell_h: i64) -> i64 { round((cell_h.to_f64() + letter_px(cell_w) * CAPITAL / 1000.0) / 2.0) }
+
+/// Columns that fit in a width, in the screen's own units.
+pub fn cols_for(width: f64, scale: f64) -> i64 {
+    std.num.max((width * scale / cell_size(scale).w.to_f64() + 0.000001).floor().to_i64(), 1)
+}
+
+/// The cell under a place on the chart, in the screen's own units from its top left corner: its column and row.
+pub fn cell_at(x: f64, y: f64, scale: f64) -> (i64, i64) {
+    let cell = cell_size(scale)
+    ((x * scale / cell.w.to_f64()).floor().to_i64(), (y * scale / cell.h.to_f64()).floor().to_i64())
+}
+
+/// Text the bundled font has no letters for: one letter, or a whole run of a joining script. It is set at `letter_px` on `baseline_of`, squeezed to its cells
+/// when it is wider and shrunk when it is taller than a row.
+@derive(Eq, Show)
+pub struct Run {
+    text: str,
+    col: i64,
+    row: i64,
+    /// How many cells it has.
+    cells: i64,
+    color: str,
+    /// It stands in the middle of its cells. Otherwise it starts at their left.
+    centred: bool,
+}
+
+/// The picture being drawn: straight RGBA, row by row, and the letters drawn so far.
+priv struct Sheet { w: i64, h: i64, px: f64, baseline: i64, masks: Map<u32, Vec<u8>> }
+
+priv fn bytes_of(color: str) -> [u8; 3] {
+    let rgb = scene.charts.rgb_of(color) ?? [236.0, 229.0, 214.0]
+    [rgb[0].round().to_u8(), rgb[1].round().to_u8(), rgb[2].round().to_u8()]
+}
+
+/// Fills a rectangle of the picture, `wide` pixels across.
+priv fn fill_rect(mut out: [u8], wide: i64, x: i64, y: i64, w: i64, h: i64, color: [u8; 3]) {
+    for r in y..y + h {
+        let at = ((r * wide + x) * 4).to_u64()
+        for _ in 0..w {
+            out[at] = color[0]
+            out[at + 1] = color[1]
+            out[at + 2] = color[2]
+            out[at + 3] = 255
+            at += 4
+        }
+    }
+}
+
+/// Lays a letter's coverage over the picture in one colour.
+priv fn lay_letter(mut out: [u8], wide: i64, x: i64, y: i64, cell: CellSize, mask: [u8], color: [u8; 3]) {
+    let i: u64 = 0
+    for r in y..y + cell.h {
+        let at = ((r * wide + x) * 4).to_u64()
+        for _ in 0..cell.w {
+            let ink = mask[i].to_u32()
+            if ink > 0 {
+                // What is there shows through by as much as the letter leaves uncovered.
+                let low = out[at + 3].to_u32() * (255 - ink) / 255
+                let whole = ink + low
+                for k in 0..3u64 { out[at + k] = ((color[k].to_u32() * ink + out[at + k].to_u32() * low + whole / 2) / whole).to_u8() }
+                out[at + 3] = whole.to_u8()
+            }
+            i += 1
+            at += 4
+        }
+    }
+}
+
+/// The one character a letter is, once its marks are joined to it, if it is one and the font has it.
+priv fn in_font(ch: str, font: scene.font.Font) -> Option<u32> {
+    let whole = composed(ch)
+    if whole.len() == 1 && font.has(whole[0]) { .Some(whole[0]) } else { .None }
+}
+
+/// A character's coverage in one cell. One that is taller than a row is shrunk, and one that would stick out above or below is moved to the middle.
+priv fn letter(sheet: Sheet, font: scene.font.Font, cp: u32) -> Vec<u8> {
+    let cell_w = sheet.w.to_u32()
+    let cell_h = sheet.h.to_u32()
+    let base = sheet.baseline.to_f64()
+    if cp >= 0x20 && cp < 0x7f { return font.mask(cp, sheet.px, cell_w, cell_h, 0.0, base) }
+    let ink = font.ink(cp, sheet.px)
+    let room = sheet.h.to_f64()
+    let tall = ink.up + ink.down
+    let k = (room / tall.max(1.0)).min(1.0)
+    let across = k.min(sheet.w.to_f64() / (font.advance_of(cp) * sheet.px).max(1.0))
+    let fits = ink.up * k <= base && base + ink.down * k <= room
+    font.mask_wide(cp, sheet.px * k, across / k, cell_w, cell_h, 0.0, if fits { base } else { (room - tall * k) / 2.0 + ink.up * k })
+}
+
+/// One cell of the chart, what lies behind it first. Text the font lacks joins `missing`.
+priv fn paint_cell(mut out: [u8], mut sheet: Sheet, mut missing: Vec<Run>, chart: Chart, font: scene.font.Font, cell: Cell, col: i64, row: i64, cells: i64) {
+    for low in cell.under { paint_cell(mut out, mut sheet, mut missing, chart, font, low, col, row, 1) }
+    if cell.ch == "" || cell.ch == " " { return }
+    let wide = chart.cols * sheet.w
+    let x = col * sheet.w
+    let y = row * sheet.h
+    let color = bytes_of(cell.color)
+    let ink = ink_of(cell.ch)
+    if ink == 0 {
+        if cells == 1 && in_font(cell.ch, font) is .Some(cp) {
+            if !sheet.masks.contains(cp) {
+                let drawn = letter(sheet, font, cp)
+                sheet.masks.insert(cp, drawn)
+            }
+            if sheet.masks.get_view(cp) is .Some(mask) { lay_letter(mut out, wide, x, y, CellSize { w: sheet.w, h: sheet.h }, mask[0..mask.len()], color) }
+            return
+        }
+        missing.push(Run { text: cell.ch.clone(), col, row, cells, color: cell.color.clone(), centred: cells > 1 && !is_whole(cell.ch) })
+        return
+    }
+    let mask = mask_of(cell)
+    if ink == 4 && mask == FULL {
+        fill_rect(mut out, wide, x, y, sheet.w, sheet.h, color)
+        return
+    }
+    // Square by square, on whole pixels: a fill is crisp at any density and meets its neighbour without a seam.
+    let weave = WEAVE[ink - 1]
+    for r in 0..SY {
+        let y0 = round((r * sheet.h).to_f64() / SY.to_f64())
+        let y1 = round(((r + 1) * sheet.h).to_f64() / SY.to_f64())
+        for c in 0..SX {
+            if (mask >> (r * SX + c).to_u32()) & 1 == 0 || (weave >> (r % 2 * 2 + c % 2).to_u32()) & 1 == 0 { continue }
+            let x0 = round((c * sheet.w).to_f64() / SX.to_f64())
+            let x1 = round(((c + 1) * sheet.w).to_f64() / SX.to_f64())
+            fill_rect(mut out, wide, x + x0, y + y0, x1 - x0, y1 - y0, color)
+        }
+    }
+}
+
+/// Draws a chart into `out`, which holds `cols * cell_w` by `rows * cell_h` pixels of straight RGBA. Where nothing is drawn it is left clear: the panel the
+/// chart lies on is its ground. `picked` outlines that mark with a line `line` pixels thick, one for each of the screen's own. What is given back is the
+/// text the font has no letters for.
+pub fn paint(chart: Chart, font: scene.font.Font, mut out: [u8], cell_w: i64, cell_h: i64, picked: Option<u64>, line: i64) -> Vec<Run> {
+    let size = (chart.cols * cell_w * chart.rows * cell_h * 4).to_u64()
+    assert out.len() == size
+    for i in 0..size { out[i] = 0 }
+    let sheet = Sheet { w: cell_w, h: cell_h, px: letter_px(cell_w), baseline: baseline_of(cell_w, cell_h), masks: Map.new() }
+    let missing: Vec<Run> = []
+    for row in 0..chart.rows {
+        for col in 0..chart.cols {
+            let cell = chart.cells[(row * chart.cols + col).to_u64()]
+            let cells: i64 = 1
+            if cell.wide { while col + cells < chart.cols && chart.cells[(row * chart.cols + col + cells).to_u64()].ch == "" { cells += 1 } }
+            paint_cell(mut out, mut sheet, mut missing, chart, font, cell, col, row, cells)
+        }
+    }
+    if picked is .Some(mark) { outline(mut out, chart, cell_w, cell_h, mark, line) }
+    missing
+}
+
+/// A line around a mark's cells, where the next cell is not its own.
+priv fn outline(mut out: [u8], chart: Chart, cell_w: i64, cell_h: i64, mark: u64, line: i64) {
+    let own: Vec<bool> = Vec.filled((chart.cols * chart.rows).to_u64(), false)
+    for h in chart.hits {
+        if h.index != mark { continue }
+        for r in h.row..h.row + h.h { for c in h.col..h.col + h.w { own[(r * chart.cols + c).to_u64()] = true } }
+    }
+    let wide = chart.cols * cell_w
+    let color = bytes_of(PICK)
+    for r in 0..chart.rows {
+        for c in 0..chart.cols {
+            if !owns(own, chart, c, r) { continue }
+            let x = c * cell_w
+            let y = r * cell_h
+            if !owns(own, chart, c, r - 1) { fill_rect(mut out, wide, x, y, cell_w, line, color) }
+            if !owns(own, chart, c, r + 1) { fill_rect(mut out, wide, x, y + cell_h - line, cell_w, line, color) }
+            if !owns(own, chart, c - 1, r) { fill_rect(mut out, wide, x, y, line, cell_h, color) }
+            if !owns(own, chart, c + 1, r) { fill_rect(mut out, wide, x + cell_w - line, y, line, cell_h, color) }
+        }
+    }
+}
+
+priv fn owns(own: [bool], chart: Chart, col: i64, row: i64) -> bool {
+    col >= 0 && row >= 0 && col < chart.cols && row < chart.rows && own[(row * chart.cols + col).to_u64()]
+}

@@ -1,0 +1,212 @@
+namespace scene.charts
+
+@derive(std.Json)
+priv struct VLetter { dpr: f64, px: f64, baseline: i64 }
+@derive(std.Json)
+priv struct VPicture { dpr: f64, w: i64, h: i64, hash: u32, letters: u64 }
+/// What the recorded painter does with a canvas: how its letters stand at each density, and the pictures of every kind of chart without them.
+@derive(std.Json)
+priv struct VPaint { values: Vec<f64>, letters: Vec<VLetter>, tokens: Vec<str>, kinds: Vec<Vec<VPicture>>, pigments: Vec<str>, odd: Vec<str> }
+
+priv fn painted() -> VPaint needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<VPaint>(std.sys.Fs.read_text("pkg/scene/vectors/charts-paint.json")?)?
+}
+
+priv fn line_at(scale: f64) -> i64 { std.num.max(round(scale), 1) }
+
+priv fn picture(c: Chart, font: scene.font.Font, scale: f64, picked: Option<u64>) -> (Vec<u8>, Vec<Run>) {
+    let size = cell_size(scale)
+    let out: Vec<u8> = Vec.filled((c.cols * size.w * c.rows * size.h * 4).to_u64(), 7)
+    let missing = paint(c, font, mut out, size.w, size.h, picked, line_at(scale))
+    (out, missing)
+}
+
+priv fn picture_hash(px: [u8]) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for i in 0..px.len() / 4 {
+        let p = px[i * 4].to_u32() | (px[i * 4 + 1].to_u32() << 8) | (px[i * 4 + 2].to_u32() << 16) | (px[i * 4 + 3].to_u32() << 24)
+        h = (h ^ p).wrapping_mul(0x01000193)
+    }
+    h
+}
+
+/// A cell with its letters gone and its fills kept, and how many letters it had.
+priv fn unlettered(c: Cell) -> (Cell, u64) {
+    let out = c.clone()
+    let n: u64 = 0
+    if c.ch != "" && c.ch != " " && ink_of(c.ch) == 0 {
+        out.ch = " "
+        n = 1
+    }
+    if c.under.len() > 0 {
+        let (low, more) = unlettered(c.under[0])
+        out.under = [low]
+        n += more
+    }
+    (out, n)
+}
+
+test "a letter's size and baseline are the recorded ones at every density" {
+    provide { std.sys.Host } {
+        for l in painted()?.letters {
+            let size = cell_size(l.dpr)
+            assert (letter_px(size.w) - l.px).abs() < 0.000000001
+            assert baseline_of(size.w, size.h) == l.baseline
+        }
+    }
+}
+
+test "every kind of chart paints the recorded pixels at every density" {
+    provide { std.sys.Host } {
+        let v = painted()?
+        let font = scene.font.Font.parse(scene.font.bundled()?)?
+        let g = given(v.values, recorded()?.wide)
+        assert v.kinds.len() == KINDS.len()
+        for k in 0..KINDS.len() {
+            let whole = build(k, 60, g)
+            let bare = whole.clone()
+            let letters: u64 = 0
+            for i in 0..whole.cells.len() {
+                let (c, n) = unlettered(whole.cells[i])
+                bare.cells[i] = c
+                letters += n
+            }
+            for p in v.kinds[k] {
+                let size = cell_size(p.dpr)
+                assert size.w == round(8.0 * p.dpr) && size.h == round(16.0 * p.dpr)
+                assert whole.cols * size.w == p.w && whole.rows * size.h == p.h
+                assert letters == p.letters
+                let (px, missing) = picture(bare, font, p.dpr, if p.dpr == 1.25 { .None } else { .Some(0) })
+                assert missing.len() == 0
+                if picture_hash(px) != p.hash { dbg("${KINDS[k]} at ${p.dpr}") }
+                assert picture_hash(px) == p.hash
+                // The width it takes is the width it was laid out for.
+                assert cols_for(p.w.to_f64() / p.dpr, p.dpr) == whole.cols
+            }
+        }
+    }
+}
+
+test "letters the font has are drawn, and the rest is handed back with its place" {
+    provide { std.sys.Host } {
+        let font = scene.font.Font.parse(scene.font.bundled()?)?
+        let wide = recorded()?.wide
+        for scale in [1.0f64, 1.25, 1.5, 2.0, 3.0] {
+            for k in 0..KINDS.len() {
+                let c = build(k, 60, given([84.0, 12.0, 0.0, 150.0, 33.0], wide))
+                let (px, missing) = picture(c, font, scale, .None)
+                let inked: u64 = 0
+                for i in 0..px.len() / 4 { if px[i * 4 + 3] != 0 { inked += 1 } }
+                assert inked > 100
+                let before: i64 = -1
+                for m in missing {
+                    assert m.col >= 0 && m.cells > 0 && m.col + m.cells <= c.cols && m.row >= 0 && m.row < c.rows
+                    // In reading order, each at the cell it is laid out at.
+                    assert m.row * c.cols + m.col > before
+                    before = m.row * c.cols + m.col
+                    assert c.at(m.col, m.row).ch == m.text && c.at(m.col, m.row).color == m.color
+                    assert m.cells == 1 || c.at(m.col, m.row).wide
+                    for q in 1..m.cells { assert c.at(m.col + q, m.row).ch == "" }
+                    assert m.centred == (m.cells > 1 && !is_whole(m.text))
+                    for ch: u32 in m.text.chars() { assert ch > 0x7e || m.cells > 1 }
+                }
+            }
+        }
+        // One of each: the first stays in the picture, the others are for real text.
+        let c = bar_chart(BarSpec { cols: 60, unit: .Count, bars: [
+            Bar { label: "Tiếng", value: 3.0 }, Bar { label: "中", value: 2.0 }, Bar { label: "עברית", value: 1.0 },
+        ] })
+        let (_, missing) = picture(c, font, 1.0, .None)
+        let said: Vec<str> = []
+        for m in missing { said.push("${m.text} ${m.row} ${m.col} ${m.cells} ${m.centred}") }
+        assert said.len() == 2
+        assert said[0].starts_with("中 2 ") && said[0].ends_with(" 2 true")
+        assert said[1].starts_with("עברית 4 ") && said[1].ends_with(" false")
+        // A plain chart leaves nothing over.
+        let (_, none) = picture(build(0, 60, given([84.0, 12.0], LATIN)), font, 1.0, .None)
+        assert none.len() == 0
+    }
+}
+
+test "a letter drawn is its mask in its colour, over what lies behind it" {
+    provide { std.sys.Host } {
+        let font = scene.font.Font.parse(scene.font.bundled()?)?
+        let c = Chart { cols: 2, rows: 1, cells: [
+            Cell { ch: "A", color: "#ff8000" },
+            Cell { ch: "A", color: "#000000", under: [Cell { ch: SOLID, color: "#ffffff" }] },
+        ], hits: [], marks: [] }
+        let (px, _) = picture(c, font, 2.0, .None)
+        let mask = font.mask(65, letter_px(16), 16, 32, 0.0, 26.0)
+        for y in 0..32u64 {
+            for x in 0..16u64 {
+                let a = mask[y * 16 + x]
+                let left = (y * 32 + x) * 4
+                assert px[left + 3] == a
+                if a == 0 { assert px[left] == 0 && px[left + 1] == 0 && px[left + 2] == 0 } else { assert px[left] == 255 && px[left + 1] == 128 && px[left + 2] == 0 }
+                let right = left + 64
+                assert px[right] == 255 - a && px[right + 1] == 255 - a && px[right + 2] == 255 - a && px[right + 3] == 255
+            }
+        }
+    }
+}
+
+test "columns that fit and the cell under a place are the recorded ones" {
+    provide { std.sys.Host } {
+        for s in recorded()?.sizes {
+            assert cols_for(s.width, s.dpr) == s.cols
+            let (col, row) = cell_at(s.width, s.width / 3.0, s.dpr)
+            assert col == s.at[0] && row == s.at[1]
+        }
+        assert cols_for(800.0, 2.0) == 100
+        assert cell_at(17.0, 33.0, 2.0) == (2, 2)
+        for scale in [1.0f64, 1.25, 1.5, 2.0, 3.0] { assert cell_at(0.0, 0.0, scale) == (0, 0) }
+    }
+}
+
+test "the histogram's columns and the gaps between them are even as painted, at every width and density" {
+    provide { std.sys.Host } {
+        let font = scene.font.Font.parse(scene.font.bundled()?)?
+        let bins: Vec<Bar> = []
+        for label in ["<5", "5-9", "10-14", "15-24", "25-39", "40-59", "60-89", "90+"] { bins.push(Bar { label: label.clone(), value: 3.0, color: .Some(RED) }) }
+        for cols in 36..161i64 {
+            let c = histogram(HistogramSpec { cols, unit: .Count, bins: bins.clone() })
+            let plot = c.hits[0]
+            // Every column is as tall as the plot, so the plot's lowest row shows them all.
+            let low = (plot.row + plot.h - 1) * cols
+            let row = Chart { cols, rows: 1, cells: c.cells[low.to_u64()..(low + cols).to_u64()].to_vec(), hits: [], marks: [] }
+            for scale in [1.0f64, 1.1, 1.25, 1.5, 1.75, 2.0, 3.0] {
+                let (px, _) = picture(row, font, scale, .None)
+                let size = cell_size(scale)
+                let wide = (cols * size.w).to_u64()
+                let widths: Vec<u64> = []
+                let gaps: Vec<u64> = []
+                let run: u64 = 0
+                let air: u64 = 0
+                for x in 0..wide + 1 {
+                    let red = false
+                    if x < wide { for y in 0..size.h.to_u64() {
+                        let at = (y * wide + x) * 4
+                        if px[at] == 255 && px[at + 1] == 106 && px[at + 2] == 85 && px[at + 3] == 255 { red = true }
+                    } }
+                    if red {
+                        if run == 0 && widths.len() > 0 { gaps.push(air) }
+                        run += 1
+                        air = 0
+                    } else {
+                        if run > 0 { widths.push(run) }
+                        run = 0
+                        air += 1
+                    }
+                }
+                assert widths.len() == bins.len() && gaps.len() == bins.len() - 1
+                for w in widths { assert w == widths[0] }
+                for a in gaps { assert a == gaps[0] }
+            }
+            // The ground line ends with the last column, and what is left over is under a cell a column.
+            let end: i64 = 0
+            for h in c.hits { end = std.num.max(end, h.col + h.w) }
+            assert cols - end < bins.len().to_i64()
+            assert !shows(c, end * SX, (plot.row + plot.h) * SY, BASE)
+        }
+    }
+}

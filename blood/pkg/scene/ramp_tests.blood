@@ -1,0 +1,310 @@
+namespace scene.ramp
+
+/// What an engine measured of each glyph (weight and evenness), and the ramp and the free choice that come of it: scripts/fixtures/ramp-measures.json.
+/// Chromium and WebKitGTK as they weigh the font's glyphs in the garden's cell, and stand-ins for a third engine, drawn with the baseline a pixel off or
+/// with bolder or thinner strokes.
+@derive(std.Json)
+struct Measured { engine: str, drawn: str, cell: Vec<u32>, ramp: str, free: str, ink: Vec<f64>, even: Vec<f64> }
+@derive(std.Json)
+struct Recorded { measures: Vec<scene.ramp.Measured> }
+
+/// The font's glyphs in one cell, as the vectors of font.blood hold them, and what the original measures of them: tools/vectors/ramp.ts.
+@derive(std.Json)
+struct Weighed { w: u32, h: u32, glyphs: str, ink: Vec<f64>, even: Vec<f64> }
+@derive(std.Json)
+struct Weights { cells: Vec<scene.ramp.Weighed> }
+@derive(std.Json)
+struct Masks { w: u32, h: u32, masks: str }
+@derive(std.Json)
+struct Drawings { cps: Vec<u32>, cells: Vec<scene.ramp.Masks> }
+
+const TWINS: str = "/\\"
+const SHARES: f64 = 11.0
+
+priv fn recorded() -> Vec<scene.ramp.Measured> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<scene.ramp.Recorded>(std.sys.Fs.read_text("../scripts/fixtures/ramp-measures.json")?)?.measures
+}
+
+priv fn as_measured(m: scene.ramp.Measured, engine: str) -> bool { m.engine == engine && m.drawn == "as measured" }
+
+/// The glyph of a character of the ramp.
+priv fn at(c: u8) -> u64 { (c.to_u32() - FIRST).to_u64() }
+
+priv fn holds(ramp: str, c: u8) -> bool {
+    let all: [u8] = ramp
+    for v in all { if v == c { return true } }
+    false
+}
+
+priv fn shared(a: str, b: str) -> u64 {
+    let n: u64 = 0
+    let all: [u8] = a
+    for c in all { if holds(b, c) { n += 1 } }
+    n
+}
+
+/// A ramp with the mirrored pair in one order: which of / and \ is the heavier by a hair is an engine's and a scale's own.
+priv fn plainly(ramp: str) -> str { ramp.replace("\\/", TWINS) }
+
+/// The lightest weight above nothing, and the heaviest.
+priv fn ends(ink: [f64]) -> (f64, f64) {
+    let lo: f64 = std.f64.INFINITY
+    let hi: f64 = 0.0
+    for v in ink { if v > 0.0 {
+        lo = lo.min(v)
+        hi = hi.max(v)
+    } }
+    (lo, hi)
+}
+
+/// A ramp anyone could draw with: twelve different glyphs, never one lighter than the one before, and none of the same ink but the mirrored pair. It starts
+/// within a level and a half of the lightest glyph the engine has, ends within two and a half of the heaviest, and no step is wider than three levels.
+/// Gives the widest step, in levels, or nothing for a ramp that fails one of these.
+priv fn sane(ink: [f64], ramp: str) -> Option<f64> {
+    let c: [u8] = ramp
+    if c.len() != LEVELS { return .None }
+    let (lo, hi) = ends(ink)
+    let level = SHARES / (hi - lo)
+    let widest: f64 = 0.0
+    for i in 0..c.len() {
+        for k in 0..i { if c[k] == c[i] { return .None } }
+        if i == 0 { continue }
+        let step = (ink[at(c[i])] - lo) * level - (ink[at(c[i - 1])] - lo) * level
+        if step < 0.0 || (step == 0.0 && !(holds(TWINS, c[i]) && holds(TWINS, c[i - 1]))) { return .None }
+        widest = widest.max(step)
+    }
+    let first = ink[at(c[0])]
+    if first <= 0.0 || (first - lo) * level > 1.5 || (ink[at(c[11])] - lo) * level < SHARES - 2.5 || widest > 3.0 { return .None }
+    .Some(widest)
+}
+
+test "the house ramp is whole" {
+    let c: [u8] = HOUSE
+    assert c.len() == LEVELS && GLYPHS == 94 && FIRST == 0x21 && FIRST.to_u64() + GLYPHS - 1 == 0x7e
+    for i in 0..c.len() {
+        assert at(c[i]) < GLYPHS
+        for k in 0..i { assert c[k] != c[i] }
+    }
+    assert twin(at(b"/"[0])) && twin(at(b"\\"[0])) && !twin(at(b"~"[0]))
+}
+
+test "one house ramp at every scale in both engines" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        let strays: Vec<str> = []
+        let w = scene.theme.CELL_W.to_f64()
+        let h = scene.theme.CELL_H.to_f64()
+        // A capital is 0.73 of the font's size tall and its letters 0.6 wide, so at FILL 0.75 is a letter's own shape.
+        assert w / h >= 0.68 && w / h <= 0.8
+        for engine in ["chromium", "webkitgtk"] {
+            let cells: Vec<(f64, f64)> = []
+            for m in all {
+                if !as_measured(m, engine) { continue }
+                cells.push((m.cell[0].to_f64(), m.cell[1].to_f64()))
+                let got = text(pick(m.ink, m.even))
+                assert sane(m.ink, got) is .Some(_)
+                let loose = text(pick_from(m.ink, m.even, ""))
+                assert shared(loose, HOUSE) < LEVELS
+                if !strays.contains(loose) { strays.push(loose) }
+                // The one exception: at scale 1 WebKit cuts the backtick to a sliver, and its faintest speck is a point.
+                let sliver = engine == "webkitgtk" && m.cell[1].to_f64() == h
+                assert plainly(got) == (if sliver { HOUSE.replace("`", ".") } else { HOUSE })
+                if sliver { assert m.ink[at(b"`"[0])] == 0.0 }
+            }
+            let scales: Vec<f64> = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0]
+            assert cells.len() == scales.len()
+            for i in 0..scales.len() {
+                let (cw, ch) = cells[i]
+                assert cw == base.round_up(w * scales[i]) && ch == base.round_up(h * scales[i])
+            }
+        }
+        assert strays.len() >= 14
+    }
+}
+
+test "every level is a step up in ink, but for the mirrored pair" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        // C and S of one ink: one gives way.
+        let flat = all[0]
+        assert as_measured(flat, "chromium")
+        let ink = flat.ink.clone()
+        ink[at(b"S"[0])] = ink[at(b"C"[0])]
+        let stepped = text(pick(ink, flat.even))
+        assert holds(stepped, b"C"[0]) && !holds(stepped, b"S"[0]) && shared(stepped, HOUSE) == 11 && sane(ink, stepped) is .Some(_)
+        // WebKit weighs / and \ alike at some scales, and has both there, side by side.
+        let tied: u64 = 0
+        for m in all {
+            if as_measured(m, "webkitgtk") && m.ink[at(b"/"[0])] == m.ink[at(b"\\"[0])] {
+                tied += 1
+                assert text(pick(m.ink, m.even)).contains(TWINS)
+            }
+        }
+        assert tied > 0
+    }
+}
+
+test "a third engine keeps to the house ramp" {
+    provide { std.sys.Host } {
+        let others: u64 = 0
+        let words: Vec<str> = ["lower", "higher", "bolder", "thinner"]
+        let met: Vec<bool> = [false, false, false, false]
+        for m in recorded()? {
+            if m.drawn == "as measured" { continue }
+            others += 1
+            for i in 0..words.len() { if m.drawn.contains(words[i]) { met[i] = true } }
+            let got = text(pick(m.ink, m.even))
+            assert sane(m.ink, got) is .Some(_)
+            assert shared(got, HOUSE) >= 10 && !holds(got, b"?"[0])
+            assert shared(text(pick_from(m.ink, m.even, "")), HOUSE) < shared(got, HOUSE)
+            // A glyph of the house is left out only when it cannot serve here: cut to nothing or a sliver, of another's ink, or over two levels from its own.
+            let (lo, hi) = ends(m.ink)
+            let share = (hi - lo) / SHARES
+            let house: [u8] = HOUSE
+            for i in 0..house.len() {
+                if holds(got, house[i]) { continue }
+                let weight = m.ink[at(house[i])]
+                let alike = false
+                let picked: [u8] = got
+                for other in picked { if m.ink[at(other)] == weight { alike = true } }
+                assert weight == 0.0 || alike || (weight - (lo + share * i.to_f64())).abs() > 2.0 * share
+            }
+        }
+        assert others >= 10
+        for one in met { assert one }
+    }
+}
+
+test "what is recorded is what is picked" {
+    provide { std.sys.Host } {
+        let all = recorded()?
+        assert all.len() == 36
+        for m in all {
+            assert m.ink.len() == GLYPHS && m.even.len() == GLYPHS
+            assert text(pick(m.ink, m.even)) == m.ramp
+            assert text(pick_from(m.ink, m.even, "")) == m.free
+        }
+    }
+}
+
+/// One bent measurement: sane, and as close to the house as it must be. Gives the house glyphs kept and the widest step.
+priv fn bend(ink: [f64], even: [f64]) -> Option<(u64, f64)> {
+    let got = text(pick(ink, even))
+    let kept = shared(got, HOUSE)
+    if kept < 10 || holds(got, b"?"[0]) { return .None }
+    if sane(ink, got) is .Some(widest) { .Some((kept, widest)) } else { .None }
+}
+
+test "engines that no machine here has keep the house ramp" {
+    provide { std.sys.Host } {
+        // Each real measurement bent: ink that grows faster or slower with coverage, every glyph a few percent off on its own, each house glyph lost in turn.
+        let rng = base.Rng.new(20261224)
+        let bent: u64 = 0
+        let kept: u64 = 0
+        let screens: u64 = 0
+        let engines: Vec<str> = ["chromium", "webkitgtk"]
+        let all = recorded()?
+        for engine in engines { for m in all {
+            if !as_measured(m, engine) { continue }
+            screens += 1
+            let (_lo, top) = ends(m.ink)
+            let tries: Vec<Vec<f64>> = []
+            for power in [0.75f64, 0.85, 1.2, 1.4] { tries.push([base.round_up(top * (weight / top).pow(power)) for weight in m.ink]) }
+            for share in [0.03f64, 0.06] { for _i in 0..25 {
+                let off: Vec<f64> = []
+                for weight in m.ink { off.push(base.round_up(weight * (1.0 + share * (2.0 * rng.next() - 1.0)))) }
+                tries.push(off)
+            } }
+            for ink in tries {
+                let .Some((n, widest)) = bend(ink, m.even) else { assert false; return }
+                assert widest <= 3.0
+                bent += 1
+                kept += n
+            }
+            let house: [u8] = HOUSE
+            for c in house {
+                let ink = m.ink.clone()
+                ink[at(c)] = 0.0
+                let .Some((n, widest)) = bend(ink, m.even) else { assert false; return }
+                assert widest <= 3.0 && n + 1 >= shared(m.ramp, HOUSE)
+                bent += 1
+                kept += n
+            }
+        } }
+        assert screens == 16 && bent == screens * 66 && kept.to_f64() / bent.to_f64() > 11.5
+    }
+}
+
+test "a font with too few weights gets a shorter ramp" {
+    provide { std.sys.Host } {
+        let flat = recorded()?[0]
+        let none: Vec<f64> = Vec.filled(GLYPHS, 0.0f64)
+        assert pick(none, none).len() == 0
+        let few: Vec<f64> = []
+        for g in 0..GLYPHS { few.push(if g < 40 { (g % 6).to_f64() * 100.0 } else { 0.0 }) }
+        let five = pick(few, flat.even)
+        assert five.len() == 5
+        for i in 0..5 { assert few[five[i].to_u64()] == (i + 1).to_f64() * 100.0 }
+        let one: Vec<f64> = []
+        for v in flat.ink { one.push(if v > 0.0 { 700.0 } else { 0.0 }) }
+        assert pick(one, flat.even).len() == 1
+    }
+}
+
+test "a mask is weighed by its ink and how evenly it lies" {
+    // Ink all over a cell is as even as it gets.
+    let full: Vec<u8> = Vec.filled(70, 255u8)
+    let (ink, even) = measure(full, 7, 10)
+    assert ink == 70.0 * 255.0 && (even - 1.0).abs() < 0.000000000001
+    // Nothing weighs nothing.
+    let empty: Vec<u8> = Vec.filled(70, 0u8)
+    let (no_ink, no_even) = measure(empty, 7, 10)
+    assert no_ink == 0.0 && no_even == 0.0
+    // A dash in one row cannot serve, however much ink it has. In two rows it can.
+    let dash = empty.clone()
+    for x in 0..7 { dash[35 + x] = 200 }
+    let (sliver, flat) = measure(dash, 7, 10)
+    assert sliver == 0.0 && (flat - 0.1).abs() < 0.000000000001
+    dash[42] = 1
+    let (two, _two_even) = measure(dash, 7, 10)
+    assert two == 1401.0
+}
+
+test "masks are weighed as the original weighs them" {
+    provide { std.sys.Host } {
+        let drawn = std.json.decode<scene.ramp.Drawings>(std.sys.Fs.read_text("pkg/scene/vectors/font.json")?)?
+        let want = std.json.decode<scene.ramp.Weights>(std.sys.Fs.read_text("pkg/scene/vectors/ramp.json")?)?
+        assert want.cells.len() == 5 && drawn.cells.len() == 5
+        for i in 0..want.cells.len() {
+            let c = want.cells[i]
+            let d = drawn.cells[i]
+            assert c.w == d.w && c.h == d.h && c.ink.len() == GLYPHS
+            let packed: [u8] = d.masks
+            let masks = std.compress.deflate.inflate_zlib(std.enc.base64_decode_vec(packed, .Standard)?, std.compress.deflate.Options { max_out: 1000000 })?
+            let size = (c.w * c.h).to_u64()
+            let ink: Vec<f64> = []
+            let even: Vec<f64> = []
+            for g in 0..GLYPHS {
+                let from = (g + 1) * size
+                assert drawn.cps[g + 1].to_u64() == FIRST.to_u64() + g
+                let (weight, evenness) = measure(masks[from..from + size], c.w, c.h)
+                assert weight == c.ink[g] && (evenness - c.even[g]).abs() < 0.000000000001
+                ink.push(weight)
+                even.push(evenness)
+            }
+            assert text(pick(ink, even)) == c.glyphs
+        }
+    }
+}
+
+test "the font's own masks give the house ramp" {
+    provide { std.sys.Host } {
+        let b = std.bytes.Bytes.with_capacity(300000)
+        std.sys.Fs.read_into("app/fonts/JetBrainsMono-Regular.ttf", mut b)?
+        let font = scene.font.Font.parse(b.view_of())?
+        for (w, h) in [(7u32, 10u32), (9, 13), (10, 15), (11, 15), (12, 18), (14, 20), (16, 23), (18, 25), (21, 30)] {
+            let got = text(of_font(font, w, h))
+            assert plainly(got) == HOUSE
+        }
+    }
+}

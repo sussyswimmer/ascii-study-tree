@@ -1,0 +1,1979 @@
+/// The Stats screen's charts: plain numbers in, a grid of glyph cells out. Laying a chart out is pure, so the same numbers and width always give the same
+/// grid, and `paint` in charts_paint.blood draws any grid.
+///
+/// A cell is one glyph in one colour. Where a value ends inside a cell, or a ring's rim crosses one, the cell also says which of its squares (4 across and
+/// 8 down) its glyph is cut to, so a bar is as long as its number and a donut is round, and both keep the glyph's texture. Marks that touch differ in
+/// shade (light, medium, dark, full) as well as in colour.
+namespace scene.charts
+
+// ---- the look ----
+
+/// One cell in points, at a scale of 1.
+pub const CELL_W: i64 = 8
+pub const CELL_H: i64 = 16
+
+/// The panel's own ground. A chart leaves it clear; its colours are mixed toward it and measured against it.
+pub const GROUND: str = "#0e0d0b"
+/// Text: values, then names and keys, then what is barely there. The shell's three inks.
+pub const INK: str = "#ece5d6"
+pub const INK2: str = "#beb6a6"
+pub const INK3: str = "#a49c8d"
+/// Hairlines at the axis ticks, and the line the marks stand on.
+pub const GRID: str = "#2a2722"
+pub const BASE: str = "#6e685c"
+/// Marks that belong to no subject.
+pub const ACCENT: str = "#e2dbcb"
+/// The goal line, and the name beside it.
+pub const GOAL: str = "#e8d27c"
+/// A heatmap cell with nothing in it.
+pub const NONE: str = "#6a645a"
+/// A donut's slice of everything too small to name: it stands back behind the named ones.
+pub const REST: str = "#857e71"
+/// The outline around the picked mark.
+pub const PICK: str = "#ffffff"
+/// What a chart with nothing to show says.
+pub const EMPTY: str = "Nothing in this range yet."
+
+const SOLID: str = "█"
+/// The histogram's fill: its columns are wide, and a full block that size would shout.
+const BIN: str = "▓"
+/// How bright each of the four heatmap steps is, on top of its shade.
+const HEAT: [f64; 4] = [0.52, 0.68, 0.84, 1.0]
+/// How much of their colour a line chart's columns and the ground behind its line keep: quiet, so the line in front leads.
+pub const QUIET: f64 = 0.5
+/// Columns that stand out among the quiet ones, as the days that reached their goal.
+pub const LIT: f64 = 0.95
+/// The short bins of a histogram with a threshold.
+pub const FAINT: f64 = 0.75
+/// A row's track from its value to what it is out of.
+const TRACK: f64 = 0.34
+/// A line's last point, in squares.
+const DOT: [str; 4] = [" ## ", "####", "####", " ## "]
+/// Rows of plot in a chart with a height, the fewest when it has to fit a short window, and the most ticks above zero.
+const PLOT_ROWS: i64 = 12
+const PLOT_MIN: i64 = 5
+const TICKS: i64 = 4
+/// The widest column, and the widest legend and bar label, in cells. Labels also stay under this share of the chart.
+const COL_MAX: i64 = 3
+const LABEL_MAX: i64 = 40
+const LABEL_SHARE: f64 = 0.36
+/// Empty rows between horizontal bars, and a bar's thickness in squares. A bar in parts is thicker, so each part's shade reads as a shade.
+const BAR_GAP: i64 = 1
+const BAR: i64 = 4
+const BAR_PARTS: i64 = 6
+/// Most columns that each carry their value. Past this only the tallest does.
+const VALUED: u64 = 12
+/// The donut: its height in rows, and its hole as a share of its radius.
+const RING_ROWS: i64 = 12
+const RING_HOLE: f64 = 0.6
+/// Most slices a donut shows. The smallest past this are folded into one.
+pub const SLICES: u64 = 6
+/// The narrowest stat tile, in cells, and the widest, and the longest meter under one.
+const TILE_MIN: i64 = 18
+const TILE_MAX: i64 = 30
+const TILE_METER: i64 = 20
+/// Up to this many days along the bottom are each named by weekday. Past it only the Mondays are, by their number.
+const FEW_DAYS: u64 = 10
+/// Stat tile digits, five squares tall. Two squares share a cell, one above the other.
+const DIGITS: [[str; 5]; 10] = [
+    ["###", "# #", "# #", "# #", "###"],
+    ["##", " #", " #", " #", " #"],
+    ["###", "  #", "###", "#  ", "###"],
+    ["###", "  #", "###", "  #", "###"],
+    ["# #", "# #", "###", "  #", "  #"],
+    ["###", "#  ", "###", "  #", "###"],
+    ["###", "#  ", "###", "# #", "###"],
+    ["###", "  #", "  #", "  #", "  #"],
+    ["###", "# #", "###", "# #", "###"],
+    ["###", "# #", "###", "  #", "###"],
+]
+
+/// The narrowest chart: anything narrower is laid out at this many columns.
+pub const MIN_COLS: i64 = 36
+
+/// The squares of a cell, across and down.
+const SX: i64 = 4
+const SY: i64 = 8
+/// Every square of a cell.
+pub const FULL: u32 = 0xffffffff
+
+/// Shade `i` of four, lightest first.
+pub fn shade(i: u64) -> str {
+    match i {
+        0 => "░",
+        1 => "▒",
+        2 => "▓",
+        _ => SOLID,
+    }
+}
+
+// ---- the grid ----
+
+/// One cell of a chart.
+pub struct Cell {
+    /// The glyph, or a whole run of a joining script. Empty where the glyph to its left spreads into this cell.
+    ch: str,
+    /// "#rrggbb" or "rgb(r g b)".
+    color: str,
+    /// The glyph takes the empty cells after it as well.
+    wide: bool = false,
+    /// Which of the cell's squares show: bit `y * 4 + x`. 0 when the glyph is whole.
+    mask: u32 = 0,
+    /// What is drawn behind this glyph in the same cell, at most one.
+    under: Vec<Cell> = [],
+}
+
+/// Cells that pick a mark, and the mark they pick.
+@derive(Copy, Eq, Show)
+pub struct Hit { col: i64, row: i64, w: i64, h: i64, index: u64 }
+
+/// A chart laid out.
+pub struct Chart {
+    cols: i64,
+    rows: i64,
+    /// Row by row: the cell at a column and row is `cells[row * cols + col]`.
+    cells: Vec<Cell>,
+    hits: Vec<Hit>,
+    /// One sentence for each index, for the readout.
+    marks: Vec<str>,
+}
+
+/// What a number means: minutes (1h 05m), a plain count, or a percentage (0 to 100).
+@derive(Copy, Eq, Show)
+pub enum Unit { Minutes, Count, Percent }
+
+/// The nearest whole number, halves toward plus infinity.
+priv fn round(x: f64) -> i64 {
+    let low = x.floor()
+    (if x - low >= 0.5 { low + 1.0 } else { low }).to_i64()
+}
+
+priv fn ceil_div(a: i64, b: i64) -> i64 { std.i64.div_floor(a + b - 1, b) }
+
+/// The squares from x0 to x1 and y0 to y1 of a cell, ends left out.
+priv fn squares(x0: i64, x1: i64, y0: i64, y1: i64) -> u32 {
+    let bits: u32 = 0
+    for y in std.num.max(y0, 0)..std.num.min(y1, SY) {
+        for x in std.num.max(x0, 0)..std.num.min(x1, SX) { bits = bits | (1u32 << (y * SX + x).to_u32()) }
+    }
+    bits
+}
+
+/// The full block's cuts the font has as glyphs of their own.
+priv fn own_cut(mask: u32) -> Option<str> {
+    match mask {
+        0xf0000000 => .Some("▁"),
+        0xff000000 => .Some("▂"),
+        0xfff00000 => .Some("▃"),
+        0xffff0000 => .Some("▄"),
+        0xfffff000 => .Some("▅"),
+        0xffffff00 => .Some("▆"),
+        0xfffffff0 => .Some("▇"),
+        0x11111111 => .Some("▎"),
+        0x33333333 => .Some("▌"),
+        0x77777777 => .Some("▊"),
+        0xcccccccc => .Some("▐"),
+        0x0000ffff => .Some("▀"),
+        0x0000000f => .Some("▔"),
+        _ => .None,
+    }
+}
+
+/// The squares one of those glyphs covers, or 0 for any other.
+priv fn cut_of(ch: str) -> u32 {
+    match ch {
+        "▁" => 0xf0000000,
+        "▂" => 0xff000000,
+        "▃" => 0xfff00000,
+        "▄" => 0xffff0000,
+        "▅" => 0xfffff000,
+        "▆" => 0xffffff00,
+        "▇" => 0xfffffff0,
+        "▎" => 0x11111111,
+        "▌" => 0x33333333,
+        "▊" => 0x77777777,
+        "▐" => 0xcccccccc,
+        "▀" => 0x0000ffff,
+        "▔" => 0x0000000f,
+        _ => 0,
+    }
+}
+
+/// A glyph cut to these squares, as the font's own glyph where it has one.
+priv fn cut(ch: str, color: str, mask: u32) -> Cell {
+    if mask == FULL { return Cell { ch: ch.clone(), color: color.clone() } }
+    if ch == SOLID && own_cut(mask) is .Some(own) { return Cell { ch: own, color: color.clone() } }
+    Cell { ch: ch.clone(), color: color.clone(), mask }
+}
+
+/// The fill a cell shows, 1 to 4 from light to full, or 0 for any other glyph.
+priv fn ink_of(ch: str) -> u64 {
+    match ch {
+        "░" => 1,
+        "▒" => 2,
+        "▓" => 3,
+        "█" => 4,
+        _ => if cut_of(ch) != 0 { 4 } else { 0 },
+    }
+}
+
+/// The squares a filled cell covers, and none for a letter, whose ground shows through.
+pub fn mask_of(c: Cell) -> u32 {
+    if ink_of(c.ch) == 0 { return 0 }
+    if c.mask != 0 { return c.mask }
+    let own = cut_of(c.ch)
+    if own != 0 { own } else { FULL }
+}
+
+priv fn blank() -> Cell { Cell { ch: " ", color: INK } }
+priv fn is_blank(c: Cell) -> bool { c.ch == " " && c.under.len() == 0 }
+
+priv fn over(move top: Cell, move low: Option<Cell>) -> Cell {
+    match move low {
+        .Some(c) => {
+            top.under = [c]
+            top
+        }
+        .None => top,
+    }
+}
+
+/// What is left of a cell once these squares are covered.
+priv fn behind(c: Cell, covered: u32) -> Option<Cell> {
+    let low: Option<Cell> = if c.under.len() > 0 { behind(c.under[0], covered) } else { .None }
+    let ink = ink_of(c.ch)
+    if ink == 0 { return .Some(over(c.clone(), move low)) }
+    let left = mask_of(c) & ~covered
+    if left == 0 { return low }
+    .Some(over(cut(shade(ink - 1), c.color, left), move low))
+}
+
+/// A cell laid in front of another. The same fill in the same colour becomes one cut, and a fill hides what it covers.
+priv fn layered(move cell: Cell, was: Cell) -> Cell {
+    if is_blank(was) { return cell }
+    let ink = ink_of(cell.ch)
+    let covered = mask_of(cell)
+    if ink != 0 && ink == ink_of(was.ch) && cell.color == was.color {
+        let low: Option<Cell> = if was.under.len() > 0 { behind(was.under[0], covered) } else { .None }
+        return over(cut(shade(ink - 1), cell.color, covered | mask_of(was)), move low)
+    }
+    over(move cell, behind(was, covered))
+}
+
+priv fn grid(cols: i64, rows: i64) -> Chart {
+    Chart { cols, rows, cells: Vec.filled((cols * rows).to_u64(), blank()), hits: [], marks: [] }
+}
+
+/// The cell at a column and row of the chart.
+pub fn Chart.at(g: Chart, col: i64, row: i64) -> view Cell { g.cells[(row * g.cols + col).to_u64()] }
+
+/// Lays a cell in front of what is there.
+priv fn Chart.put(mut g: Chart, col: i64, row: i64, move cell: Cell) {
+    if row < 0 || row >= g.rows || col < 0 || col >= g.cols { return }
+    let at = (row * g.cols + col).to_u64()
+    let now = layered(move cell, g.cells[at])
+    g.cells[at] = now
+}
+
+/// Fills squares x0 to x1, y0 to y1 of the whole grid with one glyph. A sliver one square thin is filled whole: a weave could leave nothing of it.
+priv fn Chart.fill(mut g: Chart, x0: i64, x1: i64, y0: i64, y1: i64, shade: str, color: str) {
+    let ch = if std.num.min(x1 - x0, y1 - y0) < 2 { SOLID } else { shade.clone() }
+    let row = std.i64.div_floor(y0, SY)
+    while row * SY < y1 {
+        let col = std.i64.div_floor(x0, SX)
+        while col * SX < x1 {
+            let mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY)
+            if mask != 0 { g.put(col, row, cut(ch, color, mask)) }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Takes the fills off squares x0 to x1, y0 to y1. Text stays. The air round a line that crosses a filled mark.
+priv fn Chart.clear(mut g: Chart, x0: i64, x1: i64, y0: i64, y1: i64) {
+    let row = std.num.max(std.i64.div_floor(y0, SY), 0)
+    while row < g.rows && row * SY < y1 {
+        let col = std.num.max(std.i64.div_floor(x0, SX), 0)
+        while col < g.cols && col * SX < x1 {
+            let mask = squares(x0 - col * SX, x1 - col * SX, y0 - row * SY, y1 - row * SY)
+            if mask != 0 {
+                let at = (row * g.cols + col).to_u64()
+                let left = behind(g.cells[at], mask) ?? blank()
+                g.cells[at] = left
+            }
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Writes a text, cut to `max` cells, and gives the cells it took. What lies under the text shows only when `see` is set.
+priv fn Chart.write_in(mut g: Chart, col: i64, row: i64, text: str, color: str, max: i64, see: bool) -> i64 {
+    let at = col
+    for p in pieces(scene.charts.clip(text, std.num.min(max, g.cols - col))) {
+        for i in 0..p.cells {
+            let cell = if i > 0 { Cell { ch: "", color: color.clone() } } else { Cell { ch: p.ch.clone(), color: color.clone(), wide: p.cells > 1 } }
+            if see { g.put(at + i, row, move cell) } else { g.cells[(row * g.cols + at + i).to_u64()] = cell }
+        }
+        at += p.cells
+    }
+    at - col
+}
+
+priv fn Chart.write(mut g: Chart, col: i64, row: i64, text: str, color: str) -> i64 { g.write_in(col, row, text, color, g.cols - col, false) }
+
+/// Writes a text so that it ends at a column.
+priv fn Chart.right(mut g: Chart, end: i64, row: i64, text: str, color: str, max: i64) {
+    let fit = scene.charts.clip(text, max)
+    let _ = g.write_in(end - scene.charts.cells_of(fit), row, fit, color, max, false)
+}
+
+priv fn Chart.hit(mut g: Chart, col: i64, row: i64, w: i64, h: i64, index: u64) {
+    let c0 = std.num.max(col, 0)
+    let r0 = std.num.max(row, 0)
+    let c1 = std.num.min(col + w, g.cols)
+    let r1 = std.num.min(row + h, g.rows)
+    if c1 > c0 && r1 > r0 { g.hits.push(Hit { col: c0, row: r0, w: c1 - c0, h: r1 - r0, index }) }
+}
+
+priv fn wide_enough(cols: i64) -> i64 { std.num.max(cols, MIN_COLS) }
+
+/// A chart with nothing to show: one line that says so, and no axes.
+priv fn nothing(cols: i64) -> Chart {
+    let g = grid(cols, 1)
+    let _ = g.write(0, 0, EMPTY, INK3)
+    g
+}
+
+/// The mark under a cell, if any. Where marks share a cell, the one whose middle is nearest.
+pub fn hit_at(chart: Chart, col: i64, row: i64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near = std.f64.INFINITY
+    for h in chart.hits {
+        if col < h.col || col >= h.col + h.w || row < h.row || row >= h.row + h.h { continue }
+        let off = (col.to_f64() + 0.5 - (h.col.to_f64() + h.w.to_f64() / 2.0)).abs()
+        if off < near {
+            near = off
+            best = .Some(h.index)
+        }
+    }
+    best
+}
+
+// ---- numbers ----
+
+/// A number a chart can use: anything negative, missing or endless is 0.
+priv fn clean(v: f64) -> f64 { if v.is_finite() && v > 0.0 { v } else { 0.0 } }
+priv fn known(v: Option<f64>) -> f64 { if v is .Some(n) { clean(n) } else { 0.0 } }
+
+/// Where a byte first stands in a text.
+priv fn place_of(s: str, b: u8) -> Option<u64> {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() { if bytes[i] == b { return .Some(i) } }
+    .None
+}
+
+/// A number as plain digits, with an exponent only from 1e21 on.
+priv fn digits_of(v: f64) -> str {
+    let s: str = ""
+    std.text.push_f64_shortest_compact(mut s, v)
+    let .Some(e) = place_of(s, 'e') else { return s }
+    let power = std.num.parse_i64(s[e + 1..]) ?? 0
+    if power >= 21 { return "${s[..e]}e+$power" }
+    let out: str = ""
+    let after: i64 = -1
+    for c: u32 in s[..e].chars() {
+        if c == '.' { after = 0 } else {
+            std.text.push_scalar(mut out, c)
+            if after >= 0 { after += 1 }
+        }
+    }
+    for _ in std.num.max(after, 0)..power { out.push("0") }
+    out
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// An amount in words: "48m", "1h 05m", "under 1m", "312h", "7", "82%".
+pub fn amount(value: f64, unit: Unit) -> str {
+    let v = clean(value)
+    match unit {
+        .Percent => if v > 0.0 && v < 1.0 { "under 1%" } else { "${digits_of(base.round_up(v))}%" },
+        .Count => digits_of(if v.floor() == v { v } else { base.round_up(v * 10.0) / 10.0 }),
+        .Minutes => {
+            if v > 0.0 && v < 1.0 { return "under 1m" }
+            let m = (v + 0.000001).floor()
+            let h = (m / 60.0).floor()
+            if m < 60.0 { "${digits_of(m)}m" } else if h >= 100.0 { "${digits_of(h)}h" } else { "${digits_of(h)}h ${two((m % 60.0).to_i64())}m" }
+        }
+    }
+}
+
+/// An amount on an axis or in a key, with nothing after a whole hour: "2h", "1h 30m".
+priv fn tick_text(v: f64, unit: Unit) -> str {
+    if unit == .Minutes && v > 0.0 && v % 60.0 == 0.0 { "${digits_of(v / 60.0)}h" } else if v == 0.0 { "0" } else { scene.charts.amount(v, unit) }
+}
+
+const MINUTE_STEPS: [f64; 11] = [1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 180.0, 240.0, 360.0]
+/// A key has no line to count along, so its steps may be finer.
+const HEAT_STEPS: [f64; 16] = [1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0, 240.0, 300.0, 360.0]
+
+/// The smallest round step that covers `max` in at most `n` steps.
+priv fn step_for(max: f64, unit: Unit, n: i64, steps: [f64]) -> f64 {
+    let need = max / n.to_f64()
+    if unit == .Minutes {
+        for s in steps {
+            if s >= need - 0.000000001 { return s }
+        }
+    }
+    let scale = if unit == .Minutes { 60.0 } else { 1.0 }
+    let p: f64 = 1.0
+    loop {
+        for k in [1.0f64, 2.0, 2.5, 5.0] {
+            // Quarters only for percentages: 25, 50, 75, 100.
+            if k == 2.5 && !(unit == .Percent && p == 10.0) { continue }
+            if k * p * scale >= need - 0.000000001 { return k * p * scale }
+        }
+        p = p * 10.0
+    }
+}
+
+// ---- colour ----
+
+priv fn hex_digit(b: u8) -> Option<i64> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_i64()) } else if b >= 'a' && b <= 'f' { .Some((b - 'a').to_i64() + 10) } else if b >= 'A' && b <= 'F' {
+        .Some((b - 'A').to_i64() + 10)
+    } else { .None }
+}
+
+/// A colour's red, green and blue, 0 to 255, from "#rrggbb" or "rgb(r g b)".
+pub fn rgb_of(color: str) -> Option<[f64; 3]> {
+    let b: [u8] = color
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    if b.len() == 7 && b[0] == '#' {
+        for i in 0..3u64 {
+            let hi = hex_digit(b[1 + i * 2])?
+            let lo = hex_digit(b[2 + i * 2])?
+            out[i] = (hi * 16 + lo).to_f64()
+        }
+        return .Some(out)
+    }
+    if !color.starts_with("rgb(") { return .None }
+    let n: u64 = 0
+    let at: u64 = 4
+    while at < b.len() && n < 3 {
+        let end = at
+        while end < b.len() && (b[end] == '.' || (b[end] >= '0' && b[end] <= '9')) { end += 1 }
+        if end > at {
+            out[n] = std.num.parse_f64(color[at..end]) ?? 0.0
+            n += 1
+            at = end
+        } else { at += 1 }
+    }
+    if n == 3 { .Some(out) } else { .None }
+}
+
+/// A colour let back into the ground it is drawn on: k is how much of it stays. Any colour this cannot read is left as it is.
+pub fn dim(color: str, k: f64) -> str {
+    let .Some(c) = scene.charts.rgb_of(color) else { return color.clone() }
+    let g: [f64; 3] = [14.0, 13.0, 11.0]
+    "rgb(${round(g[0] + (c[0] - g[0]) * k)} ${round(g[1] + (c[1] - g[1]) * k)} ${round(g[2] + (c[2] - g[2]) * k)})"
+}
+
+/// The shade of the i-th of n marks that touch in a row, or in a ring, where the last touches the first too: no two neighbours share one or come close.
+/// Heavy and light go by turns, so neighbours are told apart without colour.
+pub fn shade_for(i: u64, n: u64, ring: bool) -> str {
+    let last = ring && n > 1 && i == n - 1
+    // Where a ring would close on the same shade or the next heaviest, its last slice steps aside.
+    let at = if last && n % 4 == 1 { 1 } else if last && n % 4 == 3 { 3 } else { i % 4 }
+    match at {
+        0 => scene.charts.shade(3),
+        1 => scene.charts.shade(0),
+        2 => scene.charts.shade(2),
+        _ => scene.charts.shade(1),
+    }
+}
+
+// ---- legend ----
+
+/// One entry of a legend: a name, and two cells that look like its mark.
+priv struct Key { name: str, a: Cell, b: Cell }
+
+/// A key for marks filled with one glyph.
+priv fn swatch(name: str, ch: str, color: str) -> Key {
+    Key { name: name.clone(), a: Cell { ch: ch.clone(), color: color.clone() }, b: Cell { ch: ch.clone(), color: color.clone() } }
+}
+
+/// A line's dashes and the gaps between them, in squares.
+@derive(Copy)
+priv struct Dash { on: i64, off: i64 }
+
+const GOAL_DASH: Dash = Dash { on: 3, off: 2 }
+
+/// The dashes of the i-th line, so lines that cross differ in more than colour.
+priv fn dash_of(i: u64) -> Dash {
+    match i % 3 {
+        0 => Dash { on: 1, off: 0 },
+        1 => Dash { on: 2, off: 1 },
+        _ => Dash { on: 1, off: 2 },
+    }
+}
+
+/// A key for a line with these dashes.
+priv fn line_key(name: str, color: str, d: Dash) -> Key {
+    let a: u32 = 0
+    let b: u32 = 0
+    for x in 0..SX {
+        let one = squares(x, x + 1, 4, 5)
+        if x % (d.on + d.off) < d.on { a = a | one }
+        if (SX + x) % (d.on + d.off) < d.on { b = b | one }
+    }
+    Key { name: name.clone(), a: cut(SOLID, color, a), b: cut(SOLID, color, b) }
+}
+
+/// Where each legend entry goes, row by row: as many to a row as fit.
+priv fn legend_rows(keys: [Key], cols: i64) -> Vec<Vec<u64>> {
+    let rows: Vec<Vec<u64>> = []
+    let at: i64 = 0
+    for i in 0..keys.len() {
+        let w = 3 + std.num.min(LABEL_MAX, scene.charts.cells_of(keys[i].name))
+        if rows.len() == 0 || at + 3 + w > cols {
+            rows.push([])
+            at = -3
+        }
+        let r = rows.len() - 1
+        rows[r].push(i)
+        at += 3 + w
+    }
+    rows
+}
+
+priv fn write_legend(mut g: Chart, keys: [Key], rows: [Vec<u64>]) {
+    for r in 0..rows.len() {
+        let at: i64 = 0
+        for i in rows[r] {
+            g.put(at, r.to_i64(), keys[i].a.clone())
+            g.put(at + 1, r.to_i64(), keys[i].b.clone())
+            at += 3
+            at += g.write_in(at, r.to_i64(), keys[i].name, INK2, std.num.min(LABEL_MAX, g.cols - at), false) + 3
+        }
+    }
+}
+
+// ---- charts with a height ----
+
+/// A place along a chart's bottom: its name in full for the readout, and what the axis says there.
+pub struct Point {
+    label: str = "",
+    /// Short text under the plot. When some points have one and some do not, only those are marked (the Mondays, say). None anywhere: `label` is used.
+    tick: Option<str> = .None,
+    /// Which ticks give way first when they do not all fit: those of the highest rank. 0, or none, stays longest.
+    rank: Option<i64> = .None,
+    /// A longer stretch that starts here, on a line of its own under the ticks: the month under its days, the year under its months. A hairline up the
+    /// plot marks where.
+    major: Option<str> = .None,
+    /// Points side by side with the same group are named once, by the first one's tick, between two marks on the ground line: a day's sessions.
+    group: Option<str> = .None,
+}
+
+@derive(Copy)
+priv struct Axis {
+    /// The value at the top of the plot.
+    top: f64,
+    step: f64,
+    rows: i64,
+    /// Cells kept on the left for the tick labels.
+    left: i64,
+}
+
+priv fn axis_for(max: f64, unit: Unit, rows: i64) -> Axis {
+    // A short plot has fewer ticks: two rows at least from one to the next.
+    let step = step_for(max, unit, std.num.max(std.num.min(TICKS, rows / 2), 1), MINUTE_STEPS)
+    let n = std.num.max((max / step - 0.000000001).ceil().to_i64(), 1)
+    let left: i64 = 0
+    for i in 0..n + 1 { left = std.num.max(left, scene.charts.cells_of(tick_text(i.to_f64() * step, unit))) }
+    // A whole number of rows to a tick, so a tick's line falls between two rows.
+    Axis { top: n.to_f64() * step, step, rows: n * std.num.max(round(rows.to_f64() / n.to_f64()), 1), left: left + 1 }
+}
+
+/// How high a value stands, in squares. Anything above zero shows.
+priv fn height_of(v: f64, axis: Axis) -> i64 { if v > 0.0 { std.num.max(round(v / axis.top * axis.rows.to_f64() * SY.to_f64()), 1) } else { 0 } }
+
+@derive(Copy)
+priv struct Places {
+    /// Squares from one place to the next, fractions allowed, so the places always fill the plot.
+    slot: f64,
+    /// Points averaged into one place, 1 unless there are too many to show.
+    group: u64,
+    count: u64,
+}
+
+/// Spreads n points over `cols` cells. A place is never under `least` squares: three for a column, two for the mark and one for the gap.
+priv fn places_for(n: u64, cols: i64, least: i64) -> Places {
+    let room = cols * SX
+    let group = std.num.max(ceil_div(n.to_i64() * least, room), 1).to_u64()
+    let count = (n + group - 1) / group
+    Places { slot: room.to_f64() / count.to_f64(), group, count }
+}
+
+/// The same places at a step of whole cells (of whole squares when a place is under a cell), so every mark and every gap is the same width at any density.
+priv fn even_places(p: Places) -> Places {
+    let cell = SX.to_f64()
+    Places { slot: if p.slot >= cell { (p.slot / cell).floor() * cell } else { p.slot.floor() }, ..p }
+}
+
+priv fn middle(p: Places, i: u64) -> f64 { (i.to_f64() + 0.5) * p.slot }
+
+/// A mark's first square and its width, the same for every place.
+priv fn mark_in(p: Places, i: u64, touching: bool) -> (i64, i64) {
+    let slot = p.slot.floor().to_i64()
+    let w = if touching { slot - 1 } else { std.num.min(COL_MAX * SX, slot - std.num.max(round(p.slot * 0.25), 1)) }
+    (round(middle(p, i) - w.to_f64() / 2.0), w)
+}
+
+/// The mean of each place's values, and none where it has none.
+priv fn gather(values: [Option<f64>], p: Places) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for i in 0..p.count {
+        let sum: f64 = 0.0
+        let n: u64 = 0
+        for k in (i * p.group)..std.num.min(((i + 1) * p.group), values.len()) {
+            if values[k] is .Some(v) && v.is_finite() {
+                sum += clean(v)
+                n += 1
+            }
+        }
+        out.push(if n > 0 { .Some(sum / n.to_f64()) } else { .None })
+    }
+    out
+}
+
+priv fn all_known(values: [f64]) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for v in values { out.push(.Some(v)) }
+    out
+}
+
+priv struct Frame {
+    g: Chart,
+    axis: Axis,
+    places: Places,
+    /// First row and column of the plot, and its width in cells.
+    top: i64,
+    left: i64,
+    width: i64,
+}
+
+/// A text with its place under the plot.
+priv struct Laid { row: i64, col: i64, text: str }
+
+/// A text wanted at a place, in cells from the plot's left edge.
+priv struct Want { text: str, at: f64, rank: i64 }
+
+/// What stands under the plot.
+priv struct Under {
+    rows: i64,
+    texts: Vec<Laid>,
+    /// Marks down from the ground line where one group of places ends and the next starts, in squares from the plot's left edge.
+    marks: Vec<i64>,
+    /// Hairlines up the plot where a longer stretch starts, in squares from the plot's left edge.
+    lines: Vec<i64>,
+}
+
+/// Puts the wanted texts of rank `most` or less, every `every`-th of them, on so many rows by turns, or gives none when two would touch. With `skip`, one
+/// that does not fit is left out instead.
+priv fn lay(wants: [Want], most: i64, every: u64, rows: u64, width: i64, skip: bool) -> Option<Vec<Laid>> {
+    let ends: Vec<i64> = Vec.filled(rows, -1)
+    let out: Vec<Laid> = []
+    let seen: u64 = 0
+    let i: u64 = 0
+    for w in wants {
+        if w.rank > most { continue }
+        seen += 1
+        if (seen - 1) % every != 0 { continue }
+        let row = i % rows
+        i += 1
+        let text = scene.charts.clip(w.text, width)
+        let cells = scene.charts.cells_of(text)
+        let col = std.num.min(std.num.max(round(w.at - cells.to_f64() / 2.0), 0), width - cells)
+        if col < ends[row] {
+            if skip { continue }
+            return .None
+        }
+        ends[row] = col + cells + 1
+        out.push(Laid { row: row.to_i64(), col, text })
+    }
+    .Some(out)
+}
+
+/// What stands under the plot. Ticks: one row when they all fit. When they do not, those of the highest rank give way, rank by rank, and then as many as
+/// fit at even steps. A few named places with no rank (bins) may take two rows by turns instead. Groups: a mark on the ground line between two, and each
+/// group's name between its marks, where it fits.
+/// Longer stretches (months, years): a row of their own at the bottom, each name starting where its stretch does.
+priv fn under(points: [Point], p: Places, width: i64) -> Under {
+    let grouped = false
+    let marked = false
+    let ranked = false
+    for q in points {
+        if q.group is .Some(_) { grouped = true }
+        if q.tick is .Some(_) { marked = true }
+        if q.rank is .Some(_) || q.major is .Some(_) { ranked = true }
+    }
+    let marks: Vec<i64> = []
+    let wants: Vec<Want> = []
+    let highest: i64 = 0
+    let i: u64 = 0
+    while i < points.len() {
+        let end = i + 1
+        let at = 0.0
+        if grouped {
+            while end < points.len() && points[end].group == points[i].group { end += 1 }
+            let x0 = round((i / p.group).to_f64() * p.slot)
+            let x1 = round(((end - 1) / p.group + 1).to_f64() * p.slot)
+            if marks.len() == 0 || marks[marks.len() - 1] != x0 { marks.push(x0) }
+            marks.push(x1)
+            at = (x0 + x1).to_f64() / 2.0 / SX.to_f64()
+        } else { at = middle(p, i / p.group) / SX.to_f64() }
+        let text = if grouped || marked { points[i].tick.clone() ?? "" } else { points[i].label.clone() }
+        if text.len() > 0 {
+            let rank = points[i].rank ?? 0
+            highest = std.num.max(highest, rank)
+            wants.push(Want { text, at, rank })
+        }
+        i = end
+    }
+    let ticks: Option<Vec<Laid>> = lay(wants, highest, 1, 1, width, grouped)
+    // Two rows only for a few named places (bins). A long row of dates is thinned instead.
+    if (ticks is .None) && points.len() <= 12 && !ranked { ticks = lay(wants, highest, 1, 2, width, false) }
+    let rank = highest - 1
+    while (ticks is .None) && rank >= 0 {
+        ticks = lay(wants, rank, 1, 1, width, false)
+        rank -= 1
+    }
+    let every: u64 = 2
+    while ticks is .None {
+        ticks = lay(wants, 0, every, 1, width, false)
+        every += 1
+    }
+    let texts: Vec<Laid> = (move ticks) ?? []
+    let tick_rows: i64 = 1
+    for t in texts { tick_rows = std.num.max(tick_rows, t.row + 1) }
+    let lines: Vec<i64> = []
+    let majors: Vec<Laid> = []
+    // Whether the last name is of the stretch the plot opens in the middle of.
+    let opens = false
+    for i in 0..points.len() {
+        let name = points[i].major.clone() ?? ""
+        if name.len() == 0 { continue }
+        let x = round((i / p.group).to_f64() * p.slot)
+        let text = scene.charts.clip(name, width)
+        let col = std.num.min(x / SX, width - scene.charts.cells_of(text))
+        let n = majors.len()
+        if n > 0 && majors[n - 1].col + scene.charts.cells_of(majors[n - 1].text) + 1 > col {
+            // The stretch the plot opens in the middle of gives way to the first whole one. Any other keeps its place and the next goes unnamed.
+            if !opens {
+                if x > 0 { lines.push(x) }
+                continue
+            }
+            majors.truncate(n - 1)
+        }
+        majors.push(Laid { row: tick_rows, col, text })
+        opens = x == 0
+        if x > 0 { lines.push(x) }
+    }
+    let rows = tick_rows + if majors.len() > 0 { 1 } else { 0 }
+    for m in move majors { texts.push(m) }
+    Under { rows, texts, marks, lines }
+}
+
+/// How a chart with a height is framed.
+priv struct FrameLook {
+    height: Option<i64>,
+    /// The most rows the whole chart may take. The plot gives way, row by row, down to its fewest.
+    fit: Option<i64>,
+    /// Cells kept free on the right.
+    right: i64 = 0,
+    /// Steps the places by whole cells and ends the plot with the last of them, so the few cells left over do not look like one more empty place.
+    even: bool = false,
+    /// The least squares a place may have: 3 for columns, 1 where only a line or the ground under it is drawn.
+    least: i64 = 3,
+}
+
+/// The grid with its ticks and ground line, before any mark: legend on top, a row for the top tick's label, the plot, then the places' names.
+priv fn frame(cols: i64, points: [Point], max: f64, unit: Unit, keys: [Key], look: FrameLook) -> Frame {
+    let legend = legend_rows(keys, cols)
+    let top = legend.len().to_i64() + (if legend.len() > 0 { 1 } else { 0 }) + 1
+    let height = look.height ?? PLOT_ROWS
+    let rows = height
+    loop {
+        let axis = axis_for(max, unit, rows)
+        let room = cols - axis.left - look.right
+        let places = places_for(points.len(), room, look.least)
+        if look.even { places = even_places(places) }
+        let width = if look.even { (places.slot * places.count.to_f64() / SX.to_f64()).ceil().to_i64() } else { room }
+        let below = under(points, places, width)
+        let note: i64 = if places.group > 1 { 1 } else { 0 }
+        let all = top + axis.rows + below.rows + note
+        // A short window: the plot is as tall as leaves the whole chart in sight.
+        if look.fit is .Some(fit) && all > fit && rows - 1 >= PLOT_MIN {
+            rows -= 1
+            continue
+        }
+        let g = grid(cols, all)
+        write_legend(mut g, keys, legend)
+        let x0 = axis.left * SX
+        let x1 = (axis.left + width) * SX
+        let floor = (top + axis.rows) * SY
+        for x in below.lines { g.fill(x0 + x, x0 + x + 1, top * SY, floor, SOLID, GRID) }
+        let i: i64 = 0
+        let v: f64 = 0.0
+        while v <= axis.top + 0.000000001 {
+            // The tick's line runs along the top edge of the row below it, and its label stands on the line.
+            let row = top + axis.rows - round(v / axis.top * axis.rows.to_f64())
+            g.fill(x0, x1, row * SY, row * SY + 1, SOLID, if i == 0 { BASE } else { GRID })
+            g.right(axis.left - 1, row - 1, tick_text(v, unit), INK3, axis.left - 1)
+            i += 1
+            v = i.to_f64() * axis.step
+        }
+        // Half a row down from the ground line, between the names.
+        for m in below.marks {
+            let x = x0 + std.num.min(m, width * SX - 1)
+            g.fill(x, x + 1, floor, floor + SY / 2, SOLID, BASE)
+        }
+        for t in below.texts { let _ = g.write_in(axis.left + t.col, top + axis.rows + t.row, t.text, INK3, width - t.col, true) }
+        if note > 0 { let _ = g.write(0, g.rows - 1, "Shown as averages of ${places.group}.", INK3) }
+        break Frame { g: move g, axis, places, top, left: axis.left, width }
+    }
+}
+
+/// Every point picks its place from top to bottom, so a small bar is as easy to point at as a tall one.
+priv fn place_hits(mut f: Frame, points: u64) {
+    let cell = SX.to_f64()
+    for i in 0..points {
+        let place = (i / f.places.group).to_f64()
+        let c0 = (place * f.places.slot / cell + 0.000000001).floor().to_i64()
+        let c1 = ((place + 1.0) * f.places.slot / cell - 0.000000001).ceil().to_i64()
+        f.g.hit(f.left + c0, f.top, c1 - c0, f.axis.rows, i)
+    }
+}
+
+/// Writes each column's value on top of it: all of them when they fit side by side, else only the tallest.
+priv fn column_values(mut f: Frame, totals: [Option<f64>], unit: Unit, only_tallest: bool) {
+    let texts: Vec<str> = []
+    let widest: i64 = 0
+    let tallest: u64 = 0
+    for i in 0..totals.len() {
+        let v = known(totals[i])
+        let text = if v > 0.0 { scene.charts.amount(v, unit) } else { "" }
+        widest = std.num.max(widest, scene.charts.cells_of(text))
+        texts.push(text)
+        if v > known(totals[tallest]) { tallest = i }
+    }
+    let all = !only_tallest && texts.len() <= VALUED && (widest * SX).to_f64() < f.places.slot
+    for i in 0..texts.len() {
+        if texts[i].len() == 0 || (!all && i != tallest) { continue }
+        let w = scene.charts.cells_of(texts[i])
+        let col = f.left + std.num.min(std.num.max(round(middle(f.places, i) / SX.to_f64() - w.to_f64() / 2.0), 0), f.width - w)
+        // On top of a tick's line, never on another mark: where its neighbours stand as tall, the row above them.
+        let row = f.top + f.axis.rows - ceil_div(height_of(known(totals[i]), f.axis), SY) - 1
+        let tries: u64 = 0
+        while row >= f.top - 1 && tries < 3 {
+            let clear = true
+            for c in col..col + w {
+                let cell = f.g.at(c, row)
+                if !is_blank(cell) && cell.color != GRID { clear = false }
+            }
+            if clear {
+                let _ = f.g.write_in(col, row, texts[i], INK, w, false)
+                break
+            }
+            row -= 1
+            tries += 1
+        }
+    }
+}
+
+// ---- what a chart is asked for ----
+
+/// Rows of names with bars to the right, or columns along time.
+@derive(Copy, Eq, Show)
+pub enum Direction { Rows, Columns }
+
+/// A bar, with what a point says of its place.
+pub struct Bar {
+    label: str,
+    value: f64,
+    tick: Option<str> = .None,
+    rank: Option<i64> = .None,
+    major: Option<str> = .None,
+    group: Option<str> = .None,
+    /// None: the chart's own colour.
+    color: Option<str> = .None,
+    /// Added to the bar's sentence, as in "Best day".
+    note: Option<str> = .None,
+    /// What the value is out of, for a row: the rest of the way there is drawn as a faint track, and the value reads "4 of 5".
+    of: Option<f64> = .None,
+}
+
+pub struct BarSpec {
+    cols: i64,
+    unit: Unit,
+    bars: Vec<Bar>,
+    direction: Direction = .Rows,
+    color: Option<str> = .None,
+    /// Rows of plot, for columns.
+    height: Option<i64> = .None,
+    /// The most rows the whole chart may take, for a chart with a height: its plot gives way to fit.
+    fit: Option<i64> = .None,
+}
+
+pub struct Series {
+    name: str,
+    color: Option<str> = .None,
+    /// One value for each point. None: nothing is known there, and a line breaks.
+    values: Vec<Option<f64>>,
+}
+
+pub struct StackedSpec {
+    cols: i64,
+    unit: Unit,
+    points: Vec<Point>,
+    series: Vec<Series>,
+    direction: Direction = .Rows,
+    height: Option<i64> = .None,
+    fit: Option<i64> = .None,
+}
+
+/// How a line chart draws a series: a line, quiet columns behind the lines, or the quiet ground under where a line would run, with no line of its own
+/// (many points, where columns would be slivers).
+@derive(Copy, Eq, Show)
+pub enum LineAs { Line, Columns, Ground }
+
+pub struct LineSeries {
+    name: str,
+    color: Option<str> = .None,
+    values: Vec<Option<f64>>,
+    shown: LineAs = .Line,
+    /// For columns: the points whose column is drawn at full strength, as the days that reached their goal. Empty: none.
+    lit: Vec<bool> = [],
+    /// The key's name for those columns.
+    lit_name: Option<str> = .None,
+}
+
+/// The goal at each point, drawn as steps. None or 0: none there.
+pub struct Goal { name: str, values: Vec<Option<f64>> }
+
+pub struct LineSpec {
+    cols: i64,
+    unit: Unit,
+    points: Vec<Point>,
+    series: Vec<LineSeries>,
+    goal: Option<Goal> = .None,
+    height: Option<i64> = .None,
+    fit: Option<i64> = .None,
+}
+
+pub struct Slice { label: str, value: f64, color: str }
+
+pub struct DonutSpec {
+    cols: i64,
+    unit: Unit,
+    slices: Vec<Slice>,
+    /// Said under the total in the middle, as in "in all".
+    center: Option<str> = .None,
+}
+
+/// A day of a calendar: its local date, YYYY-MM-DD, the date in words, and its value.
+pub struct Day { date: str, label: str, value: f64 }
+
+pub struct CalendarSpec { cols: i64, unit: Unit, days: Vec<Day>, color: Option<str> = .None }
+
+/// `values[weekday][hour]`, Monday first.
+pub struct HourSpec { cols: i64, unit: Unit, values: Vec<Vec<f64>>, color: Option<str> = .None }
+
+/// What one of the things counted is called, and more than one.
+pub struct Noun { one: str, many: str }
+
+pub struct HistogramSpec {
+    cols: i64,
+    unit: Unit,
+    bins: Vec<Bar>,
+    /// What one of them is, in a sentence: "run", "runs".
+    noun: Option<Noun> = .None,
+    color: Option<str> = .None,
+    height: Option<i64> = .None,
+    fit: Option<i64> = .None,
+    /// The first bin that counts for more (runs long enough to be lock-in): it and the ones after are solid at full strength, the ones before woven and
+    /// fainter.
+    from: u64 = 0,
+}
+
+/// How far along a tile's value is: a bar under the note, filled to `value` of `of`.
+pub struct Progress { value: f64, of: f64, color: Option<str> = .None }
+
+pub struct Tile {
+    label: str,
+    /// "14h 20m", "82%", "6 days": the digits are drawn large.
+    value: str,
+    note: Option<str> = .None,
+    meter: Option<Progress> = .None,
+}
+
+priv fn points_of(bars: [Bar]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for b in bars { out.push(Point { label: b.label.clone(), tick: b.tick.clone(), rank: b.rank, major: b.major.clone(), group: b.group.clone() }) }
+    out
+}
+
+priv fn or_accent(color: Option<str>) -> str { color.clone() ?? ACCENT }
+
+priv fn greatest(values: [f64]) -> f64 {
+    let most: f64 = 0.0
+    for v in values { most = most.max(v) }
+    most
+}
+
+// ---- time along the bottom ----
+
+/// A day or a week of a chart along time: local dates, YYYY-MM-DD, ends included.
+pub struct Span { from: str, to: str }
+
+/// A step of a chart along time.
+@derive(Copy, Eq, Show)
+pub enum Step { Day, Week }
+
+const WEEKDAYS: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+const WEEKDAY_NAMES: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv fn number_in(date: str, from: u64, to: u64) -> u64 { std.num.parse_u64(date[from..to]) ?? 0 }
+/// A date's month, 0 to 11.
+priv fn month_of(date: str) -> u64 { number_in(date, 5, 7) - 1 }
+/// 0 Monday to 6 Sunday, from a day's number. 1 January 1970 was a Thursday.
+priv fn weekday_of(n: i64) -> i64 { std.i64.rem_floor(n + 3, 7) }
+
+/// What stands under a chart along time, for each of its days or weeks, as points whose label the caller fills in. A few days: each by its weekday and
+/// number ("Mon 21"). More: the Mondays by their number, with the months on the line below. Weeks: the months, with the years on the line below. When the
+/// months do not all fit the quarters stay, then the half years, then each January. The first month or year is named where the chart starts, and with its
+/// year when the days cross into another.
+pub fn time_axis(spans: [Span], step: Step) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let n = spans.len()
+    let years = n > 0 && spans[0].from[0..4] != spans[n - 1].to[0..4]
+    for i in 0..n {
+        let from: str = spans[i].from.clone()
+        let to: str = spans[i].to.clone()
+        if step == .Day {
+            let weekday = weekday_of(base.zone.day_number(from)).to_u64()
+            let number = number_in(from, 8, 10)
+            let month = month_of(from)
+            let major: Option<str> = .None
+            if i == 0 || number == 1 {
+                major = .Some(if years && (i == 0 || month == 0) { "${MONTHS[month]} ${from[0..4]}" } else { MONTHS[month].clone() })
+            }
+            let tick: Option<str> = if n <= FEW_DAYS { .Some("${WEEKDAYS[weekday]} $number") } else if weekday == 0 { .Some("$number") } else { .None }
+            out.push(Point { tick, major })
+            continue
+        }
+        // The week the first of a month falls in names the month, and the week 1 January falls in the year.
+        let starts = from[8..] == "01" || from[0..7] != to[0..7]
+        let month = month_of(to)
+        let tick: Option<str> = if starts { .Some(MONTHS[month].clone()) } else { .None }
+        let rank: i64 = if month == 0 { 0 } else if month % 6 == 0 { 1 } else if month % 3 == 0 { 2 } else { 3 }
+        let major: Option<str> = if starts && month == 0 { .Some(to[0..4].clone()) } else if i == 0 { .Some(from[0..4].clone()) } else { .None }
+        out.push(Point { tick, rank: .Some(rank), major })
+    }
+    out
+}
+
+/// For each stretch of days (a week, say), the mean of the values from `window` days back to its last day: a smoothed line through a jagged one.
+/// `ends[i]` is the index in `values` of stretch i's last day, below 0 for a stretch before any. None where fewer than `least` days lie that far back, so the line starts once it means
+/// something.
+pub fn trailing_mean(values: [f64], ends: [i64], window: u64, least: u64) -> Vec<Option<f64>> {
+    let sums: Vec<f64> = [0.0]
+    let sum: f64 = 0.0
+    for v in values {
+        sum += clean(v)
+        sums.push(sum)
+    }
+    let out: Vec<Option<f64>> = []
+    for end in ends {
+        let to = if end < 0 { 0 } else { std.num.min(end.to_u64() + 1, values.len()) }
+        let from = if to > window { to - window } else { 0 }
+        out.push(if to - from >= std.num.max(least, 1) { .Some((sums[to] - sums[from]) / (to - from).to_f64()) } else { .None })
+    }
+    out
+}
+
+// ---- bars ----
+
+/// A mark in words: whatever the caller named it, or notes about it, is set apart from the numbers.
+priv fn sentence(name: str, text: str, note: str) -> str {
+    let end = if note.len() > 0 { " ${scene.charts.isolate(note)}." } else { "" }
+    "${scene.charts.isolate(name)}: $text.$end"
+}
+
+priv struct Part { value: f64, color: str, shade: str }
+priv struct Row {
+    label: str,
+    total: f64,
+    parts: Vec<Part>,
+    /// What the total is out of.
+    of: Option<f64> = .None,
+}
+
+/// A row's amount: "4 of 5" where it is out of something.
+priv fn row_text(r: Row, unit: Unit) -> str {
+    if r.of is .Some(of) { "${scene.charts.amount(r.total, unit)} of ${scene.charts.amount(of, unit)}" } else if r.total > 0.0 { scene.charts.amount(r.total, unit) } else { "0" }
+}
+
+/// Names on the left, bars from one line, each total at its bar's end.
+priv fn rows_of(cols: i64, rows: [Row], unit: Unit, keys: [Key], thick: i64) -> Chart {
+    let legend = legend_rows(keys, cols)
+    let top = legend.len().to_i64() + if legend.len() > 0 { 1 } else { 0 }
+    let pitch = 1 + BAR_GAP
+    let g = grid(cols, top + rows.len().to_i64() * pitch - BAR_GAP)
+    write_legend(mut g, keys, legend)
+    let name: i64 = 0
+    let value: i64 = 0
+    let max: f64 = 0.0
+    for r in rows {
+        name = std.num.max(name, scene.charts.cells_of(r.label))
+        value = std.num.max(value, scene.charts.cells_of(row_text(r, unit)))
+        max = max.max(r.total).max(r.of ?? 0.0)
+    }
+    name = std.num.min(std.num.min(name, LABEL_MAX), (cols.to_f64() * LABEL_SHARE).floor().to_i64())
+    let left = name + 2
+    let room = (cols - left - value - 1) * SX
+    let y0 = (SY - thick) / 2
+    let y1 = (SY + thick) / 2
+    for i in 0..rows.len() {
+        let y = top + i.to_i64() * pitch
+        let _ = g.write_in(0, y, rows[i].label, INK2, name, false)
+        let sum: f64 = 0.0
+        let at: i64 = 0
+        let parts = rows[i].parts.clone()
+        for k in 0..parts.len() {
+            if parts[k].value <= 0.0 { continue }
+            sum += parts[k].value
+            let end = std.num.min(std.num.max(at + 1, round(sum / max * room.to_f64())), room)
+            // Two parts that touch keep a gap of one square.
+            let more = false
+            for q in k + 1..parts.len() { if parts[q].value > 0.0 { more = true } }
+            g.fill(left * SX + at, left * SX + (if more && end - at > 1 { end - 1 } else { end }), y * SY + y0, y * SY + y1, parts[k].shade, parts[k].color)
+            at = end
+        }
+        if rows[i].of is .Some(of) {
+            // The rest of the way: a faint track, a square clear of the bar.
+            let end = std.num.min(room, round(of / max * room.to_f64()))
+            let from = if at > 0 { at + 1 } else { 0 }
+            let color = if parts.len() > 0 { parts[0].color.clone() } else { ACCENT }
+            if end - from >= 2 { g.fill(left * SX + from, left * SX + end, y * SY + y0, y * SY + y1, scene.charts.shade(0), scene.charts.dim(color, TRACK)) }
+            at = std.num.max(at, end)
+        }
+        let _ = g.write(left + ceil_div(at, SX) + (if at > 0 { 1 } else { 0 }), y, row_text(rows[i], unit), if rows[i].total > 0.0 { INK } else { INK3 })
+        g.hit(0, y, cols, 1, i)
+    }
+    g
+}
+
+/// Bars: rows of names with bars to the right, or columns along time.
+pub fn bar_chart(spec: BarSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let values: Vec<f64> = []
+    let out_of = false
+    for b in spec.bars {
+        values.push(clean(b.value))
+        if known(b.of) > 0.0 { out_of = true }
+    }
+    let max = greatest(values)
+    // A row that is out of something has a track to show even when nothing of it is there yet.
+    if max == 0.0 && !(spec.direction == .Rows && out_of) { return nothing(cols) }
+    let plain = or_accent(spec.color)
+    if spec.direction == .Columns {
+        let f = frame(cols, points_of(spec.bars), max, spec.unit, [], FrameLook { height: spec.height, fit: spec.fit })
+        let marks: Vec<Ink> = []
+        for i in 0..f.places.count { marks.push(Ink { ch: SOLID, color: spec.bars[i * f.places.group].color.clone() ?? plain.clone() }) }
+        let all = all_known(values)
+        columns(mut f, all, marks, false)
+        column_values(mut f, gather(all, f.places), spec.unit, false)
+        place_hits(mut f, values.len())
+        for i in 0..values.len() {
+            f.g.marks.push(sentence(spec.bars[i].label, scene.charts.amount(values[i], spec.unit), spec.bars[i].note.clone() ?? ""))
+        }
+        return f.g
+    }
+    let rows: Vec<Row> = []
+    for i in 0..values.len() {
+        let b = spec.bars[i].clone()
+        let of: Option<f64> = if b.of is .Some(n) { .Some(values[i].max(clean(n))) } else { .None }
+        rows.push(Row { label: b.label, total: values[i], parts: [Part { value: values[i], color: b.color ?? plain.clone(), shade: SOLID }], of })
+    }
+    let g = rows_of(cols, rows, spec.unit, [], BAR)
+    for i in 0..rows.len() { g.marks.push(sentence(rows[i].label, row_text(rows[i], spec.unit), spec.bars[i].note.clone() ?? "")) }
+    g
+}
+
+/// The fill and colour of one place's column.
+priv struct Ink { ch: str, color: str }
+
+/// One column a place, standing on the ground line.
+priv fn columns(mut f: Frame, values: [Option<f64>], inks: [Ink], touching: bool) {
+    let floor = (f.top + f.axis.rows) * SY
+    let means = gather(values, f.places)
+    for i in 0..means.len() {
+        let h = height_of(known(means[i]), f.axis)
+        let (x, w) = mark_in(f.places, i, touching)
+        if h > 0 { f.g.fill(f.left * SX + x, f.left * SX + x + w, floor - h, floor, inks[i].ch, inks[i].color) }
+    }
+}
+
+priv fn value_at(values: [Option<f64>], i: u64) -> Option<f64> { if i < values.len() { values[i] } else { .None } }
+
+/// Bars in parts, one for each series.
+pub fn stacked_bar_chart(spec: StackedSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let unit = spec.unit
+    let n = spec.series.len()
+    let totals: Vec<f64> = []
+    for i in 0..spec.points.len() {
+        let sum: f64 = 0.0
+        for s in spec.series { sum += known(value_at(s.values, i)) }
+        totals.push(sum)
+    }
+    let max = greatest(totals)
+    if max == 0.0 { return nothing(cols) }
+    let inks: Vec<Ink> = []
+    let keys: Vec<Key> = []
+    for i in 0..n {
+        let ink = Ink { ch: scene.charts.shade_for(i, n, false), color: or_accent(spec.series[i].color) }
+        keys.push(swatch(spec.series[i].name, ink.ch, ink.color))
+        inks.push(ink)
+    }
+    let g = if spec.direction == .Columns {
+        let f = frame(cols, spec.points, max, unit, keys, FrameLook { height: spec.height, fit: spec.fit })
+        let floor = (f.top + f.axis.rows) * SY
+        let parts: Vec<Vec<Option<f64>>> = []
+        for s in spec.series {
+            let all: Vec<Option<f64>> = []
+            for i in 0..spec.points.len() { all.push(.Some(known(value_at(s.values, i)))) }
+            parts.push(gather(all, f.places))
+        }
+        let sums: Vec<Option<f64>> = []
+        for i in 0..f.places.count {
+            let (x, w) = mark_in(f.places, i, false)
+            let sum: f64 = 0.0
+            let done: i64 = 0
+            for s in 0..n {
+                let v = known(parts[s][i])
+                if v == 0.0 { continue }
+                sum += v
+                let h = std.num.min(f.axis.rows * SY, std.num.max(done + 1, height_of(sum, f.axis)))
+                let more = false
+                for q in s + 1..n { if known(parts[q][i]) > 0.0 { more = true } }
+                f.g.fill(f.left * SX + x, f.left * SX + x + w, floor - (if more && h - done > 1 { h - 1 } else { h }), floor - done, inks[s].ch, inks[s].color)
+                done = h
+            }
+            sums.push(.Some(sum))
+        }
+        column_values(mut f, sums, unit, false)
+        place_hits(mut f, spec.points.len())
+        f.g
+    } else {
+        let rows: Vec<Row> = []
+        for i in 0..totals.len() {
+            let parts: Vec<Part> = []
+            for s in 0..n { parts.push(Part { value: known(value_at(spec.series[s].values, i)), color: inks[s].color.clone(), shade: inks[s].ch.clone() }) }
+            rows.push(Row { label: spec.points[i].label.clone(), total: totals[i], parts })
+        }
+        rows_of(cols, rows, unit, keys, if n > 1 { BAR_PARTS } else { BAR })
+    }
+    for i in 0..totals.len() {
+        let some: str = ""
+        for s in spec.series {
+            let v = known(value_at(s.values, i))
+            if v <= 0.0 { continue }
+            if some.len() > 0 { some.push(", ") }
+            some.push("${scene.charts.isolate(s.name)} ${scene.charts.amount(v, unit)}")
+        }
+        g.marks.push(sentence(spec.points[i].label, scene.charts.amount(totals[i], unit), some))
+    }
+    g
+}
+
+/// Columns that touch, one a bin.
+pub fn histogram(spec: HistogramSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let values: Vec<f64> = []
+    for b in spec.bins { values.push(clean(b.value)) }
+    let max = greatest(values)
+    if max == 0.0 { return nothing(cols) }
+    let f = frame(cols, points_of(spec.bins), max, spec.unit, [], FrameLook { height: spec.height, fit: spec.fit, even: true })
+    // Where columns stand for several bins none is told from the next.
+    let told = f.places.group == 1
+    let plain = or_accent(spec.color)
+    let inks: Vec<Ink> = []
+    // With a threshold, texture and strength both say which side a bin is on: woven and fainter under it, solid from it.
+    for i in 0..f.places.count {
+        let color = spec.bins[i].color.clone() ?? plain.clone()
+        inks.push(Ink {
+            ch: if told && spec.from > 0 && i >= spec.from { SOLID } else { BIN },
+            color: if told && i < spec.from { scene.charts.dim(color, FAINT) } else { color },
+        })
+    }
+    let all = all_known(values)
+    columns(mut f, all, inks, true)
+    column_values(mut f, gather(all, f.places), spec.unit, false)
+    place_hits(mut f, values.len())
+    for i in 0..values.len() {
+        let noun = if spec.noun is .Some(w) { if values[i] == 1.0 { " ${w.one}" } else { " ${w.many}" } } else { "" }
+        f.g.marks.push(sentence(spec.bins[i].label, "${scene.charts.amount(values[i], spec.unit)}$noun", spec.bins[i].note.clone() ?? ""))
+    }
+    f.g
+}
+
+// ---- lines ----
+
+/// Where a series' line runs: the square it is in for every square across the plot, straight from point to point and missing where a value is. Lines are
+/// cut from full blocks, as exact as the columns behind them.
+priv fn path_of(f: Frame, values: [Option<f64>]) -> Vec<Option<i64>> {
+    let floor = (f.top + f.axis.rows) * SY
+    let out: Vec<Option<i64>> = []
+    for x in 0..f.width * SX {
+        let at = (x.to_f64() + 0.5) / f.places.slot - 0.5
+        // The square nearest a point shows the point, so a lone value and the last one are drawn.
+        let near = round(at).to_f64()
+        let u = if (at - near).abs() * f.places.slot <= 0.5 { near } else { at }
+        let i = u.floor().to_i64()
+        let a: Option<f64> = if i >= 0 { value_at(values, i.to_u64()) } else { .None }
+        let b: Option<f64> = if u == i.to_f64() { a } else if i + 1 >= 0 { value_at(values, (i + 1).to_u64()) } else { .None }
+        out.push(if a is .Some(va) && b is .Some(vb) {
+            .Some(floor - 1 - round((va + (vb - va) * (u - i.to_f64())) / f.axis.top * f.axis.rows.to_f64() * SY.to_f64()))
+        } else { .None })
+    }
+    out
+}
+
+/// A square across a line's way, and the squares the line takes there, top and bottom.
+@derive(Copy)
+priv struct Stroke { x: i64, y0: i64, y1: i64 }
+
+@derive(Copy)
+priv struct Spot { x: i64, y: i64 }
+
+/// A path drawn a square thick, in dashes. Gives the square it ends in. `cased` keeps a square of air round it.
+priv fn trace(mut f: Frame, path: [Option<i64>], d: Dash, color: str, cased: bool) -> Option<Spot> {
+    let strokes: Vec<Stroke> = []
+    let end: Option<Spot> = .None
+    let was: Option<i64> = .None
+    for i in 0..path.len() {
+        let .Some(y) = path[i] else {
+            was = .None
+            continue
+        }
+        // Down or up to the square beside the one before, so a steep line has no holes.
+        let from = if was is .Some(w) { if w == y { y } else if w < y { w + 1 } else { w - 1 } } else { y }
+        let x = i.to_i64()
+        if x % (d.on + d.off) < d.on { strokes.push(Stroke { x: f.left * SX + x, y0: std.num.min(y, from), y1: std.num.max(y, from) + 1 }) }
+        was = .Some(y)
+        end = .Some(Spot { x: f.left * SX + x, y })
+    }
+    // The air first, all along, so it never takes a square of the line itself.
+    if cased {
+        let floor = (f.top + f.axis.rows) * SY
+        for s in strokes { f.g.clear(s.x - 1, s.x + 2, std.num.max(f.top * SY, s.y0 - 1), std.num.min(floor, s.y1 + 1)) }
+        // And round the dot the line ends in.
+        if end is .Some(e) { f.g.clear(e.x - 2, e.x + 4, e.y - 2, std.num.min(floor, e.y + 4)) }
+    }
+    for s in strokes { f.g.fill(s.x, s.x + 1, s.y0, s.y1, SOLID, color) }
+    end
+}
+
+/// A label beside the plot, wanted on a row.
+priv struct Side { row: i64, text: str, color: str }
+
+/// Lines over time, with quiet columns or a quiet ground behind them and a goal drawn as steps.
+pub fn line_chart(spec: LineSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let unit = spec.unit
+    let n = spec.points.len()
+    let count = spec.series.len()
+    let most: f64 = 0.0
+    let seen: Vec<Vec<Option<f64>>> = []
+    for s in spec.series {
+        let all: Vec<Option<f64>> = []
+        for i in 0..n {
+            let v: Option<f64> = if value_at(s.values, i) is .Some(x) { .Some(clean(x)) } else { .None }
+            most = most.max(known(v))
+            all.push(v)
+        }
+        seen.push(all)
+    }
+    if most == 0.0 { return nothing(cols) }
+    let goals: Vec<f64> = []
+    let goal_name: str = ""
+    for i in 0..n { goals.push(if spec.goal is .Some(g) { known(value_at(g.values, i)) } else { 0.0 }) }
+    let aimed = spec.goal is .Some(_) && greatest(goals) > 0.0
+    if spec.goal is .Some(g) { goal_name = g.name.clone() }
+    // A goal with no name is not drawn.
+    if goal_name.len() == 0 { aimed = false }
+
+    let keys: Vec<Key> = []
+    let dashes: Vec<Dash> = []
+    let lines: u64 = 0
+    let ground = false
+    let columned = false
+    for s in spec.series {
+        let color = or_accent(s.color)
+        let dash = dash_of(lines)
+        dashes.push(dash)
+        if s.shown == .Line {
+            keys.push(line_key(s.name, color, dash))
+            lines += 1
+            continue
+        }
+        if s.shown == .Columns { columned = true } else { ground = true }
+        keys.push(swatch(s.name, "▆", scene.charts.dim(color, QUIET)))
+        let any = false
+        for i in 0..std.num.min(n, s.lit.len()) { if s.lit[i] { any = true } }
+        let name = s.lit_name.clone() ?? ""
+        if name.len() > 0 && any { keys.push(swatch(name, "▆", scene.charts.dim(color, LIT))) }
+    }
+    if aimed { keys.push(line_key(goal_name, GOAL, GOAL_DASH)) }
+
+    // What the lines end at is written beside their ends.
+    let ends: Vec<str> = []
+    let right: i64 = 0
+    for k in 0..count {
+        let last: Option<f64> = if spec.series[k].shown == .Line { seen[k][n - 1] } else { .None }
+        let text = if last is .Some(v) { scene.charts.amount(v, unit) } else { "" }
+        right = std.num.max(right, scene.charts.cells_of(text))
+        ends.push(text)
+    }
+    let goal_end = if aimed { goals[n - 1] } else { 0.0 }
+    let goal_text = if goal_end > 0.0 { tick_text(goal_end, unit) } else { "" }
+    right = std.num.max(right, scene.charts.cells_of(goal_text)) + 1
+    let few: Vec<Key> = []
+    let f = frame(cols, spec.points, most.max(greatest(goals)), unit, if keys.len() > 1 { keys } else { few }, FrameLook {
+        height: spec.height,
+        fit: spec.fit,
+        right: if right > 1 { right } else { 0 },
+        // Columns need room to stand apart. A line needs a square a point.
+        least: if columned { 3 } else { 1 },
+    })
+    let floor = (f.top + f.axis.rows) * SY
+    for k in 0..count {
+        let s = spec.series[k].clone()
+        let color = or_accent(s.color)
+        if s.shown == .Columns {
+            let inks: Vec<Ink> = []
+            for place in 0..f.places.count {
+                // A place that stands for several days is lit only when all of them are.
+                let lit = s.lit.len() > 0
+                for i in (place * f.places.group)..std.num.min(((place + 1) * f.places.group), n) { if i >= s.lit.len() || !s.lit[i] { lit = false } }
+                inks.push(Ink { ch: SOLID, color: scene.charts.dim(color, if lit { LIT } else { QUIET }) })
+            }
+            columns(mut f, seen[k], inks, false)
+        } else if s.shown == .Ground {
+            // Everything from where the line would run down to the floor.
+            let path = path_of(f, gather(seen[k], f.places))
+            let quiet = scene.charts.dim(color, QUIET)
+            for i in 0..path.len() {
+                let x = f.left * SX + i.to_i64()
+                if path[i] is .Some(y) && y + 1 < floor { f.g.fill(x, x + 1, y + 1, floor, SOLID, quiet) }
+            }
+        }
+    }
+    // The goal's steps lie exactly at their height, on top of the columns that reach them.
+    if aimed {
+        let steps: Vec<i64> = []
+        for v in gather(all_known(goals), f.places) { steps.push(height_of(known(v), f.axis)) }
+        let i: u64 = 0
+        while i < steps.len() {
+            let end = i + 1
+            while end < steps.len() && steps[end] == steps[i] { end += 1 }
+            let x1 = round(end.to_f64() * f.places.slot)
+            // Each step starts with a whole dash, so a weekend's short one still shows.
+            if steps[i] > 0 {
+                let x = round(i.to_f64() * f.places.slot)
+                while x < x1 {
+                    f.g.fill(f.left * SX + x, f.left * SX + std.num.min(x1, x + GOAL_DASH.on), floor - steps[i] - 1, floor - steps[i], SOLID, GOAL)
+                    x += GOAL_DASH.on + GOAL_DASH.off
+                }
+            }
+            i = end
+        }
+    }
+    let sides: Vec<Side> = []
+    for k in 0..count {
+        if spec.series[k].shown != .Line { continue }
+        let color = or_accent(spec.series[k].color)
+        // A line that crosses a filled mark keeps a square of air round it.
+        let path = path_of(f, gather(seen[k], f.places))
+        let .Some(end) = trace(mut f, path, dashes[k], color, columned || ground) else { continue }
+        if ends[k].len() == 0 { continue }
+        for dy in 0..4u64 {
+            let line: [u8] = DOT[dy]
+            for dx in 0..4u64 {
+                let x = end.x + dx.to_i64()
+                let y = end.y + dy.to_i64()
+                if line[dx] == '#' { f.g.fill(x - 1, x, y - 1, y, SOLID, color) }
+            }
+        }
+        sides.push(Side { row: std.i64.div_floor(end.y, SY), text: ends[k].clone(), color: INK })
+    }
+    // The highest column says what it is: once the lines are drawn, so it never lands on one.
+    for k in 0..count { if spec.series[k].shown == .Columns { column_values(mut f, gather(seen[k], f.places), unit, true) } }
+    if goal_end > 0.0 { sides.push(Side { row: std.i64.div_floor(floor - height_of(goal_end, f.axis) - 1, SY), text: goal_text, color: GOAL }) }
+    let taken: Vec<i64> = []
+    for l in sides {
+        // A label whose row is taken moves to the nearest free one.
+        for d in [0i64, -1, 1, -2, 2, -3, 3] {
+            let row = l.row + d
+            if row < f.top - 1 || row >= f.top + f.axis.rows || taken.contains(row) { continue }
+            taken.push(row)
+            let _ = f.g.write(f.left + f.width + 1, row, l.text, l.color)
+            break
+        }
+    }
+    place_hits(mut f, n)
+    for i in 0..n {
+        let parts: str = ""
+        for k in 0..count {
+            let .Some(v) = seen[k][i] else { continue }
+            if parts.len() > 0 { parts.push(", ") }
+            parts.push("${scene.charts.isolate(spec.series[k].name)} ${scene.charts.amount(v, unit)}")
+        }
+        if goals[i] > 0.0 {
+            if parts.len() > 0 { parts.push(", ") }
+            parts.push("${scene.charts.isolate(goal_name)} ${scene.charts.amount(goals[i], unit)}")
+        }
+        f.g.marks.push("${scene.charts.isolate(spec.points[i].label)}: ${if parts.len() > 0 { parts } else { "nothing yet" }}.")
+    }
+    f.g
+}
+
+// ---- donut ----
+
+/// A slice as drawn: one of the caller's, or the smallest ones folded together, with their names in `of`.
+priv struct Wedge { label: str, value: f64, color: str, of: str }
+
+@derive(Copy)
+priv struct RingCell { col: i64, row: i64 }
+
+/// The slice at a square of the ring, or none off the ring and in the gap between two slices.
+priv fn slice_at(starts: [f64], x: i64, y: i64) -> Option<u64> {
+    let n = starts.len() - 1
+    let r1 = (RING_ROWS * SY).to_f64() / 2.0
+    let dx = x.to_f64() + 0.5 - r1
+    let dy = y.to_f64() + 0.5 - r1
+    let r = dx.hypot(dy)
+    if r > r1 || r < r1 * RING_HOLE { return .None }
+    // Clockwise from the top.
+    let turn = (dx.atan2(-dy) / std.f64.TAU + 1.0) % 1.0
+    let i = n - 1
+    for k in 0..n {
+        if turn >= starts[k] && turn < starts[k + 1] {
+            i = k
+            break
+        }
+    }
+    let first = (turn - starts[i]).abs() * 2.0 * std.f64.PI * r
+    let second = (turn - starts[i + 1]).abs() * 2.0 * std.f64.PI * r
+    // A gap of one square where a slice starts, unless the slice is too thin to spare it.
+    let thin = first + second < 4.0
+    if n > 1 && !thin && first < 1.0 { .None } else { .Some(i) }
+}
+
+/// A ring of slices with a key beside it, or under it where there is no room.
+pub fn donut_chart(spec: DonutSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let all: Vec<Slice> = []
+    for s in spec.slices { if clean(s.value) > 0.0 { all.push(Slice { value: clean(s.value), ..s.clone() }) } }
+    if all.len() == 0 { return nothing(cols) }
+    // The largest keep their place in the caller's order. The rest are one slice at the end.
+    let order: Vec<u64> = []
+    for i in 0..all.len() { order.push(i) }
+    order.sort_by { a, b => if all[a].value > all[b].value { Ordering.Less } else if all[a].value < all[b].value { Ordering.Greater } else { a.cmp(b) } }
+    order.truncate(if all.len() > SLICES { SLICES - 1 } else { SLICES })
+    let wedges: Vec<Wedge> = []
+    let rest: Wedge = Wedge { label: "", value: 0.0, color: REST, of: "" }
+    for i in 0..all.len() {
+        let s = all[i].clone()
+        if order.contains(i) {
+            wedges.push(Wedge { label: s.label, value: s.value, color: s.color, of: "" })
+            continue
+        }
+        rest.value += s.value
+        if rest.of.len() > 0 { rest.of.push(", ") }
+        rest.of.push(scene.charts.isolate(s.label))
+    }
+    if all.len() > order.len() {
+        rest.label = "${all.len() - order.len()} others"
+        wedges.push(rest)
+    }
+    let n = wedges.len()
+    let total: f64 = 0.0
+    for s in wedges { total += s.value }
+    let starts: Vec<f64> = [0.0]
+    // Each share rounded on its own, as a table of the same numbers has it, so they may add up to 99 or 101.
+    let parts: Vec<str> = []
+    let shares: Vec<str> = []
+    let amounts: Vec<str> = []
+    let shades: Vec<str> = []
+    let value_w: i64 = 0
+    let share_w: i64 = 0
+    let label_w: i64 = 0
+    for i in 0..n {
+        let v = wedges[i].value
+        starts.push(starts[i] + v / total)
+        let part = scene.charts.amount(v / total * 100.0, .Percent)
+        let share = if part == "under 1%" { "<1%" } else { part.clone() }
+        let sum = scene.charts.amount(v, spec.unit)
+        value_w = std.num.max(value_w, scene.charts.cells_of(sum))
+        share_w = std.num.max(share_w, scene.charts.cells_of(share))
+        label_w = std.num.max(label_w, scene.charts.cells_of(wedges[i].label))
+        parts.push(part)
+        shares.push(share)
+        amounts.push(sum)
+        shades.push(scene.charts.shade_for(i, n, true))
+    }
+    let size = RING_ROWS
+    // A cell is twice as tall as it is wide.
+    let wide = size * 2
+    let beside = cols - wide - 3 >= 24
+    // Beside the ring the key takes every other row while it is no taller than the ring for it.
+    let pitch: i64 = if beside && n.to_i64() * 2 - 1 <= size { 2 } else { 1 }
+    let key_rows = (n.to_i64() - 1) * pitch + 1
+    let g = grid(cols, if beside { std.num.max(size, key_rows) } else { size + 1 + key_rows })
+    let ring_top = if beside { (g.rows - size) / 2 } else { 0 }
+    let ring_left = if beside { 0 } else { (cols - wide) / 2 }
+
+    let own: Vec<Vec<RingCell>> = Vec.filled(n, [])
+    for row in 0..size {
+        for col in 0..wide {
+            let masks: Vec<u32> = Vec.filled(n, 0)
+            for y in 0..SY {
+                for x in 0..SX {
+                    // Four squares across and eight down: a square is as wide as it is tall.
+                    if slice_at(starts, col * SX + x, row * SY + y) is .Some(i) { masks[i] = masks[i] | (1u32 << (y * SX + x).to_u32()) }
+                }
+            }
+            // The one with more of the cell goes in front. Three slices in one cell: the least is left out.
+            let front: Option<u64> = .None
+            let back: Option<u64> = .None
+            for i in 0..n {
+                if masks[i] == 0 { continue }
+                let size = masks[i].popcount()
+                let .Some(a) = front else {
+                    front = .Some(i)
+                    continue
+                }
+                if size > masks[a].popcount() {
+                    back = front
+                    front = .Some(i)
+                } else if back is .Some(b) {
+                    if size > masks[b].popcount() { back = .Some(i) }
+                } else { back = .Some(i) }
+            }
+            if back is .Some(b) { g.put(ring_left + col, ring_top + row, cut(shades[b], wedges[b].color, masks[b])) }
+            if front is .Some(a) {
+                g.put(ring_left + col, ring_top + row, cut(shades[a], wedges[a].color, masks[a]))
+                own[a].push(RingCell { col, row })
+            }
+        }
+    }
+    let inside = (wide.to_f64() * RING_HOLE).floor().to_i64() - 2
+    let said = spec.center.clone() ?? ""
+    centre(mut g, ring_left, wide, inside, ring_top + size / 2 - (if said.len() > 0 { 1 } else { 0 }), scene.charts.amount(total, spec.unit), INK)
+    if said.len() > 0 { centre(mut g, ring_left, wide, inside, ring_top + size / 2, said, INK3) }
+
+    // The key: shade and colour, the name, its amount and its share.
+    let left = if beside { wide + 3 } else { 0 }
+    let top = if beside { (g.rows - key_rows) / 2 } else { size + 1 }
+    let name_w = std.num.min(std.num.min(LABEL_MAX, label_w), g.cols - left - 3 - 2 - value_w - 2 - share_w)
+    for i in 0..n {
+        let row = top + i.to_i64() * pitch
+        // A square of air above and below, so the swatches of two rows never run together.
+        for c in 0..2i64 { g.put(left + c, row, cut(shades[i], wedges[i].color, squares(0, SX, 1, SY - 1))) }
+        let _ = g.write_in(left + 3, row, wedges[i].label, INK2, name_w, false)
+        g.right(left + 3 + name_w + 2 + value_w, row, amounts[i], INK, value_w)
+        g.right(left + 3 + name_w + 2 + value_w + 2 + share_w, row, shares[i], INK3, share_w)
+        g.marks.push(sentence(wedges[i].label, "${amounts[i]}, ${parts[i]}", wedges[i].of))
+        // Runs of ring cells, row by row, then the key's row.
+        let k: u64 = 0
+        while k < own[i].len() {
+            let at = own[i][k]
+            let w: u64 = 1
+            while k + w < own[i].len() && own[i][k + w].row == at.row && own[i][k + w].col == at.col + w.to_i64() { w += 1 }
+            g.hit(ring_left + at.col, ring_top + at.row, w.to_i64(), 1, i)
+            k += w
+        }
+        g.hit(left, row, 3 + name_w + 2 + value_w + 2 + share_w, 1, i)
+    }
+    g
+}
+
+/// Writes a text in the middle of the ring.
+priv fn centre(mut g: Chart, left: i64, wide: i64, inside: i64, row: i64, text: str, color: str) {
+    let fit = scene.charts.clip(text, inside)
+    let _ = g.write_in(left + round((wide - scene.charts.cells_of(fit)).to_f64() / 2.0), row, fit, color, inside, false)
+}
+
+// ---- heatmaps ----
+
+/// The step a value falls in: 0 for nothing, then 1 to 4.
+priv fn heat_of(v: f64, step: f64) -> u64 { if v <= 0.0 { 0 } else { (v / step - 0.000000001).ceil().max(1.0).min(4.0).to_u64() } }
+
+/// A heat cell w by h grid cells, with a gap of one square on its right and below.
+priv fn heat_cell(mut g: Chart, col: i64, row: i64, w: i64, h: i64, level: u64, color: str) {
+    if level == 0 {
+        // One square in the middle.
+        let x = col * SX + w * SX / 2 - 1
+        let y = row * SY + h * SY / 2 - 1
+        g.fill(x, x + 1, y, y + 1, SOLID, NONE)
+    } else {
+        g.fill(col * SX, (col + w) * SX - 1, row * SY, (row + h) * SY - 1, scene.charts.shade(level - 1), scene.charts.dim(color, HEAT[level - 1]))
+    }
+}
+
+/// What each shade stands for, on one row: "Up to ░ 30m ▒ 1h ▓ 1h 30m █ 2h". In a narrow chart, only the last step's amount.
+priv fn heat_key(mut g: Chart, left: i64, row: i64, step: f64, unit: Unit, color: str) {
+    let texts: Vec<str> = []
+    let need = left + 6 - 2
+    for i in 1..5u64 {
+        let text = tick_text(step * i.to_f64(), unit)
+        need += 3 + scene.charts.cells_of(text) + 2
+        texts.push(text)
+    }
+    let wide = need <= g.cols
+    let at = left + g.write(left, row, if wide { "Up to" } else { "0" }, INK3) + 1
+    for i in 0..4u64 {
+        let ink = scene.charts.dim(color, HEAT[i])
+        for c in 0..2i64 { g.put(at + c, row, Cell { ch: scene.charts.shade(i), color: ink.clone() }) }
+        at += 2
+        if wide || i == 3 { at += 1 + g.write(at + 1, row, texts[i], INK3) + 2 }
+    }
+}
+
+/// A month named over a calendar's week.
+@derive(Copy)
+priv struct MonthName { at: i64, month: u64, year: u64 }
+
+/// A column a week, a row a weekday, Monday on top. When the weeks do not fit side by side they go on in a second band below, and so on.
+pub fn calendar_heatmap(spec: CalendarSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let values: Vec<f64> = []
+    for d in spec.days { values.push(clean(d.value)) }
+    let max = greatest(values)
+    if max == 0.0 { return nothing(cols) }
+    let color = or_accent(spec.color)
+    let step = step_for(max, spec.unit, 4, HEAT_STEPS)
+    let left: i64 = 4
+    let nums: Vec<i64> = []
+    for d in spec.days { nums.push(base.zone.day_number(d.date)) }
+    let first = nums[0]
+    let last = nums[0]
+    for n in nums {
+        first = std.num.min(first, n)
+        last = std.num.max(last, n)
+    }
+    let start = first - weekday_of(first)
+    let weeks = (last - start) / 7 + 1
+    // A few weeks are drawn at twice the size.
+    let big: i64 = if weeks <= 10 && left + weeks * 4 <= cols { 2 } else { 1 }
+    // Bands of even length, a year at most.
+    let bands = ceil_div(weeks, std.num.min(((cols - left) / (2 * big)), 53))
+    let per_band = ceil_div(weeks, bands)
+    let tall = 1 + 7 * big + 1
+    let g = grid(cols, bands * tall + 1)
+    // Days in more than one year: each band's first month says its year, and January is named by it, as on the trend's axis.
+    let years = base.zone.date_of_number(first)[0..4] != base.zone.date_of_number(last)[0..4]
+    for b in 0..bands {
+        for d in 0..7i64 { if big == 2 || d % 2 == 0 { let _ = g.write(0, b * tall + 1 + d * big, WEEKDAYS[d.to_u64()], INK3) } }
+        // A month is named over the week its first day falls in, and the first week shown says its own, unless the next name would run into it.
+        let names: Vec<MonthName> = []
+        for w in 0..std.num.min(per_band, weeks - b * per_band) {
+            let monday = start + (b * per_band + w) * 7
+            let end = std.num.min(last, monday + 6)
+            let date = base.zone.date_of_number(end)
+            let at = left + w * 2 * big
+            if w > 0 && number_in(date, 8, 10).to_i64() > end - monday + 1 { continue }
+            if names.len() > 0 && names[names.len() - 1].at + 4 > at { names.truncate(names.len() - 1) }
+            names.push(MonthName { at, month: month_of(date), year: number_in(date, 0, 4) })
+        }
+        let end: i64 = 0
+        for i in 0..names.len() {
+            let m = names[i]
+            let month = MONTHS[m.month]
+            let close = i + 1 < names.len() && names[i + 1].month == 0 && names[i + 1].at < m.at + 9
+            // Next to January the month alone will do: the year stands beside it. Any other month close by gives way to the first one's year.
+            let text = if !years { month.clone() } else if m.month == 0 { "${m.year}" } else if i == 0 && !close { "$month ${m.year}" } else { month.clone() }
+            let long = text.len().to_i64()
+            if m.at < end || m.at + long > cols { continue }
+            let _ = g.write(m.at, b * tall, text, INK3)
+            end = m.at + long + 1
+        }
+    }
+    for i in 0..values.len() {
+        let week = (nums[i] - start) / 7
+        let col = left + week % per_band * 2 * big
+        let row = week / per_band * tall + 1 + weekday_of(nums[i]) * big
+        heat_cell(mut g, col, row, 2 * big, big, heat_of(values[i], step), color)
+        g.hit(col, row, 2 * big, big, i)
+        g.marks.push(sentence(spec.days[i].label, if values[i] > 0.0 { scene.charts.amount(values[i], spec.unit) } else { "nothing" }, ""))
+    }
+    let foot = g.rows - 1
+    heat_key(mut g, left, foot, step, spec.unit, color)
+    g
+}
+
+/// Hours of the day across, weekdays down. A mark's index is `weekday * 24 + hour`.
+pub fn hour_heatmap(spec: HourSpec) -> Chart {
+    let cols = wide_enough(spec.cols)
+    let values: Vec<f64> = []
+    for d in 0..7u64 {
+        for h in 0..24u64 { values.push(if d < spec.values.len() && h < spec.values[d].len() { clean(spec.values[d][h]) } else { 0.0 }) }
+    }
+    let max = greatest(values)
+    if max == 0.0 { return nothing(cols) }
+    let color = or_accent(spec.color)
+    let step = step_for(max, spec.unit, 4, HEAT_STEPS)
+    let left: i64 = 4
+    let w = std.num.min(((cols - left) / 24), 4)
+    let g = grid(cols, 1 + 7 + 2)
+    let every: i64 = if w >= 3 { 2 } else if w == 2 { 3 } else { 6 }
+    for h in 0..24i64 { if h % every == 0 { let _ = g.write(left + h * w, 0, two(h), INK3) } }
+    for d in 0..7i64 {
+        let _ = g.write(0, 1 + d, WEEKDAYS[d.to_u64()], INK3)
+        for h in 0..24i64 {
+            let i = (d * 24 + h).to_u64()
+            heat_cell(mut g, left + h * w, 1 + d, w, 1, heat_of(values[i], step), color)
+            g.hit(left + h * w, 1 + d, w, 1, i)
+            let said = if values[i] > 0.0 { scene.charts.amount(values[i], spec.unit) } else { "nothing" }
+            g.marks.push(sentence("${WEEKDAY_NAMES[d.to_u64()]} ${two(h)}:00 to ${two(h + 1)}:00", said, ""))
+        }
+    }
+    let foot = g.rows - 1
+    heat_key(mut g, left, foot, step, spec.unit, color)
+    g
+}
+
+// ---- stat tiles ----
+
+/// A part of a tile's value: digits to draw large, or the words between them.
+priv struct Numeral { text: str, large: bool }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn has_digit(value: str) -> bool {
+    let b: [u8] = value
+    for c in b { if is_digit(c) { return true } }
+    false
+}
+
+priv fn numerals(value: str) -> Vec<Numeral> {
+    let b: [u8] = value
+    let out: Vec<Numeral> = []
+    let at: u64 = 0
+    while at < b.len() {
+        let large = is_digit(b[at])
+        let end = at
+        while end < b.len() && is_digit(b[end]) == large { end += 1 }
+        // Words lose the space between them and the digit before.
+        if at > 0 {
+            while at < end {
+                let next = std.text.decode_char(value, at)
+                let cp: u32 = next.c
+                if !is_space(cp) { break }
+                at += next.len
+            }
+        }
+        out.push(Numeral { text: value[at..end].clone(), large })
+        at = end
+    }
+    out
+}
+
+priv fn digit_width(d: u8) -> i64 { DIGITS[(d - '0').to_u64()][0].len().to_i64() + 1 }
+
+priv fn big_width(value: str) -> i64 {
+    let n: i64 = 0
+    for p in numerals(value) {
+        if !p.large {
+            n += scene.charts.cells_of(p.text)
+            continue
+        }
+        let b: [u8] = p.text
+        for d in b { n += digit_width(d) }
+    }
+    n
+}
+
+/// Tiles side by side: a label, a value in large digits, a note, and a meter where there is one.
+pub fn stat_tiles(asked: i64, tiles: [Tile]) -> Chart {
+    let cols = wide_enough(asked)
+    if tiles.len() == 0 { return nothing(cols) }
+    let need: i64 = 0
+    let metered = false
+    for t in tiles {
+        if has_digit(t.value) { need = std.num.max(need, big_width(t.value)) }
+        if t.meter is .Some(_) { metered = true }
+    }
+    let least = std.num.min(std.num.max(TILE_MIN, std.num.min(TILE_MAX, need + 2)), cols)
+    let across = std.num.max(std.num.min(tiles.len().to_i64(), cols / least), 1)
+    let w = std.num.min(TILE_MAX, cols / across)
+    // A label, three rows of digits, a note, and a meter where any tile has one.
+    let tall: i64 = 1 + 3 + 1 + if metered { 1 } else { 0 }
+    let g = grid(cols, ceil_div(tiles.len().to_i64(), across) * (tall + 1) - 1)
+    for i in 0..tiles.len() {
+        let t = tiles[i].clone()
+        let col = i.to_i64() % across * w
+        let row = i.to_i64() / across * (tall + 1)
+        let room = w - 2
+        let note = t.note.clone() ?? ""
+        let _ = g.write_in(col, row, t.label, INK3, room, false)
+        if has_digit(t.value) && big_width(t.value) <= room {
+            let x = col
+            for p in numerals(t.value) {
+                if !p.large {
+                    x += g.write_in(x, row + 3, p.text, INK2, scene.charts.cells_of(p.text), false)
+                    continue
+                }
+                let b: [u8] = p.text
+                for d in b {
+                    // The digits stand in the lower five of the three rows' six half rows.
+                    for y in 0..5u64 {
+                        let line: [u8] = DIGITS[(d - '0').to_u64()][y]
+                        let y0 = (row + 1) * SY + (y.to_i64() + 1) * 4
+                        for dx in 0..line.len() {
+                            let x0 = (x + dx.to_i64()) * SX
+                            if line[dx] == '#' { g.fill(x0, x0 + SX, y0, y0 + 4, SOLID, INK) }
+                        }
+                    }
+                    x += digit_width(d)
+                }
+            }
+        } else { let _ = g.write_in(col, row + 3, t.value, INK, room, false) }
+        if note.len() > 0 { let _ = g.write_in(col, row + 4, note, INK3, room, false) }
+        if t.meter is .Some(m) {
+            // As thick as a bar: filled as far as the value has come, a faint track the rest of the way.
+            let of = clean(m.of)
+            let value = clean(m.value)
+            let long = std.num.min(room, TILE_METER) * SX
+            let least: i64 = if value > 0.0 { 1 } else { 0 }
+            let done = if of > 0.0 { long.to_f64().min(value / of * long.to_f64()) } else { 0.0 }
+            let filled = if of > 0.0 { std.num.min(std.num.max(round(done), least), long) } else { 0 }
+            let color = or_accent(m.color)
+            let y0 = (row + 5) * SY + (SY - BAR) / 2
+            let y1 = (row + 5) * SY + (SY + BAR) / 2
+            if filled > 0 { g.fill(col * SX, col * SX + filled, y0, y1, SOLID, color) }
+            let from = if filled > 0 { filled + 1 } else { 0 }
+            if long - from >= 2 { g.fill(col * SX + from, col * SX + long, y0, y1, scene.charts.shade(0), scene.charts.dim(color, TRACK)) }
+        }
+        g.hit(col, row, w, tall, i)
+        g.marks.push(sentence(t.label, t.value, note))
+    }
+    g
+}

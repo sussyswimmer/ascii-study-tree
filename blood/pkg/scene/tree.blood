@@ -1,0 +1,456 @@
+/// The study tree's shape, worked out from the garden's seed and each subject's points. Nothing is drawn here and nothing is read or stored.
+/// The shape is continuous in points. Every random number is keyed by what it belongs to (the seed, the subject, the limb, the step along it)
+/// and never drawn from a shared stream, so one more point only lengthens what is already there.
+namespace scene.tree
+
+const RAD: f64 = std.f64.PI / 180.0
+const TAU: f64 = std.f64.TAU
+
+// ---- growth curve ----
+
+/// Trunk height: min(H_MAX, TRUNK_RATE * sqrt(all points)). 1 point is 1 focused minute, so the cap is reached at about 58 hours.
+pub const TRUNK_RATE: f64 = 0.17
+pub const H_MAX: f64 = 10.0
+/// Height of a new garden's sprout, before any point is earned. It is blended in, so the tree grows from the first point and the curve holds to
+/// within a hundredth once the tree is ten hours old.
+pub const SPROUT: f64 = 0.45
+/// Trunk radius at the foot as a share of its height, and the widest it gets. A short tree is a slender one.
+pub const GIRTH_RATE: f64 = 0.08
+pub const GIRTH_MAX: f64 = 0.9
+/// Bough length: BOUGH_RATE * sqrt(subject points), until the knee.
+pub const BOUGH_RATE: f64 = 0.2
+/// Past the knee a bough still lengthens with every point, ever more slowly, and never reaches BOUGH_MAX. Its forks keep growing meanwhile.
+pub const BOUGH_KNEE: f64 = 6.5
+pub const BOUGH_MAX: f64 = 8.5
+/// A bough climbs toward the light for this long, then levels off over the next LEVEL_OVER and arches a little under its own weight. Long boughs
+/// grow outward, not up, so an old tree spreads instead of towering.
+const CLIMB_FOR: f64 = 3.5
+const LEVEL_OVER: f64 = 3.0
+/// Bough radius where it leaves the trunk: BOUGH_GIRTH + BOUGH_GIRTH_RATE * sqrt(subject points), never more than 0.8 of the trunk's there.
+const BOUGH_GIRTH: f64 = 0.1
+const BOUGH_GIRTH_RATE: f64 = 0.006
+/// World units between a bough's forks, and where the first one sits on a bough and on a branch.
+pub const FORK_EVERY: f64 = 1.35
+const FORK_FIRST: [f64; 2] = [1.15, 1.0]
+/// How far a fork's place may wander along its limb.
+const FORK_JITTER: f64 = 0.3
+/// Longest a fork's own limb grows: boughs fork into branches, branches into twigs.
+pub const BRANCH_MAX: f64 = 2.5
+pub const TWIG_MAX: f64 = 1.2
+const BRANCH_RATE: f64 = 1.45
+const TWIG_RATE: f64 = 1.1
+/// Limbs fork twice at most: bough, branch, twig.
+pub const MAX_DEPTH: u32 = 2
+/// Most points a subject counts, as in the world: a wild value cannot stall the build.
+pub const MAX_POINTS: f64 = 10000000000.0
+
+// ---- shape constants ----
+
+/// Arc length between a limb's nodes. A limb's path up to any length never depends on how long the limb is.
+pub const STEP: f64 = 0.22
+/// A limb shorter than this is not drawn yet.
+const MIN_LIMB: f64 = 0.02
+/// Height between the trunk's nodes, and how far its foot goes into the ground.
+const TRUNK_STEP: f64 = 0.18
+const TRUNK_FOOT: f64 = -0.3
+/// The trunk's tip stands this much above its nominal height.
+const TIP: f64 = 1.04
+/// Share of the opening's growth the trunk takes to rise, and a limb takes per world unit.
+const TRUNK_SPAN: f64 = 0.3
+pub const LIMB_SPAN: f64 = 0.045
+/// Leaf pad radius by limb depth, and the limb length at which a pad is full size.
+const PAD_R: [f64; 3] = [0.9, 0.78, 0.64]
+const PAD_FULL: [f64; 3] = [2.0, 1.2, 0.6]
+/// A new tree's tuft of leaves: its radius, and the bough length by which it has given way to the boughs' own leaves.
+pub const SPROUT_TUFT: f64 = 0.4
+pub const SPROUT_GONE: f64 = 1.4
+/// A label is shared among the pads within about this height of its crown's top, and a new limb counts in full once it is this long.
+pub const ANCHOR_BAND: f64 = 0.2
+pub const ANCHOR_BUD: f64 = 0.5
+/// Where boughs leave the trunk, as shares of its height: the first subject lowest. Many subjects start lower so they keep apart.
+const ATTACH_TOP: f64 = 0.95
+const ATTACH_LOW: f64 = 0.5
+const ATTACH_LOWEST: f64 = 0.3
+/// Boughs alternate left and right by the subject's place in the order. These are degrees toward the first camera, off the pure sideways line, for
+/// each side's boughs in turn, so two boughs on one side never point the same way.
+const FAN_LEFT: [f64; 12] = [10.0, -30.0, 45.0, -60.0, 25.0, -45.0, 60.0, -15.0, 35.0, -70.0, 5.0, -50.0]
+const FAN_RIGHT: [f64; 12] = [3.0, 29.0, -40.0, 55.0, -20.0, 42.0, -62.0, 12.0, -33.0, 68.0, -8.0, 48.0]
+
+// Channels of the keyed random numbers: one per use, so no two uses share a number.
+const C_WANDER: u32 = 1
+const C_FORK: u32 = 4
+const C_ROLL: u32 = 5
+const C_SPREAD: u32 = 6
+const C_PAD: u32 = 7
+const C_TWIG: u32 = 8
+const C_LEAN: u32 = 9
+const SALT_TRUNK: u32 = 0x7a11
+const SALT_BOUGH: u32 = 0xb0f5
+
+pub struct SubjectIn {
+    /// The subject's own id. Its bough's shape is keyed by it, so a rename or a new order never re-rolls the bough. Ids must differ.
+    key: str
+    /// The subject's growth points.
+    points: f64
+    /// Leaf density from 0 (bare twigs) to 1 (full): how recently the subject was studied. See leaf_density.
+    leaf: f64
+}
+
+pub struct TreeIn {
+    /// The garden's seed.
+    seed: u32
+    /// Every subject in the user's order, archived ones included. A subject's place sets where its bough leaves the trunk.
+    subjects: Vec<scene.tree.SubjectIn>
+    /// All the garden's points, when that is more than the subjects' own: a deleted subject's study still stands in the trunk.
+    total: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct LimbNode {
+    p: base.V3
+    /// Unit direction the limb runs in here.
+    t: base.V3
+    r: f64
+    /// Arc length from the limb's base.
+    s: f64
+    /// Place on the opening's 0 to 1 growth at which this part grows in.
+    birth: f64
+}
+
+/// A pad of leaves on a limb's tip.
+@derive(Copy, Eq, Show)
+pub struct Pad {
+    c: base.V3
+    r: f64
+    birth: f64
+    /// Leaf density, 0 to 1.
+    density: f64
+}
+
+@derive(Eq, Show)
+pub struct Limb {
+    /// The same limb keeps its id for life, whatever the points and the order: it comes from the seed, the subject's key and the path of forks.
+    id: u32
+    /// Index of the subject in the input.
+    subject: u32
+    /// 0 is a subject's bough, 1 a branch off it, 2 a twig.
+    depth: u32
+    len: f64
+    nodes: Vec<scene.tree.LimbNode>
+    pad: scene.tree.Pad
+}
+
+/// Where a subject's label goes, and when in the opening's growth its bough is there to carry it.
+@derive(Copy, Eq, Show)
+pub struct Anchor { subject: u32, at: base.V3, birth: f64 }
+
+@derive(Eq, Show)
+pub struct TreeShape {
+    height: f64
+    /// Trunk radius at the foot, before its flare.
+    girth: f64
+    trunk: Vec<scene.tree.LimbNode>
+    limbs: Vec<scene.tree.Limb>
+    /// The tuft of leaves at the tip of a new tree. It shrinks as the first bough grows and is gone once a bough is 1.4 long, about 50 minutes into
+    /// one subject.
+    sprout: Option<scene.tree.Pad>
+    anchors: Vec<scene.tree.Anchor>
+    /// Length of the trunk and every limb together: the measure of how much tree there is.
+    wood: f64
+    /// Highest point, leaves included, for framing.
+    top: f64
+    /// Furthest any leaf stands from the trunk's foot, sideways.
+    reach: f64
+}
+
+// ---- keyed randomness ----
+
+/// A number in [0, 1) that belongs to one use (channel) of one step of one limb.
+priv fn unit(id: u32, step: u32, channel: u32) -> f64 { base.unit32(base.hash32(base.hash32(id, step), channel)) }
+
+/// A bough's reach when its eased length is `len`: bough_length undone.
+priv fn reach_for(len: f64) -> f64 {
+    if len <= BOUGH_KNEE { return len }
+    let room = BOUGH_MAX - BOUGH_KNEE
+    let over = (len - BOUGH_KNEE).min(room * (1.0 - 0.000000000001))
+    BOUGH_KNEE + (room * over) / (room - over)
+}
+
+/// Raw points as a usable number: what is not a number and negatives are 0, huge values stop at MAX_POINTS.
+priv fn usable(points: f64) -> f64 { if points > 0.0 { points.min(MAX_POINTS) } else { 0.0 } }
+
+// ---- growth curve ----
+
+/// The trunk's height with no cap: the sprout's height at 0 points, TRUNK_RATE * sqrt(total) soon after.
+priv fn rise(total: f64) -> f64 { (SPROUT * SPROUT + TRUNK_RATE * TRUNK_RATE * usable(total)).sqrt() }
+
+/// Trunk height for all the garden's points.
+pub fn trunk_height(total: f64) -> f64 { H_MAX.min(rise(total)) }
+
+/// Trunk radius at the foot. It keeps thickening after the height has reached its cap.
+pub fn trunk_girth(total: f64) -> f64 { GIRTH_MAX.min(GIRTH_RATE * rise(total)) }
+
+/// Bough length for one subject's points: BOUGH_RATE * sqrt(points) up to the knee, then easing toward BOUGH_MAX. Always growing, never jumping.
+pub fn bough_length(points: f64) -> f64 {
+    let x = BOUGH_RATE * usable(points).sqrt()
+    if x <= BOUGH_KNEE { return x }
+    // The same slope on both sides of the knee, and a gain for every point however old the tree.
+    let room = BOUGH_MAX - BOUGH_KNEE
+    BOUGH_KNEE + (room * (x - BOUGH_KNEE)) / (x - BOUGH_KNEE + room)
+}
+
+/// Leaf density for a subject, 0 to 1: how full its leaves are from the last 7 days of study. `minutes` holds the focused minutes of each of the
+/// last 7 days, today first. Three days or more without study thin the bough to bare twigs. Nothing dies, and one session brings leaves back.
+pub fn leaf_density(minutes: [f64]) -> f64 {
+    let week: f64 = 0.0
+    let idle: u64 = 7
+    for i in 0..std.num.min(minutes.len(), 7u64) {
+        if minutes[i] > 0.0 {
+            if idle == 7 { idle = i }
+            week += minutes[i]
+        }
+    }
+    // Not studied all week, or left alone for 3 days or more: bare twigs, with a trace of green if the week saw any study at all.
+    if idle == 7 { return 0.0 }
+    if idle >= 3 { return 0.08 }
+    // Two hours over the week fill the bough. Each day away thins it more than the last, so the third day's bare twigs do not come from nowhere.
+    let fill = (week / 120.0).min(1.0)
+    (0.45 + 0.55 * fill) * [1.0f64, 0.75, 0.45][idle]
+}
+
+// ---- the shape ----
+
+/// Share of the trunk's height at which the bough of subject `order` of `count` leaves it.
+pub fn attach_share(order: u32, count: u32) -> f64 {
+    // A lone bough is the tree's crown: it leaves from the top, so the trunk does not stand bare above it.
+    if count <= 1 { return ATTACH_TOP }
+    // Up to 4 subjects use the upper half of the trunk. Each one more starts a little lower.
+    let n = count.to_f64()
+    let low = ATTACH_LOWEST.max(ATTACH_LOW - 0.02 * (n - 4.0).max(0.0))
+    low + ((ATTACH_TOP - low) * order.to_f64()) / (n - 1.0)
+}
+
+/// Direction a subject's bough sets out in: left for even places in the order, right for odd, fanned front to back, climbing more the higher it sits.
+pub fn bough_direction(order: u32, count: u32) -> base.V3 {
+    let lift = if count <= 1 { 1.0 } else { order.to_f64() / (count.to_f64() - 1.0) }
+    let turn = (order / 2) % 12
+    let right = order % 2 == 1
+    let fan = if right { FAN_RIGHT[turn] } else { FAN_LEFT[turn] }
+    // 0 degrees faces the first camera. Left is negative.
+    let az = (if right { 90.0 - fan } else { fan - 90.0 }) * RAD
+    let el = (16.0 + 30.0 * lift) * RAD
+    base.v3(az.sin() * el.cos(), el.sin(), az.cos() * el.cos())
+}
+
+/// A limb about to grow. `reach` is how long it would be with nothing to stop it: a bough's real length eases off past the knee while its forks go
+/// on growing from the reach.
+@derive(Copy)
+priv struct Bud { id: u32, subject: u32, depth: u32, start: base.V3, dir: base.V3, reach: f64, len: f64, r0: f64, birth: f64, density: f64 }
+
+/// The limb's radius at a length along it.
+priv fn limb_radius(b: Bud, s: f64) -> f64 { b.r0 * (1.0 - (0.8 * s) / b.len) + 0.025 }
+
+/// The place at a length along a limb whose nodes stand at `at` and run in the directions `d`.
+priv fn place_at(at: [base.V3], d: [base.V3], whole: u64, s: f64) -> base.V3 {
+    let k = std.num.min(whole, (s / STEP + 0.000000001).floor().to_u64())
+    at[k].add_by(d[k], s - k.to_f64() * STEP)
+}
+
+/// Grows one limb and the limbs that fork from it, and returns their length together.
+priv fn grow_limb(mut limbs: Vec<scene.tree.Limb>, b: Bud) -> f64 {
+    if b.len < MIN_LIMB { return 0.0 }
+    let whole = (b.len / STEP + 0.000000001).floor().to_u64()
+    // Segment k runs from node k in direction d[k]. Each direction comes from the one before plus a wander keyed by its step, so the path up to any length is fixed.
+    let at: Vec<base.V3> = [b.start]
+    let d: Vec<base.V3> = [b.dir]
+    let side: Vec<base.V3> = [b.dir.perp()]
+    for k in 1..whole + 2 {
+        let prev = d[k - 1]
+        at.push(at[k - 1].add_by(prev, STEP))
+        // Limbs reach for the light, with a little wander. Far along a bough the reaching gives way to its weight.
+        let climb = 0.02 * (1.0 - (k.to_f64() * STEP - CLIMB_FOR) / LEVEL_OVER).min(1.0).max(-0.5)
+        let step = k.to_u32()
+        let next = base.v3(
+            prev.x + (unit(b.id, step, C_WANDER) - 0.5) * 0.1,
+            prev.y + climb + (unit(b.id, step, C_WANDER + 1) - 0.5) * 0.07,
+            prev.z + (unit(b.id, step, C_WANDER + 2) - 0.5) * 0.1,
+        ).norm()
+        d.push(next)
+        let was = side[k - 1]
+        side.push(was.add_by(next, -was.dot(next)).norm())
+    }
+    let nodes: Vec<scene.tree.LimbNode> = []
+    for k in 0..whole + 1 {
+        let s = k.to_f64() * STEP
+        nodes.push(scene.tree.LimbNode { p: at[k], t: d[k], r: limb_radius(b, s), s, birth: b.birth + s * LIMB_SPAN })
+    }
+    let tip_birth = b.birth + b.len * LIMB_SPAN
+    // The tip is its own node unless the limb ends on one.
+    if b.len - whole.to_f64() * STEP > 0.000001 {
+        nodes.push(scene.tree.LimbNode { p: place_at(at, d, whole, b.len), t: d[whole], r: limb_radius(b, b.len), s: b.len, birth: tip_birth })
+    }
+    let tip = nodes[nodes.len() - 1].p
+
+    let size = (0.2 + (0.8 * b.len) / PAD_FULL[b.depth]).min(1.0)
+    let pad_r = PAD_R[b.depth] * (0.92 + 0.16 * unit(b.id, 0, C_PAD)) * size
+    let pad = scene.tree.Pad { c: tip.add_by(base.UP, 0.12 * size), r: pad_r, birth: tip_birth, density: b.density }
+    limbs.push(scene.tree.Limb { id: b.id, subject: b.subject, depth: b.depth, len: b.len, nodes, pad })
+    let wood = b.len
+
+    if b.depth < MAX_DEPTH {
+        let roll0 = unit(b.id, 0, C_ROLL) * TAU
+        let j: u32 = 0
+        // A branch forks once. A bough forks all along, every FORK_EVERY.
+        while b.depth == 0 || j < 1 {
+            let s = FORK_FIRST[b.depth] + j.to_f64() * FORK_EVERY + FORK_JITTER * unit(b.id, j, C_FORK)
+            if s >= b.len { break }
+            let k = std.num.min(whole, (s / STEP + 0.000000001).floor().to_u64())
+            // Golden angle around the limb: forks never stack on one side.
+            let out = side[k].turn(d[k], roll0 + 2.4 * (j.to_f64() + 1.0))
+            let away = d[k].turn(out, (40.0 + 18.0 * unit(b.id, j, C_SPREAD)) * RAD)
+            // A fork starts at nothing and grows with the reach its parent has gained since it appeared, so it never pops in at full size.
+            let past = (b.reach - (if b.depth == 0 { reach_for(s) } else { s })).max(0.0)
+            let child = if b.depth == 0 { BRANCH_MAX.min(BRANCH_RATE * past.sqrt()) } else { (TWIG_MAX - 0.3 * unit(b.id, j, C_TWIG)).min(TWIG_RATE * past.sqrt()) }
+            wood += grow_limb(mut limbs, Bud {
+                id: base.hash32(b.id, j + 1), subject: b.subject, depth: b.depth + 1, start: place_at(at, d, whole, s), dir: away.add_by(base.UP, 0.4).norm(),
+                reach: child, len: child, r0: limb_radius(b, s) * 0.7, birth: b.birth + s * LIMB_SPAN, density: b.density,
+            })
+            j += 1
+        }
+    }
+    wood
+}
+
+/// The trunk's line, and how thick it is along it. `top` is its tip.
+@derive(Copy)
+priv struct Trunk { height: f64, girth: f64, top: f64, a1: f64, a2: f64 }
+
+/// The trunk leans a little more the higher it goes. Its line at a height never depends on how tall the tree is, so growing never bends what is
+/// already there.
+priv fn trunk_axis(t: Trunk, y: f64) -> base.V3 {
+    let lean = 0.0375 * y.max(0.0)
+    base.v3(lean * (y * 0.5 + t.a1).sin(), y, lean * 0.73 * (y * 0.42 + t.a2).sin())
+}
+priv fn trunk_radius(t: Trunk, y: f64) -> f64 { t.girth * (1.0 - 0.82 * (y.max(0.0) / t.top).pow(0.8)) }
+priv fn trunk_born(t: Trunk, y: f64) -> f64 { 0.02 + (TRUNK_SPAN * y.max(0.0)) / t.height }
+priv fn trunk_node(t: Trunk, y: f64) -> scene.tree.LimbNode {
+    let over = trunk_axis(t, y + 0.05)
+    let under = trunk_axis(t, y - 0.05)
+    scene.tree.LimbNode {
+        p: trunk_axis(t, y),
+        t: base.v3(over.x - under.x, 0.1, over.z - under.z).norm(),
+        // The foot flares into the ground.
+        r: trunk_radius(t, y) + t.girth * 0.8 * (-y.max(0.0) * 2.2).exp(),
+        s: y - TRUNK_FOOT,
+        birth: trunk_born(t, y),
+    }
+}
+
+/// Where the label of the crown made of the limbs from `first` on goes. It rides just above the highest leaves. Picking the one highest pad would
+/// make the label leap across the crown the moment another limb overtakes it, so the pads near the top share it by how close to the top they are,
+/// and a newborn limb comes in at no weight.
+priv fn anchor_of(limbs: [scene.tree.Limb], first: u64, subject: u32) -> Option<scene.tree.Anchor> {
+    let crest = std.f64.NEG_INFINITY
+    for k in first..limbs.len() { crest = crest.max(limbs[k].pad.c.y + limbs[k].pad.r) }
+    let at = base.v3(0.0, 0.0, 0.0)
+    let birth: f64 = 0.0
+    let sum: f64 = 0.0
+    for k in first..limbs.len() {
+        let pad = limbs[k].pad
+        let w = ((pad.c.y + pad.r - crest) / ANCHOR_BAND).exp() * (limbs[k].len / ANCHOR_BUD).min(1.0)
+        at.x += w * pad.c.x
+        at.y += w * (pad.c.y + pad.r * 0.42 + 0.75)
+        at.z += w * pad.c.z
+        birth += w * pad.birth
+        sum += w
+    }
+    if sum > 0.0 { .Some(scene.tree.Anchor { subject, at: base.v3(at.x / sum, at.y / sum, at.z / sum), birth: birth / sum }) } else { .None }
+}
+
+/// The whole tree for these subjects. The same input always gives the same shape.
+pub fn tree_shape(input: scene.tree.TreeIn) -> scene.tree.TreeShape {
+    let count = input.subjects.len().to_u32()
+    let studied: f64 = 0.0
+    for s in input.subjects { studied += usable(s.points) }
+    let total = usable(input.total).max(studied)
+    let height = trunk_height(total)
+    let girth = trunk_girth(total)
+    let top = height * TIP
+    let trunk_id = base.hash32(input.seed, SALT_TRUNK)
+    let t = Trunk { height, girth, top, a1: unit(trunk_id, 0, C_LEAN) * TAU, a2: unit(trunk_id, 1, C_LEAN) * TAU }
+    let trunk: Vec<scene.tree.LimbNode> = []
+    let k: u32 = 0
+    while TRUNK_FOOT + k.to_f64() * TRUNK_STEP < top - 0.000001 {
+        trunk.push(trunk_node(t, TRUNK_FOOT + k.to_f64() * TRUNK_STEP))
+        k += 1
+    }
+    trunk.push(trunk_node(t, top))
+
+    let limbs: Vec<scene.tree.Limb> = []
+    let anchors: Vec<scene.tree.Anchor> = []
+    let wood = height
+    let bough_salt = base.hash32(input.seed, SALT_BOUGH)
+    let met: Map<u32, u32> = Map.new()
+    for i in 0..count {
+        // Two subjects with one key would share their limbs' ids, so a repeat is told apart by how often the key came before.
+        let key = base.key_of(input.subjects[i].key)
+        let repeat = met.lookup(key) ?? 0
+        met.insert(key, repeat + 1)
+        if repeat > 0 { key = base.hash32(key, repeat) }
+        let points = usable(input.subjects[i].points)
+        let leaf = input.subjects[i].leaf
+        let root = points.sqrt()
+        let y = height * attach_share(i, count)
+        let first = limbs.len()
+        wood += grow_limb(mut limbs, Bud {
+            id: base.hash32(bough_salt, key), subject: i, depth: 0, start: trunk_axis(t, y), dir: bough_direction(i, count),
+            reach: BOUGH_RATE * root, len: bough_length(points),
+            // A bough thickens with its own subject's points alone, so study in one subject never thins another's bough.
+            r0: (trunk_radius(t, y) * 0.8).min(BOUGH_GIRTH + BOUGH_GIRTH_RATE * root),
+            birth: trunk_born(t, y), density: if leaf > 0.0 { leaf.min(1.0) } else { 0.0 },
+        })
+        if limbs.len() > first && anchor_of(limbs, first, i) is .Some(a) { anchors.push(a) }
+    }
+
+    // A new tree is a sprout with a tuft of plain leaves at its tip. The tuft gives way as the first bough gets going, instead of vanishing at the
+    // first point, so the first minutes of study never make the plant smaller.
+    let longest: f64 = 0.0
+    for l in limbs { if l.depth == 0 { longest = longest.max(l.len) } }
+    let share = (longest / SPROUT_GONE).min(1.0)
+    let tuft = SPROUT_TUFT * (1.0 - share * share * (share * share))
+    let sprout: Option<scene.tree.Pad> = if tuft > 0.03 {
+        .Some(scene.tree.Pad { c: trunk_axis(t, top).add_by(base.UP, 0.05), r: tuft, birth: trunk_born(t, top), density: 1.0 })
+    } else { .None }
+    let crown = top
+    let reach = girth
+    if sprout is .Some(pad) {
+        crown = crown.max(pad.c.y + pad.r)
+        reach = reach.max(pad.c.x.hypot(pad.c.z) + pad.r)
+    }
+    for l in limbs {
+        crown = crown.max(l.pad.c.y + l.pad.r)
+        reach = reach.max(l.pad.c.x.hypot(l.pad.c.z) + l.pad.r)
+    }
+    scene.tree.TreeShape { height, girth, trunk, limbs, sprout, anchors, wood, top: crown, reach }
+}
+
+/// Ids of the limbs where the tree has just grown, from `before` to `after`: every limb that is new, and for each subject that grew the one limb
+/// that gained the most. A whole crown lengthens a hair with every point, and this names the place worth a glint.
+pub fn newest_growth(before: Option<scene.tree.TreeShape>, after: scene.tree.TreeShape) -> Set<u32> {
+    let was: Map<u32, f64> = Map.new()
+    if before is .Some(b) { for l in b.limbs { was.insert(l.id, l.len) } }
+    let newest: Set<u32> = Set.new()
+    let best: Map<u32, (u32, f64)> = Map.new()
+    for l in after.limbs {
+        let old = was.lookup(l.id) ?? -1.0
+        if old < 0.0 {
+            let _ = newest.insert(l.id)
+            continue
+        }
+        let gain = l.len - old
+        let lead = best.lookup(l.subject) ?? (0u32, 0.000000001)
+        if gain > lead.1 { best.insert(l.subject, (l.id, gain)) }
+    }
+    best.for_each(|_, lead| { let _ = newest.insert(lead.0) })
+    newest
+}

@@ -1,0 +1,36 @@
+/// The one theme: dense shaded glyphs on black. Colour belongs to the garden and the sky.
+namespace scene.theme
+
+pub const FONT_FAMILY: str = "JetBrains Mono"
+
+/// Size of one glyph cell in logical pixels. It is rounded to whole device pixels when drawn, so glyphs stay crisp.
+/// Large enough that each glyph can be read as a character, and shaped as a letter that fills it is.
+pub const CELL_W: u32 = 7
+pub const CELL_H: u32 = 10
+
+/// Share of the blurred glow layer that is drawn, 0 to 1. A full glow fills the gaps between glyphs and hides them.
+pub const GLOW: f64 = 0.35
+
+/// Sky colours. Each disc runs from its rim to its middle.
+pub const SKY_SUN_RIM: str = "#ff8a1e"
+pub const SKY_SUN_MIDDLE: str = "#fff0b0"
+pub const SKY_MOON_RIM: str = "#6f86c8"
+pub const SKY_MOON_MIDDLE: str = "#eef3ff"
+pub const SKY_STAR: str = "#cfdcff"
+
+/// A colour laid over the blurred copy of the frame: red, green and blue from 0 to 255, and its share from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Tint { r: u8, g: u8, b: u8, a: f64 }
+
+pub const SKY_GLOW_DAY: scene.theme.Tint = scene.theme.Tint { r: 255, g: 170, b: 80, a: 0.12 }
+pub const SKY_GLOW_NIGHT: scene.theme.Tint = scene.theme.Tint { r: 110, g: 150, b: 255, a: 0.12 }
+
+/// Subject pigments: madder, indigo, viridian, raw sienna, plum, petrol, moss, rose.
+/// The garden lifts them to full strength so they glow on black.
+pub const PIGMENTS: [str; 8] = ["#A63A2B", "#2F4A8A", "#1F6B52", "#855510", "#7A3B73", "#1E6478", "#56682A", "#A83660"]
+
+/// Each pigment's name, in the same order: a swatch is named, never shown by colour alone.
+pub const PIGMENT_NAMES: [str; 8] = ["Madder", "Indigo", "Viridian", "Raw sienna", "Plum", "Petrol", "Moss", "Rose"]
+
+/// Colour for the subject at this place in the user's order. It repeats after the eighth.
+pub fn subject_color(order: u64) -> str { scene.theme.PIGMENTS[order % 8] }
