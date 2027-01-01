@@ -66,6 +66,13 @@ pub fn Desk.settle(mut d: Desk, mut s: app.State) {
         let _ = s.follow_focus(mut d.w, 0)
         if s.out.is_empty() { break }
     }
+    // The timer that gives a row brought into sight the keyboard.
+    for _ in 0..3 {
+        if s.onboarding.row_to is .None { break }
+        d.show(s)
+        let _ = s.follow_focus(mut d.w, 0)
+        ui.dispatch_with(mut d.w, mut s, app.Msg.Onboarding(.RowKeys(0)), garden_draw, drive)
+    }
     d.show(s)
     let _ = s.follow_focus(mut d.w, 0)
 }
@@ -401,6 +408,33 @@ test "a name that cannot be saved holds Next and is shown at its row" {
     d.settle(mut s)
     d.press(mut s, app.onboarding_draw.forward_id())
     assert s.onboarding.step is .Apps && names_of(d.world.garden) == ["Economics", "Math"]
+}
+
+test "Next brings the row that needs a fix into sight, wherever the list was scrolled to" {
+    let (s, d) = first("new", 1100.0, 720.0)
+    for name in ["Art", "Biology", "Chemistry", "Economics", "French", "Geography", "History", "Latin", "Math", "Music", "Physics", "Spanish"] { add_subject(mut d, mut s, name) }
+    let long = "A name that goes on well past what a label in the garden can hold"
+    add_subject(mut d, mut s, long)
+    let .Some(bad) = s.onboarding.draft.subjects.find(|r| r.name == long) else { assert false; return }
+    let list = app.onboarding_draw.list_id()
+    let body = list.child("body")
+    // Read from the top again with the wheel, so the long name is out of sight under the list's foot.
+    d.w.set_host_scroll(body, 0.0, .Settled, 0)
+    d.show(s)
+    let b = d.at(list)
+    let r0 = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert !(r0.h > 0.0 && r0.y + r0.h <= b.y + b.h)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    assert s.onboarding.step is .Subjects && s.onboarding.problems.contains(bad.key)
+    let r = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert d.w.focused() == app.onboarding_draw.name_id(s, bad.key)
+    assert r.h > 0.0 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+    // The same row again, after the list was scrolled away from it.
+    d.w.set_host_scroll(body, 0.0, .Settled, 0)
+    d.show(s)
+    d.press(mut s, app.onboarding_draw.forward_id())
+    r = d.at(app.onboarding_draw.name_id(s, bad.key))
+    assert r.h > 0.0 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
 }
 
 test "a row the store refuses says why, and the next try makes only what is not there yet" {
