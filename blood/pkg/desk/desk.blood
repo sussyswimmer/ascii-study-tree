@@ -135,13 +135,19 @@ priv const APP_ROOM: u64 = 4096
 priv const TITLE_ROOM: u64 = 16384
 
 /// The window in front, or none when no window is, and when the system does not say.
-pub fn front() -> Option<desk.Front> needs { Sys } {
+pub fn front() -> Option<desk.Front> needs { Sys } { front_with(TITLE_ROOM) }
+
+/// `front` for the looks of the link lock and the overlay, which come several times a second and read no title: a Mac is then not asked for one, so an app
+/// that is stuck costs nothing and no refusal is counted against the permission.
+pub fn front_bare() -> Option<desk.Front> needs { Sys } { front_with(0) }
+
+priv fn front_with(title_room: u64) -> Option<desk.Front> needs { Sys } {
     let raw = RawFront { pid: -1, x: 0.0, y: 0.0, w: 0.0, h: 0.0, app_len: 0, title_len: 0, flags: 0, spare: 0 }
     let app: Vec<u8> = Vec.filled(APP_ROOM, 0)
-    let title: Vec<u8> = Vec.filled(TITLE_ROOM, 0)
+    let title: Vec<u8> = Vec.filled(title_room, 0)
     if Sys.raw_front(mut raw, mut app, mut title) != 1 { return .None }
     let path = std.text.from_utf8_lossy(app[..std.num.min(raw.app_len, APP_ROOM)])
-    let name = std.text.from_utf8_lossy(title[..std.num.min(raw.title_len, TITLE_ROOM)])
+    let name = std.text.from_utf8_lossy(title[..std.num.min(raw.title_len, title_room)])
     let key = rules.classify.normalize_app(path)
     .Some(Front {
         title: if std.os.target() is .MacOs { desk.mac.shown_title(key, name) } else { name },

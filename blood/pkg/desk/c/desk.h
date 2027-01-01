@@ -51,6 +51,7 @@ typedef struct TilthFront {
 // Mac: the app in front even when it has no window; 0 while the screen is locked, the display
 //   sleeps, a screen saver runs or another user's session is in front. The title takes the
 //   Accessibility permission (else Screen Recording), asked for no longer than 0.8 s.
+//   With no room for a title (`title_room` 0) the app is not asked at all.
 // Linux: _NET_ACTIVE_WINDOW, _NET_WM_NAME and then WM_NAME. -1 without an X display.
 int32_t tilth_desk_front(TilthFront *out, uint8_t *app, size_t app_room, uint8_t *title, size_t title_room);
 
@@ -129,7 +130,8 @@ enum {
     TILTH_EVENT_MENU = 2,         // value: the id of the tray menu's line
     TILTH_EVENT_TRAY_CLICK = 3,   // the tray icon was clicked where a click does not open its menu
     TILTH_EVENT_NOTE_CLICK = 4,   // a notification was clicked
-    TILTH_EVENT_SHOW = 5,         // another copy was started and asks this one to show its window
+    TILTH_EVENT_SHOW = 5,         // another copy was started and asks this one to show its window, or Tilth was
+                                  // picked in the Dock, Finder or Launchpad while it runs (Mac)
     TILTH_EVENT_TRAY = 6,         // value: 1 when the tray icon can be seen from now on, 0 when it cannot
     TILTH_EVENT_SETTINGS = 7,     // Settings was picked in the app's own menu (Mac)
 };
