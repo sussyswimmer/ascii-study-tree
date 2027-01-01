@@ -13,6 +13,8 @@ priv const PAUSE_MS: u64 = 34
 
 /// The windows that are up and the timers that run, from the state alone.
 pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    // With motion paused nothing in a window fades, slides or eases either.
+    let motion: ui.MotionPref = if s.held_still() { .Instant } else { .Full }
     sh.window_with(.Garden, "Tilth", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: s.stand.garden_size
@@ -21,13 +23,14 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
             close: .Ask
             visible: s.shown
         }
-        capacity: 4096
+        motion, capacity: 4096
     })
     sh.on_close(.Closed(.Garden))
     sh.on_change(garden_room)
     if s.widget_on {
         sh.window_with(.Widget, "Tilth widget", ui.app.WindowSpec {
             kind: .FloatingPanel { size: ui.Size { w: WIDGET_W, h: WIDGET_H }, origin: s.stand.widget_at, focus: .NoKey, close: .Ask }
+            motion
         })
         sh.on_close(.Closed(.Widget))
         sh.on_change(widget_room)
@@ -35,6 +38,7 @@ pub fn windows(s: State, mut sh: ui.app.Shell<Win, Msg>) {
     if s.overlay_on {
         sh.window_with(.Overlay, "Tilth lock-in", ui.app.WindowSpec {
             kind: .OverlayHud { size: s.stand.overlay_size, origin: s.stand.overlay_at, level: .Status, close: .Hide }
+            motion
         })
         sh.on_close(.Closed(.Overlay))
     }

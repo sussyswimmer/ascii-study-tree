@@ -162,6 +162,27 @@ priv fn as_mac(mut w: Work) {
     w.outside = .Some(move d)
 }
 
+test "desktop: the system's wish for less motion is followed while Tilth runs" {
+    provide { std.sys.Host, desk.Sys, link.Sys } {
+        let temp = std.test.TempDir.with_prefix("calm")?
+        defer { std.r#test.TempDir.close_quiet(move temp) }
+        let s = at_noon()
+        let w = in_temp(temp.path(), mut s)
+        // What this computer asks for is as it is; the app last heard the opposite.
+        let real = desk.reduced_motion()
+        let _ = w.take_news()
+        s.calm = !real
+        w.around(mut s)
+        std.test.assert_eq("followed", s.calm, real)
+        let told: i64 = 0
+        for n in w.take_news() { if n is .Calm { told += 1 } }
+        std.test.assert_eq("told once", told, 1)
+        w.around(mut s)
+        for n in w.take_news() { assert !(n is .Calm) }
+        w.close(s)
+    }
+}
+
 test "desktop: closed to the tray, or quit without one" {
     let s = State.new()
     s.close_hides = true

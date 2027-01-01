@@ -165,6 +165,8 @@ pub enum News {
     Changed
     /// The garden's window came up or went away: `s.shown`.
     Shown
+    /// The system began to ask for less motion, or stopped: `s.calm`.
+    Calm
     /// The composer is asked for: end the opening and put the keyboard there.
     Compose
     /// Settings are asked for, from the app's own menu.

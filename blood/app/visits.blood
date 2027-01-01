@@ -393,7 +393,7 @@ priv fn run(mut s: app.State, action: rules.Recover, mut cmds: ui.Cmds<app.Msg>)
     // Its buttons wait meanwhile, so the keyboard waits on the card.
     cmds.focus(app.visits_recovery.card_id())
     // The bar goes round while the store works; it stands still with motion paused.
-    if !s.still { cmds.after(std.time.millis(WORKING_MS), app.Msg.Visits(.Working(s.visits.rec.round))) }
+    if !s.held_still() { cmds.after(std.time.millis(WORKING_MS), app.Msg.Visits(.Working(s.visits.rec.round))) }
 }
 
 priv fn quit(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
@@ -472,7 +472,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             stand_again(s, mut cmds)
         }
         .Working(n) => {
-            if n != s.visits.rec.round || s.visits.rec.busy is .None { return }
+            if n != s.visits.rec.round || s.visits.rec.busy is .None || s.held_still() { return }
             s.visits.rec.tick += 1
             cmds.after(std.time.millis(WORKING_MS), app.Msg.Visits(.Working(n)))
         }

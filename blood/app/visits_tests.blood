@@ -724,7 +724,7 @@ test "while the store works the page says so, its bar moves and its buttons wait
     on(mut s, .Working(1), mut cmds)
     assert cmds.len() == 1 && s.visits.rec.tick == 2
     let (p, dp) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
-    p.still = true
+    p.calm = true
     // Only the keyboard is asked for then; with motion on, the first beat as well.
     let quiet = ui.Cmds.new<app.Msg>()
     on(mut p, .Choose(2), mut quiet)

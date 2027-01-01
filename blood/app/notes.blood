@@ -101,7 +101,8 @@ pub fn tend(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     if s.notes.timed == h.n { return }
     s.notes.timed = h.n
     s.notes.faded = 0
-    for i in 0..FADE_STEPS { cmds.after(std.time.millis(fade_at(i)), app.Msg.Notes(.Fade(h.n))) }
+    // With motion paused it stands in its full light until it goes.
+    if !s.held_still() { for i in 0..FADE_STEPS { cmds.after(std.time.millis(fade_at(i)), app.Msg.Notes(.Fade(h.n))) } }
     cmds.after(std.time.millis(SHOW_MS), app.Msg.Notes(.Next(h.n)))
 }
 
@@ -187,7 +188,7 @@ pub fn draw_slips(s: app.State, mut v: ui.View<Msg>, push: f32) {
         v.col("note", ui.Box { style: place, w: .Fill, h: .Fill, align: .End }) { mut v =>
             v.row("in", ui.Box { w: .Hug, h: .Hug, gap: NOTE_BESIDE - 1.0, align: .Center }) { mut v =>
                 v.stack_ix(n.n.to_u64(), ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                    app.kit.slip(mut v, "note", n.text, app.kit.Slip { pad_y: if shared { 3.0 } else { 7.0 }, max_w: room, soft: !s.still, light: light(s.notes.faded) })
+                    app.kit.slip(mut v, "note", n.text, app.kit.Slip { pad_y: if shared { 3.0 } else { 7.0 }, max_w: room, soft: !s.held_still(), light: light(s.notes.faded) })
                 }
                 if shared { draw_line(s, g, mut v, true) }
             }

@@ -111,6 +111,7 @@ pub fn Work.go_out(mut w: Work, mut s: State, dir: str) needs { std.sys.Env, std
         if desk.login.renew() is .Some(why) { std.sys.Stdio.eprintln("tilth: launch at login: $why") }
         d.here.at_login = desk.login.at_login()
     }
+    s.calm = desk.reduced_motion()
     d.load_keys(s)
     d.driver = .Some(link.start(dir))
     link.setup.refresh(dir)
@@ -141,6 +142,11 @@ pub fn Work.around(mut w: Work, mut s: State) needs { std.sys.Fs, std.sys.Stdio,
     let held = std.mem.take(mut w.outside)
     let .Some(d) = move held else { return }
     d.hear_system(mut s, mut w.news)
+    let calm = desk.reduced_motion()
+    if calm != s.calm {
+        s.calm = calm
+        w.news.push(.Calm)
+    }
     if std.mem.take(mut d.picked) { w.picked(desk.dialog_picked()) }
     for r in std.mem.take(mut d.replies) { w.replies.push(r.clone()) }
     s.wait.system_fd = desk.wait_fd() ?? -1

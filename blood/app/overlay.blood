@@ -240,7 +240,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             v.col("corner", ui.Box { style: place, w: .Fill, h: .Hug, align: .End }) { mut v => corner(mut v, dead) }
         }
         let edge = PAGE_PAD - 1.0
-        let room = v.style(ui.Style { pad: ui.Insets { left: edge, right: edge + odd(s.overlay.w), top: edge, bottom: edge + odd(s.overlay.h) }, fade_enter: !s.still })
+        let room = v.style(ui.Style { pad: ui.Insets { left: edge, right: edge + odd(s.overlay.w), top: edge, bottom: edge + odd(s.overlay.h) }, fade_enter: !s.held_still() })
         v.col("page", ui.Box { style: room, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.describe_pane_title(TITLE)
             v.col("head", ui.Box { w: .Fill, h: .Hug, max_w: SHEET_W + 2.0 }) { mut v => banner(mut v) }

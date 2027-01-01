@@ -212,3 +212,34 @@ test "another garden moves unless it holds a wish to be paused, and under the sy
         assert !c.still && c.take_asks().is_empty()
     }
 }
+
+test "the system's wish for less motion ends what moves at once, and when it goes the switch stands as the user left it" {
+    provide { std.sys.Host } {
+        let s = grown(["--points=60"])
+        s.say(.News(.Read))
+        s.run(3)
+        assert s.opening is .Wait && s.ticking()
+        s.calm = true
+        s.say(.News(.Calm))
+        assert s.opening is .Done && !s.garden.in_opening()
+        // The finished garden is drawn, and then no more frames are asked for.
+        s.run(60)
+        assert !s.ticking()
+        // Nothing moves that is asked for now: no replay, no rain, no glide.
+        s.garden.replay()
+        assert !s.garden.in_opening()
+        s.say(.News(.Goal(rules.Goal { date: "2026-12-24", focused_s: 7200, goal_s: 7200 })))
+        s.run(60)
+        assert !s.ticking() && !s.still
+        s.calm = false
+        s.say(.News(.Calm))
+        assert !s.held_still() && s.ticking() && s.opening is .Done
+        // A garden paused by its switch stays paused.
+        s.say(.Still(true))
+        s.calm = true
+        s.say(.News(.Calm))
+        s.calm = false
+        s.say(.News(.Calm))
+        assert s.still && s.held_still()
+    }
+}

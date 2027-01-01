@@ -127,6 +127,18 @@ test "the goal met brings a note that shows under the top line, is said once and
     assert d.says(heard_id(1)) == ""
 }
 
+test "with motion paused, by the switch or by the system, a note stands in its full light until it goes" {
+    for calm in [false, true] {
+        let (s, _) = app.sample.stage(.None)
+        s.calm = calm
+        s.still = !calm
+        let cmds = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
+        assert waits(cmds) == 1
+        let _ = pass(mut s, move cmds)
+        assert s.notes.queue.is_empty()
+    }
+}
+
 test "notes show one at a time, each for its own time, and a note queued behind never cuts the first short" {
     let (s, _) = app.sample.stage(.None)
     let first = tell(mut s, .Goal(rules.Goal { date: "2026-12-23", focused_s: 7200, goal_s: 7200 }))
