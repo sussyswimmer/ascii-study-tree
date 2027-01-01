@@ -79,11 +79,29 @@ priv fn name_field(mut v: ui.View<app.sidebar.Msg>, s: app.State, label: str, hi
 
 /// An entry of the sidebar's nav: an icon, a name, and the inbox's count.
 priv fn nav(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, name: str, which: app.kit.Icon, move what: app.sidebar.Rail, current: bool, h: f32, count: str) {
-    app.kit.list_row(mut v, key, label, app.kit.nav_row(h, current), app.sidebar.Msg.Go(what)) { mut v =>
+    nav_back(mut v, key, label, name, which, move what, current, h, count, .None)
+}
+
+/// The same, where Shift+Tab goes to `back`, which may be scrolled out of sight.
+priv fn nav_back(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, name: str, which: app.kit.Icon, move what: app.sidebar.Rail, current: bool, h: f32, count: str, back: Option<ui.Id>) {
+    app.kit.list_row_hooked(mut v, key, label, app.kit.nav_row(h, current), app.sidebar.Msg.Go(what), { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+        if back is .Some(to) { v.on_key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.SideTab(to)) }
+    }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
         app.kit.icon(mut v, "icon", which, if current { app.theme.ink() } else { app.theme.ink2() })
         app.kit.row_name(mut v, "name", name, current)
         if count != "" { app.kit.count(mut v, "count", count) }
+    })
+}
+
+/// The last control of the lists: what stands under Archived, its head, or the way to add a section.
+priv fn last_of(s: app.State, g: rules.Garden) -> ui.Id {
+    let archived = rules.shell.lists(g.sections, g.subjects).archived
+    if archived.len() > 0 {
+        if s.sidebar.show_archived { return app.sidebar.row_more_id(s, g.subjects[archived[archived.len() - 1]].id) }
+        return app.sidebar.lists_id().child("archived").child("head").child("action")
     }
+    if s.sidebar.edit is .AddSection { return app.sidebar_lists.field_at(s) }
+    app.sidebar.lists_id().child("adds").child("section").child("action")
 }
 
 /// What a row or a head hears besides its press: a drag, a right click, and Alt with an arrow.
@@ -316,7 +334,9 @@ priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, l
             app.kit.icon_button_hooked(mut v, "pin", "Keep the sidebar open", .Pin, pinned, app.theme.ICON_BTN, app.theme.ICON_BTN, app.sidebar.Msg.Pin, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                 if pinned { v.describe(ui.CHECKED, "") }
             })
-            app.kit.icon_button(mut v, "close", "Close sidebar", .Close, false, app.sidebar.Msg.Shut)
+            app.kit.icon_button_hooked(mut v, "close", "Close sidebar", .Close, false, app.theme.ICON_BTN, app.theme.ICON_BTN, app.sidebar.Msg.Shut, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                v.on_key(.Tab, ui.Mods {}, app.sidebar.Msg.SideTab(app.sidebar.nav_id("home")))
+            })
         }
         // Today against its goal: the figures in words, and the meter the rail shows alone.
         let day = rules.shell_onboard.top_line(g.today, g.streak)
@@ -375,7 +395,7 @@ priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, l
         }
         let foot = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 } })
         v.col("foot", ui.Box { style: foot, w: .Fill, h: .Hug }) { mut v =>
-            nav(mut v, "settings", "Settings", "Settings", .Settings, .Settings, s.panel is .Settings, h, "")
+            nav_back(mut v, "settings", "Settings", "Settings", .Settings, .Settings, s.panel is .Settings, h, "", .Some(last_of(s, g)))
         }
     }
     let _ = live

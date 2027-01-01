@@ -341,3 +341,39 @@ test "the field with the keyboard wears its ring whether a key or the pointer br
     r.turn()
     assert !r.there(ring)
 }
+
+/// What Tab, or Shift+Tab, comes to in the open sidebar of a window this high, from the first control to the last.
+priv fn walked(height: f32, back: bool) -> Vec<str> {
+    let r = app.sidebar.rig_at(760.0, height, "")
+    // The last section is empty and a subject stands archived, so the lists end in headings no key stops at.
+    r.world.garden.sections.push(rules.Section { id: "bare", name: "Bare", sort: 900, ..r.world.garden.sections[0].clone() })
+    r.world.garden.subjects.push(rules.Subject { id: "gone", name: "Gone", sort: 900, archived: true, ..r.world.garden.subjects[0].clone() })
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.settle()
+    r.key_open()
+    r.turn()
+    let heard: Vec<str> = []
+    if back {
+        r.focus(app.sidebar.side_id().child("in").child("foot").child("settings").child("action"))
+        r.turn()
+    }
+    for _ in 0..80 {
+        if !app.kit.inside(r.w, r.w.focused(), app.sidebar.side_id()) { break }
+        heard.push(r.say(r.w.focused()))
+        r.key_with(.Tab, ui.Mods { shift: back })
+        // A control out of sight has the keyboard only once it is scrolled in.
+        r.turn()
+    }
+    heard
+}
+
+test "Tab stops at every control of the open sidebar, however low the window is" {
+    let whole = walked(1600.0, false)
+    let back = walked(1600.0, true)
+    assert whole.len() > 12 && back.len() > 12
+    for h in [720.0f32, 620.0, 520.0] {
+        assert walked(h, false) == whole
+        assert walked(h, true) == back
+    }
+}

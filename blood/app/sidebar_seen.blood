@@ -5,6 +5,8 @@ priv fn rect_or_none(w: ui.Scene<app.Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id)
 
 /// In the rail's list this much shows past the badge the keyboard is on, so a part of the next one is in sight even over a section's arrow.
 priv const RAIL_AIR: f32 = 4.0 + app.theme.HEAD_H + 10.0
+/// The same in the sidebar's lists, over the headings and rules that no key stops at: Tab passes by what is out of sight.
+priv const SIDE_AIR: f32 = 96.0
 
 /// Scrolls the open list, the sidebar's or the rail's, just far enough for `at` to be whole in it with some air. True when it moved.
 priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, t_ns: u64) -> bool {
@@ -12,8 +14,9 @@ priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, t_ns: u64) -> boo
     if !app.kit.inside(w, at, list) { return false }
     let .Some(f) = w.rect_of(at) else { return false }
     let .Some(b) = w.rect_of(list) else { return false }
-    let air = if open || b.h < f.h + 2.0 * RAIL_AIR { app.sidebar.REVEAL_AIR } else { RAIL_AIR }
     let foot: f32 = if open { app.sidebar.REVEAL_FOOT } else { 0.0 }
+    let most = if open { SIDE_AIR } else { RAIL_AIR }
+    let air = if b.h < f.h + foot + 2.0 * most { app.sidebar.REVEAL_AIR } else { most }
     let now = w.scroll_of(list)
     let above = b.y + air - f.y
     let below = f.y + f.h - (b.y + b.h - foot - air)
