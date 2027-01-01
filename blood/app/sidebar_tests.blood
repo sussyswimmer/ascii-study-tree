@@ -319,6 +319,20 @@ test "a press on a rail button is for the button: the sidebar does not slide in 
     assert r.say(rail_button("stats")) == "Stats, button, selected"
 }
 
+test "a click in the moment the sidebar starts to slide out is not lost" {
+    let r = rig()
+    let (x, y) = r.mid(rail_button("settings"))
+    r.move_to(x, y)
+    for _ in 0..40 {
+        if r.s.sidebar.is_open() { break }
+        r.wait(8)
+    }
+    assert r.s.sidebar.is_open() && r.s.sidebar.slide == 0.0
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+    assert r.s.panel is .Settings
+}
+
 test "a click just after the sidebar slid out under a resting pointer means the rail button beneath, and later its own row" {
     let r = rig()
     let (x, y) = r.mid(rail_button("stats"))
