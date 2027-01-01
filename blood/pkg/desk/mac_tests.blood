@@ -1,0 +1,108 @@
+namespace desk.mac
+
+test "the permission's list goes by the macOS" {
+    let rows: Vec<(i32, i32, str)> = [
+        (15, 6, "accessibility"), (26, 4, "accessibility"), (27, 0, "control"), (27, 2, "control"), (27, 3, "override"), (28, 0, "override"),
+    ]
+    for (major, minor, word) in rows { std.test.assert_eq("$major.$minor", list_of(major, minor).word(), word) }
+    assert no_pane(.Override) == "System Settings did not open. Open it yourself: Privacy & Security, System & App Protection Override."
+}
+
+/// Reads one browser's titles: the key, the title and what the window shows.
+priv fn shown(rows: Vec<(str, str, str)>) needs { std.test.Asserts } {
+    for (key, title, want) in rows { std.test.assert_eq("$key: $title", shown_title(key, title), want) }
+}
+
+test "a browser's title is read as its window shows it" {
+    shown([
+        ("google chrome", "Cats - YouTube - Google Chrome", "Cats - YouTube - Google Chrome"),
+        // The user's profile is named after the browser, and so is being incognito.
+        ("google chrome", "Cats - YouTube - Audio playing - Google Chrome - Economics", "Cats - YouTube - Audio playing - Google Chrome"),
+        ("google chrome", "Cats - YouTube - Google Chrome (Incognito)", "Cats - YouTube - Google Chrome"),
+        ("google chrome", "Tips - Google Chrome - YouTube - Google Chrome - Sam", "Tips - Google Chrome - YouTube - Google Chrome"),
+        ("google chrome for testing", "Cats - YouTube - Google Chrome for Testing", "Cats - YouTube - Google Chrome"),
+        ("google chrome", "New Tab", "New Tab"),
+        ("google chrome", "", ""),
+        ("brave browser", "Cats - YouTube - Brave - Economics", "Cats - YouTube - Brave"),
+        ("chromium", "Cats - YouTube - Chromium - Economics", "Cats - YouTube - Chromium"),
+        // Edge and every other app stay as they are.
+        ("microsoft edge", "Cats - YouTube - Microsoft Edge - Sam", "Cats - YouTube - Microsoft Edge - Sam"),
+        ("safari", "Tips - Google Chrome - YouTube", "Tips - Google Chrome - YouTube"),
+    ])
+}
+
+test "a tab group's name is not the page's" {
+    let page = "Lo-fi beats - YouTube - Google Chrome"
+    for more in ["", " - Pinned", " / IB - Economics - Audio playing", " - High memory usage - 800 MB"] {
+        for after in ["", " - Economics", " (Incognito)"] {
+            let title = "Lo-fi beats - YouTube - Part of group Economics$more - Google Chrome$after"
+            std.test.assert_eq(title, shown_title("google chrome", title), page)
+        }
+    }
+    shown([
+        ("google chrome", "YouTube - Left view - Part of group Economics - Google Chrome", "YouTube - Left view - Google Chrome"),
+        ("google chrome beta", "YouTube - Part of group Economics – Google Chrome Beta", "YouTube"),
+        // One with no name has none to take for a subject's.
+        ("google chrome", "YouTube - Part of unnamed group - Google Chrome", "YouTube - Part of unnamed group - Google Chrome"),
+        ("brave browser", "YouTube - Part of group Economics - Brave", "YouTube - Brave"),
+        ("microsoft edge", "YouTube - Part of group Economics - Microsoft Edge - Sam", "YouTube"),
+        ("comet", "YouTube - Part of group Economics - Comet", "YouTube"),
+        ("safari", "Z4 - Part of group theory", "Z4 - Part of group theory"),
+    ])
+}
+
+priv fn rule(id: str, kind: rules.RuleKind, pattern: str, flag: Option<rules.RuleFlag>, move subject: Option<str>) -> rules.classify.RuleRow {
+    rules.classify.RuleRow { id: id.clone(), kind, match_on: .Title, pattern: pattern.clone(), subject_id: subject, flag }
+}
+
+test "a group called after a subject or a site sorts nothing" {
+    let rows: Vec<rules.classify.RuleRow> = [
+        rule("yt", .Block, "- YouTube", .Some(.Mapped), .None),
+        rule("reddit", .Block, "reddit", .None, .None),
+        rule("docs", .Allow, "- Google Docs", .None, .None),
+        rule("dojo", .Allow, "RevisionDojo", .None, .None),
+        rule("econ", .Map, "Economics", .None, .Some("econ")),
+    ]
+    let live: Set<str> = Set.new()
+    live.insert("econ")
+    let by = rules.classify.Classifier { rules: rules.classify.usable(rows, live), idle_limit_s: 120, manual_open: true }
+    let cases: Vec<(str, rules.SampleState)> = [
+        ("Cats - YouTube - Part of group Economics - Google Chrome", .Distract),
+        ("Cats - YouTube - Google Chrome - Economics", .Distract),
+        ("Economics 101 - YouTube - Part of group Fun - Google Chrome", .Study),
+        ("Nike shoes - Part of group RevisionDojo - Google Chrome", .Neutral),
+        ("Essay - Google Docs - Part of group Reddit - Google Chrome", .Study),
+    ]
+    for (title, want) in cases {
+        let c = by.classify(rules.classify.Sample { app: "google chrome", title: shown_title("google chrome", title), idle_s: 0 })
+        std.test.assert_eq(title, c.state.word(), want.word())
+    }
+}
+
+test "a disk image and a moved download do not stay" {
+    let rows: Vec<(str, bool)> = [
+        ("/Applications/Tilth.app", true),
+        ("/Applications/Tilth.app/Contents/MacOS/tilth", true),
+        ("/Users/sam/Applications/Tilth.app", true),
+        ("/Users/sam/Volumes/Tilth.app", true),
+        ("/Volumes/Tilth/Tilth.app", false),
+        ("/Volumes/Tilth/Tilth.app/Contents/MacOS/tilth", false),
+        ("/private/var/folders/zz/T/AppTranslocation/0F6A/d/Tilth.app", false),
+    ]
+    for (path, stays) in rows { std.test.assert_eq(path, stays_put(path), stays) }
+}
+
+test "the bundle is found from the program" {
+    assert bundle_of("/Applications/Tilth.app/Contents/MacOS/tilth") == .Some("/Applications/Tilth.app")
+    for no in ["/home/sam/tilth/target/debug/tilth", "/x/Tilth.app/Contents/Resources/tilth", "/tilth", "", "/x/.app/Contents/MacOS/tilth"] {
+        assert bundle_of(no) is .None
+    }
+}
+
+test "a bundle is opened and a bare program is run" {
+    let mac = restart_args(41, "/Applications/Tilth.app/Contents/MacOS/tilth", "com.tilth.app")
+    assert mac.len() == 6 && mac[2] == "tilth-restart" && mac[3] == "41" && mac[4] == "/Applications/Tilth.app" && mac[5] == "com.tilth.app"
+    assert mac[1].ends_with(r#"done; /usr/bin/open -n "$2" || /usr/bin/open -n -b "$3""#)
+    let bare = restart_args(41, "/home/sam/tilth", "com.tilth.app")
+    assert bare[4] == "/home/sam/tilth" && bare[1].ends_with(r#"done; exec "$2""#)
+}

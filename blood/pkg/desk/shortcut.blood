@@ -1,0 +1,132 @@
+/// Reading a shortcut of Windows' Start menu (a .lnk file, MS-SHLLINK), as far as the program it starts.
+namespace desk.shortcut
+
+/// Programs that run something else, so a shortcut to one does not say which app comes up.
+priv fn is_host(key: str) -> bool {
+    for h in [
+        "chrome_proxy", "cmd", "conhost", "control", "cscript", "explorer", "hh", "java", "javaw", "mmc", "msedge_proxy", "msiexec", "powershell",
+        "private_browsing", "pwsh", "python", "pythonw", "rundll32", "update", "wscript",
+    ] { if h == key { return true } }
+    false
+}
+
+/// What a shortcut starts: the program's file name, and whether it is started with arguments (of two shortcuts to a program, the plain one has the app's own
+/// name).
+@derive(Eq, Show)
+pub struct Target { program: str, arguments: bool }
+
+priv const ID_LIST: u32 = 0x1
+priv const LINK_INFO: u32 = 0x2
+priv const RELATIVE: u64 = 1
+priv const ARGUMENTS: u64 = 3
+priv const UNICODE: u32 = 0x80
+priv const DARWIN: u32 = 0x1000
+
+/// None when the target is not a program or cannot be told: a shortcut Windows Installer resolves itself, a Store app's, a folder's, one that runs another
+/// program. Squirrel's shortcuts (Discord) start `Update.exe --processStart Discord.exe`, which says it.
+pub fn read(bytes: [u8]) -> Option<desk.shortcut.Target> {
+    if u32_at(bytes, 0)? != 0x4c { return .None }
+    let flags = u32_at(bytes, 0x14)?
+    if flags & DARWIN != 0 { return .None }
+    let at: u64 = 0x4c
+    if flags & ID_LIST != 0 { at += 2 + u16_at(bytes, at)?.to_u64() }
+    let path: Option<str> = .None
+    if flags & LINK_INFO != 0 {
+        let size = u32_at(bytes, at)?.to_u64()
+        if at + size > bytes.len { return .None }
+        path = link_path(bytes[at..at + size])
+        at += size
+    }
+    // Name, relative path, working folder, arguments: strings in this order, each there if its flag is on.
+    let relative: Option<str> = .None
+    let arguments = ""
+    let wide = flags & UNICODE != 0
+    for i in 0u64..4 {
+        if flags & (4u32 << i.to_u32()) == 0 { continue }
+        let length = u16_at(bytes, at)?.to_u64() * (if wide { 2 } else { 1 })
+        at += 2
+        if at + length > bytes.len { return .None }
+        let text = if wide { utf16(bytes[at..at + length]) } else { ascii(bytes[at..at + length]) }
+        at += length
+        if i == RELATIVE { relative = text } else if i == ARGUMENTS { arguments = text ?? "" }
+    }
+    if path is .None { path = relative }
+    let program = program_of(path?)?
+    if rules.classify.normalize_app(program) == "update" && (try arguments.find("--processStart")).ok() is .Some(i) {
+        program = program_of(started(arguments[i + "--processStart".len()..]))?
+    }
+    if is_host(rules.classify.normalize_app(program)) { return .None }
+    .Some(desk.shortcut.Target { program, arguments: rules.classify.trim(arguments).len > 0 })
+}
+
+/// The program behind `--processStart`: a quoted part, or the first word.
+priv fn started(rest: str) -> str {
+    let b: [u8] = rest
+    let from: u64 = 0
+    while from < b.len && (b[from] == ' ' || b[from] == '=') { from += 1 }
+    let quoted = from < b.len && b[from] == '"'
+    if quoted { from += 1 }
+    let to = from
+    while to < b.len && b[to] != (if quoted { '"' } else { ' ' }) { to += 1 }
+    rest[from..to].clone()
+}
+
+/// A path's last part, when it is a program's.
+priv fn program_of(path: str) -> Option<str> {
+    let b: [u8] = path
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '/' || b[i] == '\\' { from = i + 1 } }
+    let name = rules.classify.trim(path[from..])
+    if name.len > 4 && rules.classify.lower(name).ends_with(".exe") { .Some(name) } else { .None }
+}
+
+/// The local path in a shortcut's LinkInfo, in Unicode where it has one.
+priv fn link_path(info: [u8]) -> Option<str> {
+    let header = u32_at(info, 4)?
+    if u32_at(info, 8)? & 1 == 0 { return .None }
+    if header >= 0x24 {
+        let (base, rest) = (wide_part(info, 0x1c)?, wide_part(info, 0x20)?)
+        return .Some("$base$rest")
+    }
+    let (base, rest) = (plain_part(info, 0x10)?, plain_part(info, 0x18)?)
+    .Some("$base$rest")
+}
+
+/// The text whose place stands at `field`, up to its 0 in 16-bit units.
+priv fn wide_part(info: [u8], field: u64) -> Option<str> {
+    let from = u32_at(info, field)?.to_u64()
+    let to = from
+    while true {
+        if u16_at(info, to)? == 0 { return utf16(info[from..to]) }
+        to += 2
+    }
+    .None
+}
+
+priv fn plain_part(info: [u8], field: u64) -> Option<str> {
+    let from = u32_at(info, field)?.to_u64()
+    let to = from
+    while to < info.len && info[to] != 0 { to += 1 }
+    if to >= info.len { .None } else { ascii(info[from..to]) }
+}
+
+priv fn u16_at(b: [u8], at: u64) -> Option<u16> {
+    if at + 2 > b.len { .None } else { .Some(b[at].to_u16() | (b[at + 1].to_u16() << 8)) }
+}
+
+priv fn u32_at(b: [u8], at: u64) -> Option<u32> {
+    if at + 4 > b.len { return .None }
+    .Some(b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24))
+}
+
+priv fn utf16(bytes: [u8]) -> Option<str> {
+    let units: Vec<u16> = []
+    for i in 0..bytes.len / 2 { units.push(bytes[i * 2].to_u16() | (bytes[i * 2 + 1].to_u16() << 8)) }
+    (try std.utf16.utf16_to_utf8_strict(units)).ok()
+}
+
+/// Text in the system's own code page, which the file does not name: read only when it is ASCII.
+priv fn ascii(bytes: [u8]) -> Option<str> {
+    for b in bytes { if b >= 128 { return .None } }
+    .Some(std.text.from_utf8_lossy(bytes))
+}

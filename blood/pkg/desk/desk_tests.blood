@@ -1,0 +1,59 @@
+namespace desk
+
+priv fn told(text: str) -> (u32, u32) needs { std.test.Asserts } {
+    let keys = rules.desktop.parse_keys(text)
+    std.test.assert_eq(text, keys is .Some, true)
+    let .Some(k) = keys else { return (0, 0) }
+    (mods_of(k), key_of(k))
+}
+
+test "a hotkey is told to the system as the header says" {
+    let rows: Vec<(str, u32, u32)> = [
+        ("Ctrl+Alt+G", 3, 71),
+        ("Ctrl+Alt+Shift+U", 7, 85),
+        ("Win+7", 8, 55),
+        ("F9", 0, 0x109),
+        ("Shift+F24", 4, 0x118),
+        ("Ctrl+Space", 1, 0x200),
+        ("Ctrl+Tab", 1, 0x201),
+        ("Ctrl+Enter", 1, 0x202),
+        ("Ctrl+Backspace", 1, 0x203),
+        ("Ctrl+Insert", 1, 0x204),
+        ("Ctrl+Delete", 1, 0x205),
+        ("Ctrl+Home", 1, 0x206),
+        ("Ctrl+End", 1, 0x207),
+        ("Ctrl+PageUp", 1, 0x208),
+        ("Ctrl+PageDown", 1, 0x209),
+        ("Ctrl+Up", 1, 0x20a),
+        ("Ctrl+Down", 1, 0x20b),
+        ("Ctrl+Left", 1, 0x20c),
+        ("Ctrl+Right", 1, 0x20d),
+    ]
+    for r in rows {
+        let got = told(r.0)
+        std.test.assert_eq(r.0, got.0, r.1)
+        std.test.assert_eq(r.0, got.1, r.2)
+    }
+}
+
+test "what the system says comes back as what it was asked" {
+    let actions: Vec<rules.HotkeyAction> = [.Toggle, .Open, .Widget, .Link]
+    for a in actions { assert event_of(1, id_of(a)) == .Some(Event.Hotkey(a)) }
+    let acts: Vec<rules.desktop.MenuAct> = [.Toggle, .Open, .Widget, .Quit]
+    for a in acts { assert event_of(2, desk.menu.id_of(a)) == .Some(Event.Menu(a)) }
+    assert event_of(3, 0) == .Some(Event.TrayClick)
+    assert event_of(4, 0) == .Some(Event.NoteClick)
+    assert event_of(5, 0) == .Some(Event.Show)
+    assert event_of(6, 1) == .Some(Event.Tray(true))
+    assert event_of(6, 0) == .Some(Event.Tray(false))
+    assert event_of(7, 0) == .Some(Event.Settings)
+}
+
+test "nothing comes of a click on the first line, or of what is not known" {
+    assert event_of(2, desk.menu.id_of(.Line)) is .None
+    assert event_of(2, 0) is .None
+    assert event_of(1, 0) is .None
+    assert event_of(1, 5) is .None
+    assert event_of(0, 0) is .None
+    assert event_of(99, 1) is .None
+}

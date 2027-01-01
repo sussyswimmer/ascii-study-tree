@@ -1,0 +1,36 @@
+namespace desk.menu
+
+priv fn view() -> rules.desktop.View {
+    rules.desktop.View { line: "Tilth: Economics 0:42", toggle: "Start R&D_2", running: true, widget_on: true }
+}
+
+test "each line of the menu has its number, and it comes back as the same line" {
+    let seen: Vec<i32> = []
+    for item in rules.desktop.menu_of(view()) { seen.push(id_of(item.act)) }
+    assert seen == [1, 2, 0, 3, 4, 0, 5]
+}
+
+test "only the widget's line has a mark to check, and the first line cannot be picked" {
+    let checks: u64 = 0
+    for item in rules.desktop.menu_of(view()) {
+        let flags = flags_of(item)
+        match item.act {
+            .Line => { assert flags == 0 }
+            .Separator => { assert flags == SEPARATOR }
+            .Widget => {
+                checks += 1
+                assert flags == ENABLED | CHECKABLE | CHECKED
+                let off = rules.desktop.MenuItem { act: .Widget, text: "Show widget", checked: .Some(false) }
+                assert flags_of(off) == ENABLED | CHECKABLE
+            }
+            _ => { assert flags == ENABLED }
+        }
+    }
+    assert checks == 1
+}
+
+test "marks of a shortcut are written so that they show" {
+    assert system_text("Start R&&D_2", .Windows) == "Start R&&D_2"
+    assert system_text("Start R&&D_2", .Linux) == "Start R&D__2"
+    assert system_text("Start R&&D_2", .MacOs) == "Start R&D_2"
+}

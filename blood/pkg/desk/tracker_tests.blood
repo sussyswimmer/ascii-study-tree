@@ -1,0 +1,211 @@
+namespace desk.tracker
+
+priv const T0: i64 = 1_800_000_000_000
+
+priv fn window(app: str, title: str) -> Option<desk.Front> {
+    .Some(desk.Front { app: app.clone(), title: title.clone(), pid: .Some(4), own: false, unanswered: false, rect: .None })
+}
+
+priv fn at(window: Option<desk.Front>, idle_s: i64) -> Look { Look { window: window.clone(), idle_s: .Some(idle_s) } }
+
+priv fn row(id: str, kind: rules.RuleKind, on: rules.MatchOn, pattern: str) -> rules.classify.RuleRow {
+    rules.classify.RuleRow { id: id.clone(), kind, match_on: on, pattern: pattern.clone() }
+}
+
+/// A session the user started, with a few rules.
+priv fn by(idle_limit_s: i64 = 120) -> rules.classify.Classifier {
+    let rows: Vec<rules.classify.RuleRow> = [
+        row("docs", .Allow, .Title, "- Google Docs"),
+        row("video", .Block, .Title, "- YouTube"),
+        row("games", .Block, .App, "steam"),
+    ]
+    rules.classify.Classifier { rules: rules.classify.usable(rows, Set.new()), idle_limit_s, manual_open: true }
+}
+
+priv fn state(s: Step) -> str { if s.class is .Some(c) { c.state.word() } else { "skipped" } }
+
+/// A tracker that has found a window at T0.
+priv fn found() -> Sampler {
+    let s = Sampler {}
+    let _ = s.step(at(window("notes", "x"), 0), T0, by(), false, false)
+    s
+}
+
+test "nothing is sent until a window is found" {
+    let s = Sampler {}
+    let now = T0
+    let said: Vec<str> = []
+    for n in 1i64..=15 {
+        now += 5_000
+        let step = s.step(at(.None, 0), now, by(), false, false)
+        assert step.class == .None
+        assert step.available == (if n == 12 { .Some(false) } else { .None })
+        if step.said is .Some(line) { said.push(line) }
+    }
+    assert said == ["tilth: the system gives no sampleable foreground window, so manual sessions keep the clock."]
+    now += 5_000
+    let step = s.step(at(window(r"C:\x\Code.exe", "notes"), 0), now, by(), false, false)
+    assert state(step) == "neutral"
+    assert step.available == .Some(true)
+    now += 5_000
+    assert s.step(at(window(r"C:\x\Code.exe", "notes"), 0), now, by(), false, false).available == .None
+}
+
+test "a window with no idle reading never makes it available" {
+    let s = Sampler {}
+    let unread = Look { window: window("notes", "x"), idle_s: .None }
+    let now = T0
+    let told: Vec<bool> = []
+    for n in 0i64..15 {
+        now += 5_000
+        let step = s.step(unread, now, by(), false, false)
+        assert step.class == .None
+        if step.available is .Some(on) { told.push(on) }
+    }
+    assert told == [false]
+    // Found by a whole look, then idle fails 12 looks in a row: unavailable again, and said once.
+    now += 5_000
+    let whole = s.step(at(window("notes", "x"), 0), now, by(), false, false)
+    assert whole.available == .Some(true) && state(whole) == "neutral"
+    for n in 1i64..=20 {
+        now += 5_000
+        let step = s.step(unread, now, by(), false, false)
+        assert step.available == (if n == 12 { .Some(false) } else { .None })
+        assert step.said == (if n == 12 { .Some("tilth: idle time cannot be read, so manual sessions keep the clock.") } else { .None })
+    }
+    now += 5_000
+    assert s.step(at(window("notes", "x"), 0), now, by(), false, false).available == .Some(true)
+}
+
+test "a manual session hears each look" {
+    let s = found()
+    let now = T0
+    for idle in [0i64, 1, 2] {
+        now += 5_000
+        assert state(s.step(at(window("notes", "x"), idle), now, by(), false, false)) == "neutral"
+    }
+    // No window while the user types: neutral. No window and nobody there: no sample.
+    now += 5_000
+    assert state(s.step(at(.None, 1), now, by(), false, false)) == "neutral"
+    now += 5_000
+    assert state(s.step(at(.None, 60), now, by(), false, false)) == "skipped"
+    now += 5_000
+    assert state(s.step(Look { window: window("notes", "x"), idle_s: .None }, now, by(), false, false)) == "skipped"
+}
+
+test "a wake resets idle" {
+    let s = found()
+    // An hour asleep: the system says 3600 s idle, but only 5 s have passed since the wake.
+    let woke = T0 + 3_600_000
+    let heard: Vec<str> = []
+    for n in 0i64..=13 { heard.push(state(s.step(at(window("notes", "x"), 3_600 + n * 5), woke + n * 5_000, by(60), false, false))) }
+    // Once the user really is away past the limit, it is idle again.
+    for n in 0i64..14 { assert heard[n.to_u64()] == (if n < 12 { "neutral" } else { "idle" }) }
+}
+
+test "turning the tracker off and on is no wake" {
+    let s = found()
+    s.pause()
+    assert state(s.step(at(window("notes", "x"), 200), T0 + 600_000, by(), false, false)) == "idle"
+}
+
+test "a locked screen counts nothing" {
+    for (mac, lock) in [(false, r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"), (true, "/System/Library/CoreServices/loginwindow.app")] {
+        let s = found()
+        for n in 1i64..=12 { assert state(s.step(at(window("notes", "x"), 0), T0 + n * 5_000, by(), false, mac)) == "neutral" }
+        for n in 13i64..=132 { assert state(s.step(at(window(lock, ""), (n - 12) * 5), T0 + n * 5_000, by(), false, mac)) == "skipped" }
+        for n in 133i64..=145 { assert state(s.step(at(window("notes", "x"), 0), T0 + n * 5_000, by(), false, mac)) == "neutral" }
+        // In front but being typed at: Windows can leave it there after an unlock.
+        let now = T0 + 146 * 5_000
+        assert state(s.step(at(window(lock, ""), 1), now, by(), false, mac)) == "neutral"
+        // Waking onto it counts nothing either.
+        assert state(s.step(at(window(lock, ""), 3_600), now + 3_600_000, by(), false, mac)) == "skipped"
+    }
+}
+
+test "each system has its own lock screen" {
+    let lock = r"C:\Windows\SystemApps\Microsoft.LockApp_cw5n1h2txyewy\LockApp.exe"
+    assert is_lock_screen(lock, false)
+    assert !is_lock_screen(lock, true)
+    for app in ["/System/Library/CoreServices/loginwindow.app", "/System/Library/CoreServices/ScreenSaverEngine.app", "loginwindow"] {
+        assert is_lock_screen(app, true)
+        assert !is_lock_screen(app, false)
+    }
+    assert !is_lock_screen("/System/Applications/Notes.app", true)
+}
+
+priv fn own() -> Option<desk.Front> {
+    .Some(desk.Front { app: "tilth", title: "Tilth", pid: .Some(1), own: true, unanswered: false, rect: .Some(desk.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }) })
+}
+
+test "Tilth in front while the overlay shows is skipped but on a Mac" {
+    let s = found()
+    assert state(s.step(at(window("browser", "cats - YouTube"), 0), T0 + 5_000, by(), false, false)) == "distract"
+    assert state(s.step(at(own(), 0), T0 + 10_000, by(), true, false)) == "skipped"
+    assert s.place == .None
+    assert state(s.step(at(own(), 0), T0 + 15_000, by(), true, true)) == "neutral"
+    assert state(s.step(at(own(), 0), T0 + 20_000, by(), false, false)) == "neutral"
+    assert s.place == .Some(desk.Rect { x: 1.0, y: 2.0, w: 3.0, h: 4.0 })
+}
+
+/// A window of an app that did not answer for its title.
+priv fn stuck(app: str) -> Option<desk.Front> {
+    .Some(desk.Front { app: app.clone(), title: "", pid: .Some(4), own: false, unanswered: true, rect: .None })
+}
+
+test "a browser too busy to answer keeps the overlay" {
+    let chrome = "/Applications/Google Chrome.app"
+    let s = found()
+    let now = T0
+    let heard: Vec<str> = []
+    let looks = [at(window(chrome, "Lo-fi beats - YouTube - Google Chrome"), 0), at(stuck(chrome), 0), at(stuck(chrome), 1)]
+    for round in 0..3 {
+        for l in looks {
+            now += 5_000
+            heard.push(state(s.step(l, now, by(), true, true)))
+        }
+    }
+    for n in 0i64..9 { assert heard[n.to_u64()] == (if n % 3 == 0 { "distract" } else { "skipped" }) }
+    now += 5_000
+    assert state(s.step(at(window(chrome, "Essay - Google Docs - Google Chrome"), 0), now, by(), true, true)) == "study"
+}
+
+test "an app that never answers still gives samples" {
+    let s = found()
+    let now = T0
+    for n in 0i64..12 {
+        now += 5_000
+        assert state(s.step(at(stuck("game"), 0), now, by(), false, true)) == (if n < 2 { "skipped" } else { "neutral" })
+    }
+    now += 5_000
+    assert state(s.step(at(window("notes", "x"), 0), now, by(), false, true)) == "neutral"
+    // Away from the keyboard, and rules on its name: no title is needed.
+    now += 5_000
+    assert state(s.step(at(stuck("game"), 600), now, by(), false, true)) == "idle"
+    now += 5_000
+    assert state(s.step(at(stuck("/Applications/Steam.app"), 0), now, by(), false, true)) == "distract"
+}
+
+test "a link decides what counts while it has a say" {
+    let s = found()
+    let cases: Vec<(str, i64, Option<bool>, str)> = [
+        ("cats - YouTube", 0, .Some(true), "study"), ("Essay - Google Docs", 0, .Some(false), "distract"), ("cats - YouTube", 0, .None, "distract"),
+        ("x", 600, .Some(true), "idle"), ("x", 600, .Some(false), "idle"),
+    ]
+    for (title, idle, on, want) in cases {
+        let step = s.step(Look { window: window("chrome", title), idle_s: .Some(idle), on_link: on }, T0 + 5_000, by(), false, false)
+        assert state(step) == want
+        if on is .Some(_) { assert step.class == .Some(rules.classify.Class.of(if idle > 0 { .Idle } else if on == .Some(true) { .Study } else { .Distract })) }
+    }
+}
+
+test "what is in front for the link lock" {
+    let s = Sampler {}
+    assert s.in_front(.None, false) == .Nobody
+    assert s.in_front(own(), false) == .Own
+    assert s.in_front(window("LockApp", ""), false) == .Nobody
+    assert s.place == .None
+    let w = desk.Front { app: "/usr/bin/Firefox", title: "", pid: .Some(7), own: false, unanswered: false, rect: .Some(desk.Rect { x: 5.0, y: 6.0, w: 7.0, h: 8.0 }) }
+    assert s.in_front(.Some(w), false) == .Other { pid: .Some(7), app: "firefox" }
+    assert s.place == .Some(desk.Rect { x: 5.0, y: 6.0, w: 7.0, h: 8.0 })
+}

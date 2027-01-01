@@ -1,0 +1,20 @@
+namespace desk.folders
+
+test "the folder for downloads is read from the user's list" {
+    let text = """
+        # This file is written by xdg-user-dirs-update
+        XDG_DESKTOP_DIR="$$HOME/Desktop"
+         XDG_DOWNLOAD_DIR = "$$HOME/Téléchargements"
+        XDG_MUSIC_DIR="/mnt/music/"
+        """
+    assert user_dir(text, "/home/a", "XDG_DOWNLOAD_DIR") == .Some("/home/a/Téléchargements")
+    assert user_dir(text, "/home/a", "XDG_MUSIC_DIR") == .Some("/mnt/music/")
+    assert user_dir(text, "/home/a", "XDG_VIDEOS_DIR") is .None
+}
+
+test "a list that says nothing useful is passed over" {
+    for line in ["XDG_DOWNLOAD_DIR=", "XDG_DOWNLOAD_DIR=$$HOME/x", "XDG_DOWNLOAD_DIR=\"$$HOME/\"", "XDG_DOWNLOAD_DIR=\"x\"", "XDG_DOWNLOAD_DIR=\"", ""] {
+        assert user_dir(line, "/home/a", "XDG_DOWNLOAD_DIR") is .None
+    }
+    assert user_dir(r#"XDG_DOWNLOAD_DIR="$HOME/a \"b\" \\ c""#, "/home/a", "XDG_DOWNLOAD_DIR") == .Some(r#"/home/a/a "b" \ c"#)
+}

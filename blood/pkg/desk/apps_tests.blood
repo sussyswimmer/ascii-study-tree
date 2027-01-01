@@ -1,0 +1,114 @@
+namespace desk.apps
+
+priv const LATER: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn named(apps: Vec<rules.App>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in apps { out.push(a.name.clone()) }
+    out
+}
+
+test "the key is the tracker's" {
+    let rows: Vec<(str, str, str, str)> = [
+        ("Google Chrome", "chrome.exe", "Google Chrome", "chrome"),
+        (" Discord ", r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe", "Discord", "discord"),
+        ("firefox", "/usr/lib/firefox/firefox", "firefox", "firefox"),
+        ("Google Chrome", "/Applications/Google Chrome.app", "Google Chrome", "google chrome"),
+    ]
+    for r in rows {
+        let got = app_of(r.0, r.1)
+        assert got.name == r.2
+        assert got.key == r.3
+    }
+}
+
+test "running ones come first, and each once, by name" {
+    let running: Vec<rules.App> = [app_of("zotero", "zotero"), app_of("explorer", "explorer.exe"), app_of("arc", "Arc.exe"), app_of("zotero", "zotero")]
+    let installed: Vec<rules.App> = [
+        app_of("Notes", "notes.exe"),
+        app_of("Zotero", "zotero.exe"),
+        app_of("anki", "anki.exe"),
+        app_of("File Explorer", "explorer.exe"),
+        app_of("Anki again", "anki.exe"),
+    ]
+    let list = merge(running, installed)
+    assert named(list) == ["arc", "File Explorer", "Zotero", "anki", "Notes"]
+    assert list[1].key == "explorer"
+}
+
+test "what serves another app, and Tilth itself, are left out" {
+    for name in ["Tilth", "Discord Helper (Renderer)", "Uninstall Zoom", "Zoom Updater", "", "a|b", "be\u{7}ll", "x".repeat(81)] {
+        assert !usable(app_of(name, name))
+    }
+    assert !usable(app_of("Steam Client WebHelper", "steamwebhelper.exe"))
+    assert !usable(app_of("No key", ""))
+    for name in ["Update Notes", "Helpers of Oz", "Tilth Farm"] { assert usable(app_of(name, "x")) }
+}
+
+test "the system's answer is read pair by pair" {
+    let list = parsed("Firefox\0/usr/lib/firefox/firefox\0\0/opt/zotero/zotero-bin\0Notes\0\0\0\0half")
+    assert list.len() == 3
+    assert list[0].name == "Firefox" && list[0].key == "firefox"
+    assert list[1].name == "zotero-bin" && list[1].key == "zotero-bin"
+    assert list[2].name == "Notes" && list[2].key == "notes"
+    assert parsed("").len() == 0
+}
+
+test "folders are walked to a depth" {
+    provide { std.sys.MemFs } {
+        for bundle in ["Chess.app/Contents/Helper.app", "Utilities/Terminal.app", "a/b/Deep.app", ".hidden/Secret.app"] {
+            std.sys.Fs.make_dir_all("/apps/$bundle")?
+        }
+        std.sys.Fs.write("/apps/notes.txt", std.bytes.of_str(""))?
+        let found = find(["/nowhere", "/apps"], "app", 1, LATER)
+        found.sort()
+        // Nothing inside a bundle, nothing hidden, nothing deeper.
+        assert found == [desk.folders.under("/apps", "Chess.app"), desk.folders.under(desk.folders.under("/apps", "Utilities"), "Terminal.app")]
+        assert find(["/apps"], "app", 0, LATER).len() == 1
+        // Out of time, the walk stops where it is.
+        assert find(["/apps"], "app", 1, 0).len() == 0
+    }
+}
+
+test "a desktop entry gives its name and its command" {
+    let firefox = """
+        # A comment
+        [Desktop Entry]
+        Version=1.0
+        Name=Firefox
+        Name[de]=Feuerfuchs
+        Exec=firefox %u
+        Type=Application
+
+        [Desktop Action new]
+        Name=New Window
+        Exec=firefox --new-window
+        """
+    assert desktop_entry(firefox) is .Some(f) && f.0 == "Firefox" && f.1 == "firefox"
+    let quoted = "[Desktop Entry]\nType=Application\nName = Zotero\nExec = \"/opt/my apps/zotero\" -url %U\r\n"
+    assert desktop_entry(quoted) is .Some(z) && z.0 == "Zotero" && z.1 == "/opt/my apps/zotero"
+}
+
+test "a desktop entry that is no app to pick is passed over" {
+    for line in ["NoDisplay=true", "Hidden=true", "Terminal=true"] {
+        assert desktop_entry("[Desktop Entry]\nType=Application\nName=X\nExec=x\n$line\n") is .None
+    }
+    assert desktop_entry("[Desktop Entry]\nType=Link\nName=X\nExec=x\n") is .None
+    assert desktop_entry("[Desktop Entry]\nType=Application\nName=X\n") is .None
+    assert desktop_entry("[Desktop Entry]\nType=Application\nName=X\nExec=\n") is .None
+    assert desktop_entry("") is .None
+}
+
+test "only programs of this system stand for an app" {
+    let env = std.sys.EnvMap.from([("PATH", "/none:/bin")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.Fs.write("/bin/zotero", std.bytes.of_str("\x7fELF and the rest"))?
+        std.sys.Fs.write("/bin/env", std.bytes.of_str("\x7fELF and the rest"))?
+        std.sys.Fs.write("/bin/script", std.bytes.of_str("#!/bin/sh\n"))?
+        std.sys.Fs.write("/bin/tiny", std.bytes.of_str("\x7fE"))?
+        assert program("zotero") == .Some("/bin/zotero")
+        assert program("/bin/zotero") == .Some("/bin/zotero")
+        for other in ["env", "script", "tiny", "missing", "/bin/missing"] { assert program(other) is .None }
+    }
+}

@@ -1,0 +1,127 @@
+/// Starting Tilth at login, for this user only. The system's own entry is the truth and nothing copies it: a file in the autostart folder on Linux and in
+/// LaunchAgents on a Mac, both written here, and a value in the user's registry on Windows.
+namespace desk.login
+
+priv const NAME: str = "Tilth"
+/// Started with this, Tilth keeps its window hidden and shows only its icon in the tray.
+pub const HIDDEN_ARG: str = "--hidden"
+/// A Mac: the user turned Tilth off in Login Items, which only they can take back.
+pub const ALLOW_FIRST: str = "Allow Tilth in System Settings, General, Login Items."
+
+priv const ON: i32 = 1
+priv const ASK: i32 = 2
+priv const FILE: i32 = -1
+
+/// Whether Tilth starts at login: the entry is there, and a Mac's Login Items have not turned it off. The caller decides whether this copy may say so at all
+/// (`rules.desktop.desktop_from`).
+pub fn at_login() -> bool needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    let program = program()
+    let said = desk.Sys.raw_login(program)
+    if said != FILE { return said == ON }
+    if entry_file() is .Some(f) { (try std.sys.Fs.exists(f)).ok() ?? false } else { false }
+}
+
+/// Turns it on or off. None when that is done, else what to tell the user.
+pub fn set(on: bool) -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    let program = program()
+    if program.len == 0 { return .Some("Launch at login was not changed: this program's own file is not known.") }
+    if desk.Sys.raw_login(program) == FILE || entry_file() is .Some {
+        let file = entry_file() ?? return .Some("Launch at login was not changed: there is no home folder.")
+        if write_entry(file, on, program) is .Some(why) { return .Some("Launch at login was not changed: $why.") }
+    } else if desk.Sys.raw_set_login(if on { 1 } else { 0 }, program) != 1 {
+        return .Some("Launch at login was not changed.")
+    }
+    // The entry is there now, so allowing it is all that is left.
+    if on && desk.Sys.raw_login(program) == ASK { .Some(ALLOW_FIRST) } else { .None }
+}
+
+/// On a Mac that Tilth was moved on since this was turned on, the entry starts a program that is not there: it is written again for this one. Call it once at
+/// launch, of an installed Tilth that stays where it is. Gives what went wrong, to be printed.
+pub fn renew() -> Option<str> needs { desk.Sys, std.sys.Env, std.sys.Fs } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let file = entry_file()?
+    let text = (try std.sys.Fs.read_text(file)).ok()?
+    let there = (try std.sys.Fs.exists(program_of(text)?)).ok() ?? true
+    if there { .None } else { write_entry(file, true, program()) }
+}
+
+/// The program that the entry starts: this one, or the AppImage it is unpacked from, whose own folder is gone once it quits.
+priv fn program() -> str needs { desk.Sys, std.sys.Env } {
+    let own = desk.exe()
+    if std.os.target() is .Linux { std.sys.Env.var_non_empty("APPIMAGE") ?? own } else { own }
+}
+
+/// The entry's file, where the system has one.
+priv fn entry_file() -> Option<str> needs { desk.Sys, std.sys.Env } {
+    match std.os.target() {
+        .Linux => .Some(desk.folders.under(desk.folders.under(desk.folders.config()?, "autostart"), "$NAME.desktop"))
+        .MacOs => .Some(desk.folders.under(desk.folders.under(desk.folders.home()?, "Library/LaunchAgents"), "$NAME.plist"))
+        _ => .None
+    }
+}
+
+/// Writes the entry, or takes it away. Gives the reason when it could not.
+priv fn write_entry(file: str, on: bool, program: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        if !on {
+            if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+            return .None
+        }
+        if std.path.parent_view_in(std.path.host_flavor(), file) is .Some(dir) { std.sys.Fs.make_dir_all(dir.to_owned())? }
+        std.sys.Fs.write(file, std.bytes.of_str(entry_text(program, std.os.target() is .MacOs)))?
+        .None
+    } catch { std.sys.IoError { kind, .. } => .Some("$kind") }
+}
+
+/// What the entry says: an XDG autostart file, or a Mac's launch agent.
+priv fn entry_text(program: str, mac: bool) -> str {
+    if !mac {
+        let exec = exec_word(program)
+        return "[Desktop Entry]\nType=Application\nVersion=1.0\nName=$NAME\nComment=$NAME startup script\nExec=$exec $HIDDEN_ARG\nStartupNotify=false\nTerminal=false\n"
+    }
+    let path = program.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+      <dict>
+      <key>Label</key>
+      <string>$NAME</string>
+      <key>AssociatedBundleIdentifiers</key>
+      <array><string>${desk.folders.APP_ID}</string></array>
+      <key>ProgramArguments</key>
+      <array><string>$path</string><string>$HIDDEN_ARG</string></array>
+      <key>RunAtLoad</key>
+      <true/>
+      </dict>
+    </plist>
+    """
+}
+
+/// A path as one word of an Exec line: in quotes when it holds a character that means something there, with a percent sign written twice.
+priv fn exec_word(path: str) -> str {
+    let out = ""
+    let plain = true
+    for c: u32 in path.chars() {
+        let ch = std.text.from_scalar(c)
+        if " \t\n\"'\\><~|&;$$*?#()`".contains(ch) { plain = false }
+        // A backslash is halved twice, once as a string of the file and once inside the quotes.
+        if ch == "\\" { out.push("\\\\\\\\") } else if ch == "\"" || ch == "`" || ch == "$$" { out.push("\\\\$ch") } else if ch == "%" { out.push("%%") } else { out.push(ch) }
+    }
+    if plain { out } else { "\"$out\"" }
+}
+
+/// The program that a Mac's launch agent starts.
+priv fn program_of(entry: str) -> Option<str> {
+    let after = behind(behind(entry, "<key>ProgramArguments</key>")?, "<string>")?
+    let to = (try after.find("</string>")).ok()?
+    let path = after[..to].clone()
+    path = path.replace("&lt;", "<")
+    path = path.replace("&gt;", ">")
+    .Some(path.replace("&amp;", "&"))
+}
+
+priv fn behind(text: str, mark: str) -> Option<str> {
+    let at = (try text.find(mark)).ok()?
+    .Some(text[at + mark.len..].clone())
+}

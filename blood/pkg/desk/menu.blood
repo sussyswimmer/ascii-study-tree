@@ -1,0 +1,29 @@
+/// The tray's menu as the system wants it.
+namespace desk.menu
+
+/// The number a line has in the system's menu. A separator has none, and nothing comes of a click on the first line.
+pub fn id_of(act: rules.desktop.MenuAct) -> i32 {
+    match act { .Line => 1, .Toggle => 2, .Open => 3, .Widget => 4, .Quit => 5, .Separator => 0 }
+}
+
+priv const ENABLED: u32 = 1
+priv const CHECKABLE: u32 = 2
+priv const CHECKED: u32 = 4
+priv const SEPARATOR: u32 = 8
+
+pub fn flags_of(i: rules.desktop.MenuItem) -> u32 {
+    if i.act == .Separator { return SEPARATOR }
+    let flags: u32 = if i.enabled { ENABLED } else { 0 }
+    if i.checked is .Some(on) { flags |= if on { CHECKABLE | CHECKED } else { CHECKABLE } }
+    flags
+}
+
+/// A line's words with what each system would read as the mark of a shortcut written so that it shows: `&&` on Windows, `__` in a Linux menu, and nothing on
+/// a Mac. They come in with each ampersand written twice.
+pub fn system_text(text: str, os: std.os.Os) -> str {
+    match os {
+        .Windows => text.clone()
+        .Linux => text.replace("&&", "&").replace("_", "__")
+        _ => text.replace("&&", "&")
+    }
+}
