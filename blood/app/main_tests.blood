@@ -296,9 +296,9 @@ test "the top line says the streak and today against the goal, and moves left of
     let d3 = open(s)
     let .Some(r3) = d3.w.rect_of(line) else { assert false; return }
     assert (r3.x + r3.w - (WINDOW_W - 14.0 - 384.0 - 16.0)).abs() <= 0.5
-    assert s.beside() == Beside.Wide && beside_w(.Wide, WINDOW_W) == 384.0 && beside_w(.Stats, WINDOW_W) == 840.0
+    assert s.beside() == Beside.Wide && beside_w(.Wide, WINDOW_W) == 384.0 && beside_w(.Stats(false), WINDOW_W) == 840.0 && beside_w(.Stats(true), WINDOW_W) == WINDOW_W - app.theme.SIDE - 32.0
     // In a narrow window the line keeps its strip and the card starts under it.
-    assert !strip(.Panel, 861.0) && strip(.Panel, 860.0) && strip(.Stats, 1200.0) && !strip(.Stats, 1201.0) && !strip(.None, 100.0)
+    assert !strip(.Panel, 861.0) && strip(.Panel, 860.0) && strip(.Stats(false), 1200.0) && !strip(.Stats(false), 1201.0) && strip(.Stats(true), 1360.0) && !strip(.Stats(true), 1361.0) && !strip(.None, 100.0)
     let cmds = ui.Cmds.new<Msg>()
     app.on(mut s, .Room(.Garden, Room { w: 800.0, h: 600.0 }), mut cmds)
     assert s.card_top() == 42.0
@@ -328,11 +328,14 @@ test "a control the keyboard moves to is scrolled into sight in its card, so Tab
     assert app.kit.reveal_to(ui.Rect { x: 0.0, y: b.y + 200.0, w: 10.0, h: 30.0 }, b, 100.0) == 100.0
     // The rail and the card's own head are not the body's: nothing moves for them.
     d.w.input_with(mut s, .Focus { id: rail_id("stats") }, garden_draw, drive)
-    assert !s.follow_focus(mut d.w, 0) && d.w.scroll_of(body) == 0.0
+    // The rail owes a frame for the name it shows beside the button the keyboard is on.
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == 0.0
     let close = kit_id().child("head").child("close").child("action")
     d.w.input_with(mut s, .Focus { id: close }, garden_draw, drive)
     assert app.kit.inside(d.w, close, kit_id()) && !app.kit.inside(d.w, rail_id("stats"), kit_id())
-    assert !s.follow_focus(mut d.w, 0) && d.w.scroll_of(body) == 0.0
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == 0.0
     // Tab goes on through the card's controls, down to the last row of the list at its foot. Each is whole in sight once the app has looked.
     let moved: u64 = 0
     let last = false

@@ -10,7 +10,11 @@ pub const CHEV_DOWN: str = "M6 9l6 6 6-6"
 pub const ASK_FIGURES: u64 = 22
 pub const CHIP_LEAST: f32 = 64.0
 /// The narrowest window the hotkey still shows in.
-pub const KEY_FROM_W: f32 = 700.0
+priv const KEY_FROM_W: f32 = 700.0
+priv const KEY_FROM_W_BESIDE: f32 = 880.0
+
+/// Whether the window has room for the hotkey's cap: with the sidebar out the composer has less of it.
+pub fn cap_fits(s: app.State, window_w: f32) -> bool { window_w > (if s.sidebar.is_open() { KEY_FROM_W_BESIDE } else { KEY_FROM_W }) }
 
 /// Words cut to the room they have, with an ellipsis where they were cut. Nothing is cut mid-letter.
 pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> str {
@@ -201,7 +205,7 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
     let keys = app.composer.hotkey(s)
     let tint: app.theme.Tint = if target is .Some(i) { app.theme.tint(g.subjects[i].color) } else { app.theme.bone() }
     // Not beside a link: the hotkey starts without it. It gives way to what is typed, and to a narrow window.
-    let shows_key = keys != "" && c.address == "" && c.text == "" && v.vp().w > KEY_FROM_W
+    let shows_key = keys != "" && c.address == "" && c.text == "" && cap_fits(s, v.vp().w)
     let cap: f32 = if shows_key { 12.0 + key_cap_w(mut v, keys) } else { 0.0 }
     let start_w = block_w(mut v, app.composer.START)
     let st = v.style(ui.Style { pad: ui.Insets.all(1.0), focus_for: app.composer.field_id(), ..app.theme.card() })

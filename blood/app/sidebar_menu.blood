@@ -1,0 +1,429 @@
+/// The menus of a subject and of a section in the sidebar: what each holds, what a choice does, and how they are drawn.
+namespace app.sidebar_menu
+
+/// What choosing an entry does.
+@derive(Eq, Show)
+pub enum Act {
+    Start
+    Rename
+    /// Another part of the menu opens in its place.
+    To(app.sidebar.MenuView)
+    Colour(u64)
+    /// Into the section with this id, or out of its section.
+    MoveTo(Option<str>)
+    MergeYes(str)
+    Archive
+    DeleteYes
+}
+
+/// An entry and what it does.
+pub struct Entry { pub item: app.kit.MenuItem, pub act: Act }
+
+priv fn entry(label: str, move act: Act) -> Entry { Entry { item: app.kit.MenuItem { label: label.clone() }, act } }
+
+/// The subjects another can be merged into: every other one that is not archived.
+pub fn others(g: rules.Garden, id: str) -> Vec<rules.Subject> {
+    let out: Vec<rules.Subject> = []
+    for o in g.subjects { if o.id != id && !o.archived { out.push(o.clone()) } }
+    out
+}
+
+priv fn sections_sorted(g: rules.Garden) -> Vec<rules.Section> {
+    let out: Vec<rules.Section> = []
+    for id in app.sidebar.section_ids(g) { if app.sidebar.section_of(g, id) is .Some(x) { out.push(x) } }
+    out
+}
+
+/// The menu's entries as it stands.
+pub fn entries(s: app.State) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let .Some(g) = s.read else { return out }
+    match s.sidebar.menu {
+        .None => {}
+        .Section(_) => {
+            if s.sidebar.menu_view is .Delete {
+                out.push(Entry { item: app.kit.MenuItem { label: "Delete", strong: true }, act: .DeleteYes })
+                out.push(entry("Cancel", .To(.Main)))
+            } else {
+                out.push(entry("Rename", .Rename))
+                out.push(entry("Delete...", .To(.Delete)))
+            }
+        }
+        .Subject(id) => {
+            let .Some(x) = app.sidebar.subject_of(g, id) else { return out }
+            let running = app.sidebar.running(g)
+            let is_running = running == .Some(x.id.clone())
+            match s.sidebar.menu_view {
+                .Main => {
+                    if !x.archived { out.push(Entry { item: app.kit.MenuItem { label: "Start", disabled: running is .Some(_) }, act: .Start }) }
+                    out.push(entry("Rename", .Rename))
+                    out.push(entry("Colour...", .To(.Colour)))
+                    if !x.archived { out.push(entry("Move to section...", .To(.Move))) }
+                    out.push(Entry { item: app.kit.MenuItem { label: "Merge into...", disabled: is_running }, act: .To(.Merge) })
+                    out.push(Entry { item: app.kit.MenuItem { label: if x.archived { "Unarchive" } else { "Archive" }, disabled: is_running && !x.archived }, act: .Archive })
+                    out.push(Entry { item: app.kit.MenuItem { label: "Delete...", disabled: is_running }, act: .To(.Delete) })
+                }
+                .Colour => {
+                    for i in 0..8 {
+                        let on = scene.theme.PIGMENTS[i].lower() == x.color.lower()
+                        out.push(Entry { item: app.kit.MenuItem { label: scene.theme.PIGMENT_NAMES[i], checked: on }, act: .Colour(i) })
+                    }
+                }
+                .Move => {
+                    for sec in sections_sorted(g) {
+                        out.push(Entry { item: app.kit.MenuItem { label: sec.name.clone(), checked: x.section_id == .Some(sec.id.clone()) }, act: .MoveTo(.Some(sec.id.clone())) })
+                    }
+                    out.push(Entry { item: app.kit.MenuItem { label: "No section", checked: x.section_id is .None }, act: .MoveTo(.None) })
+                }
+                .Merge => { for o in others(g, id) { out.push(entry(o.name, .To(.MergeInto(o.id.clone())))) } }
+                .MergeInto(into) => {
+                    out.push(Entry { item: app.kit.MenuItem { label: "Merge", strong: true }, act: .MergeYes(into.clone()) })
+                    out.push(entry("Cancel", .To(.Merge)))
+                }
+                .Delete => {
+                    out.push(Entry { item: app.kit.MenuItem { label: "Delete", strong: true }, act: .DeleteYes })
+                    out.push(entry("Cancel", .To(.Main)))
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn items_of(list: [Entry]) -> Vec<app.kit.MenuItem> {
+    let out: Vec<app.kit.MenuItem> = []
+    for e in list { out.push(app.kit.MenuItem { label: e.item.label.clone(), disabled: e.item.disabled, strong: e.item.strong, checked: e.item.checked }) }
+    out
+}
+
+/// The words over the entries: a view's name.
+pub fn title(s: app.State) -> str {
+    let .Some(g) = s.read else { return "" }
+    let .Subject(id) = s.sidebar.menu else { return "" }
+    let .Some(x) = app.sidebar.subject_of(g, id) else { return "" }
+    match s.sidebar.menu_view {
+        .Colour => "Colour for ${x.name}"
+        .Move => "Move ${x.name} to"
+        .Merge => "Merge ${x.name} into"
+        _ => ""
+    }
+}
+
+/// What is asked before something is taken away, over its entries.
+pub fn question(s: app.State) -> str {
+    let .Some(g) = s.read else { return "" }
+    match s.sidebar.menu {
+        .None => ""
+        .Section(id) => {
+            let .Some(x) = app.sidebar.section_of(g, id) else { return "" }
+            if s.sidebar.menu_view is .Delete { "Delete ${x.name}? Its subjects stay, in no section. You can restore it from Settings." } else { "" }
+        }
+        .Subject(id) => {
+            let .Some(x) = app.sidebar.subject_of(g, id) else { return "" }
+            match s.sidebar.menu_view {
+                .MergeInto(into) => {
+                    let .Some(o) = app.sidebar.subject_of(g, into) else { return "" }
+                    "Merge ${x.name} into ${o.name}? Its sessions and wood move to ${o.name}, and ${x.name} goes to Recently removed."
+                }
+                .Delete => "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings."
+                _ => ""
+            }
+        }
+    }
+}
+
+/// A note under the entries.
+pub fn note(s: app.State) -> str {
+    let .Some(g) = s.read else { return "" }
+    let .Subject(id) = s.sidebar.menu else { return "" }
+    match s.sidebar.menu_view {
+        .Main => if app.sidebar.running(g) == .Some(id.clone()) { "Stop the session to merge, archive or delete it." } else { "" }
+        .Merge => if others(g, id).len() == 0 { "There is no other subject to merge into." } else { "" }
+        _ => ""
+    }
+}
+
+/// The menu's name.
+pub fn label(s: app.State) -> str {
+    let .Some(g) = s.read else { return "" }
+    match s.sidebar.menu {
+        .None => ""
+        .Section(id) => if app.sidebar.section_of(g, id) is .Some(x) { "${x.name} menu" } else { "" }
+        .Subject(id) => if app.sidebar.subject_of(g, id) is .Some(x) { "${x.name} menu" } else { "" }
+    }
+}
+
+// ---- opening, choosing, closing ----
+
+/// Opens a menu: under its button, or where the pointer is after a right click.
+pub fn open(mut s: app.State, move of: app.sidebar.MenuFor, button: bool) {
+    let from: ui.Id = match of {
+        .None => return
+        .Subject(id) => if button { app.sidebar.row_more_id(s, id) } else { app.sidebar.row_main_id(s, id) }
+        .Section(id) => if button { app.sidebar.head_more_id(id) } else { app.sidebar.head_id(id) }
+    }
+    s.sidebar.notice = ""
+    s.sidebar.menu = move of
+    s.sidebar.menu_view = .Main
+    s.sidebar.menu_error = ""
+    s.sidebar.menu_busy = false
+    s.sidebar.menu_from = from
+    s.sidebar.menu_hang = if button { from } else { ui.Id.none() }
+    s.sidebar.menu_quiet = !(button && s.sidebar.keys_seen)
+    s.sidebar.menu_keys = app.kit.MenuState.open_at(s.sidebar.ptr_x, s.sidebar.ptr_y, items_of(entries(s)))
+}
+
+/// Closes the menu. With `refocus` the focus goes back to what opened it.
+priv fn close(mut s: app.State, refocus: bool, mut cmds: ui.Cmds<app.Msg>) {
+    let from = s.sidebar.menu_from
+    s.sidebar.menu = .None
+    s.sidebar.menu_error = ""
+    s.sidebar.menu_busy = false
+    s.sidebar.menu_hang = ui.Id.none()
+    if refocus { app.sidebar.focus_to(mut s, from, mut cmds) }
+}
+
+priv fn view(mut s: app.State, move to: app.sidebar.MenuView) {
+    s.sidebar.menu_view = move to
+    s.sidebar.menu_error = ""
+    let keys = app.kit.MenuState.open_at(s.sidebar.menu_keys.x, s.sidebar.menu_keys.y, items_of(entries(s)))
+    s.sidebar.menu_keys = keys
+}
+
+/// Asks the store for what was chosen. `said` is said aloud when it has been done.
+priv fn ask(mut s: app.State, move what: app.Ask, move said: str, move after: app.sidebar.After) {
+    s.sidebar.menu_error = ""
+    s.sidebar.menu_busy = true
+    s.sidebar.menu_say = said
+    s.sidebar.menu_after = move after
+    s.ask(.Sidebar, "menu", move what)
+}
+
+priv fn run(mut s: app.State, act: Act, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(g) = s.read else { return }
+    match s.sidebar.menu {
+        .None => {}
+        .Section(id) => {
+            let .Some(x) = app.sidebar.section_of(g, id) else { return }
+            match act {
+                .Rename => app.sidebar_lists.begin(mut s, .RenameSection(x.id.clone()), mut cmds)
+                .To(to) => view(mut s, to.clone())
+                .DeleteYes => ask(mut s, .DeleteSection { id: x.id.clone() }, "${x.name} deleted.", .Nothing)
+                _ => {}
+            }
+        }
+        .Subject(id) => {
+            let .Some(x) = app.sidebar.subject_of(g, id) else { return }
+            match act {
+                .Start => ask(mut s, .Start { subject_id: x.id.clone(), link: .None, whole: false }, "Started ${x.name}.", .Trigger)
+                .Rename => app.sidebar_lists.begin(mut s, .RenameSubject(x.id.clone()), mut cmds)
+                .To(to) => view(mut s, to.clone())
+                .Colour(i) => {
+                    if i < 8 {
+                        ask(mut s, .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { color: .Some(scene.theme.PIGMENTS[i]) } }, "${x.name} is now ${scene.theme.PIGMENT_NAMES[i]}.", .Trigger)
+                    }
+                }
+                .MoveTo(to) => {
+                    let said = match to {
+                        .Some(sec) => "${x.name} moved to ${if app.sidebar.section_of(g, sec) is .Some(t) { t.name.clone() } else { "" }}."
+                        .None => "${x.name} moved out of its section."
+                    }
+                    ask(mut s, .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { section_id: .Some(to.clone()) } }, said, .Row(x.id.clone()))
+                }
+                .MergeYes(into) => {
+                    let .Some(o) = app.sidebar.subject_of(g, into) else { return }
+                    ask(mut s, .MergeSubjects { from_id: x.id.clone(), into_id: o.id.clone() }, "${x.name} merged into ${o.name}.", .First)
+                }
+                .Archive => {
+                    if x.archived {
+                        ask(mut s, .ArchiveSubject { id: x.id.clone(), archived: false }, "${x.name} unarchived.", .Row(x.id.clone()))
+                    } else {
+                        ask(mut s, .ArchiveSubject { id: x.id.clone(), archived: true }, "${x.name} archived.", .First)
+                    }
+                }
+                .DeleteYes => ask(mut s, .DeleteSubject { id: x.id.clone() }, "${x.name} deleted.", .First)
+            }
+        }
+    }
+}
+
+/// A key or a press in the menu.
+pub fn key(mut s: app.State, k: app.kit.MenuMsg, mut cmds: ui.Cmds<app.Msg>) {
+    if s.sidebar.menu is .None { return }
+    if k is .Close { refocus } {
+        close(mut s, refocus, mut cmds)
+        return
+    }
+    if s.sidebar.menu_busy { return }
+    if k is .Move(_) || k is .First || k is .Last {
+        // The first key in a menu the pointer opened shows where the keys are, and moves from there.
+        s.sidebar.menu_quiet = false
+    }
+    let list = entries(s)
+    let keys = s.sidebar.menu_keys
+    let picked = keys.on(k, items_of(list))
+    // The menu stays up until the store has answered, or another part of it opens.
+    keys.open = true
+    s.sidebar.menu_keys = keys
+    if picked is .Some(i) {
+        if i < list.len() { run(mut s, list[i].act, mut cmds) }
+    }
+}
+
+/// A swatch pressed.
+pub fn swatch(mut s: app.State, i: u64, mut cmds: ui.Cmds<app.Msg>) {
+    if s.sidebar.menu_busy || !(s.sidebar.menu_view is .Colour) { return }
+    run(mut s, .Colour(i), mut cmds)
+}
+
+/// The first row of the sidebar's lists, where the focus goes when the row a menu hung from is gone.
+priv fn first_row() -> ui.Id { app.sidebar.lists_id().child("nav").child("home").child("action") }
+
+/// What the store said: done, the menu closes, its words are said and the focus goes back into the lists; refused, the menu says why.
+pub fn done(mut s: app.State, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    s.sidebar.menu_busy = false
+    match move a {
+        .Good(_) => {
+            let words = std.mem.take(mut s.sidebar.menu_say)
+            if words != "" { app.sidebar.say(mut s, words) }
+            let after = std.mem.replace(mut s.sidebar.menu_after, .Nothing)
+            match after {
+                .Trigger => close(mut s, true, mut cmds)
+                .Row(id) => {
+                    close(mut s, false, mut cmds)
+                    s.sidebar.focus_after = .Some(.Subject(id))
+                    s.sidebar.focus_want = .None
+                }
+                .First => {
+                    close(mut s, false, mut cmds)
+                    app.sidebar.focus_to(mut s, first_row(), mut cmds)
+                }
+                .Nothing => close(mut s, false, mut cmds)
+            }
+        }
+        .Bad(why) => { s.sidebar.menu_error = why }
+    }
+}
+
+// ---- drawing ----
+
+/// A note's words take 240 of the menu's 264 inside.
+pub const NOTE_W: f32 = 264.0
+/// An entry's number that no entry has: the keys are on none.
+pub const NOWHERE: u64 = 1000000
+priv const NOTE_LINE: f32 = 19.0
+/// A swatch is 34 across in a cell of 42, which holds the ring of the one that is on.
+priv const SWATCH: f32 = 34.0
+priv const SWATCH_CELL: f32 = 42.0
+
+priv fn note_font() -> ui.Font { ui.Font { line_height: NOTE_LINE, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) } }
+
+/// How many lines words take in a width, broken at spaces.
+priv fn lines_in(mut v: ui.View<app.sidebar.Msg>, words: str, font: ui.Font, width: f32) -> f32 {
+    let lines: f32 = 1.0
+    let line = ""
+    for word in words.split(" ") {
+        let next = if line == "" { "${word}" } else { "${line} ${word}" }
+        if line != "" && v.measure_text(next, font) > width {
+            lines += 1.0
+            line = "${word}"
+        } else {
+            line = next
+        }
+    }
+    lines
+}
+
+priv fn note_h(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) -> f32 {
+    if words == "" { 0.0 } else { lines_in(mut v, words, note_font(), width - 24.0) * NOTE_LINE + 14.0 }
+}
+
+priv fn error_h(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) -> f32 {
+    if words == "" { 0.0 } else { lines_in(mut v, words, app.theme.prose(app.theme.T_SMALL), width - 38.0) * app.theme.T_SMALL * 1.45 + 24.0 }
+}
+
+priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str) {
+    if words == "" { return }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 8.0 } })
+    v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        let st = v.style(app.theme.text(note_font(), app.theme.ink2()))
+        v.text_box("words", words, .Fill, .Hug, st)
+    }
+}
+
+/// The eight pigments, each named: the one the subject has carries a mark and a ring.
+priv fn swatches(mut v: ui.View<app.sidebar.Msg>, list: [Entry], at: u64) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 6.0 } })
+    v.col("swatches", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        for r in 0..2 {
+            v.row_ix(r, ui.Box { w: .Hug, h: .Fixed(SWATCH_CELL) }) { mut v =>
+                for c in 0..4 {
+                    let i = r * 4 + c
+                    if i >= list.len() { continue }
+                    let on = list[i].item.checked
+                    let hex = scene.theme.PIGMENTS[i]
+                    v.stack_ix(c, ui.Box { w: .Fixed(SWATCH_CELL), h: .Fixed(SWATCH_CELL) }) { mut v =>
+                        let id = v.scope_id().child("pick")
+                        let lit = v.is_hovered(id) || i == at
+                        v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                            let st = v.style(ui.Style { focus_for: id, corners: .Circle, bg: .Some(app.theme.tint(hex).fill()), scale: if lit { 1.08 } else { 1.0 }, pad: ui.Insets.zero() })
+                            v.button_box("pick", "", .Fixed(SWATCH), .Fixed(SWATCH), st, app.sidebar.Msg.Swatch(i))
+                            v.describe_label(list[i].item.label)
+                            v.describe(ui.SELECTABLE | (if on { ui.CHECKED } else { 0u8 }) | (if i == at { ui.SELECTED } else { 0u8 }), "")
+                        }
+                        if on {
+                            v.col("on", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                v.decorative()
+                                let ring = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(app.theme.ink()) })
+                                v.col("ring", ui.Box { style: ring, w: .Fixed(SWATCH + 6.0), h: .Fixed(SWATCH + 6.0), align: .Center, justify: .Center }) { mut v =>
+                                    app.kit.text(mut v, "mark", "\u{25cf}", app.theme.text(app.theme.centered(app.theme.mono(10.0)), app.theme.ground()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The open menu, over everything.
+pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
+    if s.sidebar.menu is .None || !s.sidebar.menu_hang.is_none() { return }
+    let .Some(g) = s.read else { return }
+    let list = entries(s)
+    let colour = s.sidebar.menu_view is .Colour
+    let asked = question(s)
+    let told = note(s)
+    let wrong = s.sidebar.menu_error.clone()
+    let wide: f32 = if asked != "" || told != "" || wrong != "" { NOTE_W } else { 0.0 }
+    let inside = wide.max(app.kit.MENU_MIN_W - 8.0)
+    let extra = note_h(mut v, asked, inside) + note_h(mut v, told, inside) + error_h(mut v, wrong, inside) + (if colour { 2.0 * SWATCH_CELL + 8.0 } else { 0.0 })
+    // The pigments are a grid of their own: the kit draws no rows for them, and the keys still go through them.
+    let rows: Vec<app.kit.MenuItem> = if colour { [] } else { items_of(list) }
+    let dots: Vec<str> = []
+    if s.sidebar.menu_view is .Merge {
+        if s.sidebar.menu is .Subject(id) { for o in others(g, id) { dots.push(o.color.clone()) } }
+    }
+    let shown = s.sidebar.menu_keys
+    if s.sidebar.menu_quiet { shown.at = NOWHERE }
+    let at = shown.at
+    app.kit.menu_with(mut v, "menu", label(s), title(s), shown, rows, { (m: app.kit.MenuMsg) -> app.sidebar.Msg => app.sidebar.Msg.MenuKey(m) },
+        app.kit.MenuMore { min_w: wide, extra_h: extra },
+        { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
+            let _ = w
+            draw_note(mut v, "ask", asked)
+            if colour { swatches(mut v, list, at) }
+        },
+        { (mut v: ui.View<app.sidebar.Msg>, i: u64) -> () =>
+            if i < dots.len() { app.kit.dot(mut v, "dot", dots[i]) }
+        },
+        { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
+            let _ = w
+            draw_note(mut v, "note", told)
+            if wrong != "" {
+                let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+                v.col("wrong", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => app.kit.problem(mut v, "slip", wrong) }
+            }
+        })
+}

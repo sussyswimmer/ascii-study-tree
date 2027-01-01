@@ -1,0 +1,456 @@
+/// The full sidebar, which widens out of the rail over the garden: today against its goal, the way to each card with its name, and the
+/// sections with their subjects, which can be sorted, named, added and put away here.
+namespace app.sidebar_side
+
+/// A small button in a row or a head is 28 across; a section's head is 30 tall in a line of 32.
+pub const MORE: f32 = 28.0
+pub const HEAD_MAIN_H: f32 = 30.0
+/// The room a subject's dot takes with its ring, and the air between the two.
+pub const DOT_ROOM: f32 = 16.0
+pub const DOT_AIR: f32 = 3.0
+/// The focus ring of a field: its width, and how far its outer edge stands off the field (a gap of 1 and the ring).
+pub const RING_W: f32 = 2.0
+pub const RING_OUT: f32 = 3.0
+
+// ---- words ----
+
+/// The inbox's name with how many wait.
+pub fn inbox_label(waiting: i64) -> str { if waiting > 0 { "Inbox, ${waiting} to review" } else { "Inbox" } }
+
+/// A subject's row, for a screen reader.
+pub fn row_label(x: rules.Subject, studying: bool, mac: bool) -> str {
+    "${x.name}, ${rules.shell.minutes_text(x.minutes7d)} this week${if studying { ", studying now" } else { "" }}. ${rules.mac.alt_word(mac)} and arrow keys move it."
+}
+
+/// A section's head, for a screen reader.
+pub fn head_label(name: str, subjects: u64, mac: bool) -> str {
+    "${name}, ${subjects} ${if subjects == 1 { "subject" } else { "subjects" }}. ${rules.mac.alt_word(mac)} and arrow keys move it."
+}
+
+/// The name of the field a new subject is typed in.
+pub fn add_label(g: rules.Garden, section: Option<str>) -> str {
+    match section {
+        .Some(id) => "New subject in ${if app.sidebar.section_of(g, id) is .Some(x) { x.name.clone() } else { "this section" }}"
+        .None => "New subject"
+    }
+}
+
+// ---- small parts ----
+
+/// Words in one of the sidebar's small hands.
+priv fn small(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, font: ui.Font, ink: ui.Color) {
+    app.kit.text(mut v, key, words, app.theme.text(font, ink))
+}
+
+/// A figure at a row's right: this week's minutes, a count.
+priv fn figure(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, ink: ui.Color) {
+    small(mut v, key, words, app.theme.mono(12.0), ink)
+}
+
+/// A subject's dot in the room its ring takes: the ring shows, in the subject's colour, while it is studied.
+priv fn dot(mut v: ui.View<app.sidebar.Msg>, color: str, ring: bool) {
+    v.stack("dot", ui.Box { w: .Fixed(DOT_ROOM), h: .Fixed(DOT_ROOM) }) { mut v =>
+        v.decorative()
+        if ring {
+            let st = v.style(ui.Style { corners: .Circle, border_w: 1.0, border: .Some(app.theme.tint(color).fill()) })
+            v.rect("ring", ui.Box { style: st, w: .Fill, h: .Fill })
+        }
+        let mid = v.style(ui.Style { pad: ui.Insets.xy(DOT_AIR, DOT_AIR) })
+        v.col("in", ui.Box { style: mid, w: .Fill, h: .Fill }) { mut v => app.kit.dot(mut v, "fill", color) }
+    }
+}
+
+/// The field a name is typed in, with what the store said of it under it.
+priv fn name_field(mut v: ui.View<app.sidebar.Msg>, s: app.State, label: str, hint: str) {
+    v.col("edit-col", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        app.kit.field_keys(mut v, "field", label, s.sidebar.typed, hint, .Fill, { (move t: str) -> app.sidebar.Msg => app.sidebar.Msg.Typed(move t) }, .Some(app.sidebar.Msg.Save), .Some(app.sidebar.Msg.Cancel))
+        if s.sidebar.edit_error != "" { app.kit.problem(mut v, "error", s.sidebar.edit_error) }
+    }
+}
+
+// ---- rows ----
+
+/// An entry of the sidebar's nav: an icon, a name, and the inbox's count.
+priv fn nav(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, name: str, which: app.kit.Icon, move what: app.sidebar.Rail, current: bool, h: f32, count: str) {
+    app.kit.list_row(mut v, key, label, app.kit.nav_row(h, current), app.sidebar.Msg.Go(what)) { mut v =>
+        app.kit.icon(mut v, "icon", which, if current { app.theme.ink() } else { app.theme.ink2() })
+        app.kit.row_name(mut v, "name", name, current)
+        if count != "" { app.kit.count(mut v, "count", count) }
+    }
+}
+
+/// What a row or a head hears besides its press: a drag, a right click, and Alt with an arrow.
+priv fn grip(mut v: ui.View<app.sidebar.Msg>, what: app.sidebar.Grip, menu: app.sidebar.MenuFor) {
+    v.on_drag({ (e: ui.DragEvent) -> Option<app.sidebar.Msg> =>
+        match e.kind {
+            .Start => .Some(app.sidebar.Msg.Grab { what: what.clone(), x: e.x, y: e.y })
+            .Move => .Some(app.sidebar.Msg.Dragged { x: e.x, y: e.y })
+            .End => .Some(app.sidebar.Msg.Dropped { x: e.x, y: e.y, inside: app.sidebar_rail.released_on(e) })
+            .Cancel => .Some(app.sidebar.Msg.DragOff)
+        }
+    })
+    v.on_right_click(app.sidebar.Msg.Menu { of: menu.clone(), button: false })
+    v.on_key(.Up, ui.Mods { opt: true }, app.sidebar.Msg.Step { what: what.clone(), delta: -1 })
+    v.on_key(.Down, ui.Mods { opt: true }, app.sidebar.Msg.Step { what: what.clone(), delta: 1 })
+}
+
+/// Whether a row's small buttons show: under the pointer, with the keyboard in the row, or while its menu is open.
+priv fn tools_show(mut v: ui.View<app.sidebar.Msg>, s: app.State, here: ui.Id, ids: [ui.Id], menu_open: bool) -> bool {
+    if menu_open || v.hover_within(here) { return true }
+    for id in ids { if s.sidebar.focus == id { return true } }
+    false
+}
+
+/// A hidden button still takes the keyboard, and shows as soon as it has it.
+priv fn shown(on: bool) -> f32 { if on { 1.0 } else { 0.004 } }
+
+/// A subject's row: its dot, its name and this week's minutes, with its menu at the right.
+priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, x: rules.Subject) {
+    let renaming = s.sidebar.edit == app.sidebar.Edit.RenameSubject(x.id.clone())
+    if renaming {
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 2.0, right: 4.0, bottom: 2.0 } })
+        // The dot stands in the middle of the field and of what is said under it.
+        v.row("s:${x.id}", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            dot(mut v, x.color, false)
+            v.col("edit", ui.Box { w: .Fill, h: .Hug }) { mut v => name_field(mut v, s, "New name for ${x.name}", "") }
+        }
+        return
+    }
+    let studying = app.sidebar.running(g) == .Some(x.id.clone())
+    let current = s.panel == app.Panel.Subject(x.id.clone())
+    let menu_open = s.sidebar.menu == app.sidebar.MenuFor.Subject(x.id.clone())
+    let lifted = if s.sidebar.drag is .Some(d) { d.on && d.what == app.sidebar.Grip.Subject(x.id.clone()) } else { false }
+    let row = v.style(ui.Style { opacity: if lifted { 0.4 } else { 1.0 } })
+    v.stack("s:${x.id}", ui.Box { style: row, w: .Fill, h: .Fixed(app.theme.ROW_H) }) { mut v =>
+        let here = v.scope_id()
+        let more = here.child("tail").child("more").child("action")
+        let tools = tools_show(mut v, s, here, [here.child("main").child("action"), more], menu_open)
+        let label = if x.archived { "${x.name}, archived" } else { row_label(x, studying, s.desktop.mac) }
+        let spec = app.kit.Row { h: app.theme.ROW_H, gap: 6.0, pad_left: 10.0, pad_right: 10.0, current }
+        app.kit.list_row_hooked(mut v, "main", label, spec, app.sidebar.Msg.Pick(.Subject(x.id.clone())), { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            if x.archived {
+                // An archived subject is not sorted: its row is pressed, and has its menu.
+                v.on_click(app.sidebar.Msg.Pick(.Subject(x.id.clone())))
+                v.on_right_click(app.sidebar.Msg.Menu { of: .Subject(x.id.clone()), button: false })
+            } else {
+                grip(mut v, .Subject(x.id.clone()), .Subject(x.id.clone()))
+            }
+        }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            dot(mut v, x.color, studying)
+            let ink = if x.archived { app.theme.ink3() } else { app.theme.ink() }
+            let st = v.style(app.theme.text(if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }, ink))
+            v.text_box("name", x.name, .Fill, .Hug, st)
+            if !x.archived && !tools {
+                if studying { figure(mut v, "fig", "now", app.theme.ink()) } else { figure(mut v, "fig", rules.shell.minutes_text(x.minutes7d), app.theme.ink3()) }
+            }
+        })
+        let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 }, opacity: shown(tools) })
+        v.row("tail", ui.Box { style: at, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fill, .Fixed(0.0))
+            app.kit.icon_button_hooked(mut v, "more", "More for ${x.name}", .More, menu_open, MORE, MORE, app.sidebar.Msg.Menu { of: .Subject(x.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                if menu_open { v.describe(ui.EXPANDED, "") }
+            })
+        }
+    }
+}
+
+/// The row a new subject is typed in, under its group's rows.
+priv fn add_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, section: Option<str>) {
+    if !(s.sidebar.edit == app.sidebar.Edit.AddSubject(section.clone())) { return }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 2.0, right: 4.0, bottom: 2.0 } })
+    v.row("add", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
+        app.kit.ring(mut v, "ring")
+        name_field(mut v, s, add_label(g, section), "Subject name")
+    }
+}
+
+/// "No subjects yet", where a group has none.
+priv fn none_yet(mut v: ui.View<app.sidebar.Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 34.0, top: 4.0, right: 10.0, bottom: 6.0 } })
+    v.row("none", ui.Box { style: pad, w: .Fill, h: .Fixed(app.theme.NONE_H), align: .Center }) { mut v =>
+        small(mut v, "words", rules.widget.EMPTY_TEXT, app.theme.sans(app.theme.T_SMALL), app.theme.ink3())
+    }
+}
+
+/// A section: its head, which folds it and can be moved, and its subjects.
+priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, sec: rules.Section, subjects: [u64]) {
+    let shut = s.sidebar.is_folded(sec.id)
+    let lifted = if s.sidebar.drag is .Some(d) { d.on && d.what == app.sidebar.Grip.Section(sec.id.clone()) } else { false }
+    let block = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 }, opacity: if lifted { 0.4 } else { 1.0 } })
+    v.col("g:${sec.id}", ui.Box { style: block, w: .Fill, h: .Hug }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(app.theme.HEAD_H), gap: 2.0, align: .Center }) { mut v =>
+            if s.sidebar.edit == app.sidebar.Edit.RenameSection(sec.id.clone()) {
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+                v.col("edit", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => name_field(mut v, s, "New name for ${sec.name}", "") }
+                return
+            }
+            let here = v.scope_id()
+            let menu_open = s.sidebar.menu == app.sidebar.MenuFor.Section(sec.id.clone())
+            let add = here.child("tools").child("add").child("action")
+            let more = here.child("tools").child("more").child("action")
+            let tools = tools_show(mut v, s, here, [here.child("main").child("action"), add, more], menu_open)
+            let spec = app.kit.Row { h: HEAD_MAIN_H, gap: 8.0, pad_left: 11.0, pad_right: 6.0 }
+            app.kit.list_row_hooked(mut v, "main", head_label(sec.name, subjects.len(), s.desktop.mac), spec, app.sidebar.Msg.Pick(.Section(sec.id.clone())), { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                grip(mut v, .Section(sec.id.clone()), .Section(sec.id.clone()))
+                if !shut { v.describe(ui.EXPANDED, "") }
+            }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                app.sidebar_rail.arrow(mut v, !shut, app.theme.ink3())
+                let lit = v.hover_within(here.child("main"))
+                let st = v.style(app.theme.text(app.theme.semi(app.theme.T_SMALL), if lit { app.theme.ink() } else { app.theme.ink3() }))
+                v.text_box("name", sec.name, .Fill, .Hug, st)
+            })
+            let hide = v.style(ui.Style { opacity: shown(tools) })
+            v.row("tools", ui.Box { style: hide, w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                app.kit.icon_button_sized(mut v, "add", "Add subject to ${sec.name}", .Plus, false, MORE, MORE, app.sidebar.Msg.Begin(.AddSubject(.Some(sec.id.clone()))))
+                app.kit.icon_button_hooked(mut v, "more", "More for ${sec.name}", .More, menu_open, MORE, MORE, app.sidebar.Msg.Menu { of: .Section(sec.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                    if menu_open { v.describe(ui.EXPANDED, "") }
+                })
+            }
+        }
+        if !shut {
+            v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in subjects { subject_row(mut v, s, g, g.subjects[i]) }
+                add_row(mut v, s, g, .Some(sec.id.clone()))
+            }
+            if subjects.len() == 0 && !(s.sidebar.edit == app.sidebar.Edit.AddSubject(.Some(sec.id.clone()))) { none_yet(mut v) }
+        }
+    }
+}
+
+/// The subjects in no section, under "No section" when there are sections.
+priv fn loose(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, subjects: [u64], has_sections: bool) {
+    let block = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+    v.col("g:", ui.Box { style: block, w: .Fill, h: .Hug }) { mut v =>
+        if has_sections {
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+            v.row("head", ui.Box { style: pad, w: .Fill, h: .Fixed(app.theme.HEAD_H), align: .Center }) { mut v =>
+                small(mut v, "name", "No section", app.theme.semi(app.theme.T_SMALL), app.theme.ink2())
+            }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            for i in subjects { subject_row(mut v, s, g, g.subjects[i]) }
+            add_row(mut v, s, g, .None)
+        }
+        if !has_sections && subjects.len() == 0 && !(s.sidebar.edit is .AddSubject(_)) { none_yet(mut v) }
+    }
+}
+
+/// "Add subject" and "Add section", under a rule.
+priv fn adds(mut v: ui.View<app.sidebar.Msg>, s: app.State) {
+    v.spacer("adds-air", .Fill, .Fixed(10.0))
+    app.kit.rule(mut v, "adds-rule")
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } })
+    v.col("adds", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        let at = app.sidebar.lists_id().child("adds")
+        let spec = app.kit.Row { h: app.theme.ROW_H, gap: 9.0, pad_left: 11.0, pad_right: 10.0 }
+        if s.sidebar.edit is .AddSection {
+            let inl = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 2.0, right: 4.0, bottom: 2.0 } })
+            v.col("section", ui.Box { style: inl, w: .Fill, h: .Hug }) { mut v => name_field(mut v, s, "New section", "Section name") }
+        } else {
+            app.kit.list_row(mut v, "subject", "Add subject", spec, app.sidebar.Msg.Begin(.AddSubject(.None))) { mut v =>
+                app.sidebar_rail.plus(mut v, app.theme.ink2())
+                small(mut v, "name", "Add subject", app.theme.sans(app.theme.T_ROW), if v.hover_within(at.child("subject")) { app.theme.ink() } else { app.theme.ink2() })
+            }
+            app.kit.list_row(mut v, "section", "Add section", spec, app.sidebar.Msg.Begin(.AddSection)) { mut v =>
+                app.sidebar_rail.plus(mut v, app.theme.ink2())
+                small(mut v, "name", "Add section", app.theme.sans(app.theme.T_ROW), if v.hover_within(at.child("section")) { app.theme.ink() } else { app.theme.ink2() })
+            }
+        }
+    }
+}
+
+/// The archived subjects, folded away under their count.
+priv fn archived(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, list: [u64]) {
+    if list.len() == 0 { return }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } })
+    v.col("archived", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        let spec = app.kit.Row { h: HEAD_MAIN_H, gap: 8.0, pad_left: 11.0, pad_right: 10.0 }
+        app.kit.list_row_hooked(mut v, "head", "Archived", spec, app.sidebar.Msg.FoldArchived, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            if s.sidebar.show_archived { v.describe(ui.EXPANDED, "") }
+        }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            app.sidebar_rail.arrow(mut v, s.sidebar.show_archived, app.theme.ink3())
+            let st = v.style(app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink2()))
+            v.text_box("name", "Archived", .Fill, .Hug, st)
+            figure(mut v, "fig", "${list.len()}", app.theme.ink3())
+        })
+        if s.sidebar.show_archived {
+            v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                for i in list { subject_row(mut v, s, g, g.subjects[i]) }
+            }
+        }
+    }
+}
+
+// ---- the panel ----
+
+priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, live: bool) {
+    let vp = v.vp()
+    let h = app.theme.nav_h(vp.h)
+    let waiting = g.inbox_count
+    let badge = if waiting > 0 { rules.shell_detect.inbox_badge(waiting) } else { "" }
+    v.col("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        // The name, the pin and the way back in.
+        let top = v.style(ui.Style { pad: ui.Insets { left: 15.0, top: 8.0, right: 8.0, bottom: 0.0 } })
+        v.row("top", ui.Box { style: top, w: .Fill, h: .Fixed(app.theme.TOP_H), gap: 2.0, align: .Center }) { mut v =>
+            v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 11.0, align: .Center }) { mut v =>
+                small(mut v, "mark", "\\|/", app.theme.mono(15.0), app.theme.ink())
+                v.decorative()
+                small(mut v, "name", "Tilth", app.theme.mono(15.0), app.theme.ink())
+            }
+            let pinned = s.sidebar.pinned
+            app.kit.icon_button_hooked(mut v, "pin", "Keep the sidebar open", .Pin, pinned, app.theme.ICON_BTN, app.theme.ICON_BTN, app.sidebar.Msg.Pin, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+                if pinned { v.describe(ui.CHECKED, "") }
+            })
+            app.kit.icon_button(mut v, "close", "Close sidebar", .Close, false, app.sidebar.Msg.Shut)
+        }
+        // Today against its goal: the figures in words, and the meter the rail shows alone.
+        let day = rules.shell_onboard.top_line(g.today, g.streak)
+        let goal = v.style(ui.Style { pad: ui.Insets { left: 15.0, top: 0.0, right: 16.0, bottom: 4.0 } })
+        v.row("goal", ui.Box { style: goal, w: .Fill, h: .Fixed(app.theme.GOAL_H), gap: 8.0, align: .Center }) { mut v =>
+            small(mut v, "label", "Today", app.theme.sans(app.theme.T_SMALL), app.theme.ink3())
+            figure(mut v, "fig", day.day, if g.today.streak_day { app.theme.leaf() } else { app.theme.ink() })
+            v.spacer("air", .Fill, .Fixed(0.0))
+            app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, app.sidebar.SIDE_CELLS).to_f64(), app.sidebar.SIDE_CELLS.to_u64())
+        }
+        v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } })
+                v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+                    v.col("nav", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        nav(mut v, "home", "Garden, back to the tree", "Garden", .Garden, .Home, false, h, "")
+                        nav(mut v, "inbox", inbox_label(waiting), "Inbox", .Inbox, .Inbox, s.panel is .Inbox, h, badge)
+                        nav(mut v, "stats", "Stats", "Stats", .Stats, .Stats, s.panel is .Stats, h, "")
+                        nav(mut v, "collection", "Collection", "Collection", .Collection, .Collection, s.panel is .Collection, h, "")
+                        nav(mut v, "rules", "Rules", "Rules", .Rules, .Rules, s.panel is .Rules, h, "")
+                    }
+                    v.spacer("head-air", .Fill, .Fixed(8.0))
+                    app.kit.rule(mut v, "head-rule")
+                    let hp = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 13.0, right: 10.0, bottom: 0.0 } })
+                    v.row("lists-head", ui.Box { style: hp, w: .Fill, h: .Fixed(app.theme.LISTS_HEAD_H - 1.0) }) { mut v =>
+                        small(mut v, "name", "Subjects", app.theme.semi(app.theme.T_SMALL), app.theme.ink2())
+                        v.describe_heading()
+                        v.spacer("air", .Fill, .Fixed(0.0))
+                        small(mut v, "week", "this week", app.theme.sans(app.theme.T_SMALL), app.theme.ink3())
+                    }
+                    if s.sidebar.notice != "" {
+                        let np = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0) })
+                        v.col("notice", ui.Box { style: np, w: .Fill, h: .Hug }) { mut v => app.kit.problem(mut v, "slip", s.sidebar.notice) }
+                    }
+                    let l = rules.shell.lists(g.sections, g.subjects)
+                    let has_sections = g.sections.len() > 0
+                    for gr in l.groups {
+                        match gr.section {
+                            .Some(i) => section(mut v, s, g, g.sections[i], gr.subjects)
+                            .None => loose(mut v, s, g, gr.subjects, has_sections)
+                        }
+                    }
+                    adds(mut v, s)
+                    archived(mut v, s, g, l.archived)
+                }
+            }
+            // The rows run out under the foot: they fade there.
+            v.col("fade", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.decorative()
+                v.spacer("lead", .Fill, .Fill)
+                let clear = ui.Color.from_rgb(0x0e0d0bu32, 0.0)
+                let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: clear, to: app.theme.ground(), vertical: true }) })
+                let keep = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+                v.row("room", ui.Box { style: keep, w: .Fill, h: .Fixed(18.0) }) { mut v => v.rect("fade", ui.Box { style: st, w: .Fill, h: .Fill }) }
+            }
+        }
+        let foot = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 8.0 } })
+        v.col("foot", ui.Box { style: foot, w: .Fill, h: .Hug }) { mut v =>
+            nav(mut v, "settings", "Settings", "Settings", .Settings, .Settings, s.panel is .Settings, h, "")
+        }
+    }
+    let _ = live
+}
+
+/// The sidebar, while it is out or on its way.
+pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
+    let open = s.sidebar.is_open()
+    let vp = v.vp()
+    let wide = app.sidebar.side_w(vp.w)
+    // With motion paused it opens and closes without sliding.
+    let t: f32 = if s.still { if open { 1.0 } else { 0.0 } } else { s.sidebar.slide }
+    if !open && t <= 0.002 { return }
+    let .Some(g) = s.read else { return }
+    let width = (app.theme.RAIL + (wide - app.theme.RAIL) * t).round()
+    // A press or a turn of the wheel on the sidebar's own ground goes no further: the garden under it does not hear it.
+    if open {
+        let stop = v.style(ui.Style { overlay: true, blocks_input: true })
+        v.rect("stop", ui.Box { style: stop, w: .Fixed(width), h: .Fill })
+        v.decorative()
+    }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("side", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        if open {
+            if s.sidebar.dragging() {
+                v.key(.Escape, ui.Mods {}, app.sidebar.Msg.DragOff)
+            } else if !s.sidebar.pinned {
+                v.key(.Escape, ui.Mods {}, app.sidebar.Msg.Escape)
+                // Shift+Tab off the first control leaves the sidebar as Tab off the last does.
+                if s.sidebar.focus_first { v.key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.BackOut) }
+            }
+        }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("clip", ui.Box { style: clip, w: .Fixed(width), h: .Fill }) { mut v =>
+            let ground = v.style(ui.Style { bg: .Some(app.theme.ground()), opacity: (t * 2.0).min(1.0) })
+            v.stack("panel", ui.Box { style: ground, w: .Fixed(wide), h: .Fill, min_w: wide }) { mut v =>
+                v.describe_label("Sidebar")
+                inside(mut v, s, g, open)
+                // Its edge toward the garden.
+                v.row("edge", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.decorative()
+                    v.spacer("lead", .Fill, .Fixed(0.0))
+                    let edge = v.style(ui.Style { bg: .Some(if open { app.theme.edge_line() } else { app.theme.rim() }) })
+                    v.rect("line", ui.Box { style: edge, w: .Fixed(1.0), h: .Fill })
+                }
+                // Where a dragged row would drop.
+                if s.sidebar.drag is .Some(d) {
+                    if d.on {
+                        if d.aim is .Some(a) {
+                            let l = s.sidebar.list
+                            if a.y >= l.y - 1.0 && a.y <= l.y + l.h + 1.0 {
+                                let at = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: (a.y - 1.0).round(), right: 18.0, bottom: 0.0 } })
+                                v.col("drop", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                                    v.decorative()
+                                    let ink = v.style(ui.Style { bg: .Some(app.theme.ink()) })
+                                    v.rect("mark", ui.Box { style: ink, w: .Fill, h: .Fixed(2.0) })
+                                }
+                            }
+                        }
+                    }
+                }
+                // The field with the keyboard wears the focus ring however it got it, as a field does.
+                let f = s.sidebar.field_box
+                let l = s.sidebar.list
+                if open && f.w > 0.0 && f.y - RING_OUT >= l.y && f.y + f.h + RING_OUT <= l.y + l.h {
+                    let at = v.style(ui.Style { pad: ui.Insets { left: f.x - RING_OUT, top: f.y - RING_OUT, right: 0.0, bottom: 0.0 } })
+                    v.col("field-ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        let ring = v.style(ui.Style { border_w: RING_W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + RING_OUT - RING_W })
+                        v.rect("ring", ui.Box { style: ring, w: .Fixed(f.w + 2.0 * RING_OUT), h: .Fixed(f.h + 2.0 * RING_OUT) })
+                    }
+                }
+                // Just after hover slid it out, a press where the pointer rests still means the rail button beneath.
+                if open {
+                    if s.sidebar.through is .Some(sp) {
+                        let at = v.style(ui.Style { pad: ui.Insets { left: sp.rect.x, top: sp.rect.y, right: 0.0, bottom: 0.0 } })
+                        v.col("through", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+                            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+                            v.rect("spot", ui.Box { style: clear, w: .Fixed(sp.rect.w), h: .Fixed(sp.rect.h) })
+                            v.decorative()
+                            v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.sidebar.Msg> =>
+                                match e.kind {
+                                    .Down { button, clicks: _ } => if button is .Left { .Send(.ThroughPress { at_ns: e.time_ns }) } else { .Pass }
+                                    _ => .Pass
+                                }
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

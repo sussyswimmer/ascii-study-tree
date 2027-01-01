@@ -1,0 +1,343 @@
+namespace app.sidebar_lists
+
+fn add_subject_id() -> ui.Id { app.sidebar.lists_id().child("adds").child("subject").child("action") }
+fn add_section_id() -> ui.Id { app.sidebar.lists_id().child("adds").child("section").child("action") }
+fn alt() -> ui.Mods { ui.Mods { opt: true } }
+
+/// Presses on `from`, moves in steps to `to_y` at the same x, and stays there with the button down.
+fn carry(mut r: app.sidebar.Rig, from: ui.Id, to_y: f32) -> (f32, f32) {
+    let (x, y) = r.mid(from)
+    r.move_to(x, y)
+    r.input(.Down { x, y })
+    let steps: i64 = 6
+    for i in 1..(steps + 1) {
+        let at = y + (to_y - y) * i.to_f32() / steps.to_f32()
+        r.input(.Move { x, y: at })
+    }
+    (x, to_y)
+}
+
+fn foot(r: app.sidebar.Rig, id: ui.Id) -> f32 {
+    let .Some(q) = r.w.rect_of(id) else {
+        assert false
+        return 0.0
+    }
+    q.y + q.h
+}
+
+test "Add subject opens a field there; a name and Enter add it, and the keyboard is on its new row" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    r.press(add_subject_id())
+    r.turn()
+    assert r.s.sidebar.edit == app.sidebar.Edit.AddSubject(.None)
+    assert r.w.focused() == field_at(r.s)
+    assert r.say(field_at(r.s)).starts_with("New subject")
+    // While a name is being typed the sidebar stays, wherever the pointer goes.
+    r.move_to(200.0, 300.0)
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 200)
+    assert r.s.sidebar.is_open()
+    r.type_in("Physics")
+    assert r.s.sidebar.typed == "Physics"
+    r.key(.Enter)
+    let .Some(x) = r.subject("Physics") else {
+        assert false
+        return
+    }
+    assert x.section_id is .None
+    assert r.s.sidebar.edit is .None
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, x.id)
+}
+
+test "a section's own plus adds into that section, and unfolds it first" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    r.press(app.sidebar.head_id("sec-2"))
+    assert r.s.sidebar.is_folded("sec-2")
+    let add = app.sidebar.group_id("sec-2").child("head").child("tools").child("add").child("action")
+    assert r.say(add) == "Add subject to Languages, button"
+    r.focus(add)
+    r.key(.Enter)
+    r.turn()
+    assert !r.s.sidebar.is_folded("sec-2")
+    assert r.w.focused() == field_at(r.s)
+    assert r.say(field_at(r.s)).starts_with("New subject in Languages")
+    r.type_in("Deutsch")
+    r.key(.Enter)
+    let .Some(x) = r.subject("Deutsch") else {
+        assert false
+        return
+    }
+    assert x.section_id == .Some("sec-2")
+}
+
+test "an empty name, or Escape, puts the field away and adds nothing" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    let n = r.world.garden.subjects.len()
+    r.focus(add_subject_id())
+    r.key(.Enter)
+    r.turn()
+    assert r.w.focused() == field_at(r.s)
+    r.key(.Enter)
+    assert r.s.sidebar.edit is .None && r.world.garden.subjects.len() == n
+    r.turn()
+    assert r.w.focused() == add_subject_id()
+    r.key(.Enter)
+    r.turn()
+    r.type_in("Half a na")
+    r.key(.Escape)
+    assert r.s.sidebar.edit is .None && r.world.garden.subjects.len() == n
+    // Escape took the field away, not the sidebar.
+    assert r.s.sidebar.is_open()
+    r.turn()
+    assert r.w.focused() == add_subject_id()
+}
+
+test "a name the garden refuses stays in its field with the reason under it" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    r.focus(add_subject_id())
+    r.key(.Enter)
+    r.turn()
+    r.type_in("A name that runs on and on past forty letters")
+    r.key(.Enter)
+    r.turn()
+    assert !(r.s.sidebar.edit is .None)
+    assert r.s.sidebar.edit_error != ""
+    assert r.there(app.sidebar.group_id("").child("rows").child("add").child("edit-col").child("error"))
+    assert r.w.focused() == field_at(r.s)
+    assert r.subject("A name that runs on and on past forty letters") is .None
+    // Typing again clears the reason.
+    r.type_in("!")
+    assert r.s.sidebar.edit_error == ""
+}
+
+test "Add section adds one, with the keyboard on its head" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    r.focus(add_section_id())
+    r.key(.Enter)
+    r.turn()
+    assert r.s.sidebar.edit is .AddSection
+    assert r.w.focused() == field_at(r.s)
+    assert r.say(field_at(r.s)).starts_with("New section")
+    r.type_in("Hobbies")
+    r.key(.Enter)
+    assert r.world.garden.sections.len() == 4
+    let id = r.world.garden.sections[3].id.clone()
+    assert r.world.garden.sections[3].name == "Hobbies"
+    r.turn()
+    assert r.w.focused() == app.sidebar.head_id(id)
+    assert r.say(app.sidebar.head_id(id)).starts_with("Hobbies, 0 subjects.")
+    assert r.there(app.sidebar.group_id(id).child("none"))
+}
+
+test "Alt and the arrows move a subject within its section and on into the next, and say where it went" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    let row = app.sidebar.row_main_id(r.s, "sub-1")
+    r.focus(row)
+    r.key_with(.Down, alt())
+    assert r.order("sec-1") == ["sub-2", "sub-1", "sub-3"]
+    assert r.s.sidebar.said == "Economics moved to place 2 in Sciences."
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, "sub-1")
+    r.key_with(.Up, alt())
+    assert r.order("sec-1") == ["sub-1", "sub-2", "sub-3"]
+    assert r.s.sidebar.said == "Economics moved to place 1 in Sciences."
+    // Off the end of its section it goes to the start of the next.
+    r.focus(app.sidebar.row_main_id(r.s, "sub-3"))
+    r.key_with(.Down, alt())
+    assert r.order("sec-1") == ["sub-1", "sub-2"]
+    assert r.order("sec-2") == ["sub-3", "sub-4", "sub-5"]
+    assert r.s.sidebar.said == "Biology moved to place 1 in Languages."
+    r.turn()
+    assert r.w.focused() == app.sidebar.row_main_id(r.s, "sub-3")
+}
+
+test "Alt and the arrows move a section among the sections" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    r.focus(app.sidebar.head_id("sec-1"))
+    r.key_with(.Down, alt())
+    assert app.sidebar.section_ids(r.world.garden) == ["sec-2", "sec-1", "sec-3"]
+    assert r.s.sidebar.said == "Sciences moved to place 2."
+    r.turn()
+    assert r.w.focused() == app.sidebar.head_id("sec-1")
+    // At the top nothing moves and nothing is said again.
+    r.focus(app.sidebar.head_id("sec-2"))
+    let n = r.s.sidebar.said_n
+    r.key_with(.Up, alt())
+    assert app.sidebar.section_ids(r.world.garden) == ["sec-2", "sec-1", "sec-3"]
+    assert r.s.sidebar.said_n == n
+}
+
+test "a subject dragged down its section drops where the line shows, and the press is no click" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    let row = app.sidebar.row_main_id(r.s, "sub-1")
+    let to = foot(r, app.sidebar.row_main_id(r.s, "sub-3")) - 4.0
+    let (x, y) = carry(mut r, row, to)
+    assert r.s.sidebar.dragging()
+    assert r.there(app.sidebar.side_id().child("drop"))
+    let .Some(mark) = r.w.rect_of(app.sidebar.side_id().child("drop").child("mark")) else {
+        assert false
+        return
+    }
+    assert mark.h == 2.0 && mark.x == 18.0 && mark.w == app.theme.SIDE - 36.0
+    assert (mark.y + 1.0 - foot(r, app.sidebar.row_main_id(r.s, "sub-3"))).abs() <= 1.0
+    r.input(.Up { x, y })
+    assert !r.s.sidebar.dragging()
+    assert r.order("sec-1") == ["sub-2", "sub-3", "sub-1"]
+    assert r.s.sidebar.said == "Economics moved to place 3 in Sciences."
+    assert r.s.panel is .None
+    assert !r.there(app.sidebar.side_id().child("drop"))
+}
+
+test "a subject dragged into another section joins it there" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    let row = app.sidebar.row_main_id(r.s, "sub-1")
+    let .Some(target) = r.w.rect_of(app.sidebar.row_main_id(r.s, "sub-5")) else {
+        assert false
+        return
+    }
+    let (x, y) = carry(mut r, row, target.y + 6.0)
+    r.input(.Up { x, y })
+    assert r.order("sec-1") == ["sub-2", "sub-3"]
+    assert r.order("sec-2") == ["sub-4", "sub-1", "sub-5"]
+    assert r.s.sidebar.said == "Economics moved to place 2 in Languages."
+}
+
+test "a press that moves less than a drag's threshold is still a click" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    let (x, y) = r.mid(app.sidebar.row_main_id(r.s, "sub-1"))
+    r.move_to(x, y)
+    r.input(.Down { x, y })
+    r.input(.Move { x: x + 2.0, y: y + 2.0 })
+    assert !r.s.sidebar.dragging()
+    r.input(.Up { x: x + 2.0, y: y + 2.0 })
+    assert r.s.panel == app.Panel.Subject("sub-1")
+    assert r.order("sec-1") == ["sub-1", "sub-2", "sub-3"]
+}
+
+test "Escape lets a dragged row go where it was" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    let row = app.sidebar.row_main_id(r.s, "sub-1")
+    let to = foot(r, app.sidebar.row_main_id(r.s, "sub-3")) - 4.0
+    let (x, y) = carry(mut r, row, to)
+    assert r.s.sidebar.dragging()
+    r.key(.Escape)
+    assert !r.s.sidebar.dragging()
+    assert r.s.sidebar.is_open()
+    r.input(.Up { x, y })
+    assert r.order("sec-1") == ["sub-1", "sub-2", "sub-3"]
+    assert r.s.panel is .None
+}
+
+test "a section dragged by its head changes place among the sections" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    let to = foot(r, app.sidebar.row_main_id(r.s, "sub-5")) - 3.0
+    let (x, y) = carry(mut r, app.sidebar.head_id("sec-1"), to)
+    assert r.s.sidebar.dragging()
+    r.input(.Up { x, y })
+    assert app.sidebar.section_ids(r.world.garden) == ["sec-2", "sec-1", "sec-3"]
+    assert r.s.sidebar.said == "Sciences moved to place 2."
+    // The drop did not fold it.
+    assert !r.s.sidebar.is_folded("sec-1")
+}
+
+test "a move the garden refuses is told over the lists, and a rename it refuses under its field" {
+    let r = app.sidebar.rig()
+    r.key_open()
+    r.focus(app.sidebar.row_main_id(r.s, "sub-1"))
+    r.key_with(.Down, alt())
+    r.run(.Answered { who: .Sidebar, tag: "move", answer: .Bad("The garden is not open.") })
+    r.show()
+    assert r.s.sidebar.notice == "The garden is not open."
+    assert r.there(app.sidebar.lists_id().child("notice"))
+    // The next move clears it.
+    r.focus(app.sidebar.row_main_id(r.s, "sub-1"))
+    r.key_with(.Up, alt())
+    assert r.s.sidebar.notice == ""
+    r.focus(add_subject_id())
+    r.key(.Enter)
+    r.turn()
+    r.type_in("Physics")
+    r.run(.Answered { who: .Sidebar, tag: "edit", answer: .Bad("That name is taken.") })
+    r.show()
+    assert r.s.sidebar.edit_error == "That name is taken."
+    assert r.s.sidebar.edit == app.sidebar.Edit.AddSubject(.None)
+}
+
+test "where the lists scroll while a row is dragged near their ends" {
+    let list = ui.Rect { x: 0.0, y: 100.0, w: 272.0, h: 400.0 }
+    assert scroll_step(list, 300.0) == 0.0
+    assert scroll_step(list, 100.0) == -app.sidebar.SCROLL_MAX
+    assert scroll_step(list, 500.0) == app.sidebar.SCROLL_MAX
+    assert scroll_step(list, 100.0 + app.sidebar.SCROLL_EDGE) == 0.0
+    assert scroll_step(list, 118.0) < 0.0 && scroll_step(list, 118.0) > -app.sidebar.SCROLL_MAX
+    assert scroll_step(list, 482.0) > 0.0 && scroll_step(list, 482.0) < app.sidebar.SCROLL_MAX
+}
+
+test "a field that opens out of sight is scrolled into sight and gets the keyboard" {
+    let r = app.sidebar.rig_at(760.0, 300.0, "")
+    r.key_open()
+    // Chess is in no section: its group is at the foot of the lists, far below what a window this low shows.
+    r.focus(app.sidebar.row_more_id(r.s, "sub-7"))
+    r.key(.Enter)
+    r.turn()
+    r.key(.Down)
+    r.key(.Enter)
+    r.turn()
+    assert r.s.sidebar.edit == app.sidebar.Edit.RenameSubject("sub-7")
+    let .Some(b) = r.w.rect_of(app.sidebar.scroll_id()) else {
+        assert false
+        return
+    }
+    assert r.w.focused() == field_at(r.s)
+    let .Some(f) = r.w.rect_of(field_at(r.s)) else {
+        assert false
+        return
+    }
+    assert f.y >= b.y && f.y + f.h <= b.y + b.h
+    // Tab to a row below the window's foot brings that row up too.
+    r.key(.Escape)
+    r.turn()
+    for _ in 0..40 {
+        r.key(.Tab)
+        if r.say(r.w.focused()) == "Add section, button" { break }
+    }
+    assert r.say(r.w.focused()) == "Add section, button"
+    let .Some(a) = r.w.rect_of(r.w.focused()) else {
+        assert false
+        return
+    }
+    assert a.y >= b.y && a.y + a.h <= b.y + b.h - app.sidebar.REVEAL_FOOT
+}
+
+test "the field with the keyboard wears its ring whether a key or the pointer brought it, and the ring goes when the field does" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    r.press(app.sidebar.lists_id().child("adds").child("subject").child("action"))
+    r.turn()
+    assert r.s.sidebar.focus_field
+    let ring = app.sidebar.side_id().child("field-ring").child("ring")
+    let .Some(box) = r.w.rect_of(ring) else {
+        assert false
+        return
+    }
+    let f = r.s.sidebar.field_box
+    assert f.w > 0.0
+    assert box.x == f.x - app.sidebar_side.RING_OUT && box.y == f.y - app.sidebar_side.RING_OUT
+    assert box.w == f.w + 2.0 * app.sidebar_side.RING_OUT && box.h == f.h + 2.0 * app.sidebar_side.RING_OUT
+    r.key(.Escape)
+    r.turn()
+    assert !r.there(ring)
+}

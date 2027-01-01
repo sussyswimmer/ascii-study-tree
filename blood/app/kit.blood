@@ -283,6 +283,23 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: 
     }
 }
 
+/// The same, with `hooks` called on the button itself once it is made: for what it says of itself besides its name (held down,
+/// a menu open under it).
+pub fn icon_button_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, w: f32, h: f32, move msg: Msg, hooks: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        hooks(mut v)
+        let lit = on || v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink3() })
+        }
+    }
+}
+
 // ---- the glyph meter ----
 
 /// How many of a meter's cells are lit.
@@ -567,7 +584,7 @@ pub fn field<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: s
 /// The same with Enter and Escape of its own: Enter saves, Escape cancels, while the field has the keyboard.
 pub fn field_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, w: ui.Sizing, send: |move str| -> Msg, move enter: Option<Msg>, move escape: Option<Msg>) {
     v.stack(key, ui.Box { w, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
-        let st = v.style(app.theme.field())
+        let st = v.style(app.theme.field_look(value == ""))
         // The field shows the words it is declared with while it is empty, and is named apart from them.
         v.field("in", hint, value, ui.FieldSpec { w: .Fill, h: .Fixed(app.theme.FIELD_H), style: st }, send)
         v.describe_label(label)
@@ -834,6 +851,25 @@ pub fn row_name<Msg>(mut v: ui.View<Msg>, key: str, words: str, current: bool) {
     v.text_box(key, words, .Fill, .Hug, st)
 }
 
+/// A row as `list_row` draws it, with more hung on its button: `hooks` runs right after the button is declared, so a drag, a right click or a key
+/// of its own (`v.on_drag`, `v.on_right_click`, `v.on_key`) lands on it. A row that is dragged hears no click from the pointer; `msg` is then
+/// what the keyboard's Enter and Space send.
+pub fn list_row_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move msg: Msg, hooks: |mut ui.View<Msg>| -> (), face: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(spec.h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        hooks(mut v)
+        v.describe_label(label)
+        if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        let pad = v.style(ui.Style { pad: ui.Insets { left: spec.pad_left, top: 0.0, right: spec.pad_right, bottom: 0.0 } })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: spec.gap, align: .Center }) { mut v =>
+            v.decorative()
+            face(mut v)
+        }
+    }
+}
+
 // ---- the popup menu ----
 
 /// One entry of a menu.
@@ -1001,6 +1037,91 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                         }
                     }
                 }
+            }
+            solid(mut v)
+        }
+    }
+}
+
+/// What a menu holds besides its entries: `min_w` is the least width of its inside, and `extra_h` the height `above` and `below` take,
+/// so the menu can be placed before it is drawn.
+pub struct MenuMore { pub min_w: f32 = 0.0, pub extra_h: f32 = 0.0 }
+
+/// The same menu with more than entries in it: `above` draws between the title and the entries (a question, a grid of its own) and
+/// `below` under them (a note, what went wrong), each told the width it has; `lead` draws before entry `i`'s words (a dot).
+pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: MenuState, items: [MenuItem], send: |MenuMsg| -> Msg, more: MenuMore, above: |mut ui.View<Msg>, f32| -> (), lead: |mut ui.View<Msg>, u64| -> (), below: |mut ui.View<Msg>, f32| -> ()) {
+    if !state.open { return }
+    let n = items.len()
+    let vp = v.vp()
+    let font = app.theme.sans(app.theme.T_ROW)
+    let widest: f32 = 0.0
+    for it in items {
+        let w = v.measure_text(it.label, if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }) + 20.0 + (if it.checked { 22.0 } else { 0.0 })
+        if w > widest { widest = w }
+    }
+    let w = (widest + 8.0).max(more.min_w + 8.0).max(MENU_MIN_W).min(MENU_MAX_W)
+    let title_h: f32 = if title == "" { 0.0 } else { 30.0 }
+    let h = n.to_f32() * MENU_ITEM_H + 8.0 + title_h + 2.0 + more.extra_h
+    let (px, py) = menu_place(state.x - 1.0, state.y - 1.0, w + 2.0, h, vp.w, vp.h)
+    let over = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, send(.Close { refocus: true }))
+        v.key(.Tab, ui.Mods {}, send(.Close { refocus: true }))
+        v.key(.Tab, ui.Mods { shift: true }, send(.Close { refocus: true }))
+        v.key(.Down, ui.Mods {}, send(.Move(1)))
+        v.key(.Right, ui.Mods {}, send(.Move(1)))
+        v.key(.Up, ui.Mods {}, send(.Move(-1)))
+        v.key(.Left, ui.Mods {}, send(.Move(-1)))
+        v.key(.Home, ui.Mods {}, send(.First))
+        v.key(.End, ui.Mods {}, send(.Last))
+        v.key(.Enter, ui.Mods {}, send(.PickAt))
+        v.key(.Space, ui.Mods {}, send(.PickAt))
+        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.rect("outside", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(send(.Close { refocus: false }))
+        v.decorative()
+        let frame = v.style(ui.Style { pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 } })
+        v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
+            // Its hairline lies outside its own width, as a card's does.
+            let panel = v.style(ui.Style { pad: ui.Insets.all(5.0), radius: app.theme.R_CARD, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            v.col("panel", ui.Box { style: panel, w: .Fixed(w + 2.0), h: .Hug }) { mut v =>
+                v.describe_label(label)
+                v.describe(ui.EXPANDED, "menu")
+                if title != "" {
+                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
+                    v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
+                        text(mut v, "words", title, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
+                    }
+                }
+                above(mut v, w - 8.0)
+                for i in 0..n {
+                    let it = items[i]
+                    let here = i == state.at && !it.disabled
+                    v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed(MENU_ITEM_H) }) { mut v =>
+                        let id = v.scope_id().child("item")
+                        let st = v.style(ui.Style {
+                            focus_for: id
+                            pad: ui.Insets.zero()
+                            radius: app.theme.R_CTL
+                            bg: .Some(if here { app.theme.hover() } else { ui.Color.clear() })
+                            hover_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.hover() })
+                            pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.press() })
+                        })
+                        v.button_box("item", "", .Fill, .Fill, st, send(.Pick(i)))
+                        v.describe_label(it.label)
+                        let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
+                        v.describe(flags, "")
+                        let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), opacity: if it.disabled { 0.6 } else { 1.0 } })
+                        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                            v.decorative()
+                            lead(mut v, i)
+                            let words = v.style(app.theme.text(if it.strong { app.theme.semi(app.theme.T_ROW) } else { font }, if it.disabled { app.theme.ink3() } else { app.theme.ink() }))
+                            v.text_box("words", it.label, .Fill, .Hug, words)
+                            if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
+                        }
+                    }
+                }
+                below(mut v, w - 8.0)
             }
             solid(mut v)
         }

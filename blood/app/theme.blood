@@ -293,6 +293,9 @@ pub fn field() -> ui.Style {
     }
 }
 
+/// A text field as it stands now: the hint an empty one shows is in the quiet ink.
+pub fn field_look(empty: bool) -> ui.Style { ui.Style { color: .Some(if empty { ink3() } else { ink() }), ..field() } }
+
 /// A row that can be picked: bone at a low share under the pointer, a little more when pressed or current.
 pub fn row(current: bool) -> ui.Style {
     ui.Style {

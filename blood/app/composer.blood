@@ -346,7 +346,7 @@ pub fn slip(s: app.State, g: rules.Garden) -> Slip {
 /// The composer: what stands over its bar, then the bar, 16 from the window's foot.
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let vp = v.vp()
-    let w = composer_w(vp.w)
+    let w = if s.sidebar.is_open() { app.sidebar.composer_room(vp.w) } else { composer_w(vp.w) }
     let .Some(g) = s.read else {
         app.kit.card(mut v, "bar", ui.Box { w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H) }, ui.Insets.zero()) { mut v => let _ = v.vp() }
         return

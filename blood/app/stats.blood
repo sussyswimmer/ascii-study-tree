@@ -88,8 +88,6 @@ pub struct State {
     pub scroll: f32 = 0.0
     /// What had the keyboard when the window was last looked at.
     pub focus_seen: ui.Id = ui.Id.none()
-    /// What the card keeps clear of at the window's left: the rail, or a sidebar pinned open. 0 stands for the rail.
-    pub left: f32 = 0.0
 }
 
 pub fn State.new() -> State { State {} }
@@ -182,7 +180,7 @@ priv fn ask(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 
 /// The card was just opened: it reads the rows, and keeps the tab and filters of the last visit.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let kept = State { tab: s.stats.tab, query: s.stats.query.clone(), fonts: std.mem.replace(mut s.stats.fonts, app.stats_page.Fonts {}), left: s.stats.left }
+    let kept = State { tab: s.stats.tab, query: s.stats.query.clone(), fonts: std.mem.replace(mut s.stats.fonts, app.stats_page.Fonts {}) }
     for p in s.stats.pictures {
         if !p.image.is_none() { kept.retired.push(p.image) }
     }

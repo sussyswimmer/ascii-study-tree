@@ -66,7 +66,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             v.spacer("lead", .Fill, .Fixed(0.0))
             draw_card(s, mut v)
         }
-        let foot = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP } })
+        let foot = v.style(ui.Style { pad: ui.Insets { left: app.sidebar.foot_lead(s, vp.w), top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP } })
         v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.spacer("lead", .Fixed(0.0), .Fill)
             v.scope("composer", { (move m: app.composer.Msg) -> Msg => Msg.Composer(move m) }, { mut c => app.composer.draw(s, mut c) })
@@ -86,11 +86,12 @@ pub fn State.card_id(s: State) -> ui.Id { card_at(if s.gallery_on { "gallery" } 
 /// After a turn of the window: a control in the open card that the keyboard's focus has just moved to is scrolled into sight.
 /// True when the card's body moved.
 pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    let side = app.sidebar.seen(mut s, mut w, t_ns)
     let at = w.focused()
-    if at == s.focus_seen { return false }
+    if at == s.focus_seen { return side }
     s.focus_seen = at
-    if !s.card_open() { return false }
-    app.kit.panel_reveal(mut w, s.card_id(), t_ns)
+    if !s.card_open() { return side }
+    app.kit.panel_reveal(mut w, s.card_id(), t_ns) || side
 }
 
 /// Whether a card stands at the top right.
@@ -98,7 +99,13 @@ pub fn State.card_open(s: State) -> bool { s.gallery_on || !(s.panel is .None) }
 
 /// How the card at the top right stands beside the garden, which says where the top line goes.
 @derive(Copy, Eq, Show)
-pub enum Beside { None, Panel, Wide, Stats }
+pub enum Beside {
+    None
+    Panel
+    Wide
+    /// And whether the sidebar is pinned open at the other side.
+    Stats(bool)
+}
 
 /// The Stats card's width.
 pub const STATS_W: f32 = 840.0
@@ -107,7 +114,7 @@ pub fn State.beside(s: State) -> Beside {
     if s.gallery_on { return .Wide }
     match s.panel {
         .None => .None
-        .Stats => .Stats
+        .Stats => .Stats(s.sidebar.pinned)
         .Inbox => .Wide
         .Rules => .Wide
         _ => .Panel
@@ -120,7 +127,7 @@ pub fn beside_w(b: Beside, window_w: f32) -> f32 {
         .None => 0.0
         .Panel => app.theme.panel_w(window_w, false)
         .Wide => app.theme.panel_w(window_w, true)
-        .Stats => STATS_W
+        .Stats(pinned) => app.sidebar.stats_room(pinned, window_w)
     }
 }
 
@@ -128,7 +135,7 @@ pub fn beside_w(b: Beside, window_w: f32) -> f32 {
 pub fn strip(b: Beside, window_w: f32) -> bool {
     match b {
         .None => false
-        .Stats => window_w <= 1200.0
+        .Stats(pinned) => window_w <= (if pinned { 1360.0 } else { 1200.0 })
         _ => window_w <= 860.0
     }
 }

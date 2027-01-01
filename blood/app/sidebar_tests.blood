@@ -1,0 +1,629 @@
+namespace app.sidebar
+
+// ---- a window to try the rail and the sidebar in ----
+
+pub fn t_draw(s: app.State, mut v: ui.View<app.Msg>) { app.draw(.Garden, s, mut v) }
+
+pub fn t_drive(mut s: app.State, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    app.on(mut s, move m, mut cmds)
+    move cmds
+}
+
+/// A message that waits for its time.
+pub struct Waits { pub due: i64, pub msg: app.Msg }
+
+/// The sample garden in a window, with a clock of its own: what the screens ask is answered, timers run when their time comes, and the
+/// window is looked at after every turn, as the loop does.
+pub struct Rig {
+    pub w: ui.Scene<app.Msg>
+    pub sh: ui.FakeShell
+    pub s: app.State
+    pub world: app.sample.World
+    pub at: i64
+    pub later: Vec<Waits>
+}
+
+pub fn rig_at(width: f32, height: f32, moment: str) -> Rig {
+    let (s, world) = app.sample.stage(.None)
+    if moment != "" {
+        world.at_moment(moment, mut s)
+        world.show(mut s)
+        let cmds = ui.Cmds.new<app.Msg>()
+        app.on(mut s, .News(.Read), mut cmds)
+        world.settle(mut s)
+    }
+    s.room.w = width
+    s.room.h = height
+    s.garden.resize(width, height, 1.0, app.theme.COMPOSER_PX)
+    let w = ui.Scene.open<app.Msg>(8192, width, height)
+    w.prefer(.Instant)
+    let r = Rig { w, sh: ui.FakeShell {}, s, world, at: 1000, later: [] }
+    r.s.now_ns = 1000u64 * 1000000u64
+    r.show()
+    r.input(.Tick { now_ns: r.s.now_ns })
+    r
+}
+
+pub fn rig() -> Rig { rig_at(app.WINDOW_W, app.WINDOW_H, "") }
+
+pub fn Rig.show(mut r: Rig) {
+    for _ in 0..4 {
+        // The state may have changed outside the window's own turn, as it does when the loop hands on an answer.
+        r.w.invalidate()
+        let _ = r.w.step_with(r.s, mut r.sh, ui.OutlineText {}, t_draw)
+        if !r.s.follow_focus(mut r.w, r.s.now_ns) { break }
+    }
+}
+
+/// A message from outside the window: what it asks of the window is done here.
+pub fn Rig.run(mut r: Rig, move m: app.Msg) {
+    let queue: Vec<app.Msg> = [move m]
+    let i: u64 = 0
+    while i < queue.len() {
+        let cmds = ui.Cmds.new<app.Msg>()
+        app.on(mut r.s, queue[i].clone(), mut cmds)
+        i += 1
+        let effects: Vec<ui.Effect<app.Msg>> = []
+        while cmds.pop() is .Some(e) { effects.push(move e) }
+        effects.reverse()
+        for e in move effects {
+            match move e {
+                .Send { msg } => queue.push(move msg)
+                .After { delay_ns, msg } => r.later.push(Waits { due: r.at + (delay_ns / 1000000u64).to_i64(), msg: move msg })
+                .Focus { key } => {
+                    r.show()
+                    r.w.input_with(mut r.s, .Focus { id: key }, t_draw, t_drive)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn Rig.settle(mut r: Rig) {
+    for _ in 0..16 {
+        if r.s.out.is_empty() { break }
+        let news: Vec<app.News> = []
+        for a in move r.s.take_asks() {
+            let answer = r.world.carry(mut r.s, a.ask, mut news)
+            if !(a.who is .Shell) { r.run(.Answered { who: a.who, tag: a.tag, answer: move answer }) }
+        }
+        for n in move news { r.run(.News(move n)) }
+    }
+    r.show()
+}
+
+pub fn Rig.input(mut r: Rig, ev: ui.Input) {
+    r.w.input_with(mut r.s, ev, t_draw, t_drive)
+    r.settle()
+}
+
+/// Lets time pass, a few milliseconds at a time, so every timer comes in its turn.
+pub fn Rig.wait(mut r: Rig, ms: i64) {
+    let end = r.at + ms
+    while r.at < end {
+        r.at = std.num.min(end, r.at + 8)
+        r.s.now_ns = r.at.to_u64() * 1000000u64
+        r.input(.Tick { now_ns: r.s.now_ns })
+        let due: Vec<app.Msg> = []
+        let rest: Vec<Waits> = []
+        for l in move std.mem.take(mut r.later) { if l.due <= r.at { due.push(l.msg.clone()) } else { rest.push(move l) } }
+        r.later = move rest
+        for m in move due { r.run(move m) }
+        r.settle()
+    }
+}
+
+pub fn Rig.move_to(mut r: Rig, x: f32, y: f32) { r.input(.Move { x, y }) }
+
+pub fn Rig.click(mut r: Rig, x: f32, y: f32) {
+    r.input(.Move { x, y })
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+}
+
+pub fn Rig.mid(r: Rig, id: ui.Id) -> (f32, f32) {
+    let .Some(q) = r.w.rect_of(id) else {
+        assert false
+        return (0.0, 0.0)
+    }
+    (q.x + q.w / 2.0, q.y + q.h / 2.0)
+}
+
+/// Turns the wheel over the sidebar's lists until `id` is whole in sight.
+pub fn Rig.reach(mut r: Rig, id: ui.Id) {
+    for _ in 0..12 {
+        let .Some(q) = r.w.rect_of(id) else { return }
+        let .Some(b) = r.w.rect_of(scroll_id()) else { return }
+        let above = b.y + 6.0 - q.y
+        let below = q.y + q.h - (b.y + b.h - 24.0)
+        if above <= 0.0 && below <= 0.0 { return }
+        let dy = if above > 0.0 { -above } else { below }
+        r.input(.Wheel { x: b.x + 40.0, y: b.y + 40.0, dy, dx: 0.0, precise: true })
+    }
+}
+
+/// Presses a control with the pointer. One in the sidebar's lists is wheeled into sight first.
+pub fn Rig.press(mut r: Rig, id: ui.Id) {
+    if r.w.rect_of(scroll_id()) is .Some(_) { if app.kit.inside(r.w, id, scroll_id()) { r.reach(id) } }
+    let (x, y) = r.mid(id)
+    r.click(x, y)
+}
+
+pub fn Rig.key(mut r: Rig, key: ui.KeyIn) { r.input(.Key { key }) }
+pub fn Rig.key_with(mut r: Rig, key: ui.KeyIn, mods: ui.Mods) { r.input(.Key { key, mods }) }
+/// Puts the keyboard on a control. One in the sidebar's lists is wheeled into sight first: the window gives the keyboard only to what shows.
+pub fn Rig.focus(mut r: Rig, id: ui.Id) {
+    if r.w.rect_of(scroll_id()) is .Some(_) { if app.kit.inside(r.w, id, scroll_id()) { r.reach(id) } }
+    r.input(.Focus { id })
+}
+pub fn Rig.say(r: Rig, id: ui.Id) -> str { r.w.a11y.speak(id) }
+pub fn Rig.there(r: Rig, id: ui.Id) -> bool { r.w.rect_of(id) is .Some(_) }
+
+/// Opens the sidebar with the pointer: it rests on the rail's ground until the sidebar is out.
+pub fn Rig.hover_open(mut r: Rig) {
+    r.move_to(26.0, 400.0)
+    r.wait(rules.shell.OPEN_AFTER_MS + 10)
+    r.wait(200)
+}
+
+/// Opens it from the keyboard: Enter on the rail's mark.
+pub fn Rig.key_open(mut r: Rig) {
+    r.focus(opener_id())
+    r.key(.Enter)
+    r.wait(220)
+}
+
+/// Long enough for the keyboard to arrive at a control that has just been drawn.
+pub fn Rig.turn(mut r: Rig) { r.wait(2 * WISH_MS + 8) }
+
+/// Types into the field that has the keyboard.
+pub fn Rig.type_in(mut r: Rig, text: str) { r.input(.Commit { text: text.clone() }) }
+
+/// A garden with no section and no subject, past its first visit.
+pub fn rig_empty() -> Rig {
+    let r = rig()
+    r.world.garden.sections.clear()
+    r.world.garden.subjects.clear()
+    r.world.show(mut r.s)
+    r.run(.News(.Read))
+    r.settle()
+    r
+}
+
+/// The subject's place among the world's, by name.
+pub fn Rig.subject(r: Rig, name: str) -> Option<rules.Subject> {
+    for x in r.world.garden.subjects { if x.name == name { return .Some(x.clone()) } }
+    .None
+}
+
+/// The live subjects of a section in their order, as the sidebar lists them.
+pub fn Rig.order(r: Rig, section: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let l = rules.shell.lists(r.world.garden.sections, r.world.garden.subjects)
+    for gr in l.groups {
+        let id = match gr.section { .Some(i) => r.world.garden.sections[i].id.clone(), .None => "" }
+        if id == section { for i in gr.subjects { out.push(r.world.garden.subjects[i].id.clone()) } }
+    }
+    out
+}
+
+pub fn nav_id(name: str) -> ui.Id { lists_id().child("nav").child(name).child("action") }
+
+// ---- the rail ----
+
+test "the rail names the opener and each subject, and shows a subject's short name on its badge" {
+    let r = rig()
+    assert r.say(opener_id()) == "Open sidebar, button"
+    assert r.say(disc_id("sub-1")) == "Economics, button"
+    assert r.say(disc_id("sub-5")) == "Français avancé, button"
+    assert r.there(disc_id("sub-7"))
+    // An archived subject has no badge.
+    assert !r.there(disc_id("sub-8"))
+    let .Some(d) = r.w.rect_of(disc_id("sub-1")) else {
+        assert false
+        return
+    }
+    assert d.w == 44.0 && d.h == app.theme.ROW_H && d.x == 4.0
+}
+
+test "the pointer resting on the rail opens the sidebar after the wait, and leaving it closes it after the grace" {
+    let r = rig()
+    r.move_to(26.0, 400.0)
+    assert r.s.sidebar.intent.phase == .Arming
+    assert !r.s.sidebar.is_open()
+    r.wait(rules.shell.OPEN_AFTER_MS - 20)
+    assert !r.s.sidebar.is_open()
+    r.wait(40)
+    assert r.s.sidebar.is_open()
+    r.wait(200)
+    assert r.s.sidebar.slide == 1.0
+    let .Some(p) = r.w.rect_of(side_id()) else {
+        assert false
+        return
+    }
+    assert p.x == 0.0 && p.w == app.theme.SIDE && p.h == app.WINDOW_H
+    assert r.say(pin_id()) == "Keep the sidebar open, button"
+    // The rail's own buttons are gone under it.
+    assert !r.there(opener_id())
+    // Off it, over the garden: it stays for the grace, then goes.
+    r.move_to(200.0, 300.0)
+    r.move_to(700.0, 300.0)
+    assert r.s.sidebar.is_open()
+    r.wait(rules.shell.CLOSE_AFTER_MS - 30)
+    assert r.s.sidebar.is_open()
+    r.wait(60)
+    assert !r.s.sidebar.is_open()
+    r.wait(200)
+    assert !r.there(side_id())
+    assert r.there(opener_id())
+}
+
+test "the sidebar that slid out under a resting pointer still closes when the pointer leaves in one step" {
+    let r = rig()
+    r.hover_open()
+    assert r.s.sidebar.is_open()
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + WATCH_MS + 40)
+    assert !r.s.sidebar.is_open()
+}
+
+test "a press on a rail button is for the button: the sidebar does not slide in under it" {
+    let r = rig()
+    let (x, y) = r.mid(rail_button("stats"))
+    r.move_to(x, y)
+    r.input(.Down { x, y })
+    r.wait(rules.shell.OPEN_AFTER_MS + 80)
+    assert !r.s.sidebar.is_open()
+    r.input(.Up { x, y })
+    assert r.s.panel is .Stats
+    assert r.say(rail_button("stats")) == "Stats, button, selected"
+}
+
+test "a click just after the sidebar slid out under a resting pointer means the rail button beneath, and later its own row" {
+    let r = rig()
+    let (x, y) = r.mid(rail_button("stats"))
+    r.move_to(x, y)
+    r.wait(rules.shell.OPEN_AFTER_MS + 30)
+    assert r.s.sidebar.is_open()
+    assert r.s.sidebar.through is .Some(_)
+    r.input(.Down { x, y })
+    r.input(.Up { x, y })
+    assert r.s.panel is .Stats
+    // Once it has been seen, a press there is the sidebar's own.
+    r.wait(rules.shell.THROUGH_MS + 40)
+    assert r.s.sidebar.through is .None
+    assert r.s.sidebar.is_open()
+}
+
+test "a drag out from the window's left edge pulls the sidebar open" {
+    let r = rig()
+    r.input(.Down { x: 3.0, y: 500.0 })
+    assert !r.s.sidebar.is_open()
+    r.input(.Move { x: 10.0, y: 500.0 })
+    assert !r.s.sidebar.is_open()
+    r.input(.Move { x: 3.0 + rules.shell.PULL_PX.to_f32() + 2.0, y: 502.0 })
+    assert r.s.sidebar.is_open()
+    r.input(.Up { x: 30.0, y: 502.0 })
+    r.wait(200)
+    assert r.s.sidebar.is_open()
+    assert r.there(side_id())
+}
+
+test "from the keyboard: Enter on the mark opens it with focus on the pin, and Escape closes it and gives the focus back" {
+    let r = rig()
+    r.focus(opener_id())
+    r.key(.Enter)
+    assert r.s.sidebar.is_open()
+    assert r.s.sidebar.by_keys
+    r.wait(220)
+    assert r.w.focused() == pin_id()
+    // It stays while the keyboard is in it, wherever the pointer is.
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 200)
+    assert r.s.sidebar.is_open()
+    r.key(.Escape)
+    assert !r.s.sidebar.is_open()
+    r.wait(220)
+    assert r.w.focused() == opener_id()
+    assert !r.there(side_id())
+}
+
+test "Tab walks the sidebar's controls in order and leaves it at the end, which closes it" {
+    let r = rig()
+    r.key_open()
+    let seen: Vec<str> = []
+    for _ in 0..60 {
+        r.key(.Tab)
+        if !r.s.sidebar.is_open() { break }
+        seen.push(r.say(r.w.focused()))
+    }
+    assert !r.s.sidebar.is_open()
+    assert seen.len() > 12
+    assert seen[0] == "Close sidebar, button"
+    assert seen[1] == "Garden, back to the tree, button"
+    assert seen[2] == "Inbox, 3 to review, button"
+    assert seen[3] == "Stats, button"
+    assert seen[4] == "Collection, button"
+    assert seen[5] == "Rules, button"
+    assert seen[6].starts_with("Sciences, 3 subjects. Alt and arrow keys move it.")
+    assert seen[7] == "Add subject to Sciences, button"
+    assert seen[8] == "More for Sciences, button"
+    assert seen[9].starts_with("Economics, ")
+    assert seen[10] == "More for Economics, button"
+    assert seen[seen.len() - 1] == "Settings, button"
+}
+
+test "Shift+Tab off the sidebar's first control leaves it too" {
+    let r = rig()
+    r.key_open()
+    assert r.w.focused() == pin_id()
+    r.key_with(.Tab, ui.Mods { shift: true })
+    assert !r.s.sidebar.is_open()
+}
+
+test "the pin keeps it open, is remembered, and is read back when the garden is" {
+    let r = rig()
+    r.hover_open()
+    r.press(pin_id())
+    assert r.s.sidebar.pinned
+    assert (r.world.garden.settings.get(PIN_KEY) ?? "") == "1"
+    assert r.say(pin_id()) == "Keep the sidebar open, button, checked"
+    r.move_to(200.0, 300.0)
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert r.s.sidebar.is_open()
+    // Escape leaves a pinned sidebar alone.
+    r.key(.Escape)
+    assert r.s.sidebar.is_open()
+    // A garden read afresh comes up with it out, and no slide.
+    r.s.sidebar = State.new()
+    r.run(.News(.Read))
+    r.settle()
+    assert r.s.sidebar.pinned && r.s.sidebar.is_open() && r.s.sidebar.slide == 1.0
+    assert r.there(side_id())
+    r.press(pin_id())
+    assert !r.s.sidebar.pinned
+    assert (r.world.garden.settings.get(PIN_KEY) ?? "") == "0"
+    r.move_to(200.0, 300.0)
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert !r.s.sidebar.is_open()
+}
+
+test "the close button shuts it at once, pinned or not" {
+    let r = rig()
+    r.hover_open()
+    r.press(pin_id())
+    r.press(close_id())
+    assert !r.s.sidebar.is_open()
+    assert !r.s.sidebar.pinned
+    assert (r.world.garden.settings.get(PIN_KEY) ?? "") == "0"
+}
+
+test "the sidebar's entries name what they open and open it; Garden goes back to the tree" {
+    let r = rig()
+    r.hover_open()
+    assert r.say(side_id()).starts_with("Sidebar")
+    assert r.say(nav_id("home")) == "Garden, back to the tree, button"
+    assert r.say(nav_id("inbox")) == "Inbox, 3 to review, button"
+    r.press(nav_id("stats"))
+    assert r.s.panel is .Stats
+    assert r.say(nav_id("stats")) == "Stats, button, selected"
+    r.press(nav_id("stats"))
+    assert r.s.panel is .None
+    r.press(nav_id("collection"))
+    assert r.s.panel is .Collection
+    r.press(nav_id("rules"))
+    assert r.s.panel is .Rules
+    r.press(nav_id("inbox"))
+    assert r.s.panel is .Inbox
+    let settings = side_id().child("in").child("foot").child("settings").child("action")
+    assert r.say(settings) == "Settings, button"
+    r.press(settings)
+    assert r.s.panel is .Settings
+}
+
+test "a section folds and unfolds at its head, and the rail still shows its subjects" {
+    let r = rig()
+    r.hover_open()
+    assert r.say(head_id("sec-1")) == "Sciences, 3 subjects. Alt and arrow keys move it., button, expanded"
+    assert r.there(row_main_id(r.s, "sub-1"))
+    r.press(head_id("sec-1"))
+    assert r.s.sidebar.is_folded("sec-1")
+    assert !r.there(row_main_id(r.s, "sub-1"))
+    assert r.say(head_id("sec-1")) == "Sciences, 3 subjects. Alt and arrow keys move it., button"
+    r.move_to(200.0, 300.0)
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert r.there(disc_id("sub-1"))
+    r.hover_open()
+    r.press(head_id("sec-1"))
+    assert !r.s.sidebar.is_folded("sec-1")
+    assert r.there(row_main_id(r.s, "sub-1"))
+}
+
+test "a subject's row says its week and opens its card; the archived ones wait under their count" {
+    let r = rig()
+    r.hover_open()
+    let row = row_main_id(r.s, "sub-2")
+    assert r.say(row).starts_with("Mathematics, ")
+    assert r.say(row).ends_with(" this week. Alt and arrow keys move it., button")
+    r.press(row)
+    assert r.s.panel == app.Panel.Subject("sub-2")
+    assert r.say(row).ends_with("button, selected")
+    // Pressed again it stays: a row opens its card, it does not close it.
+    r.press(row)
+    assert r.s.panel == app.Panel.Subject("sub-2")
+    let arch = lists_id().child("archived").child("head").child("action")
+    assert r.say(arch) == "Archived, button"
+    assert !r.there(row_main_id(r.s, "sub-8"))
+    r.press(arch)
+    assert r.s.sidebar.show_archived
+    assert r.say(arch) == "Archived, button, expanded"
+    assert r.say(row_main_id(r.s, "sub-8")) == "An old subject, archived, button"
+}
+
+test "a subject being studied says so in its row" {
+    let r = rig_at(app.WINDOW_W, app.WINDOW_H, "session")
+    r.hover_open()
+    let .Some(id) = running(r.world.garden) else {
+        assert false
+        return
+    }
+    assert r.say(row_main_id(r.s, id)).contains(", studying now. ")
+}
+
+test "on a Mac the rows name Option" {
+    let r = rig()
+    r.s.desktop.mac = true
+    r.hover_open()
+    assert r.say(head_id("sec-1")).contains("Option and arrow keys move it.")
+}
+
+test "an empty garden: a bare rail, and a sidebar that says so and offers the two ways to begin" {
+    let r = rig_empty()
+    assert !r.there(disc_id("sub-1"))
+    r.key_open()
+    assert r.there(lists_id().child("g:").child("none"))
+    assert r.say(lists_id().child("adds").child("subject").child("action")) == "Add subject, button"
+    assert r.say(lists_id().child("adds").child("section").child("action")) == "Add section, button"
+    r.key(.Escape)
+    assert !r.s.sidebar.is_open()
+}
+
+test "in a small window the sidebar leaves 24 of the garden, and the keyboard is never held in it" {
+    let r = rig_at(760.0, 520.0, "")
+    r.key_open()
+    let .Some(p) = r.w.rect_of(side_id()) else {
+        assert false
+        return
+    }
+    assert p.w == app.theme.SIDE && p.h == 520.0
+    r.key(.Escape)
+    assert !r.s.sidebar.is_open()
+
+    let t = rig_at(240.0, 200.0, "")
+    t.key_open()
+    let .Some(q) = t.w.rect_of(side_id()) else {
+        assert false
+        return
+    }
+    assert q.w == 216.0 && q.h == 200.0
+    let moved: u64 = 0
+    let was = t.w.focused()
+    for _ in 0..80 {
+        t.key(.Tab)
+        if !t.s.sidebar.is_open() { break }
+        if t.w.focused() != was { moved += 1 }
+    }
+    assert moved > 5
+    assert !t.s.sidebar.is_open()
+    t.key_open()
+    t.key(.Escape)
+    assert !t.s.sidebar.is_open()
+}
+
+test "the room the sidebar takes: the composer narrows, and shifts right only where it would be covered" {
+    assert side_w(1100.0) == 272.0 && side_w(240.0) == 216.0
+    assert composer_room(1400.0) == 680.0
+    assert composer_room(1100.0) == 680.0
+    assert composer_room(900.0) == 596.0
+    assert side_shift(false, 1100.0) == 0.0
+    // 272 + 16 + 340 - 550
+    assert side_shift(true, 1100.0) == 78.0
+    assert side_shift(true, 1400.0) == 0.0
+}
+
+test "the keyboard comes to the rail once, at its head, and a press on the rail's bare ground presses nothing" {
+    let r = rig()
+    r.key(.Tab)
+    r.key(.Tab)
+    assert r.w.focused() == opener_id()
+    assert r.say(r.w.focused()) == "Open sidebar, button"
+    r.key(.Tab)
+    assert r.say(r.w.focused()) == "Back to the tree, button"
+    // The mark is the only part of the ground the pointer presses.
+    let .Some(m) = r.w.rect_of(mark_id()) else {
+        assert false
+        return
+    }
+    assert m.w == app.sidebar_rail.BUTTON_W && m.h == app.sidebar_rail.BUTTON_W
+    // The wheel on the rail is the rail's, on its ground and on a button alike.
+    let (_, _, _, far) = r.s.garden.view()
+    r.input(.Wheel { x: 26.0, y: 300.0, dy: 120.0, dx: 0.0 })
+    r.input(.Wheel { x: 26.0, y: 190.0, dy: 120.0, dx: 0.0 })
+    r.input(.Wheel { x: 26.0, y: 66.0, dy: 120.0, dx: 0.0 })
+    let (_, _, _, still) = r.s.garden.view()
+    assert still == far
+    r.move_to(26.0, 66.0)
+    assert !on_mark(r.s)
+    r.input(.Down { x: 26.0, y: 66.0 })
+    r.input(.Up { x: 26.0, y: 66.0 })
+    assert !r.s.sidebar.is_open()
+    // After a press the sidebar stays in until the pointer moves on; then resting there is resting on the rail.
+    r.wait(rules.shell.OPEN_AFTER_MS + 10)
+    assert !r.s.sidebar.is_open()
+    r.move_to(26.0 + rules.shell.THROUGH_PX.to_f32() + 4.0, 66.0)
+    r.wait(rules.shell.OPEN_AFTER_MS + 10)
+    assert r.s.sidebar.is_open()
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 260)
+    assert !r.s.sidebar.is_open()
+    // A press that goes down on the ground and comes up on the mark is no press of the mark.
+    r.move_to(26.0, 66.0)
+    r.input(.Down { x: 26.0, y: 66.0 })
+    r.input(.Move { x: 26.0, y: 30.0 })
+    r.input(.Up { x: 26.0, y: 30.0 })
+    assert !r.s.sidebar.by_keys
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 260)
+    assert !r.s.sidebar.is_open()
+    // A press on the mark opens it, and it stays.
+    r.move_to(26.0, 30.0)
+    assert on_mark(r.s)
+    r.input(.Down { x: 26.0, y: 30.0 })
+    r.input(.Up { x: 26.0, y: 30.0 })
+    assert r.s.sidebar.is_open()
+}
+
+test "the sidebar's bare ground takes no keyboard stop, and a press or the wheel on it does not reach the garden" {
+    let r = rig()
+    r.hover_open()
+    // On the brand, where nothing is pressed.
+    r.move_to(100.0, 30.0)
+    r.input(.Down { x: 100.0, y: 30.0 })
+    assert r.s.press is .None
+    r.input(.Up { x: 100.0, y: 30.0 })
+    assert r.s.sidebar.is_open()
+    let (_, _, _, far) = r.s.garden.view()
+    r.input(.Wheel { x: 100.0, y: 30.0, dy: 120.0, dx: 0.0 })
+    let (_, _, _, still) = r.s.garden.view()
+    assert still == far
+    // The pointer resting on the ground holds it open past the grace.
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert r.s.sidebar.is_open()
+    // Pinned, the keyboard comes from the garden straight to the pin.
+    r.press(pin_id())
+    assert r.s.sidebar.pinned
+    r.move_to(700.0, 300.0)
+    r.wait(400)
+    r.input(.Focus { id: ui.Id.none() })
+    let first = ""
+    for _ in 0..12 {
+        r.key(.Tab)
+        if app.kit.inside(r.w, r.w.focused(), side_id()) {
+            first = r.say(r.w.focused())
+            break
+        }
+    }
+    assert first == "Keep the sidebar open, button, checked"
+    // The pin taken out with the pointer on it: it stays while the pointer does, and goes after it.
+    r.press(pin_id())
+    assert !r.s.sidebar.pinned
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert r.s.sidebar.is_open()
+    r.move_to(700.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 300)
+    assert !r.s.sidebar.is_open()
+}

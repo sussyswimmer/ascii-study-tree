@@ -206,7 +206,7 @@ test "Stats: the card stands where the original's does, 840 wide, and no taller 
 
 test "Stats: beside the pinned sidebar the card is narrower, stands clear of it, and still has its export beside its name" {
     let (s, d) = open()
-    s.stats.left = app.theme.SIDE
+    s.sidebar.pinned = true
     d.turn(mut s)
     let f = app.stats_frame.frame(s)
     assert f.w == app.WINDOW_W - app.theme.SIDE - 32.0

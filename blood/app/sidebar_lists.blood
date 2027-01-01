@@ -1,0 +1,342 @@
+/// What the sidebar's lists do: the row that is typed in, a row moved by the keys, and a row dragged to another place.
+namespace app.sidebar_lists
+
+// ---- the row that is typed in ----
+
+/// The field that is typed in, when one is.
+pub fn field_at(s: app.State) -> ui.Id {
+    match s.sidebar.edit {
+        .None => ui.Id.none()
+        .AddSubject(sec) => app.sidebar.group_id(sec.clone() ?? "").child("rows").child("add").child("edit-col").child("field").child("in")
+        .AddSection => app.sidebar.lists_id().child("adds").child("section").child("edit-col").child("field").child("in")
+        .RenameSubject(id) => app.sidebar.row_id(s, id).child("edit").child("edit-col").child("field").child("in")
+        .RenameSection(id) => app.sidebar.group_id(id).child("head").child("edit").child("edit-col").child("field").child("in")
+    }
+}
+
+/// The control that opened the field, which gets the focus back when nothing came of it.
+priv fn opener_of(s: app.State, e: app.sidebar.Edit) -> ui.Id {
+    match e {
+        .None => ui.Id.none()
+        .AddSubject(sec) => if sec is .Some(id) { app.sidebar.group_id(id).child("head").child("tools").child("add").child("action") } else { app.sidebar.lists_id().child("adds").child("subject").child("action") }
+        .AddSection => app.sidebar.lists_id().child("adds").child("section").child("action")
+        .RenameSubject(id) => app.sidebar.row_main_id(s, id)
+        .RenameSection(id) => app.sidebar.head_id(id)
+    }
+}
+
+/// Opens a row to type in, with the keyboard in it.
+pub fn begin(mut s: app.State, move e: app.sidebar.Edit, mut cmds: ui.Cmds<app.Msg>) {
+    let first = ""
+    if s.read is .Some(g) {
+        match e {
+            .RenameSubject(id) => { if app.sidebar.subject_of(g, id) is .Some(x) { first = x.name.clone() } }
+            .RenameSection(id) => { if app.sidebar.section_of(g, id) is .Some(x) { first = x.name.clone() } }
+            _ => {}
+        }
+    }
+    // A section that is shut opens for its new subject.
+    if e is .AddSubject(sec) { if sec is .Some(id) { s.sidebar.folded.retain(|x| x != id) } }
+    s.sidebar.typed = first.clone()
+    s.sidebar.typed_first = first
+    s.sidebar.edit_error = ""
+    s.sidebar.edit_busy = false
+    s.sidebar.edit_away = false
+    s.sidebar.menu = .None
+    s.sidebar.edit = move e
+    app.sidebar.focus_to(mut s, field_at(s), mut cmds)
+}
+
+/// Enter in the field: nothing typed, or nothing new, puts it away; anything else is asked of the store.
+pub fn save(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.sidebar.edit_busy { return }
+    let name = s.sidebar.typed.clone()
+    if name.trim() == "" || name == s.sidebar.typed_first {
+        cancel(mut s, mut cmds)
+        return
+    }
+    let ask: app.Ask = match s.sidebar.edit {
+        .None => return
+        .AddSubject(sec) => .CreateSubject { name, section_id: sec.clone(), color: .None }
+        .AddSection => .CreateSection { name }
+        .RenameSubject(id) => .UpdateSubject { id: id.clone(), patch: rules.SubjectPatch { name: .Some(name) } }
+        .RenameSection(id) => .RenameSection { id: id.clone(), name }
+    }
+    s.sidebar.edit_busy = true
+    s.ask(.Sidebar, "edit", move ask)
+}
+
+/// Escape in the field: it is put away, and the focus goes back to what opened it.
+pub fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.sidebar.edit is .None { return }
+    let back = opener_of(s, s.sidebar.edit)
+    s.sidebar.edit = .None
+    s.sidebar.edit_error = ""
+    s.sidebar.edit_busy = false
+    app.sidebar.focus_to(mut s, back, mut cmds)
+}
+
+/// What the store said of the name: a good one puts the field away and the focus on its row, a refused one says why under the field.
+pub fn saved(mut s: app.State, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    match move a {
+        .Good(got) => {
+            let row: Option<app.sidebar.Grip> = match s.sidebar.edit {
+                .RenameSubject(id) => .Some(.Subject(id.clone()))
+                .RenameSection(id) => .Some(.Section(id.clone()))
+                _ => match got {
+                    .Subject(x) => .Some(.Subject(x.id.clone()))
+                    .Section(x) => .Some(.Section(x.id.clone()))
+                    _ => .None
+                }
+            }
+            s.sidebar.edit = .None
+            s.sidebar.edit_error = ""
+            s.sidebar.edit_busy = false
+            s.sidebar.focus_after = row
+            s.sidebar.focus_want = .None
+            focus_row(mut s, mut cmds)
+        }
+        .Bad(why) => {
+            s.sidebar.edit_error = why
+            s.sidebar.edit_busy = false
+            app.sidebar.focus_to(mut s, field_at(s), mut cmds)
+        }
+    }
+}
+
+/// Puts the focus on the row it is owed to, once the garden has that row where it is wanted.
+pub fn focus_row(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(g) = s.read else { return }
+    let to: ui.Id = match s.sidebar.focus_after {
+        .None => return
+        .Some(grip) => match grip {
+            .Subject(id) => {
+                if app.sidebar.subject_of(g, id) is .None { return }
+                if s.sidebar.focus_want is .Some(want) {
+                    let there = false
+                    for r in app.sidebar.group_rows(g) {
+                        if (r.section_id.clone() ?? "") == want.group && want.index >= 0 && want.index.to_u64() < r.ids.len() { there = r.ids[want.index.to_u64()] == id }
+                    }
+                    if !there { return }
+                }
+                app.sidebar.row_main_id(s, id)
+            }
+            .Section(id) => {
+                if app.sidebar.section_of(g, id) is .None { return }
+                if s.sidebar.focus_want is .Some(want) {
+                    let ids = app.sidebar.section_ids(g)
+                    if !(want.index >= 0 && want.index.to_u64() < ids.len() && ids[want.index.to_u64()] == id) { return }
+                }
+                app.sidebar.head_id(id)
+            }
+        }
+    }
+    s.sidebar.focus_after = .None
+    s.sidebar.focus_want = .None
+    app.sidebar.focus_to(mut s, to, mut cmds)
+}
+
+// ---- a row moved ----
+
+priv fn place_in(ids: [str], id: str) -> i64 {
+    for i in 0..ids.len() { if ids[i] == id { return i.to_i64() } }
+    -1
+}
+
+priv fn same_ids(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn reorder_subjects(mut s: app.State, section_id: Option<str>, ids: Vec<str>, moved: str) {
+    let .Some(g) = s.read else { return }
+    let name = if app.sidebar.subject_of(g, moved) is .Some(x) { x.name.clone() } else { "Subject" }
+    let where_ = match section_id {
+        .Some(id) => if app.sidebar.section_of(g, id) is .Some(x) { x.name.clone() } else { "its section" }
+        .None => "No section"
+    }
+    s.sidebar.to_say = "${name} moved to place ${place_in(ids, moved) + 1} in ${where_}."
+    s.sidebar.notice = ""
+    s.ask(.Sidebar, "move", app.Ask.Reorder { kind: .Subjects, ids: ids.clone(), section_id: section_id.clone() })
+}
+
+priv fn reorder_sections(mut s: app.State, ids: Vec<str>, moved: str) {
+    let .Some(g) = s.read else { return }
+    let name = if app.sidebar.section_of(g, moved) is .Some(x) { x.name.clone() } else { "Section" }
+    s.sidebar.to_say = "${name} moved to place ${place_in(ids, moved) + 1}."
+    s.sidebar.notice = ""
+    s.ask(.Sidebar, "move", app.Ask.Reorder { kind: .Sections, ids: ids.clone(), section_id: .None })
+}
+
+/// Alt and an arrow on a row: it moves a place, into the next section at the end of its own. The focus follows it.
+pub fn step(mut s: app.State, what: app.sidebar.Grip, delta: i64) {
+    let .Some(g) = s.read else { return }
+    match what {
+        .Subject(id) => {
+            let .Some(mv) = rules.shell.step_subject(app.sidebar.group_rows(g), id, delta) else { return }
+            s.sidebar.focus_after = .Some(.Subject(id.clone()))
+            s.sidebar.focus_want = .Some(app.sidebar.Want { group: mv.section_id.clone() ?? "", index: place_in(mv.ids, id) })
+            reorder_subjects(mut s, mv.section_id, mv.ids, id)
+        }
+        .Section(id) => {
+            let .Some(next) = rules.shell.step_section(app.sidebar.section_ids(g), id, delta) else { return }
+            s.sidebar.focus_after = .Some(.Section(id.clone()))
+            s.sidebar.focus_want = .Some(app.sidebar.Want { group: "", index: place_in(next, id) })
+            reorder_sections(mut s, next, id)
+        }
+    }
+}
+
+/// What the store said of a move: a good one is said aloud, a refused one says why over the lists.
+pub fn moved(mut s: app.State, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
+    match move a {
+        .Good(_) => {
+            let words = std.mem.take(mut s.sidebar.to_say)
+            if words != "" { app.sidebar.say(mut s, words) }
+            focus_row(mut s, mut cmds)
+        }
+        .Bad(why) => {
+            s.sidebar.notice = why
+            s.sidebar.to_say = ""
+            s.sidebar.focus_after = .None
+            s.sidebar.focus_want = .None
+        }
+    }
+}
+
+// ---- a row dragged ----
+
+/// The groups of the lists as the window shows them, for a drag: the dragged row is left out of its group.
+pub fn blocks(s: app.State, w: ui.Scene<app.Msg>) -> Vec<app.sidebar.Block> {
+    let out: Vec<app.sidebar.Block> = []
+    let .Some(g) = s.read else { return out }
+    let lifted = if s.sidebar.drag is .Some(d) { if d.what is .Subject(id) { id.clone() } else { "" } } else { "" }
+    for r in app.sidebar.group_rows(g) {
+        let id = r.section_id.clone() ?? ""
+        let at = app.sidebar.group_id(id)
+        let .Some(rect) = w.rect_of(at) else { continue }
+        let head = w.rect_of(at.child("head")) ?? ui.Rect { x: rect.x, y: rect.y, w: rect.w, h: 0.0 }
+        let shut = id != "" && s.sidebar.is_folded(id)
+        let rows: Vec<rules.shell.RowSpan> = []
+        for sid in r.ids {
+            if sid == lifted { continue }
+            if shut {
+                rows.push(rules.shell.RowSpan { id: sid.clone(), top: 0.0, bottom: 0.0 })
+            } else if w.rect_of(app.sidebar.row_in(at, sid)) is .Some(rr) {
+                rows.push(rules.shell.RowSpan { id: sid.clone(), top: rr.y.to_f64(), bottom: (rr.y + rr.h).to_f64() })
+            }
+        }
+        let rows_top = if w.rect_of(at.child("rows")) is .Some(rr) { rr.y } else { head.y + head.h }
+        out.push(app.sidebar.Block { id, rect, head, shut, rows, rows_top })
+    }
+    out
+}
+
+/// Whether a point is over the sidebar: off it (over the garden, out of the window) a drop does nothing.
+priv fn over_side(s: app.State, x: f32, y: f32) -> bool {
+    x >= 0.0 && x < app.sidebar.side_w(s.room.w) && y >= 0.0 && y < s.room.h
+}
+
+/// Where a drag at this point would drop.
+priv fn aim(s: app.State, what: app.sidebar.Grip, x: f32, y: f32) -> Option<app.sidebar.Aim> {
+    if !over_side(s, x, y) { return .None }
+    let blocks = s.sidebar.blocks
+    match what {
+        .Subject(_) => {
+            let bands: Vec<rules.shell.Band> = []
+            for b in blocks { bands.push(rules.shell.Band { top: b.rect.y.to_f64(), bottom: (b.rect.y + b.rect.h).to_f64() }) }
+            let at = rules.shell.group_at(bands, y.to_f64())
+            if at < 0 { return .None }
+            let b = blocks[at.to_u64()]
+            // A section that is shut shows no rows: a drop on it goes last, and the line lies under its head.
+            if b.shut { return .Some(app.sidebar.Aim { group: b.id.clone(), index: b.rows.len().to_i64(), y: b.head.y + b.head.h }) }
+            let index = rules.shell.drop_index(b.rows, y.to_f64())
+            let n = b.rows.len()
+            let line = if index < n { b.rows[index].top.to_f32() } else if n > 0 { b.rows[n - 1].bottom.to_f32() } else { b.rows_top }
+            .Some(app.sidebar.Aim { group: b.id.clone(), index: index.to_i64(), y: line })
+        }
+        .Section(id) => {
+            let spans: Vec<rules.shell.RowSpan> = []
+            for b in blocks {
+                if b.id == "" || b.id == id { continue }
+                spans.push(rules.shell.RowSpan { id: b.id.clone(), top: b.rect.y.to_f64(), bottom: (b.rect.y + b.rect.h).to_f64() })
+            }
+            let index = rules.shell.drop_index(spans, y.to_f64())
+            let n = spans.len()
+            let line = if index < n { spans[index].top.to_f32() } else if n > 0 { spans[n - 1].bottom.to_f32() } else { s.sidebar.list.y }
+            .Some(app.sidebar.Aim { group: "", index: index.to_i64(), y: line })
+        }
+    }
+}
+
+/// How far the lists scroll in one step of a drag this near their top or bottom: up is negative.
+pub fn scroll_step(list: ui.Rect, y: f32) -> f32 {
+    let up = list.y + app.sidebar.SCROLL_EDGE - y
+    let down = y - (list.y + list.h - app.sidebar.SCROLL_EDGE)
+    if up > 0.0 { -(app.sidebar.SCROLL_MAX.min(up / 2.0)) } else if down > 0.0 { app.sidebar.SCROLL_MAX.min(down / 2.0) } else { 0.0 }
+}
+
+/// A pressed row moved: past the slack it is a drag, and the drop line follows the pointer.
+pub fn dragged(mut s: app.State, x: f32, y: f32, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(d) = std.mem.take(mut s.sidebar.drag) else { return }
+    if !d.on {
+        if (x - d.start_x).hypot(y - d.start_y) < app.sidebar.DRAG_PX {
+            s.sidebar.drag = .Some(move d)
+            return
+        }
+        d.on = true
+        s.sidebar.menu = .None
+        if !s.sidebar.drag_tick {
+            s.sidebar.drag_tick = true
+            cmds.after(std.time.millis(16), app.Msg.Sidebar(.DragTick))
+        }
+    }
+    d.x = x
+    d.y = y
+    d.aim = aim(s, d.what, x, y)
+    s.sidebar.drag = .Some(move d)
+}
+
+/// While a drag goes on: near the lists' top or bottom they scroll under the pointer, and the drop line keeps up.
+pub fn tick(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    s.sidebar.drag_tick = false
+    let .Some(d) = std.mem.take(mut s.sidebar.drag) else { return }
+    if !d.on {
+        s.sidebar.drag = .Some(move d)
+        return
+    }
+    let step = scroll_step(s.sidebar.list, d.y)
+    if step != 0.0 { s.sidebar.scroll_to = .Some((s.sidebar.side_scroll + step).max(0.0)) }
+    d.aim = aim(s, d.what, d.x, d.y)
+    s.sidebar.drag = .Some(move d)
+    s.sidebar.drag_tick = true
+    cmds.after(std.time.millis(16), app.Msg.Sidebar(.DragTick))
+}
+
+/// A pressed row let go: a drag drops where the line is, over the sidebar; a press that never moved is a click on the row.
+pub fn dropped(mut s: app.State, x: f32, y: f32, inside: bool, mut cmds: ui.Cmds<app.Msg>) {
+    let .Some(d) = std.mem.take(mut s.sidebar.drag) else { return }
+    if !d.on {
+        if inside { app.sidebar.pick(mut s, d.what, mut cmds) }
+        return
+    }
+    let .Some(to) = aim(s, d.what, x, y) else { return }
+    let .Some(g) = s.read else { return }
+    match d.what {
+        .Subject(id) => {
+            let ids: Vec<str> = []
+            for r in app.sidebar.group_rows(g) { if (r.section_id.clone() ?? "") == to.group { ids = r.ids.clone() } }
+            let next = rules.shell.place_at(ids, id, to.index)
+            let from = if app.sidebar.subject_of(g, id) is .Some(x) { x.section_id.clone() ?? "" } else { "" }
+            if from != to.group || !same_ids(next, ids) {
+                reorder_subjects(mut s, if to.group == "" { .None } else { .Some(to.group.clone()) }, next, id)
+            }
+        }
+        .Section(id) => {
+            let ids = app.sidebar.section_ids(g)
+            let next = rules.shell.place_at(ids, id, to.index)
+            if !same_ids(next, ids) { reorder_sections(mut s, next, id) }
+        }
+    }
+}
