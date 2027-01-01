@@ -591,14 +591,18 @@ fn Picture.end_opening(mut p: Picture) {
 }
 
 /// Fills the pixels with the garden as it is now.
-pub fn Picture.paint(mut p: Picture) {
+pub fn Picture.paint(mut p: Picture) { if p.drawable() { draw(mut p) } }
+
+/// `paint` on several cores. The picture is the same.
+pub fn Picture.paint_shared(mut p: Picture) needs { std.tasks.Tasks } { if p.drawable() { draw_shared(mut p) } }
+
+/// Whether there is a garden to paint. Where there is none the picture is black.
+priv fn Picture.drawable(mut p: Picture) -> bool {
     p.stale = false
-    if p.w == 0u32 || p.h == 0u32 { return }
-    if !p.there || p.closed || p.raster.cols == 0 || p.raster.rows == 0 {
-        for i in 0..p.px.len() { p.px[i] = if i % 4 == 3 { 255u8 } else { 0u8 } }
-        return
-    }
-    draw(mut p)
+    if p.w == 0u32 || p.h == 0u32 { return false }
+    if p.there && !p.closed && p.raster.cols > 0 && p.raster.rows > 0 { return true }
+    for i in 0..p.px.len() { p.px[i] = if i % 4 == 3 { 255u8 } else { 0u8 } }
+    false
 }
 
 /// The subjects and their hours in words, for a screen reader: what the labels say to the eye.

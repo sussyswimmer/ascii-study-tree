@@ -37,11 +37,11 @@ priv fn bare() -> rules.Garden {
 struct Times { all: Vec<f64> = [], ticks: Vec<f64> = [] }
 
 /// One frame, if one is due.
-priv fn frame(mut p: app.garden.Picture, dt: f64, mut t: Times) -> bool needs { std.sys.Clock } {
+priv fn frame(mut p: app.garden.Picture, dt: f64, mut t: Times) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
     let a = std.sys.Clock.now()
     if !p.tick(dt, !p.asked_still()) { return false }
     let b = std.sys.Clock.now()
-    p.paint()
+    p.paint_shared()
     let c = std.sys.Clock.now()
     t.all.push((c - a).to_f64() / 1000000.0)
     t.ticks.push((b - a).to_f64() / 1000000.0)
@@ -62,7 +62,7 @@ priv fn ppm(p: app.garden.Picture) -> Vec<u8> {
 }
 
 /// Draws what --shot asks for and says how it went, as a program's exit code. None when the command line does not ask.
-pub fn asked() -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn asked() -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
     let .Some(file) = value(args, "shot") else { return .None }

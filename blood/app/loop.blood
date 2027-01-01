@@ -235,7 +235,7 @@ pub fn told_to_go(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sy
 }
 
 /// The window, from its first frame until it is over.
-priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>, signals: Option<std.sys.SignalWatcher>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
+priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>, signals: Option<std.sys.SignalWatcher>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, desk.Sys, link.Sys, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -285,7 +285,7 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
         follow(mut r, mut s)
         if s.paint {
             s.paint = false
-            s.garden.paint()
+            s.garden.paint_shared()
             let id = s.image
             let w = s.garden.width().to_u64()
             let h = s.garden.height().to_u64()

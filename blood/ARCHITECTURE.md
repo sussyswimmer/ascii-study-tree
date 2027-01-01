@@ -22,8 +22,11 @@ store and TypeScript for what is on screen.
 
 - One namespace per file: `pkg/rules/streak.blood` is `namespace rules.streak`, its tests are `streak_tests.blood` in the same namespace. Helpers are private to their
   namespace, so files never clash. Only `types.blood` files use the bare package namespace.
-- Nothing in `rules` or `scene` needs an effect. Times come in as Unix ms and a `base.zone.Zone`.
-- Meshes are drawn by streaming: `raster.begin(...)`, `raster.draw(mesh, showing)` for each, then `raster.paint(...)`. No list of borrowed meshes is kept.
+- Nothing in `rules` or `scene` needs an effect, but for `raster.share_all` and `raster.share_paint`, which ask for `std.tasks.Tasks`. Times come in as Unix ms and a `base.zone.Zone`.
+- Meshes are drawn by streaming: `raster.begin(...)`, `raster.draw(mesh, showing)` for each, then `raster.paint(...)`. The app's window shares a
+  frame over up to four cores instead: `raster.share_all(hands, pal, pieces)` takes the same meshes as a list and `raster.share_paint(hands, ...)` paints them. Each hand
+  draws a run of the meshes into samples of its own, and the samples are laid together in the meshes' order, so the picture is the same to the pixel
+  (`raster_hands_tests.blood`). `app/garden_draw.blood` has both ways over one body of code.
 - There are no globals: builders take `mut pal: scene.Palette`.
 - The palette, the glyph masks and the pixel buffer belong to the app's garden; `scene` fills them and opens no window.
 

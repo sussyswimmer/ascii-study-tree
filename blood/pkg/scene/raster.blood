@@ -2,7 +2,7 @@
 /// glyphs' masks, and a soft glow of the same picture behind them.
 ///
 /// A frame is `begin`, then `draw` once a mesh, then `paint`. Nothing is allocated once the grid has its size, the largest mesh has been seen and every
-/// label has been drawn once.
+/// label has been drawn once. `share_all` and `share_paint` do the same on several cores (raster_hands.blood).
 namespace scene.raster
 
 /// Shades per colour. Colour is quantised to this many steps per tone.
@@ -127,9 +127,18 @@ priv struct Glow {
     /// Red, green, blue and coverage, premultiplied, four numbers a pixel.
     a: Vec<f32> = []
     b: Vec<f32> = []
-    /// Two neighbouring rows stretched to the picture's width, red and blue in one list and green in the other, and which rows they are.
+    rows: scene.raster.Stretched = scene.raster.Stretched {}
+}
+
+/// Two neighbouring rows of the glow stretched to the picture's width, red and blue in one list and green in the other, and which rows they are.
+priv struct Stretched {
+    at: [u64; 2] = [0, 0]
     rb: [Vec<u32>; 2] = [[], []]
     g: [Vec<u32>; 2] = [[], []]
+}
+
+fn Stretched.sized(wide: u64) -> scene.raster.Stretched {
+    Stretched { rb: [Vec.filled(wide, 0u32), Vec.filled(wide, 0u32)], g: [Vec.filled(wide, 0u32), Vec.filled(wide, 0u32)] }
 }
 
 pub struct Raster {
@@ -156,27 +165,16 @@ pub struct Raster {
     priv cw: u32 = 1
     priv ch: u32 = 1
     priv font: Option<scene.font.Font> = .None
-    /// Per depth sample, and `SPILL` more at the end.
-    priv zs: Vec<f32> = []
-    priv hits: Vec<u64> = []
+    /// What the meshes are drawn into, and how many of them this frame uses. Nearer wins between two, and the earlier where they are level.
+    priv layers: Vec<scene.raster.Layer> = []
+    priv used: u64 = 1
+    priv stage: scene.raster.Stage
     priv cells: Vec<scene.raster.Cell> = []
     /// Per cell, the glyph's level (LEVELS for none) and its colour.
     priv level: Vec<u8> = []
     priv ink: Vec<u32> = []
-    /// Per vertex of the mesh being drawn. It grows to the largest mesh seen.
-    priv spots: Vec<scene.raster.Spot> = []
-    /// Per vertex, while a wake crosses its mesh: 1 when it lies outside the wake.
-    priv dark: Vec<u8> = []
-    priv wave: Vec<f32> = []
     /// Packed colour per palette entry and shade, for the part of the palette made so far.
     priv colours: Vec<u32> = []
-    priv eye: Option<scene.raster.Eye> = .None
-    priv grow: f64 = 1.0
-    priv glint: f64 = 0.0
-    /// The wake of this frame, if one is still spreading.
-    priv wake: Option<scene.Wake> = .None
-    /// Whether this frame drew any halo mesh, so paint can skip the outline pass.
-    priv haloed: bool = false
     /// Shadow steps grow with zoom, so a shadow keeps its size in the world.
     priv reach: u64 = 1
     /// The ramp's masks as pixels, with room for whole vectors a row: coverage in the top byte, and ones below it wherever there is any. A blank one ends them.
@@ -194,7 +192,7 @@ pub struct Raster {
 }
 
 pub fn Raster.new() -> scene.raster.Raster {
-    scene.raster.Raster { soft: scene.raster.Glow {}, known: Map.new(), measures: Map.new() }
+    scene.raster.Raster { stage: scene.raster.Stage {}, soft: scene.raster.Glow {}, known: Map.new(), measures: Map.new() }
 }
 
 // ---- Colour and light ----
@@ -257,7 +255,7 @@ pub fn Raster.depth_at(r: scene.raster.Raster, col: i32, row: i32) -> f64 {
 /// The cell a place in the world was drawn in by the last frame, as fractions of a cell from the grid's top left, with its depth. Nothing for a place behind
 /// the eye.
 pub fn Raster.cell_of(r: scene.raster.Raster, x: f64, y: f64, z: f64) -> Option<(f64, f64, f64)> {
-    let .Some(eye) = r.eye else { return .None }
+    let .Some(eye) = r.stage.eye else { return .None }
     r.cell_from(eye.cam, eye.view, x, y, z)
 }
 
@@ -311,17 +309,16 @@ priv fn lay_out(mut r: scene.raster.Raster, width: u32, height: u32, cell_w: u32
     r.origin_x = (width - r.cols * r.cw) / 2
     r.origin_y = (height - r.rows * r.ch) / 2
     let cells = r.cols.to_u64() * r.rows.to_u64()
-    r.zs = Vec.filled(cells * SSX * SSY + SPILL, FAR)
-    r.hits = Vec.filled(cells * SSX * SSY + SPILL, 0u64)
+    r.layers = [Layer.sized(cells * SSX * SSY)]
+    r.used = 1
     r.cells = Vec.filled(cells, Cell { z: FAR, l: 0.0, m: 0, cover: 0, halo: 0 })
     r.level = Vec.filled(cells, scene.ramp.LEVELS.to_u8())
     r.ink = Vec.filled(cells, 0u32)
-    r.wave = Vec.filled(scene.WIND_STEPS.to_u64(), 0.0f32)
+    r.stage = Stage { cols: r.cols.to_u64(), rows: r.rows.to_u64(), wave: Vec.filled(scene.WIND_STEPS.to_u64(), 0.0f32) }
     r.stride = (r.cw.to_u64() + 7) / 8 * 8
     r.masks = Vec.filled((scene.ramp.LEVELS + 1) * r.ch.to_u64() * r.stride, 0u32)
     // A cell is written in whole vectors, and the last one may run past the picture's end.
     r.pixels = Vec.filled(width.to_u64() * height.to_u64() + r.stride, 0u32)
-    r.eye = .None
     r.known = Map.new()
     r.written = []
     r.measures = Map.new()
@@ -346,10 +343,11 @@ priv fn set_mask(mut r: scene.raster.Raster, level: u64, alpha: [u8]) {
 /// Starts a frame. `time` is in seconds and moves the wind. `glint` is extra light on the newest growth of a mesh that has some: it rises to its full
 /// strength when growth arrives and fades to 0.
 pub fn Raster.begin(mut r: scene.raster.Raster, cam: scene.Camera, grow: f64, time: f64, glint: f64, wake: Option<scene.Wake>) {
-    fill_all(mut r.zs, FAR)
-    r.haloed = false
-    for i in 0..r.wave.len() {
-        r.wave[i] = (time * 1.1 + i.to_f64() / scene.WIND_STEPS.to_f64() * std.f64.PI * 2.0).sin().to_f32()
+    r.used = 1
+    for i in 0..r.layers.len() { r.layers[i].counts = Counts {} }
+    if r.layers.len() > 0 { fill_all(mut r.layers[0].zs, FAR) }
+    for i in 0..r.stage.wave.len() {
+        r.stage.wave[i] = (time * 1.1 + i.to_f64() / scene.WIND_STEPS.to_f64() * std.f64.PI * 2.0).sin().to_f32()
     }
     let view = scene.camera.view_of(cam)
     // The key light rides with the camera, high and to the left, like a turntable under a fixed lamp.
@@ -357,62 +355,33 @@ pub fn Raster.begin(mut r: scene.raster.Raster, cam: scene.Camera, grow: f64, ti
     let cy = view.rx
     let sn = -view.rz
     let light = base.v3((-0.5 * cy + 0.55 * sn) / long, 0.7 / long, (0.5 * sn + 0.55 * cy) / long)
-    r.eye = .Some(Eye {
+    r.stage.eye = .Some(Eye {
         cam, view, light,
         half_w: (r.cols * r.cw).to_f64() / 2.0, half_h: (r.rows * r.ch).to_f64() / 2.0,
         sub_x: SSX.to_f64() / r.cw.to_f64(), sub_y: SSY.to_f64() / r.ch.to_f64(),
     })
-    r.grow = grow
-    r.glint = glint
+    r.stage.grow = grow
+    r.stage.glint = glint
     r.reach = base.round_up(cam.home / cam.dist).max(1.0).min(3.0).to_u64()
-    r.drawn = 0
-    r.shown = 0
-    r.tris = 0
-    r.verts = 0
+    r.tally()
     // A wake that has passed everything the camera can show is no wake: the frame costs what any other does.
-    r.wake = .None
+    r.stage.wake = .None
     if wake is .Some(w) {
         let off = apart(cam.target.x - w.x, cam.target.y - w.y, cam.target.z - w.z)
-        if w.r < off + cam.dist + cam.far_from + cam.far_depth { r.wake = .Some(w) }
+        if w.r < off + cam.dist + cam.far_from + cam.far_depth { r.stage.wake = .Some(w) }
     }
 }
 
 /// Adds one mesh to the frame, if it can be seen. The palette is the garden's own: between frames it may gain colours, and never changes the ones it has.
 pub fn Raster.draw(mut r: scene.raster.Raster, pal: scene.Palette, mesh: scene.Mesh, how: scene.Showing) {
-    let .Some(eye) = r.eye else { return }
-    if r.colours.len() / SHADES * 3 < pal.rgb.len() { colour(mut r.colours, pal.rgb) }
-    let ball = how.ball ?? mesh.ball
-    // What the wake has not reached is not drawn at all; what it is crossing is cut triangle by triangle, and then cell by cell in paint.
-    let cut: f64 = 0.0
-    let wake = r.wake ?? scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 0.0, crest: 0.0 }
-    let lit = r.wake is .Some(_)
-    // Before the wake has begun to spread nothing is lit at all.
-    if lit && wake.r <= 0.0 { return }
-    if !scene.camera.sees(eye.cam, eye.view, ball.x, ball.y, ball.z, ball.r) { return }
-    if lit {
-        let d = apart(ball.x - wake.x, ball.y - wake.y, ball.z - wake.z)
-        if d - ball.r >= wake.r { return }
-        if d + ball.r > wake.r { cut = wake.r * wake.r }
-    }
-    let n = mesh.verts.to_u64()
-    if n > r.spots.len() {
-        r.spots = Vec.filled(n, Spot { x: 0.0, y: 0.0, z: 0.0, l: 0.0 })
-        r.dark = Vec.filled(n, 0u8)
-    }
-    if how.halo > 0 && how.halo < OUTLINE { r.haloed = true }
-    let halo = if how.halo < OUTLINE { how.halo } else { 0u8 }
-    place(mut r.spots, mesh, eye, r.wave, how.grow ?? r.grow, how.glint, how.pose)
-    if how.dim != 1.0 { dim(mut r.spots, n, how.dim) }
-    if r.glint > 0.0 && mesh.fresh.len() > 0 { lighten(mut r.spots, mesh.fresh, n, r.glint) }
-    if cut > 0.0 { shroud(mut r.dark, mesh, r.wave, how.grow ?? r.grow, how.pose, wake, cut) }
-    let sw = r.cols.to_u64() * SSX
-    let sh = r.rows.to_u64() * SSY
-    r.drawn += fill(mut r.zs, mut r.hits, r.spots, r.dark, mesh, sw, sh, halo, cut > 0.0)
-    dot(mut r.zs, mut r.hits, r.spots, mesh, sw, sh, halo)
-    r.shown += 1
-    r.tris += mesh.tris
-    r.verts += mesh.verts
+    if r.layers.len() == 0 { return }
+    r.know(pal)
+    r.layers[r.used - 1].draw(r.stage, mesh, how)
+    r.tally()
 }
+
+/// Takes in the colours the palette has gained.
+fn Raster.know(mut r: scene.raster.Raster, pal: scene.Palette) { if r.colours.len() / SHADES * 3 < pal.rgb.len() { colour(mut r.colours, pal.rgb) } }
 
 priv fn apart(x: f64, y: f64, z: f64) -> f64 { (x * x + y * y + z * z).sqrt() }
 
@@ -567,7 +536,10 @@ priv fn light_of(hit: u64) -> f32 { f32.from_bits((hit & 0xffffffff).to_u32()) }
 @inline(always)
 priv fn tone_of(hit: u64) -> u16 { ((hit >> 32) & 0xffff).to_u16() }
 @inline(always)
-priv fn halo_of(hit: u64) -> u8 { (hit >> 48).to_u8() }
+priv fn halo_of(hit: u64) -> u8 { ((hit >> 48) & 0xff).to_u8() }
+/// Set in a hit whose depth is kept a little further off than it is, because it was rounded up. A later mesh at the same rounded depth is drawn over an
+/// earlier one exactly when its own hit has this set, so layers laid together know which of two came out in front.
+const RAISED: u64 = 1u64 << 56
 
 const COUNT: simd<f64, 4> = std.simd.f64x4.from_array([0.0, 1.0, 2.0, 3.0])
 /// Adding a number of this size leaves no room for a fraction, so the sum is rounded to a whole number that stands in its lowest bits.
@@ -617,6 +589,8 @@ priv fn fill(mut zs: [f32], mut hits: [u64], spots: [scene.raster.Spot], dark: [
     let last = (wide - 1).to_f64()
     let four = std.simd.f64x4.splat(4.0)
     let halos = std.simd.u64x4.splat(halo.to_u64() << 48)
+    let raised = std.simd.u64x4.splat(RAISED)
+    let level = std.simd.u64x4.splat(0)
     let bottom = sh.to_i32() - 1
     let drawn: u32 = 0
     for t in 0..mesh.tris.to_u64() {
@@ -705,9 +679,10 @@ priv fn fill(mut zs: [f32], mut hits: [u64], spots: [scene.raster.Spot], dark: [
             while true {
                 let old = widened(std.simd.f32x4.load_slice(zs, s))
                 let nearer = (done < left) & (z < old)
-                std.simd.f32x4.store_slice(std.simd.f32x4.select(nearer, narrowed(z), std.simd.f32x4.load_slice(zs, s)), mut zs, s)
+                let kept = narrowed(z)
+                std.simd.f32x4.store_slice(std.simd.f32x4.select(nearer, kept, std.simd.f32x4.load_slice(zs, s)), mut zs, s)
                 // Laid out as `hit_of` does it.
-                let hit = lights(narrowed(l)) | (std.simd.f64x4.to_bits(m + paint) << 32) | halos
+                let hit = lights(narrowed(l)) | (std.simd.f64x4.to_bits(m + paint) << 32) | halos | std.simd.u64x4.select(z < widened(kept), raised, level)
                 std.simd.u64x4.store_slice(std.simd.u64x4.select(nearer, hit, std.simd.u64x4.load_slice(hits, s)), mut hits, s)
                 n -= 4.0
                 if n <= 0.0 { break }
@@ -750,24 +725,34 @@ pub fn Raster.paint(
     veil: Option<scene.Veil>,
 ) {
     compose(mut r, sky, ripple, labels, rain, veil)
-    let tint = if r.night { scene.theme.SKY_GLOW_NIGHT } else { scene.theme.SKY_GLOW_DAY }
-    soften(mut r.soft, r.pixels, r.width.to_u64(), r.glow, tint)
+    soften(mut r.soft, r.pixels, r.width.to_u64(), r.glow, r.tint())
     lay_under(mut r.soft, mut out, r.pixels, r.width.to_u64(), r.height.to_u64())
 }
+
+fn Raster.tint(r: scene.raster.Raster) -> scene.theme.Tint { if r.night { scene.theme.SKY_GLOW_NIGHT } else { scene.theme.SKY_GLOW_DAY } }
 
 /// The picture without its glow.
 priv fn compose(
     mut r: scene.raster.Raster, sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, labels: [scene.Label], rain: [scene.Drop], veil: Option<scene.Veil>,
 ) {
-    r.said = 0
-    let .Some(eye) = r.eye else { return }
-    resolve(mut r.cells, r.zs, r.hits, r.cols.to_u64(), r.rows.to_u64())
-    if r.haloed { r.outline() }
+    if r.stage.eye is .None { return }
+    resolve(mut r.cells, r.layers[0..r.used], r.cols.to_u64(), 0)
+    r.light(sky, ripple, veil)
+    let sheet = r.sheet()
+    blit(mut r.pixels[sheet.from..sheet.to], r.level, r.ink, r.masks, sheet, 0)
+    r.lay_over(labels, rain, veil)
+}
+
+/// Gives every cell its glyph and its ink.
+fn Raster.light(mut r: scene.raster.Raster, sky: Option<scene.Backdrop>, ripple: Option<scene.Ripple>, veil: Option<scene.Veil>) {
+    let .Some(eye) = r.stage.eye else { return }
+    if r.haloed() { r.outline() }
     r.shade(eye, sky, ripple, if veil is .Some(v) { base.clamp01(v.sky) } else { 1.0 })
-    blit(
-        mut r.pixels, r.level, r.ink, r.masks, r.cols.to_u64(), r.rows.to_u64(), r.cw.to_u64(), r.ch.to_u64(), r.stride, r.width.to_u64(),
-        r.origin_y.to_u64() * r.width.to_u64() + r.origin_x.to_u64(),
-    )
+}
+
+/// What stands over the garden: the rain, the opening's marks and the labels.
+fn Raster.lay_over(mut r: scene.raster.Raster, labels: [scene.Label], rain: [scene.Drop], veil: Option<scene.Veil>) {
+    r.said = 0
     // Rain falls in front of the garden and behind the labels, so a name is never hidden.
     if rain.len() > 0 {
         let glyph = text_of(mut r, "'")
@@ -784,39 +769,36 @@ priv fn compose(
 }
 
 /// The nearest surface names a cell's colour. Its light is the mean of the samples on that surface.
-priv fn resolve(mut cells: [scene.raster.Cell], zs: [f32], hits: [u64], cols: u64, rows: u64) {
-    let sw = cols * SSX
-    for row in 0..rows {
-        let top = row * SSY * sw
-        for col in 0..cols {
-            let at = [top + col * SSX, top + col * SSX + 1, top + sw + col * SSX, top + sw + col * SSX + 1]
-            let near = FAR
-            let first = at[0]
-            let cover: u8 = 0
-            for s in at {
-                let z = zs[s]
-                if z == FAR { continue }
-                cover += 1
-                if z < near {
-                    near = z
-                    first = s
-                }
+priv fn resolve_row(mut cells: [scene.raster.Cell], zs: [f32], hits: [u64]) {
+    let sw = cells.len() * SSX
+    for col in 0..cells.len() {
+        let at = [col * SSX, col * SSX + 1, sw + col * SSX, sw + col * SSX + 1]
+        let near = FAR
+        let first = at[0]
+        let cover: u8 = 0
+        for s in at {
+            let z = zs[s]
+            if z == FAR { continue }
+            cover += 1
+            if z < near {
+                near = z
+                first = s
             }
-            if cover == 0 {
-                cells[row * cols + col] = Cell { z: FAR, l: 0.0, m: 0, cover: 0, halo: 0 }
-                continue
-            }
-            let sum: f64 = 0.0
-            let n: f64 = 0.0
-            let band = near.to_f64() + NEAR_BAND
-            for s in at {
-                if zs[s].to_f64() <= band {
-                    sum += light_of(hits[s]).to_f64()
-                    n += 1.0
-                }
-            }
-            cells[row * cols + col] = Cell { z: near, l: (sum / n).to_f32(), m: tone_of(hits[first]), cover, halo: halo_of(hits[first]) }
         }
+        if cover == 0 {
+            cells[col] = Cell { z: FAR, l: 0.0, m: 0, cover: 0, halo: 0 }
+            continue
+        }
+        let sum: f64 = 0.0
+        let n: f64 = 0.0
+        let band = near.to_f64() + NEAR_BAND
+        for s in at {
+            if zs[s].to_f64() <= band {
+                sum += light_of(hits[s]).to_f64()
+                n += 1.0
+            }
+        }
+        cells[col] = Cell { z: near, l: (sum / n).to_f32(), m: tone_of(hits[first]), cover, halo: halo_of(hits[first]) }
     }
 }
 
@@ -871,8 +853,8 @@ priv fn Raster.shade(mut r: scene.raster.Raster, eye: scene.raster.Eye, sky: Opt
     let ring_at = RIPPLE_REACH * (1.0 - left * left * left)
     let ring_gain = 1.0 - ring.age * ring.age
     // The wake's edge and front widen as it spreads, so far land, drawn small, still comes out over a few cells.
-    let wake = r.wake ?? scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 0.0, crest: 0.0 }
-    let waking = r.wake is .Some(_)
+    let wake = r.stage.wake ?? scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 0.0, crest: 0.0 }
+    let waking = r.stage.wake is .Some(_)
     let soft = WAKE_SOFT + WAKE_SOFT_SHARE * wake.r
     let front = WAKE_FRONT + WAKE_FRONT_SHARE * wake.r
     let blank = scene.ramp.LEVELS.to_u8()
@@ -964,27 +946,43 @@ priv fn dimmed(rgb: u32, k: f64) -> u32 {
         | base.round_up((rgb & 255).to_f64() * k).to_u32()
 }
 
-/// Writes every cell's glyph, or nothing, into the picture. It goes pixel row by pixel row, left to right, so the blank end of a cell's last vector is
-/// written over by the next cell. `start` is the grid's first pixel.
-priv fn blit(
-    mut px: [u32], level: [u8], ink: [u32], masks: [u32], cols: u64, rows: u64, cw: u64, ch: u64, stride: u64, width: u64, start: u64,
-) {
-    for row in 0..rows {
-        let levels = level[row * cols..(row + 1) * cols]
-        let inks = ink[row * cols..(row + 1) * cols]
-        for y in 0..ch {
-            let to = start + (row * ch + y) * width
-            for col in 0..cols {
-                let from = (levels[col].to_u64() * ch + y) * stride
-                let paint = std.simd.u32x8.splat(0xff000000u32 | inks[col])
-                let v: u64 = 0
-                while v < stride {
-                    (std.simd.u32x8.load_slice(masks, from + v) & paint).store_slice(mut px, to + v)
-                    v += 8
-                }
-                to += cw
+/// Where the cells' glyphs go in the picture.
+@derive(Copy)
+priv struct Sheet { cols: u64, cw: u64, ch: u64, stride: u64, width: u64, left: u64, from: u64, to: u64 }
+
+fn Raster.sheet(r: scene.raster.Raster) -> scene.raster.Sheet {
+    let (width, ch) = (r.width.to_u64(), r.ch.to_u64())
+    let from = r.origin_y.to_u64() * width
+    Sheet { cols: r.cols.to_u64(), cw: r.cw.to_u64(), ch, stride: r.stride, width, left: r.origin_x.to_u64(), from, to: from + r.rows.to_u64() * ch * width }
+}
+
+/// Writes every cell's glyph, or nothing, into the picture: the rows of cells `px` has room for, of which the first is row `first`.
+priv fn blit(mut px: [u32], level: [u8], ink: [u32], masks: [u32], s: scene.raster.Sheet, first: u64) {
+    if s.cols == 0 { return }
+    for row in 0..px.len() / (s.ch * s.width) {
+        let at = (first + row) * s.cols
+        blit_row(mut px, level[at..at + s.cols], ink[at..at + s.cols], masks, s.cw, s.ch, s.stride, s.width, row * s.ch * s.width + s.left)
+    }
+}
+
+/// Writes a row of cells' glyphs, or nothing, into the picture. It goes pixel row by pixel row, left to right, so the blank end of a cell's last vector is
+/// written over by the next cell. The last cell of all is written to its own width, as what follows may be another hand's. `from` is the row's first pixel.
+priv fn blit_row(mut px: [u32], levels: [u8], inks: [u32], masks: [u32], cw: u64, ch: u64, stride: u64, width: u64, from: u64) {
+    let last = levels.len() - 1
+    for y in 0..ch {
+        let to = from + y * width
+        for col in 0..last {
+            let at = (levels[col].to_u64() * ch + y) * stride
+            let paint = std.simd.u32x8.splat(0xff000000u32 | inks[col])
+            let v: u64 = 0
+            while v < stride {
+                (std.simd.u32x8.load_slice(masks, at + v) & paint).store_slice(mut px, to + v)
+                v += 8
             }
+            to += cw
         }
+        let at = (levels[last].to_u64() * ch + y) * stride
+        for x in 0..cw { px[to + x] = masks[at + x] & (0xff000000u32 | inks[last]) }
     }
 }
 
@@ -1348,132 +1346,161 @@ priv fn Glow.size(mut s: scene.raster.Glow, width: u64, height: u64, ch: f64) {
     let cells = (s.w + 2 * reach) * (s.h + 2 * reach)
     s.a = Vec.filled(cells * 4, 0.0f32)
     s.b = Vec.filled(cells * 4, 0.0f32)
-    let wide = s.w * s.step + 8
-    for i in 0u64..2 {
-        s.rb[i] = Vec.filled(wide, 0u32)
-        s.g[i] = Vec.filled(wide, 0u32)
-    }
+    s.rows = Stretched.sized(s.w * s.step + 8)
 }
 
 /// How many pixels the blur reaches from its middle.
-priv fn Glow.reach(s: scene.raster.Glow) -> u64 { s.weights.len() - 1 }
+fn Glow.reach(s: scene.raster.Glow) -> u64 { s.weights.len() - 1 }
 
 /// Makes the glow of a picture: a small copy at the glow's share, tinted where it has light, so black stays black, then blurred, its colours made stronger.
 priv fn soften(mut s: scene.raster.Glow, pixels: [u32], width: u64, share: f64, tint: scene.theme.Tint) {
+    let wash = s.wash(share, tint)
+    if s.w == 0 || s.h == 0 || pixels.len() < width { return }
+    let (from, to) = s.inside()
+    let (reach, row) = (s.reach(), s.row())
+    shrink(mut s.a[from..to], pixels, width, s.step, reach, row, wash, 0)
+    blur_down(mut s.b[from..to], s.a, s.weights, row, 0)
+    blur_across(mut s.a[from..to], s.b, s.weights, row, 0)
+}
+
+/// What a pixel of the glow is scaled by, and the tint it then gets for its coverage.
+@derive(Copy)
+priv struct Wash { mul: simd<f32, 4>, add: simd<f32, 4> }
+
+fn Glow.wash(mut s: scene.raster.Glow, share: f64, tint: scene.theme.Tint) -> scene.raster.Wash {
     let drawn = base.clamp01(share)
     s.bits = (if s.step == 4 { 4 } else { 2 }) - (if drawn * GLOW_OPACITY * 255.0 < 63.0 { 0 } else { 2 })
     let keep = drawn * (1.0 - tint.a)
     let over = drawn * tint.a / 255.0
-    let add = std.simd.f32x4.from_array([(over * tint.r.to_f64()).to_f32(), (over * tint.g.to_f64()).to_f32(), (over * tint.b.to_f64()).to_f32(), 0.0f32])
-    let mul = std.simd.f32x4.from_array([keep.to_f32(), keep.to_f32(), keep.to_f32(), drawn.to_f32()])
-    let reach = s.reach()
-    let row = (s.w + 2 * reach) * 4
-    if s.w == 0 || s.h == 0 || pixels.len() < width { return }
-    shrink(mut s.a, pixels, width, s.step, s.w, s.h, reach, mul, add)
-    // Down, then across.
-    blur(mut s.b, s.a, s.weights, reach * row, (s.h + reach) * row, row)
-    for y in reach..s.h + reach { blur(mut s.a, s.b, s.weights, y * row + reach * 4, y * row + (reach + s.w) * 4, 4) }
-    enrich(mut s.a, reach, row, s.w, s.h)
+    Wash {
+        mul: std.simd.f32x4.from_array([keep.to_f32(), keep.to_f32(), keep.to_f32(), drawn.to_f32()])
+        add: std.simd.f32x4.from_array([(over * tint.r.to_f64()).to_f32(), (over * tint.g.to_f64()).to_f32(), (over * tint.b.to_f64()).to_f32(), 0.0f32])
+    }
 }
 
-/// Copies the middle four pixels of each block of the picture, premultiplied and scaled, into the glow.
-priv fn shrink(
-    mut to: [f32], pixels: [u32], width: u64, step: u64, w: u64, h: u64, reach: u64, mul: simd<f32, 4>, add: simd<f32, 4>,
-) {
+/// Floats in a row of the glow, its margins included, and where its own rows begin and end.
+fn Glow.row(s: scene.raster.Glow) -> u64 { (s.w + 2 * s.reach()) * 4 }
+fn Glow.inside(s: scene.raster.Glow) -> (u64, u64) { (s.reach() * s.row(), (s.reach() + s.h) * s.row()) }
+
+// The passes of the glow. Each works out the whole rows `to` has room for, of which the first is row `first` of the glow.
+
+priv fn shrink(mut to: [f32], pixels: [u32], width: u64, step: u64, reach: u64, row: u64, wash: scene.raster.Wash, first: u64) {
+    for y in 0..to.len() / row { shrink_row(mut to[y * row + reach * 4..(y + 1) * row - reach * 4], pixels, width, step, first + y, wash.mul, wash.add) }
+}
+
+priv fn blur_down(mut to: [f32], small: [f32], weights: [f32], row: u64, first: u64) { blur(mut to, small, weights, (weights.len() - 1 + first) * row, row) }
+
+priv fn blur_across(mut to: [f32], tall: [f32], weights: [f32], row: u64, first: u64) {
+    let side = (weights.len() - 1) * 4
+    for y in 0..to.len() / row {
+        blur(mut to[y * row + side..(y + 1) * row - side], tall, weights, (weights.len() - 1 + first + y) * row + side, 4)
+        enrich(mut to[y * row + side..(y + 1) * row - side])
+    }
+}
+
+/// Copies the middle four pixels of each block of the picture, premultiplied and scaled, into a row of the glow: row `y`.
+priv fn shrink_row(mut to: [f32], pixels: [u32], width: u64, step: u64, y: u64, mul: simd<f32, 4>, add: simd<f32, 4>) {
     let height = pixels.len() / width
-    for y in 0..h {
-        let y0 = std.num.min(y * step + step / 2 - 1, height - 1) * width
-        let y1 = std.num.min(y * step + step / 2, height - 1) * width
-        let out = ((y + reach) * (w + 2 * reach) + reach) * 4
-        for x in 0..w {
-            let x0 = std.num.min(x * step + step / 2 - 1, width - 1)
-            let x1 = std.num.min(x * step + step / 2, width - 1)
-            let p = pixels[y0 + x0]
-            let q = pixels[y0 + x1]
-            let u = pixels[y1 + x0]
-            let v = pixels[y1 + x1]
-            if (p | q | u | v) == 0 || x * step >= width {
-                std.simd.f32x4.splat(0.0).store_slice(mut to, out + x * 4)
-                continue
-            }
-            let pa = p >> 24
-            let qa = q >> 24
-            let ua = u >> 24
-            let va = v >> 24
-            let sum = std.simd.f32x4.from_array([
-                ((p & 255) * pa + (q & 255) * qa + (u & 255) * ua + (v & 255) * va).to_f32(),
-                (((p >> 8) & 255) * pa + ((q >> 8) & 255) * qa + ((u >> 8) & 255) * ua + ((v >> 8) & 255) * va).to_f32(),
-                (((p >> 16) & 255) * pa + ((q >> 16) & 255) * qa + ((u >> 16) & 255) * ua + ((v >> 16) & 255) * va).to_f32(),
-                ((pa + qa + ua + va) * 255).to_f32(),
-            ]) * std.simd.f32x4.splat(SAMPLE)
-            let light = std.simd.f32x4.splat(sum.lane(3))
-            (sum * mul + light * add).store_slice(mut to, out + x * 4)
+    let w = to.len() / 4
+    let y0 = std.num.min(y * step + step / 2 - 1, height - 1) * width
+    let y1 = std.num.min(y * step + step / 2, height - 1) * width
+    for x in 0..w {
+        let x0 = std.num.min(x * step + step / 2 - 1, width - 1)
+        let x1 = std.num.min(x * step + step / 2, width - 1)
+        let p = pixels[y0 + x0]
+        let q = pixels[y0 + x1]
+        let u = pixels[y1 + x0]
+        let v = pixels[y1 + x1]
+        if (p | q | u | v) == 0 || x * step >= width {
+            std.simd.f32x4.splat(0.0).store_slice(mut to, x * 4)
+            continue
         }
+        let pa = p >> 24
+        let qa = q >> 24
+        let ua = u >> 24
+        let va = v >> 24
+        let sum = std.simd.f32x4.from_array([
+            ((p & 255) * pa + (q & 255) * qa + (u & 255) * ua + (v & 255) * va).to_f32(),
+            (((p >> 8) & 255) * pa + ((q >> 8) & 255) * qa + ((u >> 8) & 255) * ua + ((v >> 8) & 255) * va).to_f32(),
+            (((p >> 16) & 255) * pa + ((q >> 16) & 255) * qa + ((u >> 16) & 255) * ua + ((v >> 16) & 255) * va).to_f32(),
+            ((pa + qa + ua + va) * 255).to_f32(),
+        ]) * std.simd.f32x4.splat(SAMPLE)
+        let light = std.simd.f32x4.splat(sum.lane(3))
+        (sum * mul + light * add).store_slice(mut to, x * 4)
     }
 }
 
 /// Four pixels' colour times coverage, each up to 255 times 255, as a share of 1.
 const SAMPLE: f32 = 0.000003844675124951942
 
-/// One pass of the blur over the floats `from` up to `to`, with neighbours `apart` floats away from each other.
-priv fn blur(mut out: [f32], src: [f32], weights: [f32], from: u64, to: u64, apart: u64) {
+/// One pass of the blur, for the floats from `from` on, with neighbours `apart` floats away from each other.
+priv fn blur(mut out: [f32], src: [f32], weights: [f32], from: u64, apart: u64) {
     let middle = std.simd.f32x8.splat(weights[0])
-    let i = from
-    while i < to {
+    let n: u64 = 0
+    while n < out.len() {
+        let i = from + n
         let sum = std.simd.f32x8.load_slice(src, i) * middle
         for k in 1..weights.len() {
             sum = sum + (std.simd.f32x8.load_slice(src, i - k * apart) + std.simd.f32x8.load_slice(src, i + k * apart)) * std.simd.f32x8.splat(weights[k])
         }
-        sum.store_slice(mut out, i)
-        i += 8
+        sum.store_slice(mut out, n)
+        n += 8
     }
 }
 
-/// Moves each colour away from its own grey, and dims the whole to the glow's strength, from 0 to 255.
-priv fn enrich(mut at: [f32], reach: u64, row: u64, w: u64, h: u64) {
+/// Moves each colour of a row away from its own grey, and dims the whole to the glow's strength, from 0 to 255.
+priv fn enrich(mut at: [f32]) {
     let s = GLOW_SATURATE
     let red = std.simd.f32x4.from_array([(0.213 + 0.787 * s).to_f32(), (0.213 - 0.213 * s).to_f32(), (0.213 - 0.213 * s).to_f32(), 0.0f32])
     let green = std.simd.f32x4.from_array([(0.715 - 0.715 * s).to_f32(), (0.715 + 0.285 * s).to_f32(), (0.715 - 0.715 * s).to_f32(), 0.0f32])
     let blue = std.simd.f32x4.from_array([(0.072 - 0.072 * s).to_f32(), (0.072 - 0.072 * s).to_f32(), (0.072 + 0.928 * s).to_f32(), 0.0f32])
     let scale = std.simd.f32x4.splat((GLOW_OPACITY * 255.0).to_f32())
     let none = std.simd.f32x4.splat(0.0)
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y + reach) * row + (reach + x) * 4
-            let c = std.simd.f32x4.load_slice(at, i)
-            let v = std.simd.f32x4.splat(c.lane(0)) * red + std.simd.f32x4.splat(c.lane(1)) * green + std.simd.f32x4.splat(c.lane(2)) * blue
-            // A colour is never more than its coverage.
-            (std.simd.f32x4.min(std.simd.f32x4.max(v, none), std.simd.f32x4.splat(c.lane(3))) * scale).store_slice(mut at, i)
-        }
+    for x in 0..at.len() / 4 {
+        let c = std.simd.f32x4.load_slice(at, x * 4)
+        let v = std.simd.f32x4.splat(c.lane(0)) * red + std.simd.f32x4.splat(c.lane(1)) * green + std.simd.f32x4.splat(c.lane(2)) * blue
+        // A colour is never more than its coverage.
+        (std.simd.f32x4.min(std.simd.f32x4.max(v, none), std.simd.f32x4.splat(c.lane(3))) * scale).store_slice(mut at, x * 4)
     }
 }
 
 /// Lays the picture over its glow, stretched back to full size, on black.
-@overflow(wrap)
 priv fn lay_under(mut s: scene.raster.Glow, mut out: [u8], pixels: [u32], width: u64, height: u64) {
-    if s.w == 0 || s.h == 0 { return }
+    if s.w == 0 || s.h == 0 || width == 0 { return }
+    let held = std.mem.replace(mut s.rows, Stretched {})
+    lay_rows(mut held, mut out[0..height * width * 4], s, pixels, width, 0)
+    s.rows = move held
+}
+
+/// The rows of the picture from `top` on, over their glow.
+@overflow(wrap)
+priv fn lay_rows(mut held: scene.raster.Stretched, mut out: [u8], s: scene.raster.Glow, pixels: [u32], width: u64, top: u64) {
     // The stretch is worked out in whole numbers, two channels to a word: a channel's 8 bits, then as many more as its brightest leaves room for
     // once it is weighed twice.
     let twice = s.step * 2
     let bits = s.bits
-    let held: [u64; 2] = [s.h, s.h]
-    for y in 0..height {
+    held.at = [s.h, s.h]
+    for n in 0..out.len() / (width * 4) {
+        let y = top + n
         // Between the middles of which two rows of the glow this row lies, and how near the second.
         let above = (y + twice - s.step / 2) / s.step
         let near = ((y + twice - s.step / 2) % s.step) * 2 + 1
         let first = if above < 3 { 0 } else { above - 2 }
         let second = std.num.max(above + 1, 2) - 2
         for want in [std.num.min(first, s.h - 1), std.num.min(second, s.h - 1)] {
-            if held[want & 1] != want {
-                held[want & 1] = want
+            if held.at[want & 1] != want {
+                held.at[want & 1] = want
                 let reach = s.reach()
                 let from = ((want + reach) * (s.w + 2 * reach) + reach) * 4
-                stretch(mut s.rb[want & 1], mut s.g[want & 1], s.a[from..from + s.w * 4], s.step, bits)
+                stretch(mut held.rb[want & 1], mut held.g[want & 1], s.a[from..from + s.w * 4], s.step, bits)
             }
         }
         let f = std.num.min(first, s.h - 1) & 1
         let g = std.num.min(second, s.h - 1) & 1
-        blend(mut out, pixels, y * width, width, s.rb[f], s.g[f], s.rb[g], s.g[g], (twice - near).to_u32(), near.to_u32(), bits + (if s.step == 4 { 6 } else { 8 }))
+        blend(
+            mut out[n * width * 4..(n + 1) * width * 4], pixels[y * width..(y + 1) * width], held.rb[f], held.g[f], held.rb[g], held.g[g], (twice - near).to_u32(),
+            near.to_u32(), bits + (if s.step == 4 { 6 } else { 8 }),
+        )
     }
 }
 
@@ -1512,9 +1539,8 @@ priv fn stretch(mut rb: [u32], mut g: [u32], row: [f32], step: u64, bits: u32) {
 
 /// One row of the picture over two rows of the glow. `a` and `b` are the two rows' weights, and `shift` the bits below a channel's own.
 @overflow(wrap)
-priv fn blend(
-    mut out: [u8], pixels: [u32], at: u64, width: u64, rb0: [u32], g0: [u32], rb1: [u32], g1: [u32], a: u32, b: u32, shift: u32,
-) {
+priv fn blend(mut out: [u8], pixels: [u32], rb0: [u32], g0: [u32], rb1: [u32], g1: [u32], a: u32, b: u32, shift: u32) {
+    let width = pixels.len()
     let wa = std.simd.u32x8.splat(a)
     let wb = std.simd.u32x8.splat(b)
     let pair = std.simd.u32x8.splat(((1u32 << (16 - shift)) - 1) * 0x10001)
@@ -1525,7 +1551,7 @@ priv fn blend(
     let full = std.simd.u32x8.splat(0xff000000)
     let x: u64 = 0
     while x + 8 <= width {
-        let p = std.simd.u32x8.load_slice(pixels, at + x)
+        let p = std.simd.u32x8.load_slice(pixels, x)
         let cover = p >> 24
         let clear = byte - cover
         let rb = ((std.simd.u32x8.load_slice(rb0, x) * wa + std.simd.u32x8.load_slice(rb1, x) * wb + round) >> shift) & pair
@@ -1535,18 +1561,18 @@ priv fn blend(
         let v = ((p >> 8) & byte) * cover + g * clear + half
         let red_blue = ((u + ((u >> 8) & low)) >> 8) & low
         let green = (v + ((v >> 8) & low)) & std.simd.u32x8.splat(0xff00)
-        (red_blue | green | full).store(mut out, (at + x) * 4)
+        (red_blue | green | full).store(mut out, x * 4)
         x += 8
     }
     while x < width {
-        let p = pixels[at + x]
+        let p = pixels[x]
         let cover = p >> 24
         let rb = ((rb0[x] * a + rb1[x] * b + (1u32 << (shift - 1)) * 0x10001) >> shift) & (((1u32 << (16 - shift)) - 1) * 0x10001)
         let g = ((g0[x] * a + g1[x] * b + (1u32 << (shift - 1))) >> shift) & ((1u32 << (16 - shift)) - 1)
         let u = (p & 0xff00ff) * cover + rb * (255 - cover) + 0x800080
         let v = ((p >> 8) & 255) * cover + g * (255 - cover) + 128
         let red_blue = ((u + ((u >> 8) & 0xff00ff)) >> 8) & 0xff00ff
-        let to = (at + x) * 4
+        let to = x * 4
         out[to] = (red_blue & 255).to_u8()
         out[to + 1] = ((v + (v >> 8)) >> 8).to_u8()
         out[to + 2] = (red_blue >> 16).to_u8()

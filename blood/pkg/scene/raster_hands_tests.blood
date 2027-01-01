@@ -1,0 +1,88 @@
+/// However many cores a frame is shared over, it is the frame one core draws.
+namespace scene.raster
+
+priv fn hill(at: f64, turn: f64, seed: u32) -> scene.Mesh {
+    let (x, z, side) = (at * turn.cos(), at * turn.sin(), 16u32)
+    let size = (side * side).to_u64()
+    let m = scene.Mesh {
+        verts: side * side, pos: [], from: [], via: [], nrm: [], birth: Vec.filled(size, 0.1f32), span: Vec.filled(size, 0.2f32), ao: Vec.filled(size, 0.8f32),
+        sway: Vec.filled(size, 0.02f32), gust: [], tone: [], kind: Vec.filled(size, 0u8), index: [], ramp: [], dots: [1, 40, 90], dot_ramp: [0, 1, 2],
+        ball: scene.Ball { x, y: 0.5, z, r: 2.2 }, fresh: [],
+    }
+    for i in 0..side * side {
+        let u = (i % side).to_f64() / 7.5 - 1.0
+        let v = (i / side).to_f64() / 7.5 - 1.0
+        let rough = ((i * 7919 + seed * 104729) % 97).to_f64() / 97.0
+        let y = (1.0 - u * u) * (1.0 - v * v) * 0.8 + rough * 0.25
+        for p in [x + u * 1.2, y, z + v * 1.2] { m.pos.push(p.to_f32()) }
+        for p in [x, 0.0, z] { m.from.push(p.to_f32()) }
+        for p in [x + u * 0.6, y * 0.5, z + v * 0.6] { m.via.push(p.to_f32()) }
+        for p in [u * 0.5, 0.8, v * 0.5] { m.nrm.push(p.to_f32()) }
+        m.gust.push((i % scene.WIND_STEPS).to_u8())
+        m.tone.push((rough * 11.0).to_f32())
+    }
+    for row in 0..side - 1 {
+        for col in 0..side - 1 {
+            let a = row * side + col
+            for i in [a, a + side, a + 1, a + 1, a + side, a + side + 1] { m.index.push(i) }
+            for _ in 0..2 { m.ramp.push((seed % 4).to_u16()) }
+            m.tris += 2
+        }
+    }
+    m
+}
+
+test "raster: a frame shared over several cores is the one a single core draws" {
+    provide { std.tasks.PoolTasks } {
+        let pal = scene.Palette { rgb: [], of: Map.new() }
+        for i in 0..4 * scene.TONES * 3 { pal.rgb.push((i % 31).to_f64() / 31.0) }
+        let hills: Vec<scene.Mesh> = []
+        for i in 0..40u32 { hills.push(hill((i.to_f64() * 0.9).sqrt() * 0.8, i.to_f64() * 2.399963, i)) }
+        let pieces: Vec<scene.raster.Shown> = []
+        for i in 0..hills.len() {
+            pieces.push(Shown { mesh: hills[i], how: scene.Showing { halo: if i % 7 == 3 { 2 } else { 0 }, ..scene.PLAIN } })
+            // The same hill again, darker, lies level with the first, which is the one that shows.
+            pieces.push(Shown { mesh: hills[i], how: scene.Showing { dim: 0.3, ..scene.PLAIN } })
+        }
+        let wake: Option<scene.Wake> = .Some(scene.Wake { x: 0.0, y: 0.0, z: 0.0, r: 4.0, crest: 1.0 })
+        // The glow of a cell 10 pixels tall and of one 20 tall are blurred at different sizes, and neither window is a whole number of cells.
+        for (w, h, cw, ch) in [(417u32, 263u32, 7u32, 10u32), (611u32, 447u32, 14u32, 20u32)] {
+            let cam = scene.Camera {
+                yaw: 0.4, pitch: 0.35, dist: 9.0, target: base.v3(0.0, 1.0, 0.0), focal: h.to_f64() * 1.8, half_w: w.to_f64() / 2.0, half_h: h.to_f64() / 2.0
+                home: 14.0, haze_from: 2.0, haze_depth: 30.0, far_from: 18.0, far_depth: 10.0, near: 0.5
+            }
+            let plain = Raster.new()
+            lay_out(mut plain, w, h, cw, ch)
+            let shared = Raster.new()
+            lay_out(mut shared, w, h, cw, ch)
+            for level in 0u64..12 {
+                let mask: Vec<u8> = []
+                for i in 0..(cw * ch).to_u64() { mask.push((i * (level + 3) * 37 % 256).to_u8()) }
+                set_mask(mut plain, level, mask)
+                set_mask(mut shared, level, mask)
+            }
+            let level = Vec.filled(plain.level.len(), 3u8)
+            let rgb = Vec.filled(plain.level.len(), 0x302010u32)
+            let sky: Option<scene.Backdrop> = .Some(scene.Backdrop { level, rgb })
+            let size = (w * h * 4).to_u64()
+            let one = Vec.filled(size, 0u8)
+            let many = Vec.filled(size, 9u8)
+            for turn in 0..6u32 {
+                let hands = [4u32, 2u32, 3u32, 4u32, 1u32, 7u32][turn.to_u64()]
+                let lit: Option<scene.Wake> = if turn % 2 == 0 { wake } else { .None }
+                plain.begin(cam, 0.9, turn.to_f64(), 0.0, lit)
+                for p in pieces { plain.draw(pal, p.mesh, p.how) }
+                plain.paint(mut one, sky, .None, [], [], .None)
+                shared.begin(cam, 0.9, turn.to_f64(), 0.0, lit)
+                shared.share_all(hands, pal, pieces)
+                shared.share_paint(hands, mut many, sky, .None, [], [], .None)
+                assert shared.used == hands.to_u64()
+                assert plain.filled > 250
+                assert [plain.filled, plain.drawn, plain.shown, plain.tris, plain.verts] == [shared.filled, shared.drawn, shared.shown, shared.tris, shared.verts]
+                assert plain.level == shared.level && plain.ink == shared.ink && plain.pixels == shared.pixels
+                for i in 0..plain.cells.len() { assert plain.cells[i].z == shared.cells[i].z }
+                assert one == many
+            }
+        }
+    }
+}
