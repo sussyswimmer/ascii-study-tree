@@ -217,7 +217,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         let env = std.sys.Env.snapshot()
         let one = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
         let two = fork { provide { std.sys.Env.Fixed(env.clone()) } { app.slow.hand(jobs, done) } }
-        show(mut s, dir, jobs, done)
+        show(mut s, dir, jobs, done, signals)
         app.slow.stop(jobs)
         one.join_ok()
         two.join_ok()
@@ -227,8 +227,14 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     0u8
 }
 
+/// Whether the system has told Tilth to end since the last time it was asked.
+pub fn told_to_go(signals: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    let .Some(watcher) = signals else { return false }
+    (try std.sys.Signals.try_recv(watcher)) is .Ok(.Some(_))
+}
+
 /// The window, from its first frame until it is over.
-priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
+priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done: std.sync.Channel<app.slow.Done>, signals: Option<std.sys.SignalWatcher>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, desk.Sys, link.Sys, ui.WindowHost } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
@@ -262,6 +268,8 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
         tell_time(mut s, mut clock)
         if !settle(mut r, mut w, mut s, mut script, jobs, done) { r.wake_now() }
         w.see_windows(mut s, mut r)
+        // The signal wakes the loop by itself. It is asked for here as well, so that one the window missed on its way still ends Tilth.
+        if told_to_go(signals) { s.quit = true }
         if s.quit { break }
         // A new appearance of the overlay: its own window takes the message, so the keyboard starts on the way back to work.
         if s.overlay.focus_owed && r.is_open(.Overlay) {

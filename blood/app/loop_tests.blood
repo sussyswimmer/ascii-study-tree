@@ -30,3 +30,16 @@ test "loop: told by the system to end, Tilth quits as from its own menu, once" {
         std.test.assert_eq("asked to quit", quits, 1)
     }
 }
+
+test "loop: a signal to end is heard when the loop asks for it, and only then" {
+    provide { std.sys.Signals.Test } {
+        let held = std.sys.Signals.open([.Int, .Term, .Hup])?
+        let watcher = Option<std.sys.SignalWatcher>.Some(move held)
+        let before = app.told_to_go(watcher)
+        std.sys.Signals.Test.inject(.Term)
+        let after = app.told_to_go(watcher)
+        if move watcher is .Some(w) { std.sys.Signals.close(move w)? }
+        assert !before
+        assert after
+    }
+}
