@@ -90,6 +90,7 @@ fn Desk.says(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
 fn Desk.on_row(d: Desk, id: ui.Id) -> bool { if d.w.a11y.node(id) is .Some(n) { (n.flags & ui.SELECTED) != 0u8 } else { false } }
 
 fn above(name: str) -> ui.Id { above_id().child(name) }
+fn hint_id() -> ui.Id { above("begin").child("hint") }
 fn list_id() -> ui.Id { above("pick").child("list") }
 fn opt_id(i: u64) -> ui.Id { list_id().index(i) }
 fn row_part(name: str) -> ui.Id { bar_id().child("row").child(name) }
@@ -425,7 +426,7 @@ fn bare() -> (app.State, Desk) {
 
 test "composer a garden nobody has studied in says how to begin, until something is typed" {
     let (s, d) = bare()
-    let hint = above("begin").child("hint")
+    let hint = hint_id()
     assert d.says(hint.child("head")).starts_with("Nothing planted yet")
     assert d.says(hint.child("how")).starts_with("Type a subject to add it, then press Start.")
     assert d.says(hint.child("grows")).starts_with("The tree grows while you study.")
@@ -450,9 +451,28 @@ test "composer a garden with subjects and no study yet says to choose one" {
     world.garden.start_subject_id = .None
     world.show(mut s)
     let (s2, d) = desk_of(move s, move world, 1100.0, 720.0)
-    assert d.says(above("begin").child("hint").child("how")).starts_with("Choose a subject, then press Start.")
+    assert d.says(hint_id().child("how")).starts_with("Choose a subject, then press Start.")
     let .Some(g) = s2.read else { assert false; return }
     assert fresh(s2, g) && has_live(g) && slip(s2, g) is .None
+}
+
+test "composer how to begin lies under a card in a small window, not over its words" {
+    let (s, world) = app.sample.stage(.None)
+    world.garden.total_points = 0
+    world.garden.start_subject_id = .None
+    world.show(mut s)
+    let (s2, d) = desk_of(move s, move world, app.WINDOW_MIN_W, app.WINDOW_MIN_H)
+    let cmds = ui.Cmds.new<app.Msg>()
+    app.on(mut s2, .Open(.Settings), mut cmds)
+    d.show(mut s2)
+    let card = app.card_at("settings").child("card")
+    let .Some(h) = d.w.rect_of(hint_id()) else { assert false; return }
+    let .Some(c) = d.w.rect_of(card) else { assert false; return }
+    assert h.x + h.w > c.x && h.y < c.y + c.h && h.y + h.h > c.y
+    // What is drawn later lies over what was drawn before it.
+    let .Some(under) = d.w.slab.shown.find(hint_id()) else { assert false; return }
+    let .Some(over) = d.w.slab.shown.find(card) else { assert false; return }
+    assert under < over
 }
 
 // ---- the link's slip ----
