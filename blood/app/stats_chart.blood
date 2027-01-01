@@ -1,0 +1,266 @@
+/// One chart of the Stats panel on the screen: its name on a hairline that runs to its CSV button, the picture at the screen's own pixels, the pointer and
+/// the arrow keys that pick a mark, the line under it that says the mark's value in words, and its numbers for a screen reader. The facts, notes and lists
+/// that stand between charts are here too. The pictures are painted when the page changes and kept, so drawing only shows them.
+namespace app.stats_chart
+
+/// A chart's cell in the screen's own units: whole pixels on the screen, so a little off 8 by 16 where a point is not a whole number of pixels.
+@derive(Copy, Eq, Show)
+pub struct Cell { w: f32, h: f32 }
+
+pub fn cell(scale: f64) -> Cell {
+    let px = scene.charts.cell_size(scale)
+    Cell { w: (px.w.to_f64() / scale).to_f32(), h: (px.h.to_f64() / scale).to_f32() }
+}
+
+/// A chart painted for the screen.
+pub struct Picture {
+    cols: i64 = 0
+    rows: i64 = 0
+    /// Its size in the screen's pixels.
+    w: u64 = 0
+    h: u64 = 0
+    /// Straight RGBA, clear where nothing is drawn.
+    rgba: Vec<u8> = []
+    /// Text the chart's own face has no letters for, laid over the picture as words.
+    runs: Vec<scene.charts.Run> = []
+    /// What the window shows it as, once it has been sent there.
+    image: ui.ImageId = ui.ImageId.none()
+    /// The mark it was painted with lit.
+    picked: Option<u64> = .None
+    /// Painted since it was last sent to the window.
+    fresh: bool = false
+}
+
+/// Paints a chart for a screen of this density, with one mark lit or none.
+pub fn paint(mut p: Picture, chart: scene.charts.Chart, font: scene.font.Font, scale: f64, picked: Option<u64>) {
+    let cell = scene.charts.cell_size(scale)
+    p.cols = chart.cols
+    p.rows = chart.rows
+    p.w = std.num.max(chart.cols * cell.w, 0).to_u64()
+    p.h = std.num.max(chart.rows * cell.h, 0).to_u64()
+    let size = p.w * p.h * 4
+    if p.rgba.len() != size { p.rgba = Vec.filled(size, 0u8) }
+    p.runs = scene.charts.paint(chart, font, mut p.rgba, cell.w, cell.h, picked, std.num.max(1, scale.round().to_i64()))
+    p.picked = picked
+    p.fresh = true
+}
+
+/// Sends what was painted since the last time to the window, and lets go of pictures no longer shown. True when the window has something new to show.
+pub fn upload(mut pictures: Vec<Picture>, mut retired: Vec<ui.ImageId>, mut win: ui.Window) -> bool needs { ui.WindowHost } {
+    let any = false
+    for id in retired { win.release_image(id) }
+    retired.clear()
+    for p in mut pictures {
+        if !p.fresh { continue }
+        p.fresh = false
+        if p.w == 0 || p.h == 0 { continue }
+        p.image = win.replace_image(p.image, p.rgba, p.w, p.h)
+        any = true
+    }
+    any
+}
+
+priv fn ink_of(color: str) -> ui.Color {
+    let .Some(c) = scene.charts.rgb_of(color) else { return app.theme.ink() }
+    ui.Color.srgb(c[0].round().to_u8(), c[1].round().to_u8(), c[2].round().to_u8(), 1.0)
+}
+
+priv fn step(a: app.stats.Arrow, at: u64) -> app.stats.Msg { app.stats.Msg.Step(at, a) }
+
+/// A line of words in a box of its own height, so what stands under it is where the page says.
+priv fn line(mut v: ui.View<app.stats.Msg>, key: str, words: str, h: f32, style: ui.Style) {
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), align: .Center }) { mut v => app.kit.text(mut v, "words", words, style) }
+}
+
+/// The small ruled button at the end of a chart's name: quieter than a plain one until the pointer or the keyboard is on it.
+priv fn csv_button(mut v: ui.View<app.stats.Msg>, what: str, at: u64) {
+    let h = app.theme.BTN_SMALL_H
+    let look = ui.Style {
+        border: .Some(app.theme.line2())
+        hover_border: .Some(app.theme.edge_line())
+        pressed_border: .Some(app.theme.edge_line())
+        color: .Some(app.theme.ink3())
+        hover_color: .Some(app.theme.ink())
+        ..app.theme.button(h)
+    }
+    v.stack("csv", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
+        v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Csv(at))
+        v.describe_label("Save $what as CSV")
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(11.0, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            app.kit.text(mut v, "word", "CSV", app.theme.text(app.theme.medium(app.theme.T_SMALL), if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() }))
+        }
+    }
+}
+
+/// A chart's name, the hairline after it and its CSV button.
+priv fn head(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, at: u64) {
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(app.stats_page.HEAD_H.to_f32()), gap: 12.0, align: .Center }) { mut v =>
+        app.kit.text(mut v, "title", f.title, app.theme.strong())
+        v.describe_heading()
+        let hair = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+        v.rect("hair", ui.Box { style: hair, w: .Fill, h: .Fixed(1.0) })
+        v.decorative()
+        if f.csv_name != "" { csv_button(mut v, if f.what == "" { f.title } else { f.what }, at) }
+    }
+}
+
+/// The picture with what lies over it: words the chart's face cannot draw, its numbers for a screen reader, and the one control that takes the keyboard.
+priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: scene.charts.Chart, pic: Picture, at: u64, lit: bool, c: Cell) {
+    let w = chart.cols.to_f32() * c.w
+    let h = chart.rows.to_f32() * c.h
+    let label = "${f.title}, chart. The arrow keys read it out."
+    v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if pic.image.is_none() || pic.cols != chart.cols || pic.rows != chart.rows {
+            v.spacer("picture", .Fixed(w), .Fixed(h))
+        } else {
+            v.image("picture", ui.Size { w, h }, pic.image)
+            v.decorative()
+            for i in 0..pic.runs.len() {
+                let run = pic.runs[i]
+                let at_cell = v.style(ui.Style { pad: ui.Insets { left: run.col.to_f32() * c.w, top: run.row.to_f32() * c.h, right: 0.0, bottom: 0.0 } })
+                v.col_at("run", i, ui.Box { style: at_cell, w: .Fill, h: .Fill }) { mut v =>
+                    v.decorative()
+                    let font = ui.Font { line_height: c.h, ..app.theme.mono(scene.charts.letter_px(scene.charts.CELL_W).to_f32()) }
+                    let st = v.style(ui.Style { color: .Some(ink_of(run.color)), font: if run.centred { app.theme.centered(font) } else { font } })
+                    v.text_box("text", run.text, .Fixed(run.cells.to_f32() * c.w), .Fixed(c.h), st)
+                }
+            }
+        }
+        // The numbers as a table would give them: a row a line, each where a reader's cursor can find it.
+        let n = f.table.len()
+        if n > 0 {
+            v.col("table", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.describe_label("${f.title}, table")
+                for i in 0..n {
+                    v.col_ix(i, ui.Box { w: .Fill, h: .Fixed(h / n.to_f32()) }) { mut _v => }
+                    v.describe_label(f.table[i])
+                }
+            }
+        }
+        if chart.marks.len() > 0 {
+            let id = v.scope_id().child("keys")
+            let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+            v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.Press(at))
+            v.describe_label(label)
+            let none = ui.Mods {}
+            v.on_key(.Left, none, step(.Left, at))
+            v.on_key(.Right, none, step(.Right, at))
+            v.on_key(.Up, none, step(.Up, at))
+            v.on_key(.Down, none, step(.Down, at))
+            v.on_key(.Home, none, step(.Home, at))
+            v.on_key(.End, none, step(.End, at))
+            let shift = ui.Mods { shift: true }
+            v.on_key(.Left, shift, step(.Left, at))
+            v.on_key(.Right, shift, step(.Right, at))
+            v.on_key(.Up, shift, step(.Up, at))
+            v.on_key(.Down, shift, step(.Down, at))
+            if lit { v.on_input_masked(ui.InputMask.of(.Blur)) { move _e => .Send(app.stats.Msg.Blur(at)) } }
+        }
+    }
+    if chart.marks.len() == 0 {
+        v.describe_label(label)
+        return
+    }
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move e =>
+        match e.kind {
+            .Move => .Send(app.stats.Msg.Point(at, e.x, e.y))
+            .Leave => if lit { .Send(app.stats.Msg.Leave(at)) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// The line under a chart: the picked mark in words, or what stands out in the chart while none is picked.
+pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 3.0 } })
+    v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug, min_h: app.stats_page.READ_H.to_f32() }) { mut v =>
+        let font = if on { app.theme.medium(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_SMALL) }
+        let st = v.style(ui.Style { color: .Some(if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: 19.0, trim_line_height: false, ..font } })
+        v.text_box("words", words, .Fill, .Hug, st)
+        v.describe_live_polite()
+    }
+}
+
+/// A list of what the hours bring, row by row: a mark, a name, and "here" or when it comes.
+priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>]) {
+    v.col("items", ui.Box { w: .Fill, h: .Hug, gap: app.stats_page.ITEM_GAP_Y.to_f32() }) { mut v =>
+        for r in 0..rows.len() {
+            v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(app.stats_page.ITEM_H.to_f32()), gap: app.stats_page.ITEM_GAP_X.to_f32(), align: .Center }) { mut v =>
+                for i in 0..rows[r].len() {
+                    let it = rows[r][i]
+                    v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: app.stats_page.ITEM_GAP.to_f32(), align: .Center }) { mut v =>
+                        app.kit.text(mut v, "mark", if it.here { "\u{25cf}" } else { "\u{25cb}" }, app.theme.text(app.theme.sans(app.theme.T_BODY), if it.here { app.theme.ink() } else { app.theme.ink3() }))
+                        v.decorative()
+                        app.kit.text(mut v, "name", it.name, if it.here { app.theme.label() } else { app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()) })
+                        app.kit.text(mut v, "note", it.note, app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One chart with its name, its note, its readout, or a list under a chart's name. `pic` is its picture and `picked` the mark that is lit.
+pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, pic: Picture, picked: Option<u64>, c: Cell) {
+    v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        head(mut v, f, at)
+        if f.note != "" {
+            v.spacer("lift", .Fill, .Fixed(app.stats_page.NOTE_LIFT.to_f32()))
+            line(mut v, "note", f.note, app.stats_page.NOTE_H.to_f32(), app.theme.note())
+        }
+        v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
+        if f.chart is .Some(chart) {
+            let mark: Option<u64> = if picked is .Some(m) && m < chart.marks.len() { .Some(m) } else { .None }
+            surface(mut v, f, chart, pic, at, !(mark is .None), c)
+            v.spacer("under", .Fill, .Fixed(app.stats_page.READ_GAP.to_f32()))
+            if mark is .Some(m) { readout(mut v, "read", chart.marks[m], true) } else { readout(mut v, "read", f.rest, false) }
+        } else {
+            items(mut v, f.items)
+        }
+        v.spacer("foot", .Fill, .Fixed(app.stats_page.CHART_FOOT.to_f32()))
+    }
+}
+
+/// A few numbers in words above a view's charts, in the rows the page laid them in.
+pub fn facts(mut v: ui.View<app.stats.Msg>, at: u64, rows: [Vec<app.stats_page.Fact>]) {
+    v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: app.stats_page.FACT_GAP_Y.to_f32() }) { mut v =>
+            for r in 0..rows.len() {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(app.stats_page.FACT_H.to_f32()), gap: app.stats_page.FACT_GAP_X.to_f32() }) { mut v =>
+                    for i in 0..rows[r].len() {
+                        let f = rows[r][i]
+                        v.col_ix(i, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                            line(mut v, "name", f.label, app.stats_page.FACT_NAME_H.to_f32(), app.theme.note())
+                            v.row("value", ui.Box { w: .Hug, h: .Fixed((app.stats_page.FACT_H - app.stats_page.FACT_NAME_H).to_f32()), align: .Center }) { mut v =>
+                                app.kit.text(mut v, "words", f.value, app.theme.label())
+                                if f.note != "" { app.kit.text(mut v, "note", " ${f.note}", app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3())) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        v.spacer("foot", .Fill, .Fixed(app.stats_page.FACTS_FOOT.to_f32()))
+    }
+}
+
+/// A note that stands over a whole view.
+pub fn note(mut v: ui.View<app.stats.Msg>, at: u64, words: str) {
+    v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        line(mut v, "note", words, app.stats_page.NOTE_H.to_f32(), app.theme.note())
+        v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
+    }
+}
+
+/// A view with nothing to show says so in one line.
+pub fn empty(mut v: ui.View<app.stats.Msg>, at: u64, words: str) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: app.stats_page.EMPTY_TOP.to_f32(), right: 0.0, bottom: app.stats_page.EMPTY_FOOT.to_f32() } })
+    v.col_at("part", at, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
+        let st = v.style(ui.Style { color: .Some(app.theme.ink2()), font: ui.Font { line_height: app.stats_page.EMPTY_H.to_f32(), trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) } })
+        v.text_box("words", words, .Fill, .Hug, st)
+    }
+}

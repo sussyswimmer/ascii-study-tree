@@ -1,9 +1,95 @@
-/// The Stats card: filters, tabs and nine views drawn as charts (spec 2.10).
+/// The Stats card (spec 2.10): the range beside its name, a row of filters, nine tabs and under them one view of charts that scrolls. This file holds what
+/// the card knows and what each press, answer and piece of news does to it. The frame is drawn by `app.stats_frame`, a view is laid out by
+/// `app.stats_page`, and a chart is shown by `app.stats_chart`.
 namespace app.stats
 
+/// The rows are read again after a change, this long after the last read at the soonest.
+pub const REREAD_MS: i64 = 4000
+
+/// What is said when the rows cannot be read.
+pub const UNREAD: str = "Your stats could not be read. Your study is safe."
+
+/// A key that moves among tabs, marks or days.
+@derive(Copy, Eq, Show)
+pub enum Arrow { Left, Right, Up, Down, Home, End }
+
+/// The key's name as the rules know it.
+pub fn Arrow.key(a: Arrow) -> str {
+    match a { .Left => "ArrowLeft", .Right => "ArrowRight", .Up => "ArrowUp", .Down => "ArrowDown", .Home => "Home", .End => "End" }
+}
+
+/// One of the three filters that open a list.
+@derive(Copy, Eq, Show)
+pub enum Pick { Section, Subject, Source }
+
+/// One of the three dates that can be typed.
+@derive(Copy, Eq, Show)
+pub enum DateOf { Term, From, To }
+
+/// The mark that is lit in one chart of the view. `keys` says the keyboard picked it, so it is kept in sight.
+@derive(Copy, Eq, Show)
+pub struct Mark { part: u64, mark: u64, keys: bool }
+
 pub struct State {
-    /// What went wrong last, in a plain sentence; "" when nothing did.
-    pub problem: str = ""
+    // ---- kept while the app runs, never saved ----
+    pub tab: u64 = 0
+    /// What was picked. What is shown may be less: `shown`.
+    pub query: rules.stats.Query = rules.stats.Query { range: .Week }
+
+    // ---- this visit ----
+    /// The rows, once they have been read.
+    pub data: Option<rules.StatsData> = .None
+    pub failed: bool = false
+    /// A read is under way; another was asked for meanwhile; one is due when the wait is over.
+    reading: bool = false
+    wanted: bool = false
+    waiting: bool = false
+    /// When the last read began, on the wall clock. None before the first of a visit.
+    read_ms: Option<i64> = .None
+    /// The day the garden said it was when the rows were last asked for.
+    today: str = ""
+    /// Where the last file went, or why it did not.
+    pub saved: str = ""
+    pub save_failed: bool = false
+    /// A file is being written: one at a time.
+    pub busy: bool = false
+    pub menu: app.kit.MenuState = app.kit.MenuState {}
+    pub menu_of: Pick = .Subject
+    /// The term's date while it is edited: what is typed and not yet the garden's, and what is wrong with it.
+    term: rules.shell_stats.TermEdit = rules.shell_stats.TermEdit { typing: false, before: "", sent: "" }
+    pub term_draft: Option<str> = .None
+    pub term_error: str = ""
+    /// What is typed in From and To while it is no date yet.
+    pub from_draft: Option<str> = .None
+    pub to_draft: Option<str> = .None
+    pub calendar: app.stats_dates.Calendar = app.stats_dates.Calendar {}
+
+    // ---- what is shown, worked out after every change ----
+    /// The query without what the filters no longer offer.
+    pub shown: rules.stats.Query = rules.stats.Query { range: .Week }
+    pub range: Option<rules.stats.Range> = .None
+    pub choices: rules.stats.Choices = rules.stats.Choices { sections: [], subjects: [] }
+    /// The days the range comes to, in words; "" over the views that do not count by it.
+    pub days: str = ""
+    pub fonts: app.stats_page.Fonts = app.stats_page.Fonts {}
+    pub page: app.stats_page.Page = app.stats_page.Page {}
+    /// What the page was laid out for, and whether anything it shows has changed since.
+    want: Option<app.stats_page.Want> = .None
+    stale: bool = true
+    pub picked: Option<Mark> = .None
+    /// One picture to a part of the page; a part with no chart has an empty one.
+    pub pictures: Vec<app.stats_chart.Picture> = []
+    /// Pictures the window still holds and no part shows.
+    retired: Vec<ui.ImageId> = []
+    /// The view is to go back to its top, and the lit mark is to be brought into sight, at the next look at the window.
+    to_top: bool = false
+    reveal: bool = false
+    /// How far the view is scrolled, as the window last said.
+    pub scroll: f32 = 0.0
+    /// What had the keyboard when the window was last looked at.
+    pub focus_seen: ui.Id = ui.Id.none()
+    /// What the card keeps clear of at the window's left: the rail, or a sidebar pinned open. 0 stands for the rail.
+    pub left: f32 = 0.0
 }
 
 pub fn State.new() -> State { State {} }
@@ -11,43 +97,573 @@ pub fn State.new() -> State { State {} }
 @derive(Eq, Show)
 pub enum Msg {
     Close
+    Range(u64)
+    Tab(u64)
+    /// A key on the tabs.
+    TabKey(Arrow)
+    Export
+    /// The CSV button of a part of the page.
+    Csv(u64)
+    OpenMenu(Pick)
+    Menu(app.kit.MenuMsg)
+    Clear
+    /// A date field: what is typed in it, Enter, and the keyboard coming to it and leaving it.
+    Typed(DateOf, str)
+    Enter(DateOf)
+    Entered(DateOf)
+    Left(DateOf)
+    OpenCalendar(DateOf)
+    Calendar(app.stats_dates.Msg)
+    /// The pointer is over a chart, at this place from its top left corner; it left; the chart was pressed.
+    Point(u64, f32, f32)
+    Leave(u64)
+    Press(u64)
+    /// An arrow key on a chart, and the keyboard leaving it.
+    Step(u64, Arrow)
+    Blur(u64)
+    /// The wait before the next read is over.
+    Reread
 }
 
-/// The card was just opened: asks for what it shows.
+/// The faces the charts are painted with and the page measures words with, from the folder that holds Tilth's fonts.
+pub fn fonts_from(dir: str) -> app.stats_page.Fonts needs { std.sys.Fs } {
+    app.stats_page.Fonts { sans: face(dir, 0), medium: face(dir, 1), semi: face(dir, 2), mono: face(dir, 3) }
+}
+
+priv fn face(dir: str, i: u64) -> Option<scene.font.Font> needs { std.sys.Fs } {
+    try {
+        let bytes = std.bytes.Bytes.with_capacity(400000)
+        std.sys.Fs.read_into(std.path.join_in(std.path.host_flavor(), dir, app.theme.FONT_FILES[i]), mut bytes)?
+        .Some(scene.font.Font.parse(bytes)?)
+    } catch { _ => .None }
+}
+
+/// The day the term started, as the garden has it; "" when it has none.
+pub fn term_saved(s: app.State) -> str {
+    if s.read is .Some(g) && g.settings.get_view(rules.settings.TERM_KEY) is .Some(day) { return day.to_owned() }
+    ""
+}
+
+priv fn today_of(s: app.State) -> str {
+    if s.stats.data is .Some(d) { return d.today.clone() }
+    if s.read is .Some(g) { return g.today.date.clone() }
+    ""
+}
+
+/// Whether the card is the one that is open.
+priv fn open(s: app.State) -> bool { s.panel is .Stats }
+
+// ---- reading the rows ----
+
+priv fn read(mut s: app.State) {
+    s.stats.reading = true
+    s.stats.wanted = false
+    s.stats.waiting = false
+    s.stats.read_ms = .Some(s.wall_ms)
+    if s.read is .Some(g) { s.stats.today = g.today.date.clone() }
+    s.ask(.Stats, "stats", .Stats)
+}
+
+/// Asks for the rows again: at once when the last read is long enough ago, else when the wait is over, and never while one is under way.
+priv fn ask(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.stats.reading {
+        s.stats.wanted = true
+        return
+    }
+    if s.stats.waiting { return }
+    let wait: i64 = if s.stats.read_ms is .Some(last) { last + REREAD_MS - s.wall_ms } else { 0 }
+    if wait <= 0 {
+        read(mut s)
+        return
+    }
+    s.stats.waiting = true
+    cmds.after(std.time.millis(wait), app.Msg.Stats(.Reread))
+}
+
+/// The card was just opened: it reads the rows, and keeps the tab and filters of the last visit.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = cmds.len()
-    s.stats.problem = ""
+    let kept = State { tab: s.stats.tab, query: s.stats.query.clone(), fonts: std.mem.replace(mut s.stats.fonts, app.stats_page.Fonts {}), left: s.stats.left }
+    for p in s.stats.pictures {
+        if !p.image.is_none() { kept.retired.push(p.image) }
+    }
+    for id in s.stats.retired { kept.retired.push(id) }
+    s.stats = move kept
+    s.stats.term = rules.shell_stats.term_opened(term_saved(s))
+    ask(mut s, mut cmds)
+    let _ = settle(mut s)
 }
 
-pub fn draw(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Stats", wide: true, top: s.card_top() }, Msg.Close) { mut v =>
-        app.kit.text(mut v, "words", "This screen is not here yet.", app.theme.small())
+// ---- what is shown ----
+
+priv fn offered(data: rules.StatsData, query: rules.stats.Query, picked: rules.shell_stats.Picked) -> rules.shell_stats.Offered {
+    let c = rules.stats.filter_choices(data, rules.stats.Query { section_id: picked.section_id.clone(), subject_id: picked.subject_id.clone(), ..query.clone() })
+    let out = rules.shell_stats.Offered { sections: [], subjects: [] }
+    for x in c.sections { out.sections.push(x.id.clone()) }
+    for x in c.subjects { out.subjects.push(x.id.clone()) }
+    out
+}
+
+/// Works out what the card shows from what it knows: the query the filters still offer, the range, the page and its pictures. Called after every
+/// change, and by the loop before it looks at the window, so a new size of the window is laid out too. True when something changed.
+pub fn settle(mut s: app.State) -> bool {
+    if !open(s) { return false }
+    let before = s.stats.shown.clone()
+    let range_before = s.stats.range.clone()
+    let term = term_saved(s)
+    if s.stats.data is .Some(d) {
+        let q = s.stats.query.clone()
+        let kept = rules.shell_stats.keep_offered(rules.shell_stats.Picked { section_id: q.section_id.clone(), subject_id: q.subject_id.clone() }) { picked => offered(d, q, picked) }
+        s.stats.shown = rules.stats.Query { section_id: kept.section_id, subject_id: kept.subject_id, ..q }
+        let sh = s.stats.shown.clone()
+        let half = rules.shell_stats.half_typed(sh.range.word(), sh.from.clone() ?? "", sh.to.clone() ?? "")
+        s.stats.range = if half { .None } else { rules.stats.resolve_range(d, sh, term, s.zone) }
+        s.stats.choices = rules.stats.filter_choices(d, sh)
+    } else {
+        s.stats.shown = s.stats.query.clone()
+        s.stats.range = .None
+        s.stats.choices = rules.stats.Choices { sections: [], subjects: [] }
+    }
+    if before != s.stats.shown || range_before != s.stats.range { s.stats.stale = true }
+    let counted = s.stats.tab != app.stats_page.TAB_GARDEN && s.stats.tab != app.stats_page.TAB_RECORDS
+    s.stats.days = if counted && s.stats.range is .Some(r) { rules.shell_stats.span_text(r.from, r.to) } else { "" }
+    let f = app.stats_frame.frame(s)
+    let want = app.stats_page.Want { tab: s.stats.tab, width: f.chart_w.to_f64(), room: f.room.to_f64(), scale: s.room.scale.to_f64() }
+    let laid = s.stats.stale || s.stats.want != .Some(want)
+    if laid {
+        s.stats.stale = false
+        s.stats.want = .Some(want)
+        s.stats.page = app.stats_page.build(want, s.stats.fonts, s.stats.data, s.read, s.stats.shown, s.stats.range, s.zone)
+    }
+    let painted = paint(mut s, laid)
+    laid || painted
+}
+
+/// Paints the pictures that no longer show what the page and the lit mark say. `all` when the page was laid out again.
+priv fn paint(mut s: app.State, all: bool) -> bool {
+    let n = s.stats.page.parts.len()
+    while s.stats.pictures.len() > n {
+        let last = s.stats.pictures.len() - 1
+        let id = s.stats.pictures[last].image
+        if !id.is_none() { s.stats.retired.push(id) }
+        s.stats.pictures.truncate(last)
+    }
+    while s.stats.pictures.len() < n { s.stats.pictures.push(app.stats_chart.Picture {}) }
+    if s.stats.picked is .Some(m) {
+        let there = m.part < n && marks_of(s.stats.page, m.part) > m.mark
+        if !there { s.stats.picked = .None }
+    }
+    let any = false
+    let scale = s.room.scale.to_f64()
+    for i in 0..n {
+        let lit: Option<u64> = if s.stats.picked is .Some(m) && m.part == i { .Some(m.mark) } else { .None }
+        if s.stats.page.parts[i] is .Figure(f) && f.chart is .Some(chart) {
+            if !all && s.stats.pictures[i].picked == lit && s.stats.pictures[i].cols == chart.cols && s.stats.pictures[i].rows == chart.rows { continue }
+            if s.stats.fonts.mono is .Some(font) {
+                app.stats_chart.paint(mut s.stats.pictures[i], chart, font, scale, lit)
+                any = true
+            }
+        } else if s.stats.pictures[i].cols != 0 || !s.stats.pictures[i].image.is_none() {
+            if !s.stats.pictures[i].image.is_none() { s.stats.retired.push(s.stats.pictures[i].image) }
+            s.stats.pictures[i] = app.stats_chart.Picture {}
+        }
+    }
+    any
+}
+
+priv fn marks_of(page: app.stats_page.Page, part: u64) -> u64 {
+    if part < page.parts.len() && page.parts[part] is .Figure(f) && f.chart is .Some(c) { return c.marks.len() }
+    0
+}
+
+/// Sends the pictures painted since the last time to the window. The loop's, after a turn. True when the window has something new to show.
+pub fn upload(mut s: app.State, mut win: ui.Window) -> bool needs { ui.WindowHost } {
+    if !open(s) && s.stats.retired.len() == 0 { return false }
+    app.stats_chart.upload(mut s.stats.pictures, mut s.stats.retired, mut win)
+}
+
+/// Whether the loop has pictures to send to the window.
+pub fn owes(s: app.State) -> bool {
+    if s.stats.retired.len() > 0 { return true }
+    for p in s.stats.pictures {
+        if p.fresh { return true }
+    }
+    false
+}
+
+/// Looks at the window after a turn: lays the page out for a new size, puts the view back at its top after a change of tab, brings a mark the
+/// keyboard picked into sight, and notes how far the view is scrolled. True when the window is to be drawn again.
+pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    if !open(s) { return false }
+    let again = settle(mut s)
+    let card = app.card_at("stats").child("card")
+    let body = card.child("body")
+    if s.stats.to_top {
+        s.stats.to_top = false
+        if w.scroll_of(body) != 0.0 { let _ = w.set_host_scroll(body, 0.0, .Settled, t_ns) }
+    }
+    if s.stats.reveal {
+        s.stats.reveal = false
+        if s.stats.picked is .Some(m) && app.stats_frame.mark_rect(s, m) is .Some(r) && w.rect_of(body) is .Some(b) && w.rect_of(app.stats_frame.box_id(m.part)) is .Some(at) {
+            let now = w.scroll_of(body)
+            let to = app.stats_frame.reveal_mark(at.y + r.y, r.h, b, now)
+            if to != now { let _ = w.set_host_scroll(body, to, .Settled, t_ns) }
+        }
+    }
+    // The keyboard on the name's row, a filter or a tab leaves the view where it was: only a control in the view is brought into sight.
+    let at = w.focused()
+    if at != s.stats.focus_seen {
+        s.stats.focus_seen = at
+        let out = !at.is_none() && app.kit.inside(w, at, card) && !app.kit.inside(w, at, body)
+        if out && w.scroll_of(body) != s.stats.scroll { let _ = w.set_host_scroll(body, s.stats.scroll, .Settled, t_ns) }
+    }
+    let now = w.scroll_of(body)
+    let moved = now != s.stats.scroll
+    s.stats.scroll = now
+    again || moved
+}
+
+// ---- what each press does ----
+
+priv fn set_tab(mut s: app.State, tab: u64) {
+    if tab >= rules.shell_stats.STATS_TAB_IDS.len() { return }
+    if tab != s.stats.tab {
+        s.stats.picked = .None
+        for p in mut s.stats.pictures { p.cols = 0 }
+    }
+    s.stats.tab = tab
+    s.stats.saved = ""
+    s.stats.save_failed = false
+    s.stats.to_top = true
+    s.stats.stale = true
+}
+
+priv fn change(mut s: app.State, move next: rules.stats.Query) {
+    s.stats.query = move next
+    s.stats.stale = true
+}
+
+priv fn pick_range(mut s: app.State, i: u64) {
+    let .Some(kind) = rules.stats.parse_range_kind(rules.shell_stats.STATS_RANGE_IDS[i]) else { return }
+    let next = rules.stats.Query { range: kind, ..s.stats.shown.clone() }
+    // Custom starts from the days that were showing.
+    let unset = (next.from.clone() ?? "") == "" && (next.to.clone() ?? "") == ""
+    if kind == .Custom && unset && s.stats.range is .Some(r) {
+        next.from = .Some(r.from.clone())
+        next.to = .Some(r.to.clone())
+    }
+    s.stats.from_draft = .None
+    s.stats.to_draft = .None
+    if kind == .Term {
+        s.stats.term = rules.shell_stats.term_opened(term_saved(s))
+        s.stats.term_draft = .None
+        s.stats.term_error = ""
+    }
+    change(mut s, move next)
+}
+
+/// Writes a file, one at a time: the answer says where it went.
+priv fn run(mut s: app.State, move what: app.Ask) {
+    if s.stats.busy { return }
+    s.stats.busy = true
+    s.stats.saved = ""
+    s.stats.save_failed = false
+    s.ask(.Stats, "save", move what)
+}
+
+/// The list a filter opens: every one first, then what it offers, with the one picked marked.
+pub fn menu_items(s: app.State, of: Pick) -> Vec<app.kit.MenuItem> {
+    let q = s.stats.shown
+    let out: Vec<app.kit.MenuItem> = []
+    match of {
+        .Section => {
+            out.push(app.kit.MenuItem { label: app.stats_frame.ALL_SECTIONS, checked: q.section_id is .None })
+            for c in s.stats.choices.sections { out.push(app.kit.MenuItem { label: c.label.clone(), checked: q.section_id == .Some(c.id.clone()) }) }
+        }
+        .Subject => {
+            out.push(app.kit.MenuItem { label: app.stats_frame.ALL_SUBJECTS, checked: q.subject_id is .None })
+            for c in s.stats.choices.subjects { out.push(app.kit.MenuItem { label: c.label.clone(), checked: q.subject_id == .Some(c.id.clone()) }) }
+        }
+        .Source => {
+            out.push(app.kit.MenuItem { label: app.stats_frame.ALL_SOURCES, checked: q.source is .None })
+            out.push(app.kit.MenuItem { label: app.stats_frame.BY_YOU, checked: q.source == .Some(rules.Source.Manual) })
+            out.push(app.kit.MenuItem { label: app.stats_frame.DETECTED, checked: q.source == .Some(rules.Source.Auto) })
+        }
+    }
+    out
+}
+
+priv fn pick_filter(mut s: app.State, of: Pick, i: u64) {
+    let q = s.stats.shown.clone()
+    match of {
+        .Section => {
+            let id: Option<str> = if i == 0 || i > s.stats.choices.sections.len() { .None } else { .Some(s.stats.choices.sections[i - 1].id.clone()) }
+            if s.stats.data is .Some(d) { change(mut s, rules.stats.pick_section(d, q, id)) }
+        }
+        .Subject => {
+            let id: Option<str> = if i == 0 || i > s.stats.choices.subjects.len() { .None } else { .Some(s.stats.choices.subjects[i - 1].id.clone()) }
+            change(mut s, rules.stats.Query { subject_id: id, ..q })
+        }
+        .Source => {
+            let source: Option<rules.Source> = match i { 1 => .Some(.Manual), 2 => .Some(.Auto), _ => .None }
+            change(mut s, rules.stats.Query { source, ..q })
+        }
     }
 }
 
-/// What lies over everything while the card is open: its menus.
-pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.stats.problem
-    let _ = v.vp()
+// ---- the dates ----
+
+/// What a date field shows: what is being typed, else the date it stands for.
+pub fn date_text(s: app.State, of: DateOf) -> str {
+    match of {
+        .Term => s.stats.term_draft.clone() ?? term_saved(s)
+        .From => s.stats.from_draft.clone() ?? (s.stats.shown.from.clone() ?? "")
+        .To => s.stats.to_draft.clone() ?? (s.stats.shown.to.clone() ?? "")
+    }
+}
+
+/// Settles the term's date: saves it, refuses it, or goes back to the saved one.
+priv fn settle_term(mut s: app.State) {
+    let saved = term_saved(s)
+    let typed = (s.stats.term_draft.clone() ?? saved).trim()
+    // A text that is no date yet is a field with only some of its parts filled in.
+    let whole = typed == "" || base.zone.is_date(typed)
+    let edit = std.mem.replace(mut s.stats.term, rules.shell_stats.term_opened(saved))
+    let done = rules.shell_stats.term_settle(move edit, if whole { typed } else { "" }, saved, today_of(s), !whole)
+    s.stats.term_error = if done.step == .Refuse { rules.settings.BAD_TERM } else { "" }
+    if done.step == .Back { s.stats.term_draft = .None }
+    s.stats.term = move done.edit
+    if done.save is .Some(value) { s.ask(.Stats, "term", .Set { key: rules.settings.TERM_KEY, value: value.clone() }) }
+}
+
+priv fn typed(mut s: app.State, of: DateOf, move text: str) {
+    match of {
+        .Term => {
+            let edit = std.mem.replace(mut s.stats.term, rules.shell_stats.term_opened(""))
+            s.stats.term = rules.shell_stats.term_typed(move edit)
+            s.stats.term_draft = .Some(move text)
+            s.stats.term_error = ""
+        }
+        .From => {
+            let day: Option<str> = if base.zone.is_date(text.trim()) { .Some(text.trim()) } else { .None }
+            s.stats.from_draft = .Some(move text)
+            change(mut s, rules.stats.Query { from: day, ..s.stats.shown.clone() })
+        }
+        .To => {
+            let day: Option<str> = if base.zone.is_date(text.trim()) { .Some(text.trim()) } else { .None }
+            s.stats.to_draft = .Some(move text)
+            change(mut s, rules.stats.Query { to: day, ..s.stats.shown.clone() })
+        }
+    }
+}
+
+/// A day picked in the calendar: the term's is settled at once, as a date from a calendar is.
+priv fn pick_day(mut s: app.State, of: DateOf, day: str) {
+    match of {
+        .Term => {
+            s.stats.term = rules.shell_stats.TermEdit { typing: false, ..std.mem.replace(mut s.stats.term, rules.shell_stats.term_opened("")) }
+            s.stats.term_draft = .Some(day.clone())
+            s.stats.term_error = ""
+            settle_term(mut s)
+        }
+        .From => {
+            s.stats.from_draft = .None
+            change(mut s, rules.stats.Query { from: .Some(day.clone()), ..s.stats.shown.clone() })
+        }
+        .To => {
+            s.stats.to_draft = .None
+            change(mut s, rules.stats.Query { to: .Some(day.clone()), ..s.stats.shown.clone() })
+        }
+    }
+}
+
+// ---- the charts ----
+
+priv fn light(mut s: app.State, next: Option<Mark>) {
+    if s.stats.picked == next { return }
+    s.stats.picked = next
+}
+
+priv fn point(mut s: app.State, part: u64, x: f32, y: f32) {
+    if part >= s.stats.page.parts.len() { return }
+    if s.stats.page.parts[part] is .Figure(f) && f.chart is .Some(chart) {
+        let (col, row) = scene.charts.cell_at(x.to_f64(), y.to_f64(), s.room.scale.to_f64())
+        // Between two marks the one that was lit stays, as long as the pointer is on the chart.
+        if scene.charts.hit_at(chart, col, row) is .Some(i) { light(mut s, .Some(Mark { part, mark: i, keys: false })) }
+    }
+}
+
+priv fn step(mut s: app.State, part: u64, a: Arrow) {
+    if part >= s.stats.page.parts.len() { return }
+    if s.stats.page.parts[part] is .Figure(f) && f.chart is .Some(chart) {
+        let at: Option<i64> = if s.stats.picked is .Some(m) && m.part == part { .Some(m.mark.to_i64()) } else { .None }
+        if rules.shell_stats.step_mark(f.layout, at, chart.marks.len().to_i64(), a.key()) is .Some(next) {
+            light(mut s, .Some(Mark { part, mark: next.to_u64(), keys: true }))
+            s.stats.reveal = true
+        }
+    }
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = s.stats.problem
+    // A mark lit or put out changes one picture and nothing the page is laid out from.
+    let light_only = match m { .Point(_, _, _) => true, .Leave(_) => true, .Press(_) => true, .Step(_, _) => true, .Blur(_) => true, _ => false }
     match move m {
         .Close => cmds.send(app.Msg.Close)
+        .Range(i) => pick_range(mut s, i)
+        .Tab(i) => set_tab(mut s, i)
+        .TabKey(a) => {
+            let n = rules.shell_stats.STATS_TAB_IDS.len().to_i64()
+            if rules.shell_stats.step_tab(s.stats.tab.to_i64(), n, a.key()) is .Some(next) {
+                set_tab(mut s, next.to_u64())
+                let _ = settle(mut s)
+                cmds.focus(app.stats_frame.tab_id(s, next.to_u64()))
+            }
+        }
+        .Export => run(mut s, .ExportJson)
+        .Csv(part) => {
+            if part < s.stats.page.parts.len() && s.stats.page.parts[part] is .Figure(f) && f.csv_name != "" {
+                run(mut s, .SaveCsv { name: f.csv_name.clone(), text: f.csv.clone() })
+            }
+        }
+        .OpenMenu(of) => {
+            s.stats.calendar.open = false
+            let f = app.stats_frame.frame(s)
+            if f.spot(of) is .Some(at) {
+                s.stats.menu_of = of
+                s.stats.menu = app.kit.MenuState.open_at(f.x + at.x, f.y + at.y + app.stats_frame.ROW_H + 2.0, menu_items(s, of))
+                // The keys start on the one that is picked.
+                let items = menu_items(s, of)
+                for i in 0..items.len() {
+                    if items[i].checked { s.stats.menu.at = i }
+                }
+            }
+        }
+        .Menu(mm) => {
+            let of = s.stats.menu_of
+            let items = menu_items(s, of)
+            let back = match mm { .Close { refocus } => refocus, .Move(_) => false, .First => false, .Last => false, _ => true }
+            if s.stats.menu.on(mm, items) is .Some(i) { pick_filter(mut s, of, i) }
+            if !s.stats.menu.open && back {
+                let _ = settle(mut s)
+                cmds.focus(app.stats_frame.select_id(s, of))
+            }
+        }
+        .Clear => {
+            change(mut s, rules.stats.Query { section_id: .None, subject_id: .None, source: .None, ..s.stats.shown.clone() })
+            // The button goes with what it cleared: the keyboard stays in the row.
+            let _ = settle(mut s)
+            cmds.focus(app.stats_frame.select_id(s, if s.stats.choices.sections.len() > 0 { .Section } else { .Subject }))
+        }
+        .Typed(of, text) => typed(mut s, of, move text)
+        .Enter(of) => { if of is .Term { settle_term(mut s) } }
+        .Entered(of) => { if of is .Term && s.stats.term_draft is .None { s.stats.term = rules.shell_stats.term_opened(term_saved(s)) } }
+        .Left(of) => {
+            match of {
+                .Term => {
+                    if !(s.stats.term_draft is .None) { settle_term(mut s) }
+                    s.stats.term = rules.shell_stats.TermEdit { typing: false, ..std.mem.replace(mut s.stats.term, rules.shell_stats.term_opened("")) }
+                }
+                .From => { s.stats.from_draft = .None }
+                .To => { s.stats.to_draft = .None }
+            }
+        }
+        .OpenCalendar(of) => {
+            s.stats.menu.open = false
+            if s.stats.calendar.open && s.stats.calendar.of == of {
+                s.stats.calendar.open = false
+            } else {
+                if of is .Term { s.stats.term = rules.shell_stats.term_opened(term_saved(s)) }
+                let day = date_text(s, of).trim()
+                s.stats.calendar = app.stats_dates.Calendar.open_on(of, day, today_of(s))
+            }
+        }
+        .Calendar(cm) => {
+            let of = s.stats.calendar.of
+            let back = match cm { .Close { refocus } => refocus, .Pick(_) => true, .PickAt => true, _ => false }
+            if s.stats.calendar.on(cm, today_of(s)) is .Some(day) { pick_day(mut s, of, day) }
+            if !s.stats.calendar.open && back { cmds.focus(app.stats_frame.calendar_id(of)) }
+        }
+        .Point(part, x, y) => point(mut s, part, x, y)
+        .Leave(part) => { if s.stats.picked is .Some(m) && m.part == part && !m.keys { light(mut s, .None) } }
+        // The pointer has already lit the mark under it: the press gives the chart the keyboard and nothing else.
+        .Press(_) => {}
+        .Step(part, a) => step(mut s, part, a)
+        .Blur(part) => { if s.stats.picked is .Some(m) && m.part == part { light(mut s, .None) } }
+        .Reread => {
+            if s.stats.waiting && open(s) {
+                s.stats.waiting = false
+                ask(mut s, mut cmds)
+            }
+            s.stats.waiting = false
+        }
     }
+    if light_only {
+        if open(s) { let _ = paint(mut s, false) }
+        return
+    }
+    let _ = settle(mut s)
 }
 
 /// What came of an Ask made with `s.ask(.Stats, tag, …)`.
 pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = tag.len()
-    let _ = cmds.len()
-    if move a is .Bad(why) { s.stats.problem = why }
+    match tag {
+        "stats" => {
+            s.stats.reading = false
+            if !open(s) { return }
+            match move a {
+                .Good(got) => {
+                    if move got is .Stats(d) {
+                        s.stats.data = .Some(move d)
+                        s.stats.failed = false
+                        s.stats.stale = true
+                    }
+                }
+                .Bad(_) => { s.stats.failed = true }
+            }
+            if s.stats.wanted { ask(mut s, mut cmds) }
+        }
+        "save" => {
+            s.stats.busy = false
+            if !open(s) { return }
+            match move a {
+                .Good(got) => {
+                    if move got is .Path(where) {
+                        s.stats.saved = rules.shell_stats.saved_text(where)
+                        s.stats.save_failed = false
+                    }
+                }
+                .Bad(why) => {
+                    s.stats.saved = move why
+                    s.stats.save_failed = true
+                }
+            }
+        }
+        "term" => { if move a is .Bad(why) && open(s) { s.stats.term_error = move why } }
+        _ => {}
+    }
+    let _ = settle(mut s)
 }
 
-/// Something happened of its own accord. Heard whether the card is open or not.
+/// Something happened of its own accord. Heard whether the card is open or not: only an open card reads again.
 pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
-    let _ = n is .Read
-    let _ = cmds.len()
-    let _ = s.stats.problem
+    if !open(s) { return }
+    let again = match n {
+        .Read => true
+        .Another => true
+        .Tick(_) => true
+        .Changed => true
+        .Planted(_) => true
+        _ => false
+    }
+    if !again { return }
+    // The typed date stands until the garden has it.
+    if s.stats.term_draft == .Some(term_saved(s)) { s.stats.term_draft = .None }
+    // The garden view shows the garden as it stands.
+    if s.stats.tab == app.stats_page.TAB_GARDEN { s.stats.stale = true }
+    ask(mut s, mut cmds)
+    let _ = settle(mut s)
 }
+
+pub fn draw(s: app.State, mut v: ui.View<Msg>) { app.stats_frame.draw(s, mut v) }
+
+/// What lies over everything while the card is open: a filter's list, the calendar, and the line that reads out a mark whose own is out of sight.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) { app.stats_frame.draw_over(s, mut v) }

@@ -61,7 +61,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             v.scope("notes", { (move m: app.notes.Msg) -> Msg => Msg.Notes(move m) }, { mut c => app.notes.draw(s, mut c) })
         }
         // The card at the top right. Its hairline lies outside its place, so it starts one point sooner.
-        let top = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 16.0, top: s.card_top() - 1.0, right: 15.0, bottom: 0.0 } })
+        let top = v.style(ui.Style { pad: ui.Insets { left: app.theme.RAIL + 15.0, top: s.card_top() - 1.0, right: 15.0, bottom: 0.0 } })
         v.row("top", ui.Box { style: top, w: .Fill, h: .Fill }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
             draw_card(s, mut v)

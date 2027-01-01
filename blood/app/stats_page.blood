@@ -1,0 +1,645 @@
+/// What the Stats panel shows under its tabs: each view's charts laid out, its few numbers in words, its notes and the text of every CSV, from the rows the
+/// store gave. Nothing here counts or draws: the counting is `rules.stats`, the charts are `scene.charts`. Where things stand is worked out here as well,
+/// because a chart with a height fits itself to what is left of the view under what stands above it.
+namespace app.stats_page
+
+/// A chart's name on its hairline, and the space under it.
+pub const HEAD_H: f64 = 30.0
+pub const HEAD_GAP: f64 = 10.0
+/// A note under a chart's name: how far under the name it starts, and its line.
+pub const NOTE_LIFT: f64 = 6.0
+pub const NOTE_H: f64 = 18.0
+/// How much nearer what is above it a note at the head of a view stands.
+pub const NOTE_RISE: f64 = 4.0
+/// Between a chart and the line that reads it out, that line, and the space under a chart.
+pub const READ_GAP: f64 = 3.0
+pub const READ_H: f64 = 30.0
+pub const CHART_FOOT: f64 = 12.0
+/// A fact: its name, its value, the space between two and under them all.
+pub const FACT_NAME_H: f64 = 18.0
+pub const FACT_H: f64 = 40.0
+pub const FACT_GAP_X: f64 = 32.0
+pub const FACT_GAP_Y: f64 = 10.0
+pub const FACTS_FOOT: f64 = 20.0
+/// One entry of a list of what the hours bring, and the space between two.
+pub const ITEM_H: f64 = 20.0
+pub const ITEM_GAP_X: f64 = 22.0
+pub const ITEM_GAP_Y: f64 = 8.0
+pub const ITEM_GAP: f64 = 8.0
+/// A view that has nothing to show: one line with room under it.
+pub const EMPTY_TOP: f64 = 2.0
+pub const EMPTY_H: f64 = 20.0
+pub const EMPTY_FOOT: f64 = 18.0
+/// The view's own edges: under the rule the tabs stand on, at its foot, and beside its charts.
+pub const PAD_TOP: f64 = 18.0
+pub const PAD_BOTTOM: f64 = 4.0
+pub const PAD_LEFT: f64 = 16.0
+pub const PAD_RIGHT: f64 = 18.0
+/// What a chart gives up of its width to the ring that shows it has the keyboard.
+pub const RING: f64 = 3.0
+
+/// The line that reads a mark out, and a chart's name with the space round it, as the fit counts them.
+pub const READ_PX: f64 = 28.0
+pub const HEAD_PX: f64 = 52.0
+/// The fewest rows a chart with a height keeps: its shortest plot, and its axis and legend.
+pub const LEAST_ROWS: f64 = 9.0
+
+/// The weekly trend's smooth line: the mean of this many days back from a week's last day (13 weeks), drawn once it has this many to stand on.
+pub const SMOOTH_DAYS: u64 = 91
+pub const SMOOTH_LEAST: u64 = 28
+pub const SMOOTH_NAME: str = "13-week average"
+/// A run this many minutes long counts as lock-in: the first of the three marks the view counts runs from.
+pub const LOCKIN_MIN: i64 = 25
+
+/// The tabs that do not count by the range.
+pub const TAB_GARDEN: u64 = 7
+pub const TAB_RECORDS: u64 = 8
+
+/// The faces the page measures words with, so it knows which facts stand in one row before anything is drawn. Without them it guesses.
+pub struct Fonts {
+    mono: Option<scene.font.Font> = .None
+    sans: Option<scene.font.Font> = .None
+    medium: Option<scene.font.Font> = .None
+    semi: Option<scene.font.Font> = .None
+}
+
+/// How wide a text is in a face at a size, in the screen's own units.
+pub fn text_w(font: Option<scene.font.Font>, text: str, px: f64) -> f64 {
+    let w: f64 = 0.0
+    if font is .Some(f) {
+        for cp: u32 in text.chars() { w += f.advance_of(cp) * px }
+        return w
+    }
+    for _cp: u32 in text.chars() { w += px * 0.56 }
+    w
+}
+
+/// How many of these widths stand in each row of a space, with a gap between neighbours: as many as fit, one at least.
+pub fn flow(widths: [f64], gap: f64, room: f64) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    let n: u64 = 0
+    let used: f64 = 0.0
+    for w in widths {
+        let next = if n == 0 { w } else { used + gap + w }
+        if n > 0 && next > room + 0.01 {
+            rows.push(n)
+            n = 1
+            used = w
+        } else {
+            n += 1
+            used = next
+        }
+    }
+    if n > 0 { rows.push(n) }
+    rows
+}
+
+/// A number in words above a view's charts: its name, its value and a quiet word after it.
+pub struct Fact { label: str, value: str, note: str = "" }
+
+/// Something total hours bring: its name, and "here" or the hours it comes at.
+pub struct Item { name: str, note: str, here: bool }
+
+/// One chart of a view with all that goes with it, or a list under a chart's head.
+pub struct Figure {
+    id: str
+    title: str
+    /// What the CSV button saves, in its name for a screen reader. Empty: no button.
+    what: str = ""
+    csv_name: str = ""
+    csv: str = ""
+    note: str = ""
+    chart: Option<scene.charts.Chart> = .None
+    layout: rules.shell_stats.MarkLayout = .Row
+    /// Said under the chart while nothing is picked: what stands out in it.
+    rest: str = ""
+    /// The chart's numbers for a screen reader, a sentence a row.
+    table: Vec<str> = []
+    /// A list in place of a chart, row by row.
+    items: Vec<Vec<Item>> = []
+}
+
+pub enum Part {
+    Figure(Figure)
+    Facts(Vec<Vec<Fact>>)
+    Note(str)
+    Empty(str)
+}
+
+/// A view, top to bottom: its parts, where each starts under the view's top, and how tall the view is with its edges.
+pub struct Page {
+    parts: Vec<Part> = []
+    tops: Vec<f64> = []
+    height: f64 = 0.0
+    /// A chart's row, in the screen's own units.
+    cell_h: f64 = 16.0
+}
+
+/// What a page is built for: the tab, how wide a chart may be, the tallest the view can be (0 when that is not known) and the screen's density.
+@derive(Copy, Eq, Show)
+pub struct Want { tab: u64, width: f64, room: f64, scale: f64 }
+
+pub struct Builder {
+    parts: Vec<Part>
+    tops: Vec<f64>
+    /// Where the next part starts in the view.
+    y: f64
+    width: f64
+    room: f64
+    cols: i64
+    cell_h: f64
+}
+
+pub fn Builder.page(move b: Builder) -> Page { Page { parts: move b.parts, tops: move b.tops, height: b.y + PAD_BOTTOM, cell_h: b.cell_h } }
+
+pub fn time(seconds: f64) -> str { scene.charts.amount(seconds / 60.0, .Minutes) }
+pub fn time_i(seconds: i64) -> str { time(seconds.to_f64()) }
+pub fn mins(seconds: i64) -> f64 { seconds.to_f64() / 60.0 }
+pub fn percent(share: f64) -> str { scene.charts.amount(share * 100.0, .Percent) }
+pub fn count(n: i64, one: str) -> str { rules.shell_stats.count_text(n, one, .None) }
+
+pub fn Builder.empty(mut b: Builder, words: str) {
+    b.tops.push(b.y)
+    b.parts.push(.Empty(words.clone()))
+    b.y += EMPTY_TOP + EMPTY_H + EMPTY_FOOT
+}
+
+pub fn Builder.note(mut b: Builder, words: str) {
+    b.tops.push(b.y)
+    b.parts.push(.Note(words.clone()))
+    b.y += NOTE_H + HEAD_GAP - NOTE_RISE
+}
+
+/// How many rows a chart with a height may take where the next one starts: it is kept whole in sight with its readout, under what stands above it when it
+/// starts on the first screen, else on a screen of its own.
+pub fn Builder.fit(b: Builder, noted: bool) -> Option<i64> {
+    if b.room <= 0.0 { return .None }
+    let top = (b.y + 1.0 + HEAD_H + (if noted { NOTE_LIFT + NOTE_H } else { 0.0 }) + HEAD_GAP).round()
+    let least = LEAST_ROWS * b.cell_h
+    let over = if top + least + READ_PX <= b.room { top } else { HEAD_PX }
+    .Some(((b.room - over - READ_PX) / b.cell_h).floor().to_i64())
+}
+
+pub fn Builder.figure(mut b: Builder, move f: Figure) {
+    let h = HEAD_H + (if f.note != "" { NOTE_LIFT + NOTE_H } else { 0.0 }) + HEAD_GAP
+    if f.chart is .Some(c) {
+        h += c.rows.to_f64() * b.cell_h + READ_GAP + READ_H
+    } else {
+        let rows = f.items.len().to_f64()
+        h += rows * ITEM_H + (rows - 1.0).max(0.0) * ITEM_GAP_Y
+    }
+    b.tops.push(b.y)
+    b.y += h + CHART_FOOT
+    b.parts.push(.Figure(move f))
+}
+
+pub fn fact_w(f: Fact, fonts: Fonts) -> f64 {
+    let name = text_w(fonts.sans, f.label, 12.5)
+    let value = text_w(fonts.medium, f.value, 14.0) + (if f.note == "" { 0.0 } else { text_w(fonts.sans, " ${f.note}", 14.0) })
+    name.max(value).ceil()
+}
+
+pub fn Builder.facts(mut b: Builder, move facts: Vec<Fact>, fonts: Fonts) {
+    let widths: Vec<f64> = []
+    for f in facts { widths.push(fact_w(f, fonts)) }
+    let rows: Vec<Vec<Fact>> = []
+    let row: Vec<Fact> = []
+    let counts = flow(widths, FACT_GAP_X, b.width)
+    let at: u64 = 0
+    for f in move facts {
+        row.push(move f)
+        if at < counts.len() && row.len() == counts[at] {
+            rows.push(std.mem.take(mut row))
+            at += 1
+        }
+    }
+    if row.len() > 0 { rows.push(move row) }
+    let n = rows.len().to_f64()
+    b.tops.push(b.y)
+    b.y += n * FACT_H + (n - 1.0).max(0.0) * FACT_GAP_Y + FACTS_FOOT
+    b.parts.push(.Facts(move rows))
+}
+
+/// How wide an entry of a list is: its mark, its name and its note.
+pub fn item_w(it: Item, fonts: Fonts) -> f64 {
+    let name = if it.here { text_w(fonts.medium, it.name, 14.0) } else { text_w(fonts.sans, it.name, 14.0) }
+    (text_w(fonts.sans, "\u{25cf}", 14.0) + ITEM_GAP + name + ITEM_GAP + text_w(fonts.sans, it.note, 14.0)).ceil()
+}
+
+pub fn item_rows(move items: Vec<Item>, fonts: Fonts, room: f64) -> Vec<Vec<Item>> {
+    let widths: Vec<f64> = []
+    for it in items { widths.push(item_w(it, fonts)) }
+    let counts = flow(widths, ITEM_GAP_X, room)
+    let rows: Vec<Vec<Item>> = []
+    let row: Vec<Item> = []
+    let at: u64 = 0
+    for it in move items {
+        row.push(move it)
+        if at < counts.len() && row.len() == counts[at] {
+            rows.push(std.mem.take(mut row))
+            at += 1
+        }
+    }
+    if row.len() > 0 { rows.push(move row) }
+    rows
+}
+
+/// A table's row as a sentence: what the row is, then each of its numbers after the name of its column. Empty cells are left out.
+pub fn sentence(head: [str], row: [str]) -> str {
+    let out: str = if row.len() > 0 { row[0].clone() } else { "" }
+    let parts: Vec<str> = []
+    for i in 1..row.len() {
+        if row[i] == "" || i >= head.len() { continue }
+        parts.push("${head[i]} ${row[i]}")
+    }
+    if parts.len() == 0 { return out }
+    "$out: ${std.text.join(parts, ", ")}"
+}
+
+pub fn tile_table(tiles: [scene.charts.Tile]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tiles {
+        let note = t.note.clone() ?? ""
+        out.push(if note == "" { "${t.label}: ${t.value}" } else { "${t.label}: ${t.value}, $note" })
+    }
+    out
+}
+
+pub fn tile_row(chart: scene.charts.Chart) -> rules.shell_stats.TileRow {
+    let across: i64 = 0
+    for h in chart.hits {
+        if h.row == 0 { across += 1 }
+    }
+    rules.shell_stats.TileRow { across, width: if chart.hits.len() > 0 { chart.hits[0].w } else { 0 } }
+}
+
+/// Stat tiles in even rows, each wide enough for its note where the width allows.
+pub fn even_tiles(cols: i64, tiles: [scene.charts.Tile]) -> scene.charts.Chart {
+    let widest: i64 = 0
+    for t in tiles {
+        if t.note is .Some(n) { widest = std.num.max(widest, scene.charts.cells_of(n)) }
+    }
+    let at = rules.shell_stats.even_cols(cols, widest, tiles.len().to_i64(), { (c: i64) -> rules.shell_stats.TileRow => tile_row(scene.charts.stat_tiles(c, tiles)) })
+    scene.charts.stat_tiles(at, tiles)
+}
+
+/// What the first tiles of the Overview are headed: the range they count.
+pub fn range_title(range: rules.stats.RangeKind) -> str {
+    match range {
+        .Today => "Today"
+        .Week => "The last 7 days"
+        .Month => "The last 30 days"
+        .Term => "This term"
+        .All => "All time"
+        .Custom => "The days picked"
+    }
+}
+
+priv fn overview(mut b: Builder, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range, zone: base.zone.Zone) {
+    let v = rules.stats.overview(data, query, range, zone)
+    if v.empty {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    // What the range and the filters give, then what stands whatever is picked.
+    let picked: Vec<scene.charts.Tile> = [
+        scene.charts.Tile { label: "Focused time", value: time_i(v.total_s) },
+        scene.charts.Tile { label: "Sessions", value: "${v.sessions}" },
+        scene.charts.Tile { label: "Average session", value: if v.average_s is .Some(a) { time(a) } else { "None" } },
+        scene.charts.Tile {
+            label: "Focus"
+            value: if v.ratio is .Some(r) { percent(r) } else { "None" }
+            note: .Some("of session time")
+            meter: if v.ratio is .Some(r) { .Some(scene.charts.Progress { value: r, of: 1.0 }) } else { .None }
+        },
+    ]
+    let today = v.today
+    let now: Vec<scene.charts.Tile> = [
+        scene.charts.Tile {
+            label: "Today"
+            value: time_i(today.focused_s)
+            note: .Some(if today.goal_s <= 0 { "Rest day" } else { "of ${time_i(today.goal_s)}${if today.streak_day { ", met" } else { "" }}" })
+            meter: if today.goal_s > 0 {
+                .Some(scene.charts.Progress { value: today.focused_s.to_f64(), of: today.goal_s.to_f64(), color: if today.streak_day { .Some(scene.charts.GOAL) } else { .None } })
+            } else {
+                .None
+            }
+        },
+        scene.charts.Tile { label: "Streak", value: count(v.streak.current, "day"), note: .Some("Best ${count(v.streak.best, "day")}") },
+    ]
+    b.figure(Figure {
+        id: "overview"
+        title: range_title(query.range)
+        chart: .Some(even_tiles(b.cols, picked))
+        table: tile_table(picked)
+        what: "Overview"
+        csv_name: rules.stats.csv_name(.Overview, range)
+        csv: rules.stats.overview_csv(v)
+    })
+    b.figure(Figure {
+        id: "now"
+        title: "Goal and streak"
+        chart: .Some(even_tiles(b.cols, now))
+        table: tile_table(now)
+        rest: if rules.stats.is_filtered(query) || query.range != .Today { "These count everything, whatever is picked above." } else { "" }
+    })
+}
+
+priv fn subjects(mut b: Builder, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range) {
+    let v = rules.stats.by_subject(data, query, range)
+    if v.empty {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    let head: [str; 4] = ["Subject", "Section", "Time", "Share"]
+    let table: Vec<str> = []
+    for s in v.subjects { table.push(sentence(head, [s.label.clone(), s.section.clone(), time_i(s.focused_s), percent(s.share)])) }
+    let section_head: [str; 3] = ["Section", "Time", "Share"]
+    let section_table: Vec<str> = []
+    for s in v.sections { section_table.push(sentence(section_head, [s.label.clone(), time_i(s.focused_s), percent(s.share)])) }
+    let in_sections = v.sections.len() > 1 || (v.sections.len() > 0 && v.sections[0].id != "")
+    // More subjects than a ring can name: it shows the sections instead, a few parts of the whole, and the bars above keep every subject.
+    let ring_of_sections = v.subjects.len() > scene.charts.SLICES && v.sections.len() > 1
+    let top_subject = if v.subjects.len() > 0 { "Most studied: ${scene.charts.isolate(v.subjects[0].label)}, ${time_i(v.subjects[0].focused_s)}." } else { "" }
+    let top_section = if v.sections.len() > 0 { "Most studied: ${scene.charts.isolate(v.sections[0].label)}, ${time_i(v.sections[0].focused_s)}." } else { "" }
+    let bars: Vec<scene.charts.Bar> = []
+    for s in v.subjects {
+        bars.push(scene.charts.Bar { label: s.label.clone(), value: mins(s.focused_s), color: .Some(rules.shell.ui_color(s.color)), note: .Some("${percent(s.share)} of the time") })
+    }
+    let name = rules.stats.csv_name(.TimeBySubject, range)
+    let section_name = rules.stats.csv_name(.TimeBySection, range)
+    b.figure(Figure {
+        id: "subjects"
+        title: "Time by subject"
+        chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Minutes, bars }))
+        table: copy_all(table)
+        what: "Time by subject"
+        csv_name: name.clone()
+        csv: rules.stats.subjects_csv(v)
+        rest: top_subject
+    })
+    if ring_of_sections {
+        let slices: Vec<scene.charts.Slice> = []
+        for i in 0..v.sections.len() {
+            let s = v.sections[i]
+            slices.push(scene.charts.Slice { label: s.label.clone(), value: mins(s.focused_s), color: if i % 2 == 0 { scene.charts.ACCENT } else { scene.charts.INK } })
+        }
+        b.figure(Figure {
+            id: "share"
+            title: "Share of the time by section"
+            chart: .Some(scene.charts.donut_chart(scene.charts.DonutSpec { cols: b.cols, unit: .Minutes, slices, center: .Some("in all") }))
+            table: copy_all(section_table)
+            what: "Share of the time by section"
+            csv_name: section_name.clone()
+            csv: rules.stats.sections_csv(v)
+            rest: top_section.clone()
+        })
+    } else {
+        let slices: Vec<scene.charts.Slice> = []
+        for s in v.subjects { slices.push(scene.charts.Slice { label: s.label.clone(), value: mins(s.focused_s), color: rules.shell.ui_color(s.color) }) }
+        b.figure(Figure {
+            id: "share"
+            title: "Share of the time"
+            chart: .Some(scene.charts.donut_chart(scene.charts.DonutSpec { cols: b.cols, unit: .Minutes, slices, center: .Some("in all") }))
+            table: copy_all(table)
+            what: "Share of the time"
+            csv_name: name.clone()
+            csv: rules.stats.subjects_csv(v)
+        })
+    }
+    if in_sections && !ring_of_sections {
+        let bars: Vec<scene.charts.Bar> = []
+        for s in v.sections { bars.push(scene.charts.Bar { label: s.label.clone(), value: mins(s.focused_s), note: .Some("${percent(s.share)} of the time") }) }
+        b.figure(Figure {
+            id: "sections"
+            title: "Time by section"
+            chart: .Some(scene.charts.bar_chart(scene.charts.BarSpec { cols: b.cols, unit: .Minutes, bars }))
+            table: copy_all(section_table)
+            what: "Time by section"
+            csv_name: section_name.clone()
+            csv: rules.stats.sections_csv(v)
+            rest: top_section.clone()
+        })
+    }
+}
+
+pub fn copy_all(list: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list { out.push(x.clone()) }
+    out
+}
+
+pub fn known(n: Option<f64>) -> str { if n is .Some(x) { time(x) } else { "" } }
+
+priv fn trend(mut b: Builder, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range) {
+    let v = rules.stats.trend(data, query, range)
+    if v.empty || v.days.len() == 0 {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    let daily = v.unit == .Day
+    let spans: Vec<scene.charts.Span> = []
+    for p in v.points { spans.push(scene.charts.Span { from: p.from.clone(), to: p.to.clone() }) }
+    let points = scene.charts.time_axis(spans, if daily { .Day } else { .Week })
+    let focused: Vec<Option<f64>> = []
+    // A day's column stands out once the day reached its goal.
+    let met: Vec<bool> = []
+    let goals: Vec<Option<f64>> = []
+    let averages: Vec<Option<f64>> = []
+    let has_goal = false
+    for i in 0..v.points.len() {
+        let p = v.points[i]
+        points[i].label = rules.shell_stats.bucket_text(p.from, p.to, v.unit)
+        focused.push(.Some(p.focused_s / 60.0))
+        let goal = p.goal_s ?? 0.0
+        met.push(!(p.goal_s is .None) && goal > 0.0 && p.focused_s >= goal)
+        goals.push(if p.goal_s is .Some(g) { .Some(g / 60.0) } else { .None })
+        if goal > 0.0 { has_goal = true }
+        averages.push(if p.average is .Some(a) { .Some(a / 60.0) } else { .None })
+    }
+    let top = 0
+    for i in 0..v.days.len() {
+        if v.days[i].focused_s > v.days[top].focused_s { top = i }
+    }
+    // Week by week the line is smoothed over 13 weeks, from the days themselves: single weeks jump about too much to show a direction.
+    let smooth: Vec<Option<f64>> = []
+    if !daily {
+        let day_at: Map<str, i64> = Map.new()
+        let each: Vec<f64> = []
+        for i in 0..v.days.len() {
+            day_at.insert(v.days[i].date.clone(), i.to_i64())
+            each.push(mins(v.days[i].focused_s))
+        }
+        let ends: Vec<i64> = []
+        for p in v.points { ends.push(day_at.get_view(p.to) ?? -1) }
+        smooth = scene.charts.trailing_mean(each, ends, SMOOTH_DAYS, SMOOTH_LEAST)
+    }
+    let table: Vec<str> = []
+    if daily {
+        let head: [str; 4] = ["Day", "Focused", "7-day average", "Goal"]
+        for p in v.points { table.push(sentence(head, [rules.shell_stats.day_words(p.from), time(p.focused_s), known(p.average), known(p.goal_s)])) }
+    } else {
+        let head: [str; 4] = ["Week", "Focused a day", "13-week average a day", "Goal a day"]
+        for i in 0..v.points.len() {
+            let p = v.points[i]
+            let line = if i < smooth.len() && smooth[i] is .Some(x) { scene.charts.amount(x, .Minutes) } else { "" }
+            table.push(sentence(head, [rules.shell_stats.span_text(p.from, p.to), time(p.focused_s), line, known(p.goal_s)]))
+        }
+    }
+    // The same three in both: the measure itself stands quiet, its smoothed line leads in ink, and the goal is the dashed straw line.
+    let series: Vec<scene.charts.LineSeries> = if daily {
+        [
+            scene.charts.LineSeries { name: "focused", shown: .Columns, values: focused, lit: met, lit_name: .Some("goal met") },
+            scene.charts.LineSeries { name: "7-day average", color: .Some(scene.charts.INK), values: averages },
+        ]
+    } else {
+        [
+            scene.charts.LineSeries { name: "week's average", shown: .Ground, values: focused },
+            scene.charts.LineSeries { name: SMOOTH_NAME, color: .Some(scene.charts.INK), values: smooth },
+        ]
+    }
+    let goal: Option<scene.charts.Goal> = if has_goal { .Some(scene.charts.Goal { name: if daily { "goal" } else { "goal a day" }, values: goals }) } else { .None }
+    let fit = b.fit(false)
+    b.figure(Figure {
+        id: "trend"
+        title: if daily { "Focused time each day" } else { "Focused time a day, week by week" }
+        chart: .Some(scene.charts.line_chart(scene.charts.LineSpec { cols: b.cols, unit: .Minutes, points, series, goal, fit }))
+        table
+        what: if daily { "Focused time each day" } else { "Focused time a day, week by week" }
+        csv_name: rules.stats.csv_name(.Trend, range)
+        csv: rules.stats.trend_csv(v)
+        rest: if rules.stats.is_filtered(query) {
+            "The goal is for the whole day, so it is hidden while a filter is on."
+        } else if daily {
+            ""
+        } else {
+            "Each week's average a day, and the line through the 13 weeks up to it."
+        }
+    })
+    // The calendar as weeks down and weekdays across, so its table stays short enough to walk through.
+    let weeks: Vec<str> = []
+    let week: str = ""
+    let cells: Vec<str> = []
+    let days: Vec<scene.charts.Day> = []
+    for d in v.days {
+        days.push(scene.charts.Day { date: d.date.clone(), label: rules.shell_stats.day_words(d.date), value: mins(d.focused_s) })
+        let monday = base.zone.monday_of(d.date)
+        if monday != week {
+            if cells.len() > 0 { weeks.push("Week of ${rules.shell_collection.day_text(week)}: ${std.text.join(cells, ", ")}") }
+            week = monday
+            cells = []
+        }
+        cells.push("${rules.stats.WEEKDAYS[(base.zone.weekday_of(d.date) - 1).to_u64()]} ${time_i(d.focused_s)}")
+    }
+    if cells.len() > 0 { weeks.push("Week of ${rules.shell_collection.day_text(week)}: ${std.text.join(cells, ", ")}") }
+    b.figure(Figure {
+        id: "calendar"
+        title: "Calendar"
+        layout: .Weeks
+        chart: .Some(scene.charts.calendar_heatmap(scene.charts.CalendarSpec { cols: b.cols, unit: .Minutes, days }))
+        table: weeks
+        what: "Calendar"
+        csv_name: rules.stats.csv_name(.Calendar, range)
+        csv: rules.stats.calendar_csv(v)
+        rest: "Most in a day: ${time_i(v.days[top].focused_s)}, ${rules.shell_stats.day_words(v.days[top].date)}."
+    })
+}
+
+priv fn lockin(mut b: Builder, fonts: Fonts, data: rules.StatsData, query: rules.stats.Query, range: rules.stats.Range, zone: base.zone.Zone) {
+    let v = rules.stats.lockin(data, query, range, zone)
+    if v.empty {
+        b.empty(scene.charts.EMPTY)
+        return
+    }
+    let facts: Vec<Fact> = []
+    if v.longest is .Some(l) {
+        facts.push(Fact { label: "Longest unbroken run", value: time(l.seconds), note: "${scene.charts.isolate(l.subject)}, ${rules.shell_collection.day_text(l.day)}" })
+    }
+    facts.push(Fact { label: "25 min or more", value: count(v.over25, "run"), note: "of ${v.runs}" })
+    facts.push(Fact { label: "60 min or more", value: count(v.over60, "run") })
+    facts.push(Fact { label: "90 min or more", value: count(v.over90, "run") })
+    b.facts(move facts, fonts)
+    let from: u64 = 0
+    for i in 0..rules.stats.RUN_MINS.len() {
+        if rules.stats.RUN_MINS[i] >= LOCKIN_MIN {
+            from = i
+            break
+        }
+    }
+    let bins: Vec<scene.charts.Bar> = []
+    let table: Vec<str> = []
+    let head: [str; 2] = ["Minutes", "Runs"]
+    for bin in v.bins {
+        let tick = bin.label.replace(" to ", "-").replace(" or more", "+").replace("Under ", "<")
+        bins.push(scene.charts.Bar { label: "${bin.label} min", tick: .Some(tick), value: bin.count.to_f64() })
+        table.push(sentence(head, [bin.label.clone(), "${bin.count}"]))
+    }
+    let fit = b.fit(false)
+    b.figure(Figure {
+        id: "runs"
+        title: "How long your runs last"
+        chart: .Some(scene.charts.histogram(scene.charts.HistogramSpec {
+            cols: b.cols
+            unit: .Count
+            bins
+            noun: .Some(scene.charts.Noun { one: "run", many: "runs" })
+            from
+            fit
+        }))
+        table
+        what: "How long your runs last"
+        csv_name: rules.stats.csv_name(.RunLengths, range)
+        csv: rules.stats.runs_csv(v)
+        rest: "Minutes without a break, and how many runs lasted that long. Runs of $LOCKIN_MIN minutes or more are solid."
+    })
+}
+
+/// The view under a tab. The Garden shows the garden as it stands; the others wait for the rows, say so when there are none, and ask for the range while
+/// it is not known.
+pub fn build(
+    want: Want,
+    fonts: Fonts,
+    data: Option<rules.StatsData>,
+    garden_now: Option<rules.Garden>,
+    query: rules.stats.Query,
+    range: Option<rules.stats.Range>,
+    zone: base.zone.Zone,
+) -> Page {
+    let cell = scene.charts.cell_size(want.scale)
+    let b = Builder {
+        parts: []
+        tops: []
+        y: PAD_TOP
+        width: want.width
+        room: want.room
+        cols: scene.charts.cols_for(want.width - RING, want.scale)
+        cell_h: cell.h.to_f64() / want.scale
+    }
+    if want.tab == TAB_GARDEN {
+        if garden_now is .Some(g) { app.stats_views.garden(mut b, fonts, g) }
+        return b.page()
+    }
+    let .Some(d) = data else { return b.page() }
+    if d.sessions.len() == 0 {
+        b.empty("Nothing to show yet. Sessions of 10 focused minutes or more show up here.")
+        return b.page()
+    }
+    if want.tab == TAB_RECORDS {
+        app.stats_views.records(mut b, d, query, zone)
+        return b.page()
+    }
+    let .Some(r) = range else {
+        b.empty(rules.shell_stats.range_ask(query.range.word(), query.from.clone() ?? "", query.to.clone() ?? "", d.today))
+        return b.page()
+    }
+    match want.tab {
+        0 => overview(mut b, d, query, r, zone)
+        1 => subjects(mut b, d, query, r)
+        2 => trend(mut b, d, query, r)
+        3 => lockin(mut b, fonts, d, query, r, zone)
+        4 => app.stats_views.blocked(mut b, fonts, d, query, r, zone)
+        5 => app.stats_views.rhythm(mut b, fonts, d, query, r, zone)
+        _ => app.stats_views.distraction(mut b, fonts, d, query, r, zone)
+    }
+    b.page()
+}
