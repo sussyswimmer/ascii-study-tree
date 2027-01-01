@@ -37,6 +37,26 @@ priv fn pictures() -> Vec<(str, str)> {
 ]
 }
 
+/// What is changed on the way in: a constant's name, what its file says, and what stands here instead. The link lock's extension is the other Tilth's too, and a
+/// browser knows an extension by its key and has room for one host of a name, so this one has its own of both and takes nothing from a Tilth installed beside it.
+priv fn changes() -> Vec<(str, str, str)> {
+    [
+    ("LINK_MANIFEST", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy2Clzd/WHi6pG+XvJUUAAC098QYHjWCsZGYpgFA8FNkgHRCiwH1T6jjhh6RCALr9YpBXysoKOZM+Xg33An9wt2xr2o05tBaVVv4ez1LmxZ56sR31nSq34N18OWpvPsW09joTTNu1BuK1vkyzripiUCtGcU2Q6sniMRHI4NapPq0mH81XNcSQcVOPM2PX0BDIjC8Bh2joMXo0X0arHQgevgM/DTC7MS3QLbBElHNAWpVNeXhJXmRRxaCZ9dWW9rcf/we97mz4Onedy+OcRTHKCCC3ulceBd3Ity8PudNotLKGdDOMsRE6uASfQCMXPwIM7k1zvvm+iinIhB8Jr4OEiwIDAQAB", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuQKleM/y+l/PUjfcVbL+R/gMapAm2UV3Wy5dhXOAQPklucmXxTdoxZVxt+plTQSQX0UsSHckHJPxSxtQ3te3Y8eR62CW/OjQnMGX6gkzpnaLJeDapLL5iSoOkLNFSRMAZ9coGQGrZj1iILiKqkqvKYzqNQ/ZBI1mL7zW7Yr6VXhb3U6p29d0D0rQtMFD/1nrFemIYbAxoq6i1MSvHYG+5pFgocSoRucX6hz1O5IzOzMV+mY5mZ5aN2g5PlkKt+cuVuzUMfvdCpaRsOhctBk7oNjyApAKzR3FzuZ5KIBbOSLaK4DBAK0TKtJvKI9XlJ5DayNDDhhtQtBKHY/qYPA2yQIDAQAB"),
+    ("LINK_WORKER", "const HOST = \"com.tilth.app\";", "const HOST = \"com.tilth.app.blood\";"),
+]
+}
+
+/// The file as it is carried. A change that no longer finds its words, or finds them twice, is none at all.
+priv fn carried(name: str, text: str) -> Option<str> {
+    let out = text.clone()
+    for (of, from, to) in changes() {
+        if of != name { continue }
+        if std.text.count(out, from) != 1 { return .None }
+        out = std.text.replace(out, from, to)
+    }
+    .Some(out)
+}
+
 // The bytes as a literal holds them.
 priv fn escaped(bytes: [u8]) -> str {
     let out = ""
@@ -52,7 +72,10 @@ pub fn main() -> u8 {
         try {
             let out = "/// Written by tools/embed. Do not edit.\nnamespace assets\n"
             for t in texts() {
-                let text = std.sys.Fs.read_text(t.1)?
+                let Some(text) = carried(t.0, std.sys.Fs.read_text(t.1)?) else {
+                    std.sys.Stdio.eprintln("embed: ${t.1} no longer holds what is changed in it here; see changes()")
+                    return 1
+                }
                 out = "$out\n/// ${t.1}\npub const ${t.0}: str = r##\"$text\"##\n"
             }
             for t in pictures() {

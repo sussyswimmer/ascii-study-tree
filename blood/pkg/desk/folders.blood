@@ -5,7 +5,7 @@ namespace desk.folders
 /// This Tilth's own name among programs: its folder under the apps' data, with the garden, its backups and the lock that one copy runs at a time in it, and what
 /// pipes and a Mac's bundle are called by. The Tilth that is installed today is another program, with its garden in `com.tilth.app`, and the two must never open
 /// each other's: one would write into a garden that the other holds open. Until this one takes its place it keeps a folder, and every name the system remembers,
-/// of its own. `desk.h` has the same name for C. The one name that is not ours to choose is the browser's (`link.setup.HOST_NAME`).
+/// of its own. `desk.h` has the same name for C, and the browser's side of the link lock calls it by the same (`link.setup.HOST_NAME`).
 pub const APP_ID: str = "com.tilth.app.blood"
 /// What the system lists this Tilth as where it starts programs at login.
 pub const APP_NAME: str = "Tilth Blood"

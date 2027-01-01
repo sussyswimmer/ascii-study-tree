@@ -1364,7 +1364,7 @@ pub const LINK_MANIFEST: str = r##"{
   "name": "Tilth link lock",
   "version": "1",
   "description": "Keeps you on the link you chose in Tilth until you unlock it. It talks to the Tilth app on this computer and to nothing else.",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy2Clzd/WHi6pG+XvJUUAAC098QYHjWCsZGYpgFA8FNkgHRCiwH1T6jjhh6RCALr9YpBXysoKOZM+Xg33An9wt2xr2o05tBaVVv4ez1LmxZ56sR31nSq34N18OWpvPsW09joTTNu1BuK1vkyzripiUCtGcU2Q6sniMRHI4NapPq0mH81XNcSQcVOPM2PX0BDIjC8Bh2joMXo0X0arHQgevgM/DTC7MS3QLbBElHNAWpVNeXhJXmRRxaCZ9dWW9rcf/we97mz4Onedy+OcRTHKCCC3ulceBd3Ity8PudNotLKGdDOMsRE6uASfQCMXPwIM7k1zvvm+iinIhB8Jr4OEiwIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuQKleM/y+l/PUjfcVbL+R/gMapAm2UV3Wy5dhXOAQPklucmXxTdoxZVxt+plTQSQX0UsSHckHJPxSxtQ3te3Y8eR62CW/OjQnMGX6gkzpnaLJeDapLL5iSoOkLNFSRMAZ9coGQGrZj1iILiKqkqvKYzqNQ/ZBI1mL7zW7Yr6VXhb3U6p29d0D0rQtMFD/1nrFemIYbAxoq6i1MSvHYG+5pFgocSoRucX6hz1O5IzOzMV+mY5mZ5aN2g5PlkKt+cuVuzUMfvdCpaRsOhctBk7oNjyApAKzR3FzuZ5KIBbOSLaK4DBAK0TKtJvKI9XlJ5DayNDDhhtQtBKHY/qYPA2yQIDAQAB",
   "minimum_chrome_version": "120",
   "permissions": ["alarms", "nativeMessaging", "tabs", "webNavigation"],
   "background": { "service_worker": "worker.js", "type": "module" },
@@ -1391,7 +1391,7 @@ pub const LINK_WORKER: str = r##"// Tilth's link lock in the browser (spec 2.16)
 
 import { onLink, readLink } from "./link.js";
 
-const HOST = "com.tilth.app";
+const HOST = "com.tilth.app.blood";
 /** Tilth may start at any time and cannot call the browser, so the browser tries: every half minute, and when tabs change, at most this often. */
 const TRY_EVERY_MS = 10_000;
 const LOOK_EVERY_MS = 1_000;

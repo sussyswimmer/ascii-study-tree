@@ -9,10 +9,10 @@
 /// - Chrome, Edge, Brave and Chromium. Safari and Firefox have no such extension.
 namespace link.setup
 
-/// What the extension calls the host.
-pub const HOST_NAME: str = "com.tilth.app"
+/// What the extension calls the host: this Tilth's own, so that the one it was rebuilt from keeps its notes (tools/embed puts it in the extension).
+pub const HOST_NAME: str = desk.folders.APP_ID
 /// The extension's id, which follows from the key in its manifest.
-pub const EXTENSION: str = "ancjjjnjhjpdjpbbhbeoceehfkcabobj"
+pub const EXTENSION: str = "dhmmlndbbjjafafjagflmcekgekdccbg"
 /// In the data folder. The user sees its name.
 pub const FOLDER: str = "Tilth link lock"
 

@@ -44,7 +44,7 @@ test "only a browser that is there is told" {
         // Never set up, so a launch writes nothing.
         assert !tell(chrome, "{}", .None, false)?
         assert tell(chrome, "{}", .None, true)?
-        let file = desk.folders.under(chrome, "NativeMessagingHosts/com.tilth.app.json")
+        let file = desk.folders.under(chrome, "NativeMessagingHosts/$HOST_NAME.json")
         let ours: Option<Vec<u8>> = .Some(b"{}".to_vec())
         assert tell(chrome, "{\"path\":\"moved\"}", ours, false)?
         assert std.sys.Fs.read_text(file)? == "{\"path\":\"moved\"}"
@@ -77,7 +77,7 @@ test "setting up writes for the browsers of this user, and a launch puts right w
             assert said == NO_BROWSER
             std.sys.Fs.make_dir_all(desk.folders.under(config, "chromium"))?
             assert set_up(dir)? == desk.folders.under(dir, FOLDER)
-            let file = desk.folders.under(config, "chromium/NativeMessagingHosts/com.tilth.app.json")
+            let file = desk.folders.under(config, "chromium/NativeMessagingHosts/$HOST_NAME.json")
             assert std.sys.Fs.read_text(file)? == note(desk.exe())
             assert kind(desk.folders.under(config, "google-chrome")) is .None
             // Tilth is somewhere else now, and the extension is an older one.
@@ -113,17 +113,25 @@ test "the folder is shown by what the system has for it" {
     assert shown_by(false, "/data/Tilth link lock") == linux
 }
 
-test "the uninstaller clears the same keys" {
+test "both Tilths know the same browsers" {
     provide { std.sys.Host } {
         let hooks = std.sys.Fs.read_text("../src-tauri/installer/hooks.nsh")?
-        for key in keys() { assert hooks.contains("DeleteRegKey HKCU \"$key\\$HOST_NAME\"") }
+        for key in keys() { assert hooks.contains("DeleteRegKey HKCU \"$key\\com.tilth.app\"") }
     }
 }
 
 test "the extension and the app agree" {
     provide { std.sys.Host } {
-        // What is carried is what the folder has.
-        for (name, bytes) in files() { assert std.sys.Fs.read("../extension/$name")? == bytes }
+        // What is carried is what the folder has, but for this Tilth's own key and host: a line each.
+        for (name, bytes) in files() {
+            let there = std.sys.Fs.read("../extension/$name")?
+            if name != "manifest.json" && name != "worker.js" { assert there == bytes; continue }
+            let theirs = std.text.from_utf8_lossy(there).split("\n")
+            let ours = std.text.from_utf8_lossy(bytes).split("\n")
+            let changed = 0u64
+            for i in 0..theirs.len() { if theirs[i] != ours[i] { changed = changed + 1 } }
+            assert theirs.len() == ours.len() && changed == 1
+        }
     }
     let manifest = std.json.Value.parse(assets.LINK_MANIFEST)?
     // A browser makes an extension's id from its key: the first 16 bytes of its hash, each half a letter from a to p.
@@ -135,8 +143,9 @@ test "the extension and the app agree" {
     }
     std.test.assert_eq("the id", std.text.from_utf8_lossy(id), EXTENSION)
     assert assets.LINK_WORKER.contains("\"$HOST_NAME\"")
-    // Ours follows the folder, and the browser's does not.
-    assert HOST_NAME == "com.tilth.app"
+    // Nothing of the Tilth this one was rebuilt from: neither its host nor its extension.
+    assert HOST_NAME != "com.tilth.app" && EXTENSION != "ancjjjnjhjpdjpbbhbeoceehfkcabobj"
+    assert !assets.LINK_WORKER.contains("\"com.tilth.app\"")
 
     let asked: Vec<str> = []
     let list = manifest.get("permissions")?
