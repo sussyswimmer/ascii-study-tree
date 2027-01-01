@@ -198,7 +198,12 @@ pub struct Sown {
 /// cap. Its slot is the number of plants the garden has ever had. A lucky visitor here when the session ended lends its luck. The backfill owes no legendary and
 /// has no luck: its `owing` is none. None, with nothing written, when the session has a plant.
 pub fn plant_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, now: i64) -> Option<rules.Planted> needs { std.sys.Fs } fails { rules.names.Refused } {
-    if s.present("SELECT 1 FROM plants WHERE session_id = ?1", [store.text(sown.id)])? { return .None }
+    let plants = plants_ever(mut s)?
+    plant_among_tx(mut s, sown, owing, now, mut plants)?
+}
+
+// Every plant the garden has ever had, as the roll weighs them.
+priv fn plants_ever(mut s: store.Store) -> Vec<rules.plants.PlantLike> needs { std.sys.Fs } fails { rules.names.Refused } {
     let rows = s.rows("SELECT species, rarity, planted_at, deleted_at FROM plants", [])?
     let plants: Vec<rules.plants.PlantLike> = []
     for i in 0..rows.len() {
@@ -206,8 +211,14 @@ pub fn plant_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, n
         let rarity = rules.parse_rarity(rows.text(i, 1)?) ?? .Common
         plants.push(rules.plants.PlantLike { species: rows.text(i, 0)?, rarity, planted_at: rows.int(i, 2)?, deleted_at: rows.opt_int(i, 3)? })
     }
+    plants
+}
+
+// `plant_tx` among `plants`, all the garden has ever had. The new one joins them, so a long backfill reads them once.
+priv fn plant_among_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, now: i64, mut plants: Vec<rules.plants.PlantLike>) -> Option<rules.Planted> needs { std.sys.Fs } fails { rules.names.Refused } {
+    if s.present("SELECT 1 FROM plants WHERE session_id = ?1", [store.text(sown.id)])? { return .None }
     let input = rules.plants.PlantInput {
-        session_id: sown.id.clone(), longest_run_s: sown.longest_run_s, planted_at: sown.ended_at, plants, legendaries: false, best_streak: 0, total_s: 0,
+        session_id: sown.id.clone(), longest_run_s: sown.longest_run_s, planted_at: sown.ended_at, plants: std.mem.take(mut plants), legendaries: false, best_streak: 0, total_s: 0,
     }
     if owing is .Some(today) {
         input.legendaries = true
@@ -216,6 +227,7 @@ pub fn plant_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, n
         if visit(mut s, sown.ended_at)? is .Some(v) { input.luck = v.luck.to_u32() }
     }
     let pick = rules.plants.choose_plant(rules.plants.species_catalog(), input, s.zone)
+    plants = std.mem.take(mut input.plants)
     let id = s.new_id(now)
     s.run(
         "INSERT INTO plants (id, session_id, species, rarity, slot, planted_at, updated_at, deleted_at, device_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
@@ -224,6 +236,7 @@ pub fn plant_tx(mut s: store.Store, sown: store.days.Sown, owing: Option<str>, n
             store.int(now), store.text(s.device_id),
         ],
     )?
+    plants.push(rules.plants.PlantLike { species: pick.species.clone(), rarity: pick.rarity, planted_at: sown.ended_at, deleted_at: .None })
     let is_new = unlock_tx(mut s, .Species, pick.species, sown.ended_at)?
     .Some(rules.Planted {
         id,
@@ -245,8 +258,9 @@ pub fn catch_up_tx(mut s: store.Store, now: i64) -> i64 needs { std.sys.Fs } fai
          WHERE status = 'planted' AND id NOT IN (SELECT session_id FROM plants WHERE session_id IS NOT NULL) ORDER BY ended, id",
         [],
     )?
+    let plants: Vec<rules.plants.PlantLike> = if rows.len() == 0 { [] } else { plants_ever(mut s)? }
     for i in 0..rows.len() {
-        let _ = plant_tx(mut s, Sown { id: rows.text(i, 0)?, longest_run_s: rows.int(i, 1)?, ended_at: rows.int(i, 2)? }, .None, now)?
+        let _ = plant_among_tx(mut s, Sown { id: rows.text(i, 0)?, longest_run_s: rows.int(i, 1)?, ended_at: rows.int(i, 2)? }, .None, now, mut plants)?
     }
     unlock_by_hours_tx(mut s, now)?
     rows.len().to_i64()

@@ -617,6 +617,46 @@ priv fn planted_rarities(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fa
     out
 }
 
+// `n` old sessions, 7 hours apart, each with a run long enough for an epic.
+priv fn old_years(mut s: store.Store, n: i64) needs { std.sys.Fs } fails { rules.names.Refused } {
+    let econ = add_subject(mut s, "Econ")?
+    s.write(|mut w: store.Store| { for i: i64 in 0..n { old_session(mut w, econ, "old${i}", T0 + i * 7 * HOUR_MS, 5400)? } })?
+}
+
+priv fn plants_told(mut s: store.Store) -> Vec<str> needs { std.sys.Fs } fails { rules.names.Refused } {
+    let out: Vec<str> = []
+    for p in store.rows.plants(mut s)? { out.push("${p.slot} ${p.session_id} ${p.species} ${p.rarity.word()} ${p.planted_at}") }
+    out
+}
+
+test "years of old sessions are planted at once as they would be one by one, and soon" {
+    provide { std.sys.Host } {
+        let all = garden()?
+        defer store.Store.close(move all)
+        let each = garden()?
+        defer store.Store.close(move each)
+        old_years(mut all, 300)?
+        old_years(mut each, 300)?
+        let now = T0 + 300 * 7 * HOUR_MS
+        assert store.days.catch_up(mut all, now)? == 300
+        for i: i64 in 0..300 {
+            let sown = store.days.Sown { id: "old${i}", longest_run_s: 5400, ended_at: T0 + i * 7 * HOUR_MS }
+            assert store.days.plant_tx(mut each, sown, .None, now)?.is_some()
+        }
+        assert plants_told(mut all)? == plants_told(mut each)?
+        assert planted_rarities(mut all)?.contains("epic")
+
+        let years = garden()?
+        defer store.Store.close(move years)
+        old_years(mut years, 3000)?
+        let t0 = std.sys.Clock.now()
+        assert store.days.catch_up(mut years, T0 + 3000 * 7 * HOUR_MS)? == 3000
+        let took = (std.sys.Clock.now() - t0).to_f64() / 1e6
+        // Reading every plant again for each session took several times this.
+        assert took < 4000.0 * base.yardstick.slowness_now()
+    }
+}
+
 test "old sessions are planted in the order they ended, at most two epics a local week" {
     let ids = epic_ids("week", 4)
     // Friday, Friday, then half past 13 and 14 UTC on Sunday: in the second zone the last is on Monday.

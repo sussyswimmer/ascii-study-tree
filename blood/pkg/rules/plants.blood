@@ -389,7 +389,7 @@ pub struct Chosen { species: str, rarity: rules.Rarity, slot: i64 }
 pub fn choose_plant(c: rules.plants.SpeciesCatalog, input: rules.plants.PlantInput, zone: base.zone.Zone) -> rules.plants.Chosen {
     let slot = input.plants.len().to_i64()
     let found: Set<str> = Set.new()
-    for p in input.plants { found.insert(p.species.clone()) }
+    for p in input.plants { if !found.contains(p.species) { found.insert(p.species.clone()) } }
     let owed: Vec<str> = []
     if input.legendaries { owed = owed_legendaries(c, input.best_streak, input.total_s, found) }
     let epics = epics_in_week(input.plants, input.planted_at, zone)
