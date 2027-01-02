@@ -38,7 +38,7 @@ The same for every folder in `pkg`, and for `app`. Most tests hold the port to n
 
 - **macOS**: it needs macOS 15, where the other one runs from 13. GitHub tries it on macOS 26 only.
 - **Linux**: no screen reader. Under X11, input methods such as IBus and Fcitx do not reach the text fields, so Chinese or Vietnamese cannot be typed with one. Names in those scripts show, import and sort as they should.
-- **Dates** in Stats are typed as `YYYY-MM-DD`, with no calendar to pick from.
+- **Dates** in Stats are typed as `YYYY-MM-DD` or picked from a small calendar of its own, not the system's.
 - **Windows** is experimental in Blood itself.
 
 These come from Blood 0.0.30 and its window library.
