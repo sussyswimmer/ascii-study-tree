@@ -540,7 +540,7 @@ priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         s.composer.busy = false
         s.composer.field_focus = false
         close_slip(mut s)
-        if had { give(mut s, mut cmds, bar_id()) }
+        if had { app.card_focus.pass(mut s, bar_id(), mut cmds) }
     }
     if open is .Some(o) {
         let now = s.wall_ms
@@ -670,7 +670,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
                 close_slip(mut s)
             } else {
                 open_slip(mut s)
-                if s.link.browser is .Some(_) { cmds.focus(link_field_id()) } else { give(mut s, mut cmds, set_up_id()) }
+                if s.link.browser is .Some(_) { cmds.focus(link_field_id()) } else { app.card_focus.hand(mut s, link_button_id(), set_up_id(), mut cmds) }
             }
         }
         .LinkTyped(text) => {
@@ -682,7 +682,9 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .LinkClose => {
             close_slip(mut s)
             s.composer.error = ""
-            give(mut s, mut cmds, link_button_id())
+            // Escape does this too, from wherever the keyboard is: only a Close that was seen held down is the pointer's doing.
+            app.card_focus.note(mut s, slip_close_id(), [s.focus_seen])
+            app.card_focus.arrive(mut s, link_button_id(), mut cmds)
         }
         .LinkGone => {
             slip_gone(mut s, mut cmds)
@@ -776,7 +778,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
                     s.composer.text = ""
                     s.composer.picked = .None
                     s.composer.list_open = false
-                    give(mut s, mut cmds, bar_id())
+                    app.card_focus.pass(mut s, bar_id(), mut cmds)
                 }
                 .Bad(why) => { s.composer.error = why }
             }
@@ -786,7 +788,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             match move a {
                 .Good(.Stopped(st)) => {
                     stopped(mut s, st, mut cmds)
-                    give(mut s, mut cmds, bar_id())
+                    app.card_focus.pass(mut s, bar_id(), mut cmds)
                 }
                 .Good(_) => {}
                 .Bad(why) => { s.composer.error = why }
@@ -803,20 +805,13 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             s.composer.busy = false
             match move a {
                 // The button goes with what it did: the keyboard stays at the composer.
-                .Good(_) => give(mut s, mut cmds, bar_id())
+                .Good(_) => app.card_focus.pass(mut s, bar_id(), mut cmds)
                 .Bad(why) => { s.composer.link_error = why }
             }
         }
         _ => {}
     }
     look(mut s, mut cmds)
-}
-
-/// Gives the keyboard to a part of the composer that is not typed in. Where the pointer had put the keyboard where it was, a press of
-/// the pointer is what moved it on, and no ring shows for that: the window is told so when it has moved (`app.card_focus.look`).
-priv fn give(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, to: ui.Id) {
-    if s.card_focus.by_hand { s.card_focus.quiet = to }
-    cmds.focus(to)
 }
 
 /// Puts the keyboard in the composer: in the question, or with a session running on the bar itself, not Stop, because the keys that asked may

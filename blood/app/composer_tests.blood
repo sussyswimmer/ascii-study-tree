@@ -173,17 +173,26 @@ test "composer Start held down is its own fill under the press, not its lit look
 test "composer what a press of the pointer hands the keyboard to shows no ring" {
     let (s, _d) = at_rest()
     s.link.browser = .None
-    s.card_focus.by_hand = true
+    s.card_focus.held = link_button_id()
     let a = raw(mut s, .LinkToggle)
     assert a.focus == .Some(set_up_id()) && s.card_focus.quiet == set_up_id()
     s.card_focus.quiet = ui.Id.none()
+    s.card_focus.held = slip_close_id()
     let b = raw(mut s, .LinkClose)
     assert b.focus == .Some(link_button_id()) && s.card_focus.quiet == link_button_id()
-    // From the keyboard the ring shows.
-    s.card_focus.by_hand = false
+    // From the keyboard the ring shows, whatever the pointer did before: Enter on the link's button, and Escape from the slip.
+    s.card_focus.held = ui.Id.none()
+    s.card_focus.by_hand = true
     s.card_focus.quiet = ui.Id.none()
+    s.focus_seen = link_button_id()
     let c = raw(mut s, .LinkToggle)
     assert c.focus == .Some(set_up_id()) && s.card_focus.quiet.is_none()
+    s.focus_seen = set_up_id()
+    let e = raw(mut s, .LinkClose)
+    assert e.focus == .Some(link_button_id()) && s.card_focus.quiet.is_none()
+    // A session that has begun hands it to the bar, without a ring where the pointer had put the keyboard where it was.
+    let f = answered(mut s, "start", .Good(.Done))
+    assert f.focus == .Some(bar_id()) && s.card_focus.quiet == bar_id()
 }
 
 test "composer at rest: the chip names what Start starts, and every part says what it is" {
@@ -550,15 +559,6 @@ test "composer the link's slip: a link, Whole site, and Start locks the session 
     assert d.world.link.phase is .On
 }
 
-test "composer a link to a front page stands for its whole site" {
-    let (s, d) = at_rest()
-    d.press(mut s, link_button_id())
-    d.typed(mut s, "example.com")
-    assert d.says(whole_id()).contains("checked") && d.says(whole_id()).contains("dimmed") && !s.composer.whole
-    d.press(mut s, whole_id())
-    assert !s.composer.whole
-}
-
 test "composer the link's field wears the ring every field wears while it has the keyboard, over the slip" {
     let (s, d) = at_rest()
     d.press(mut s, link_button_id())
@@ -574,6 +574,15 @@ test "composer the link's field wears the ring every field wears while it has th
     assert app.field_ring.look(mut s, d.w)
     d.show(mut s)
     assert !d.has(app.over_at("field-ring").child("ring"))
+}
+
+test "composer a link to a front page stands for its whole site" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    d.typed(mut s, "example.com")
+    assert d.says(whole_id()).contains("checked") && d.says(whole_id()).contains("dimmed") && !s.composer.whole
+    d.press(mut s, whole_id())
+    assert !s.composer.whole
 }
 
 test "composer what is not a link starts nothing and says so in the slip" {
