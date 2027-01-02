@@ -99,8 +99,8 @@ priv fn field(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, value: st
 }
 
 /// A box that opens a list of sections under itself: it shows the one picked, and a small arrow. Its press, focus and name are "action".
-priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str, w: ui.Sizing, h: f32, who: app.onboarding.Pick) {
-    v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
+priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str, w: f32, h: f32, who: app.onboarding.Pick) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.field() })
         v.button_box("action", "", .Fill, .Fill, st, app.onboarding.Msg.OpenPick { who, x: 24.0, y: 24.0 })
@@ -119,8 +119,9 @@ priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str,
         let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 12.0, bottom: 0.0 }, clip_children: true })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.decorative()
-            let clip = v.style(ui.Style { clip_children: true })
-            v.row("clip", ui.Box { style: clip, w: .Fill, h: .Hug }) { mut v => app.kit.text(mut v, "word", word, app.theme.body()) }
+            // A name too long for the box ends in three dots, on the one line. Its room is the page's: 13 before it and 31 after.
+            let room = w - 44.0
+            v.row("clip", ui.Box { w: .Fill, h: .Hug }) { mut v => app.kit.text(mut v, "word", app.kit.clipped(mut v, word, app.theme.sans(app.theme.T_BODY), room), app.theme.body()) }
             v.canvas_static("arrow", ui.Size { w: 10.0, h: 6.0 }) { mut c => app.kit.paint_path(mut c, "M1 1l4 4 4-4", 1.0, 1.8, app.theme.ink2()) }
         }
     }
@@ -224,7 +225,7 @@ priv fn subject_row(s: app.State, mut v: ui.View<app.onboarding.Msg>, row: rules
                 field(mut v, "name", "Subject name", row.name, "", .Fill, app.theme.FIELD_H, false, wrong is .Some(_), { (move t: str) -> app.onboarding.Msg => app.onboarding.Msg.RowName { key, name: move t } }, .None)
                 if s.onboarding.draft.sections.len() > 0 {
                     let now = app.onboarding.section_known(s, row.section)
-                    pick(mut v, "pick", "Section for ${spoken(row.name, "this subject")}", section_name(s, now), .Fixed(150.0), app.theme.FIELD_H, .Row(key))
+                    pick(mut v, "pick", "Section for ${spoken(row.name, "this subject")}", section_name(s, now), 150.0, app.theme.FIELD_H, .Row(key))
                 }
                 app.kit.button_named(mut v, "remove", "Remove", "Remove ${spoken(row.name, "this subject")}", app.kit.Btn { kind: .Quiet, small: true }, app.onboarding.Msg.RemoveRow(key))
             }
@@ -303,7 +304,7 @@ priv fn subjects(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool, 
         field(mut v, "name", "Add a subject", s.onboarding.entry, "A subject, then Enter", .Fill, tall, false, false, typed, .Some(app.onboarding.Msg.Add))
         if s.onboarding.draft.sections.len() > 0 {
             let now = app.onboarding.section_known(s, s.onboarding.into)
-            pick(mut v, "pick", "Section for new subjects", section_name(s, now), .Fixed(117.0), tall, .Entry)
+            pick(mut v, "pick", "Section for new subjects", section_name(s, now), 117.0, tall, .Entry)
         }
         app.kit.button(mut v, "add", "Add", app.kit.Btn { h: tall }, app.onboarding.Msg.Add)
     }

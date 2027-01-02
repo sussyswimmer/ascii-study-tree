@@ -324,6 +324,20 @@ test "sections are added, picked for new subjects and for a row, renamed and rem
     d.w.input_with(mut s, .Commit { text: " DP" }, garden_draw, drive)
     d.settle(mut s)
     assert d.speak(app.onboarding_draw.pick_id(.Row(3))) == "Section for Math, button, IB DP"
+    // A long one is one line in the lists, cut short of the arrow.
+    d.w.input_with(mut s, .Commit { text: " Further Mathematics" }, garden_draw, drive)
+    d.press(mut s, app.onboarding_draw.pick_id(.Entry))
+    d.key(mut s, .Up)
+    d.key(mut s, .Enter)
+    for who in [app.onboarding.Pick.Entry, app.onboarding.Pick.Row(3)] {
+        let id = app.onboarding_draw.pick_id(who)
+        assert d.speak(id).contains("IB DP Further Mathematics")
+        let box = d.at(id)
+        let face = (match who { .Entry => app.onboarding_draw.card_id().child("entry"), .Row(k) => app.onboarding_draw.row_id(k).child("in").child("line") }).child("pick").child("face")
+        let word = d.at(face.child("clip").child("word"))
+        assert word.h < 24.0 && word.x + word.w <= d.at(face.child("arrow")).x - 8.0
+        assert (word.y + word.h / 2.0 - box.y - box.h / 2.0).abs() <= 1.0
+    }
     // Removing a section leaves its subjects, in no section, and the keyboard goes to the box.
     d.press(mut s, app.onboarding_draw.remove_group_id(2))
     assert s.onboarding.draft.sections.len() == 1 && s.onboarding.draft.subjects.len() == 2
