@@ -311,7 +311,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
     let inner = room - 2.0 * PAD_X
     let form_w = inner - 2.0 * FORM_PAD
     let id = x.id.clone()
-    let st = v.style(ui.Style { pad: ui.Insets { left: PAD_X, top: 12.0, right: PAD_X, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line()) })
+    let st = v.style(ui.Style { pad: ui.Insets { left: PAD_X, top: 12.0, right: PAD_X, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line_raised()) })
     v.col(x.id, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label("$name, $mins")
         // Its subject with its colour, or a ring and the word where no rule named one; then its focused minutes.

@@ -451,7 +451,7 @@ priv fn titles(s: app.State, mut v: ui.View<app.onboarding.Msg>, short: bool) {
     title(mut v, short, rules.mac.TITLES_TITLE, rules.mac.titles_lede(list))
     gap(mut v, "g-points", between - 2.0)
     // What the permission does and does not allow: three short lines, each behind a small mark of the garden's kind.
-    let frame = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line()), bg: .Some(app.theme.raise()) })
+    let frame = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line_raised()), bg: .Some(app.theme.raise()) })
     v.col("points", ui.Box { style: frame, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
         for i in 0..rules.mac.TITLES_POINTS.len() {
             v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>

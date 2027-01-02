@@ -306,7 +306,7 @@ priv fn status_box(mut v: ui.View<Msg>, key: str, b: rules.blocking.Blocking, ro
     let st = v.style(ui.Style {
         radius: app.theme.R_CTL
         border_w: if held { 0.0 } else { 1.0 }
-        border: .Some(if held { ui.Color.clear() } else { app.theme.line() })
+        border: .Some(if held { ui.Color.clear() } else { app.theme.line_raised() })
         bg: .Some(if held { app.theme.warn_ground() } else { app.theme.raise() })
         clip_children: true
     })

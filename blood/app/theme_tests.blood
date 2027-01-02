@@ -113,3 +113,9 @@ test "a button that can do nothing is as dim as on a page, and its word stays ap
     // A look with nothing behind its word has nothing behind it here either.
     assert dead(ui.Style { color: .Some(ink()) }, DEAD).bg is .None
 }
+
+test "a raised slip's hairline is the line laid over the slip" {
+    // rgba(236, 229, 214, 0.1) over the ground and over a raised slip.
+    assert apart(line(), 36u8, 35u8, 31u8) <= 1.5
+    assert apart(line_raised(), 45u8, 42u8, 39u8) <= 1.5
+}

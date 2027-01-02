@@ -92,7 +92,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
     let .Some(c) = chosen else { return }
     let importing = d.stage is .Importing(_)
     v.spacer("ask-air", .Fill, .Fixed(4.0))
-    let box = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line()) })
+    let box = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line_raised()) })
     v.col("ask", ui.Box { style: box, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label("Import ${c.name}")
         let name = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.semi(app.theme.T_BODY) }, app.theme.ink()), c.name))

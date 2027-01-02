@@ -50,6 +50,8 @@ pub const LIT: f32 = 0.16
 /// Bone laid over `bg` at `share`, mixed as a page mixes it. The tokens above with a ground of their own.
 pub fn over(bg: ui.Color, share: f32) -> ui.Color { ui.Color.over_srgb(bg, ink(), share) }
 pub fn line() -> ui.Color { over(ground(), LINE) }
+/// The hairline round a raised slip: it lies over the slip's own ground, so it is lighter than the line on the card.
+pub fn line_raised() -> ui.Color { over(raise(), LINE) }
 pub fn line2() -> ui.Color { over(ground(), LINE_2) }
 pub fn hover() -> ui.Color { over(ground(), HOVER) }
 pub fn press() -> ui.Color { over(ground(), PRESS) }

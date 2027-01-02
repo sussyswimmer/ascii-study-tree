@@ -226,7 +226,7 @@ pub const PAD: f32 = 12.0
 /// Its fields are "name" / "field" / "in" and "words" / "field" / "in" (on an app: "words" / "pick" / "field" / "in"), its choice "match" / "pick" /
 /// "action", and its buttons "acts" / "save" / "action" and "acts" / "cancel" / "action".
 pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.App>>, add: str) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line()), bg: .Some(app.theme.raise()) })
+    let st = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line_raised()), bg: .Some(app.theme.raise()) })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label(match f.rule { .Some(r) => "Edit ${r.label}", .None => add.clone() })
         // The hint comes right under the words unless something is said between them.
