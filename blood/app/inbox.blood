@@ -160,6 +160,12 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 
 priv const PAD_X: f32 = 14.0
 priv const FORM_PAD: f32 = 12.0
+priv const FORM_SAID: f32 = 10.0
+/// The room over a form's buttons. The row over them has less of its own, and the two are one gap.
+pub const FOOT_LEAD: f32 = 12.0
+/// The room over the slider and under it, as the original's range control stands in its line.
+priv const RANGE_OVER: f32 = 8.0
+priv const RANGE_UNDER: f32 = 5.3
 /// The slider is drawn as the system's own range control is on a dark page, in the shell's ink: a knob of 16 on a groove of 8, the groove
 /// grey past the knob with a lighter line round it.
 priv const THUMB: f32 = 16.0
@@ -221,12 +227,11 @@ priv fn picker(mut v: ui.View<Msg>, id: str, label: str, pick: str, live: [rules
         }
         select(mut v, id, label, pick_name(pick, live), open, room - 74.0)
     }
-    v.spacer("pick-under", .Fill, .Fixed(8.0))
 }
 
 /// The foot of a form: what it does, and Cancel. Escape on either backs out of the form.
 priv fn foot(mut v: ui.View<Msg>, id: str, word: str, kind: app.kit.Kind, dead: bool) {
-    v.spacer("foot-lead", .Fill, .Fixed(12.0))
+    v.spacer("foot-lead", .Fill, .Fixed(FOOT_LEAD))
     v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         app.kit.button_esc(mut v, "go", word, app.kit.Btn { kind, small: true, disabled: dead }, Msg.Go(id.clone()), Msg.Back(id.clone()))
         app.kit.button_esc(mut v, "cancel", "Cancel", app.kit.Btn { small: true }, Msg.Back(id.clone()), Msg.Back(id.clone()))
@@ -286,9 +291,10 @@ priv fn slider(mut v: ui.View<Msg>, id: str, r: rules.shell_detect.SplitRange, c
 }
 
 /// A form opened under a session: a slip on the card's own ground.
-priv fn more(mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
-    v.spacer("more-lead", .Fill, .Fixed(10.0))
-    let st = v.style(ui.Style { pad: ui.Insets.all(FORM_PAD), radius: app.theme.R_CTL, bg: .Some(app.theme.ground()), border_w: 1.0, border: .Some(app.theme.line()) })
+/// It starts right under the session's line, whose own room under it is the wider of the two. A form that opens with a sentence has
+/// `top` of FORM_SAID over it, the sentence standing two points higher than a control would.
+priv fn more(mut v: ui.View<Msg>, top: f32, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: FORM_PAD, top, right: FORM_PAD, bottom: FORM_PAD }, radius: app.theme.R_CTL, bg: .Some(app.theme.ground()), border_w: 1.0, border: .Some(app.theme.line()) })
     v.col("more", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v => body(mut v) }
 }
 
@@ -347,7 +353,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
 
         let menu_open = s.inbox.menu.open && s.inbox.menu_of == x.id
         if item.mode is .Plant {
-            more(mut v) { mut v =>
+            more(mut v, FORM_SAID) { mut v =>
                 let archived_name = if subject is .Some(sub) { if sub.archived { sub.name.clone() } else { "" } } else { "" }
                 note(mut v, "ask", if archived_name != "" { "$archived_name is archived. Plant it as:" } else { "Which subject was this?" }, app.theme.ink3(), form_w)
                 v.spacer("ask-under", .Fill, .Fixed(8.0))
@@ -356,7 +362,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
             }
         }
         if item.mode is .Reassign {
-            more(mut v) { mut v =>
+            more(mut v, FORM_PAD) { mut v =>
                 picker(mut v, id, "Subject", pick, live, menu_open, form_w)
                 foot(mut v, id, "Save", .Primary, item.busy || pick == "" || x.subject_id == .Some(pick.clone()))
             }
@@ -365,7 +371,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
             if range is .Some(r) {
                 if cut is .Some(c) {
                     if rules.shell_detect.split_preview(x, c) is .Some(p) {
-                        more(mut v) { mut v =>
+                        more(mut v, FORM_PAD) { mut v =>
                             let time = rules.shell_detect.time_text(c, s.zone)
                             let words = rules.shell_detect.split_text(p)
                             v.row("at", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
@@ -374,9 +380,9 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                                 v.spacer("gap", .Fill, .Fixed(0.0))
                                 app.kit.text(mut v, "time", time, app.theme.text(app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45), app.theme.ink()))
                             }
-                            v.spacer("at-under", .Fill, .Fixed(7.0))
+                            v.spacer("at-under", .Fill, .Fixed(RANGE_OVER))
                             slider(mut v, id, r, c, "$time. $words", form_w)
-                            v.spacer("range-under", .Fill, .Fixed(5.0))
+                            v.spacer("range-under", .Fill, .Fixed(RANGE_UNDER))
                             v.row("ends", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.decorative()
                                 let ends = app.theme.text(app.kit.lined(app.theme.mono(12.0), 12.0 * 1.45), app.theme.ink3())
@@ -396,7 +402,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
             }
         }
         if item.mode is .Discard {
-            more(mut v) { mut v =>
+            more(mut v, FORM_SAID) { mut v =>
                 note(mut v, "ask", "Discard this session? It will not grow the tree.", app.theme.ink3())
                 foot(mut v, id, "Discard", .Strong, item.busy)
             }
@@ -419,7 +425,8 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
         if n > 0 { app.kit.text(mut v, "count", "$n waiting", app.theme.text(app.theme.mono(12.0), app.theme.ink2())) }
     }, { mut v =>
         note(mut v, "sub", "Sessions Tilth noticed on its own. They grow nothing until you plant them.", app.theme.ink2())
-        v.spacer("sub-under", .Fill, .Fixed(2.0))
+        // With the ten over each session it is the original's twelve, and the half brings the first session's line onto one row.
+        v.spacer("sub-under", .Fill, .Fixed(2.5))
         if s.inbox.list is .Some(l) {
             if l.len() == 0 {
                 let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 6.0 } })

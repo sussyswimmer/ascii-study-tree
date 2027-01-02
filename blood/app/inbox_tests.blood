@@ -705,3 +705,14 @@ test "the pointer leaves no ring on what a form or a planted session hands the k
     d.key(mut r, .Enter)
     assert !d.w.eph.pointer_focus
 }
+
+test "a form stands right under its session's line, 12 over its buttons" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, act_id("inb-1", "discard"))
+    let .Some(when) = d.w.rect_of(item_id("inb-1").child("when")) else { assert false; return }
+    let .Some(more) = d.w.rect_of(form("inb-1")) else { assert false; return }
+    assert (more.y - (when.y + when.h)).abs() <= 0.05
+    let .Some(lead) = d.w.rect_of(form("inb-1").child("foot-lead")) else { assert false; return }
+    assert lead.h == FOOT_LEAD && FOOT_LEAD == 12.0
+}
