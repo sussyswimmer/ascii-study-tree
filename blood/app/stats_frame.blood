@@ -266,11 +266,12 @@ priv fn pick_key(of: app.stats.Pick) -> str {
     match of { .Section => "section", .Subject => "subject", .Source => "source" }
 }
 
-/// The button of a filter's list.
-pub fn select_id(s: app.State, of: app.stats.Pick) -> ui.Id {
+/// The box of a filter's list, and its button.
+pub fn select_box(s: app.State, of: app.stats.Pick) -> ui.Id {
     let line = if frame(s).spot(of) is .Some(sp) { sp.line } else { 0 }
-    card().child("filters").child("line").index(line).child(pick_key(of)).child("action")
+    card().child("filters").child("line").index(line).child(pick_key(of))
 }
+pub fn select_id(s: app.State, of: app.stats.Pick) -> ui.Id { select_box(s, of).child("action") }
 
 priv fn date_key(of: app.stats.DateOf) -> str {
     match of { .Term => "term", .From => "from", .To => "to" }
@@ -361,21 +362,6 @@ priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
     }
 }
 
-/// A text cut short with three dots where it is wider than its room.
-pub fn cut(font: Option<scene.font.Font>, text: str, px: f32, room: f32) -> str {
-    if width(font, text, px) <= room { return text.clone() }
-    let dots = width(font, "\u{2026}", px)
-    let used: f32 = 0.0
-    let bytes: u64 = 0
-    for cp: u32 in text.chars() {
-        let w = (app.stats_page.advance(font, cp) * px.to_f64()).to_f32()
-        if used + w + dots > room { break }
-        used += w
-        bytes += if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
-    }
-    "${text[0..bytes].trim()}\u{2026}"
-}
-
 /// A filter that opens a list: a ruled box that says what is picked, with a mark at its end. The button is the child "action".
 priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, w: f32) {
     let label = match of { .Section => "Section", .Subject => "Subject", .Source => "Source" }
@@ -391,13 +377,7 @@ priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, 
         v.cursor(.Pointer)
         v.describe_label(label)
         v.describe(if open { ui.EXPANDED } else { 0u8 }, value)
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 9.0, bottom: 0.0 } })
-        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            v.decorative()
-            let words = v.style(app.faces.styled(app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink()), value))
-            app.faces.write_box(mut v, "words", cut(s.stats.fonts.sans, value, app.theme.T_SMALL, w - 44.0), .Fill, .Hug, words)
-            app.stats_dates.mark(mut v, "mark", app.stats_dates.MARK_DOWN, 16.0, app.theme.ink())
-        }
+        app.kit.select_face(mut v, value, app.theme.sans(app.theme.T_SMALL), w)
     }
 }
 

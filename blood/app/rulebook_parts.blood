@@ -108,13 +108,7 @@ pub fn choice<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, w: ui.
         v.describe(0u8, value)
         v.on_key(.Up, ui.Mods {}, move up)
         v.on_key(.Down, ui.Mods {}, move down)
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 9.0, bottom: 0.0 } })
-        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 4.0, align: .Center }) { mut v =>
-            v.decorative()
-            let words = v.style(app.faces.styled(app.theme.body(), value))
-            app.faces.write_box(mut v, "value", value, .Fill, .Hug, words)
-            down_arrow(mut v, "arrow", 14.0, app.theme.ink())
-        }
+        app.kit.select_face(mut v, value, app.theme.sans(app.theme.T_BODY))
     }
 }
 

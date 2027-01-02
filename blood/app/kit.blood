@@ -25,6 +25,21 @@ pub fn text<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
     app.faces.write(mut v, key, words, st)
 }
 
+/// What stands in a closed box that opens a list: `name`, which ends in three dots where a box `w` wide has no room for it, and the arrow.
+/// `w` is left out for Tilth's own short words, which always fit. It is decoration: the button under it says the name.
+pub fn select_face<Msg>(mut v: ui.View<Msg>, name: str, font: ui.Font, w: f32 = 0.0) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: app.theme.FIELD_PAD, top: 0.0, right: 12.0, bottom: 0.0 } })
+    v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        // The name has what is left of the box after its room at the left and 31 at the right, which the arrow stands in.
+        v.row("clip", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            let shown = if w > 0.0 { clipped(mut v, name, font, w - app.theme.FIELD_PAD - 31.0) } else { name.clone() }
+            text(mut v, "name", shown, app.theme.text(font, app.theme.ink()))
+        }
+        v.canvas_static("mark", ui.Size { w: 10.0, h: 6.0 }) { mut c => paint_path(mut c, "M1 1l4 4 4-4", 1.0, 1.8, app.theme.ink2()) }
+    }
+}
+
 /// The rule between rows.
 pub fn rule<Msg>(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(app.theme.line()) })

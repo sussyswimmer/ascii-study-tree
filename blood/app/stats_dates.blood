@@ -31,7 +31,6 @@ pub const W: f32 = DAY_W * 7.0 + PAD * 2.0 + 2.0
 pub const H: f32 = HEAD_H + WEEK_H + DAY_H * 6.0 + PAD * 2.0 + 2.0
 
 /// The strokes of the small marks, on the kit's 24 by 24 field.
-pub const MARK_DOWN: str = "M6 9l6 6 6-6"
 const MARK_BACK: str = "M15 6l-6 6 6 6"
 const MARK_ON: str = "M9 6l6 6-6 6"
 

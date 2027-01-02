@@ -200,16 +200,7 @@ priv fn select(mut v: ui.View<Msg>, id: str, label: str, name: str, open: bool, 
         v.on_key(.Down, ui.Mods {}, Msg.Step(id.clone(), 1))
         v.on_key(.Up, ui.Mods {}, Msg.Step(id.clone(), -1))
         v.on_key(.Escape, ui.Mods {}, Msg.Back(id.clone()))
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 12.0, bottom: 0.0 } })
-        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.decorative()
-            let font = app.theme.sans(app.theme.T_BODY)
-            // A name too long for the box ends in three dots, on the one line: 13 before it and 31 after.
-            v.row("clip", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                app.kit.text(mut v, "name", app.kit.clipped(mut v, name, font, room - 44.0), app.theme.text(font, app.theme.ink()))
-            }
-            v.canvas_static("mark", ui.Size { w: 10.0, h: 6.0 }) { mut c => app.kit.paint_path(mut c, "M1 1l4 4 4-4", 1.0, 1.8, app.theme.ink2()) }
-        }
+        app.kit.select_face(mut v, name, app.theme.sans(app.theme.T_BODY), room)
     }
 }
 

@@ -195,15 +195,6 @@ test "Stats: the animals take a second row where the system's mark leaves no roo
     }
 }
 
-test "Stats: a name too long for its filter is cut with three dots, in any script" {
-    let none: Option<scene.font.Font> = .None
-    assert app.stats_frame.cut(none, "Economics", 12.5, 200.0) == "Economics"
-    let cut = app.stats_frame.cut(none, "Lịch sử Việt Nam thời kỳ cận đại và hiện đại", 12.5, 120.0)
-    assert cut.ends_with("\u{2026}")
-    assert cut.len() < "Lịch sử Việt Nam thời kỳ cận đại và hiện đại".len()
-    assert cut.starts_with("Lịch sử")
-}
-
 test "Stats: the calendar's own rules: the month's name, a month back and on, and never a day that has not come" {
     assert app.stats_dates.month_words("2026-12-01") == "Dec 2026"
     let today = "2026-12-23"
@@ -283,3 +274,18 @@ test "Stats: the line at the view's foot says the lit mark while its own line is
 }
 
 fn pin_id() -> ui.Id { over().child("pinned").child("pin") }
+
+test "Stats: a name too long for its filter is one line that ends before the arrow, in any script" {
+    let (s, d) = open()
+    for name in ["L\u{1ecb}ch s\u{1eed} Vi\u{1ec7}t Nam th\u{1edd}i k\u{1ef3} c\u{1ead}n \u{0111}\u{1ea1}i v\u{00e0} hi\u{1ec7}n \u{0111}\u{1ea1}i", "\u{9ad8}\u{7ea7}\u{7ecf}\u{6d4e}\u{5b66}\u{4e0e}\u{5546}\u{4e1a}\u{7ba1}\u{7406}\u{5bfc}\u{8bba}\u{9ad8}\u{7ea7}\u{7ecf}\u{6d4e}"] {
+        s.stats.choices.subjects[0].label = name.clone()
+        s.stats.shown.subject_id = .Some(s.stats.choices.subjects[0].id.clone())
+        d.show(s)
+        let pick = app.stats_frame.select_id(s, .Subject)
+        // It is read whole.
+        assert d.says(pick).contains(name)
+        let face = app.stats_frame.select_box(s, .Subject).child("face")
+        let (.Some(word), .Some(mark)) = (d.w.rect_of(face.child("clip").child("name")), d.w.rect_of(face.child("mark"))) else { assert false; return }
+        assert word.h < 24.0 && word.w > 60.0 && word.x + word.w <= mark.x - 8.0
+    }
+}

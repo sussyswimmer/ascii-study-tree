@@ -116,14 +116,7 @@ priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str,
         })
         v.describe_label(name)
         v.describe(0u8, word)
-        let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 12.0, bottom: 0.0 }, clip_children: true })
-        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
-            v.decorative()
-            // A name too long for the box ends in three dots, on the one line. Its room is the page's: 13 before it and 31 after.
-            let room = w - 44.0
-            v.row("clip", ui.Box { w: .Fill, h: .Hug }) { mut v => app.kit.text(mut v, "word", app.kit.clipped(mut v, word, app.theme.sans(app.theme.T_BODY), room), app.theme.body()) }
-            v.canvas_static("arrow", ui.Size { w: 10.0, h: 6.0 }) { mut c => app.kit.paint_path(mut c, "M1 1l4 4 4-4", 1.0, 1.8, app.theme.ink2()) }
-        }
+        app.kit.select_face(mut v, word, app.theme.sans(app.theme.T_BODY), w)
     }
 }
 
