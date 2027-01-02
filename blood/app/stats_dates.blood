@@ -5,6 +5,7 @@ namespace app.stats_dates
 /// A date field's box.
 pub const FIELD_W: f32 = 126.5
 pub const FIELD_H: f32 = 30.0
+const NAME_GAP: f32 = 8.0
 /// What an empty date field says.
 pub const UNSET: str = "Not set"
 /// How a date is typed: what an empty field shows while the keyboard is in it.
@@ -13,10 +14,10 @@ pub const FORMAT: str = "YYYY-MM-DD"
 const TEXT_LEFT: f32 = 14.0
 const UNSET_LEFT: f32 = 13.0
 /// The calendar's mark, its button, and how far the button stands from the field's right edge: the mark ends 16 from it.
-const CAL_W: f32 = 10.0
-const CAL_H: f32 = 11.0
+const CAL_W: f32 = 11.0
+const CAL_H: f32 = 12.0
 const CAL_SIDE: f32 = 22.0
-const CAL_RIGHT: f32 = 10.0
+const CAL_LEFT: f32 = 94.5
 
 /// A day of the calendar, and its head.
 const DAY_W: f32 = 32.0
@@ -144,23 +145,39 @@ priv fn mark_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, path: s
     }
 }
 
-/// The calendar's mark in a date field, as the original's browser draws its own: a frame with a solid top and two pins, 10 by 11, in white.
-priv fn calendar_mark(mut c: ui.canvas.Ctx) {
+/// The calendar's mark in a date field, as the original's browser draws its own: a frame with a solid top and two pins, 10 by 11, in white. It
+/// stands half a pixel in, so on a screen of scale 1 its thin lines cover half of two pixels each: there they are drawn as that, in the grey it
+/// comes to, because the window's own half of a pixel is brighter.
+priv fn calendar_mark(mut c: ui.canvas.Ctx, scale: f32) {
     let ink = ui.canvas.StrokeStyle { width: 1.0, ink: app.theme.white() }
-    // The pins, the top, the two sides and the foot.
-    stroke(mut c, 2.0, 0.0, 2.0, 1.0, ink)
-    stroke(mut c, 8.0, 0.0, 8.0, 1.0, ink)
-    stroke(mut c, 0.5, 2.25, 9.5, 2.25, ui.canvas.StrokeStyle { width: 2.5, ..ink })
-    stroke(mut c, 0.5, 1.5, 0.5, 10.5, ink)
-    stroke(mut c, 9.5, 1.5, 9.5, 10.5, ink)
-    stroke(mut c, 0.5, 10.5, 9.5, 10.5, ink)
+    if scale != 1.0 {
+        // The pins, the top, the two sides and the foot.
+        stroke(mut c, 2.5, 0.5, 2.5, 1.5, ink)
+        stroke(mut c, 8.5, 0.5, 8.5, 1.5, ink)
+        stroke(mut c, 1.0, 2.75, 10.0, 2.75, ui.canvas.StrokeStyle { width: 2.5, ..ink })
+        stroke(mut c, 1.0, 2.0, 1.0, 11.0, ink)
+        stroke(mut c, 10.0, 2.0, 10.0, 11.0, ink)
+        stroke(mut c, 1.0, 11.0, 10.0, 11.0, ink)
+        return
+    }
+    let half = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x828281u32, 1.0) }
+    let two = ui.canvas.StrokeStyle { width: 2.0, ..half }
+    stroke(mut c, 1.0, 1.5, 10.0, 1.5, half)
+    stroke(mut c, 1.0, 2.0, 1.0, 11.0, two)
+    stroke(mut c, 10.0, 2.0, 10.0, 11.0, two)
+    stroke(mut c, 1.0, 11.0, 10.0, 11.0, two)
+    for x in [2.5f32, 8.5f32] {
+        stroke(mut c, x, 0.0, x, 1.0, half)
+        stroke(mut c, x, 1.0, x, 2.0, ink)
+    }
+    stroke(mut c, 1.0, 3.0, 10.0, 3.0, ui.canvas.StrokeStyle { width: 2.0, ..ink })
 }
 
 priv fn stroke(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) { c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st) }
 
 /// The button in a date field that opens the calendar. It has no ground of its own, as the original's has none. Its press and its focus are on
 /// the child "action".
-priv fn calendar_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, move msg: app.stats.Msg) {
+priv fn calendar_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, scale: f32, move msg: app.stats.Msg) {
     v.stack(key, ui.Box { w: .Fixed(CAL_SIDE), h: .Fixed(CAL_SIDE) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
@@ -169,7 +186,7 @@ priv fn calendar_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, mov
         v.describe_label(label)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            v.canvas_static("mark", ui.Size { w: CAL_W, h: CAL_H }) { mut c => calendar_mark(mut c) }
+            v.canvas_static("mark", ui.Size { w: CAL_W, h: CAL_H }) { mut c => calendar_mark(mut c, scale) }
             v.decorative()
         }
     }
@@ -179,22 +196,33 @@ priv fn typed_term(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.Term, mo
 priv fn typed_from(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.From, move t) }
 priv fn typed_to(move t: str) -> app.stats.Msg { app.stats.Msg.Typed(.To, move t) }
 
+/// Where a date's box starts and ends and where the next date's name does, for one whose name starts `at` under a row and is `name_w` wide. The
+/// box goes from the pixel nearest its left edge to the one nearest its right, as a page draws it, so its rule is one sharp pixel on every side.
+pub struct Span { left: f32, right: f32, next: f32 }
+pub fn span(at: f32, name_w: f32, gap: f32) -> Span {
+    let left = at + name_w + NAME_GAP
+    Span { left: left.round(), right: (left + FIELD_W).round(), next: left + FIELD_W + gap }
+}
+
 /// A date with its name before it. The field is the child "box" / "in" and the calendar's button "box" / "cal" / "action".
 /// `entered` says the keyboard is in it: an empty field says "Not set" until then, in the hand of its name, and shows how a date is typed while
-/// it is being typed in.
-pub fn field(mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.DateOf, value: str, entered: bool, l: app.stats_type.Lines) {
+/// it is being typed in. Its name starts `at` from the start of its row, and `sp` is where the rest stands.
+pub fn field(mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.DateOf, value: str, entered: bool, l: app.stats_type.Lines, at: f32, sp: Span, scale: f32) {
     let line = app.stats_type.prose(app.theme.T_BODY)
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(FIELD_H), gap: 8.0, align: .Center }) { mut v =>
-        app.stats_type.set(mut v, "name", label, app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()), l, line, FIELD_H)
-        v.decorative()
-        // A press on the name goes to the field, as a press on a label does.
-        v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.stats.Msg> =>
-            match e.kind {
-                .Down { button, clicks: _ } => if button is .Left { .Send(app.stats.Msg.ToDate(of)) } else { .Pass }
-                _ => .Pass
-            }
-        })
-        v.stack("box", ui.Box { w: .Fixed(FIELD_W), h: .Fixed(FIELD_H) }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(FIELD_H), align: .Center }) { mut v =>
+        // The name has all the room to the field, so the field starts on its pixel whatever the name measures.
+        v.row("before", ui.Box { w: .Fixed(sp.left - at), h: .Fixed(FIELD_H) }) { mut v =>
+            app.stats_type.set(mut v, "name", label, app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()), l, line, FIELD_H)
+            v.decorative()
+            // A press on the name goes to the field, as a press on a label does.
+            v.on_input_masked(ui.InputMask.of(.Down), { (move e: ui.InputEvent) -> ui.Reply<app.stats.Msg> =>
+                match e.kind {
+                    .Down { button, clicks: _ } => if button is .Left { .Send(app.stats.Msg.ToDate(of)) } else { .Pass }
+                    _ => .Pass
+                }
+            })
+        }
+        v.stack("box", ui.Box { w: .Fixed(sp.right - sp.left), h: .Fixed(FIELD_H) }) { mut v =>
             let st = v.style(ui.Style { pad: ui.Insets { left: TEXT_LEFT, top: 0.0, right: FIELD_H, bottom: 0.0 }, font: app.theme.medium(app.theme.T_SMALL), ..app.theme.field() })
             let spec = ui.FieldSpec { w: .Fill, h: .Fixed(FIELD_H), style: st }
             let hint = if entered { FORMAT } else { "" }
@@ -220,9 +248,8 @@ pub fn field(mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.
                 }
             }
             v.row("cal", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-                v.spacer("lead", .Fill, .Fixed(0.0))
-                calendar_button(mut v, "open", "Pick a day, $label", app.stats.Msg.OpenCalendar(of))
-                v.spacer("edge", .Fixed(CAL_RIGHT), .Fixed(0.0))
+                v.spacer("lead", .Fixed(CAL_LEFT), .Fixed(0.0))
+                calendar_button(mut v, "open", "Pick a day, $label", scale, app.stats.Msg.OpenCalendar(of))
             }
         }
     }

@@ -393,21 +393,44 @@ priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, 
     }
 }
 
+/// Where a date's box starts in its row.
+priv fn date_left(mut v: ui.View<app.stats.Msg>, of: app.stats.DateOf) -> f32 {
+    let medium = app.theme.medium(app.theme.T_BODY)
+    match of {
+        .Term => app.stats_dates.span(0.0, app.faces.width(mut v, "Term started", medium), GAP).left
+        .From => app.stats_dates.span(0.0, app.faces.width(mut v, "From", medium), GAP).left
+        .To => {
+            let from = app.stats_dates.span(0.0, app.faces.width(mut v, "From", medium), GAP)
+            app.stats_dates.span(from.next, app.faces.width(mut v, "To", medium), GAP).left
+        }
+    }
+}
+
+/// A date in the filters' row, `at` from the row's start. Gives the room to leave after it and where the next one starts.
+priv fn date(s: app.State, mut v: ui.View<app.stats.Msg>, key: str, label: str, of: app.stats.DateOf, at: f32) -> (f32, f32) {
+    let name_w = app.faces.width(mut v, label, app.theme.medium(app.theme.T_BODY))
+    let sp = app.stats_dates.span(at, name_w, GAP)
+    app.stats_dates.field(mut v, key, label, of, app.stats.date_text(s, of), s.stats.in_date == .Some(of), s.stats.lines, at, sp, s.room.scale)
+    (sp.next - sp.right, sp.next)
+}
+
 priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: PAD, top: 0.0, right: PAD, bottom: ROW_GAP } })
     v.col("filters", ui.Box { style: pad, w: .Fill, h: .Hug, gap: ROW_GAP }) { mut v =>
         v.describe_label("Filters")
         if f.dates {
-            v.row("dates", ui.Box { w: .Fill, h: .Fixed(ROW_H), gap: GAP, align: .Center }) { mut v =>
+            v.row("dates", ui.Box { w: .Fill, h: .Fixed(ROW_H), align: .Center }) { mut v =>
                 if s.stats.shown.range == .Term {
-                    app.stats_dates.field(mut v, "term", "Term started", .Term, app.stats.date_text(s, .Term), s.stats.in_date == .Some(.Term), s.stats.lines)
+                    let (gap, _) = date(s, mut v, "term", "Term started", .Term, 0.0)
                     if s.stats.term_error != "" {
+                        v.spacer("gap", .Fixed(gap), .Fixed(0.0))
                         app.kit.text(mut v, "error", s.stats.term_error, app.theme.body())
                         v.describe_live_polite()
                     }
                 } else {
-                    app.stats_dates.field(mut v, "from", "From", .From, app.stats.date_text(s, .From), s.stats.in_date == .Some(.From), s.stats.lines)
-                    app.stats_dates.field(mut v, "to", "To", .To, app.stats.date_text(s, .To), s.stats.in_date == .Some(.To), s.stats.lines)
+                    let (gap, next) = date(s, mut v, "from", "From", .From, 0.0)
+                    v.spacer("gap", .Fixed(gap), .Fixed(0.0))
+                    let _ = date(s, mut v, "to", "To", .To, next)
                 }
             }
         }
@@ -648,11 +671,8 @@ pub fn draw_over(s: app.State, mut v: ui.View<app.stats.Msg>) {
     }
     if s.stats.calendar.open {
         let today: str = if s.stats.data is .Some(d) { d.today.clone() } else { "" }
-        let name_w = match s.stats.calendar.of {
-            .Term => width(s.stats.fonts.medium, "Term started", app.theme.T_BODY)
-            .From => width(s.stats.fonts.medium, "From", app.theme.T_BODY)
-            .To => width(s.stats.fonts.medium, "From", app.theme.T_BODY) + 8.0 + app.stats_dates.FIELD_W + GAP + width(s.stats.fonts.medium, "To", app.theme.T_BODY)
-        }
-        app.stats_dates.draw(mut v, s.stats.calendar, f.x + PAD + name_w + 8.0, f.y + f.head_h + ROW_H + 2.0, today)
+        let x = f.x + PAD + date_left(mut v, s.stats.calendar.of)
+        // Against the field's foot, in line with its left edge.
+        app.stats_dates.draw(mut v, s.stats.calendar, x + 1.0, f.y + f.head_h + ROW_H + 1.0, today)
     }
 }

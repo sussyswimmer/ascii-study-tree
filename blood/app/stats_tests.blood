@@ -540,6 +540,12 @@ test "Stats: the calendar opens on the field's month, the keys walk its days, an
     assert s.stats.calendar.month == "2026-12-01"
     assert s.stats.calendar.at == "2026-12-23"
     assert d.says(calendar()).starts_with("Calendar, Dec 2026")
+    // It hangs from the field: in line with its left edge and against its foot.
+    let box = card().child("filters").child("dates").child("term").child("box")
+    if d.w.rect_of(calendar()) is .Some(c) { if d.w.rect_of(box) is .Some(b) {
+        assert near(c.x, b.x)
+        assert (c.y - b.y - b.h).abs() <= 1.0
+    } else { assert false } } else { assert false }
     // Right would be tomorrow: it stays.
     d.key(mut s, .Right)
     assert s.stats.calendar.at == "2026-12-23"
@@ -894,14 +900,15 @@ test "Stats: an empty date says Not set in the hand of its name until it is ente
     d.press(mut s, range_id(range_of("term")))
     let field = app.stats_frame.date_id(.Term)
     let .Some(box) = d.w.rect_of(field) else { assert false; return }
-    assert box.w == 126.5 && box.h == 30.0
+    // 126 and a half wide, from the pixel nearest its left edge to the one nearest its right.
+    assert near(box.x, box.x.round()) && (box.w == 126.0 || box.w == 127.0) && box.h == 30.0
     let says = card().child("filters").child("dates").child("term").child("box").child("unset").child("says").child("words")
     let .Some(unset) = d.w.rect_of(says) else { assert false; return }
     assert near(unset.x - box.x, 13.0)
-    // The calendar's mark is 10 by 11 and ends 16 from the field's right edge.
+    // The calendar's mark is 10 by 11, half a pixel in from a picture that starts 100 into the field.
     let .Some(mark) = d.w.rect_of(card().child("filters").child("dates").child("term").child("box").child("cal").child("open").child("face").child("mark")) else { assert false; return }
-    assert mark.w == 10.0 && mark.h == 11.0
-    assert near(box.x + box.w - (mark.x + mark.w), 16.0)
+    assert mark.w == 11.0 && mark.h == 12.0
+    assert near(mark.x - box.x, 100.0) && near(mark.y, mark.y.round())
     d.press(mut s, field)
     assert s.stats.in_date == .Some(app.stats.DateOf.Term)
     assert !d.there(says)
@@ -1022,7 +1029,7 @@ test "Stats: a press on a date's name puts the keyboard in its field" {
     let (s, d) = open()
     d.press(mut s, range_id(range_of("term")))
     assert s.stats.in_date is .None
-    d.press(mut s, card().child("filters").child("dates").child("term").child("name"))
+    d.press(mut s, card().child("filters").child("dates").child("term").child("before").child("name"))
     assert d.w.focused() == app.stats_frame.date_id(.Term)
     assert s.stats.in_date == .Some(app.stats.DateOf.Term)
 }
@@ -1053,4 +1060,13 @@ test "Stats: Tab stops at the view itself after the tabs, with a ring just insid
     assert d.w.focused() == view
     d.key(mut s, .Tab)
     assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
+}
+
+test "a date's box starts and ends on whole pixels, and the next date keeps its own place" {
+    let a = app.stats_dates.span(0.0, 33.156, 10.0)
+    assert a.left == 41.0 && a.right == 168.0
+    let b = app.stats_dates.span(a.next, 15.047, 10.0)
+    assert b.left == 201.0 && b.right == 327.0
+    let term = app.stats_dates.span(0.0, 82.094, 10.0)
+    assert term.left == 90.0 && term.right == 217.0
 }
