@@ -65,7 +65,7 @@ pub fn apply_freezes_tx(mut s: store.Store, today: str, now: i64) -> rules.Strea
             [store.text(date), store.int(rules.streak.goal_seconds_on(date, goals)), store.int(now)],
         )?
     }
-    walk.streak.clone()
+    walk.streak
 }
 
 /// Adds counted seconds to a day's row, made with `goal_s` when it is new. Gives the goal when this makes the day a streak day and no goal was told of for the

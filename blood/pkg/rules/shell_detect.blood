@@ -242,8 +242,8 @@ pub fn try_text(text: str, match_on: rules.MatchOn, all: [rules.Rule], subjects:
         .App => rules.classify.Sample { app: text.clone(), title: "", idle_s: 0 },
     }
     let c = rules.classify.classify(sample, rules.classify.usable(rows, live), std.i64.MAX, manual)
-    let rule = rule_named(all, c.rule_id.clone())
-    let subject = subject_name(subjects, c.subject_id.clone())
+    let rule = rule_named(all, c.rule_id)
+    let subject = subject_name(subjects, c.subject_id)
     let sorted: str = ""
     if subject is .Some(name) { sorted = " Sorted to $name." }
     if c.state == .Distract {

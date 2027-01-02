@@ -2,9 +2,11 @@ namespace desk.words
 
 test "words: a run is drawn whole, on its baseline, or not at all" {
     provide { desk.Sys } {
-        // Which fonts there are is the machine's own affair, so either answer will do.
+        // Which fonts there are is the machine's own affair, so either answer will do for one script. Windows and macOS bring some for most of them.
+        let drawn: u64 = 0
         for text in ["中文", "한국어", "العربية", "עברית", "हिन्दी", "বাংলা", "ภาษาไทย"] {
             let .Some(d) = draw(text) else { continue }
+            drawn += 1
             std.test.assert_eq(text, d.mask.len(), d.w.to_u64() * d.h.to_u64())
             std.test.assert_eq(text, d.width > EM.to_f64() / 2.0, true)
             let inked: u64 = 0
@@ -21,6 +23,7 @@ test "words: a run is drawn whole, on its baseline, or not at all" {
             std.test.assert_eq(text, inked > 100, true)
             std.test.assert_eq(text, high * 2 > inked, true)
         }
+        std.test.assert_eq("scripts drawn: $drawn", drawn > 0 || std.os.target() is .Linux, true)
     }
 }
 

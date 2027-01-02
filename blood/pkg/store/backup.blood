@@ -392,7 +392,7 @@ priv fn read_through(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 /// Checks the garden's file as it stands and gives its schema version (0: nothing in it yet). Copies one with migrations to come to the backups first. Changes
 /// nothing the file or its `-wal` holds.
-priv fn check(dir: str, zone: base.zone.Zone, now: i64) -> i64 needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { rules.Recovery } {
+priv fn check(dir: str, zone: base.zone.Zone, now: i64) -> i64 needs { std.sys.Fs, std.sys.Stdio } fails { rules.Recovery } {
     let path = std.path.join(dir, DB_FILE)
     let seen = look(path) catch { e => fail failed(dir, e) }
     if seen.version > store.schema.SCHEMA { fail rules.Recovery { kind: .Newer, reason: NEWER, backup: .None } }
