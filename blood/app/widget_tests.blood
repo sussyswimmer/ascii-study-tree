@@ -122,6 +122,7 @@ test "at rest the widget is the picture, the bar, the subject, today against its
     // Start: 30 tall, at least 58 wide, 9 from the right edge, two points above the middle of the label.
     let .Some(go) = d.w.rect_of(go_id()) else { assert false; return }
     assert go.h == GO_H && go.w >= GO_MIN_W && go.x + go.w == app.WIDGET_W - 9.0
+    assert go.w == go.w.floor()
     assert go.y == PICTURE_H + BAR_H + 6.0
     let .Some(name) = d.w.rect_of(plain_id()) else { assert false; return }
     let .Some(time) = d.w.rect_of(time_row_id()) else { assert false; return }
@@ -402,11 +403,13 @@ test "a session locked to a link has Stop focus in the corner in place of the sm
     assert d.w.rect_of(tool_id("open")) is .None && d.w.rect_of(tool_id("close")) is .None
     let .Some(stop) = d.w.rect_of(stop_id()) else { assert false; return }
     assert stop.y == 6.0 && stop.h == STOP_H && stop.x + stop.w == app.WIDGET_W - 6.0
+    assert stop.w == stop.w.floor()
     assert d.says(stop_id()) == "Stop focus, button"
     let line = rules.link_ui.link_line(s.link)
     assert d.says(lock_id().child("words")) == "${line.text}, text"
     let .Some(lock) = d.w.rect_of(lock_id()) else { assert false; return }
     assert lock.x == 5.0 && lock.y + lock.h == PICTURE_H - 5.0 && lock.x + lock.w <= app.WIDGET_W - 5.0
+    assert lock.h == 22.0
     // Held, the lock has no button of its own and Stop gives way to the corner's.
     assert d.w.rect_of(go_id()) is .None && d.w.rect_of(lock_go_id()) is .None
     assert s.widget.said == rules.link_ui.link_said(s.link)

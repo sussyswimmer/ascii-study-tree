@@ -33,6 +33,8 @@ priv const T_PAGE: f32 = 13.0
 priv const T_TIME: f32 = 17.0
 priv const T_BAR: f32 = 11.0
 priv const T_LOCK: f32 = 11.5
+priv const LOCK_LINE: f32 = 16.0
+priv const STOP_MARK_STEP: f32 = 6.2
 priv const T_MARK: f32 = 22.0
 /// Words nobody sees and a screen reader reads: a part that cannot be seen at all is not read.
 priv const UNSEEN: f32 = 0.002
@@ -194,7 +196,9 @@ priv fn tool(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, nea
 /// button that says it is disabled would lose.
 priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style, busy: bool, move msg: Msg) {
     let look = if busy { app.theme.dead(look, app.theme.DEAD) } else { look }
-    v.stack(key, ui.Box { w: .Hug, h: .Fixed(GO_H) }) { mut v =>
+    // As wide as its word, on whole points, so both its sides are sharp.
+    let wide = (app.faces.width(mut v, word, look.font) + 2.0 * (look.pad.left + look.border_w) + 0.5).floor().max(GO_MIN_W)
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(GO_H) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = if busy {
             v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
@@ -205,8 +209,9 @@ priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style,
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         if !busy { v.cursor(.Pointer) }
         v.describe_label(label)
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
-        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, min_w: GO_MIN_W, align: .Center, justify: .Center }) { mut v =>
+        // The word has a point more on each side than the button's own room, so the half point its width may have lost cuts no letter.
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w - 1.0, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: look.color, font: app.faces.of(look.font, word) })
             app.faces.write(mut v, "word", word, t)
@@ -224,7 +229,10 @@ priv fn go_look(tint: Option<app.theme.Tint>) -> ui.Style {
 
 /// "Stop focus" with Tilth's mark before it: the way out of a locked session, in the picture's corner.
 priv fn stop_focus(mut v: ui.View<Msg>, busy: bool) {
-    v.stack("stop", ui.Box { w: .Hug, h: .Fixed(STOP_H) }) { mut v =>
+    // As wide as its mark and its words, on whole points, so both its sides are sharp.
+    let word = app.theme.semi(app.theme.T_SMALL)
+    let wide = (10.0 + 3.0 * STOP_MARK_STEP + 7.0 + v.measure_text(rules.link_ui.STOP_FOCUS, word) + 12.0).ceil()
+    v.stack("stop", ui.Box { w: .Fixed(wide), h: .Fixed(STOP_H) }) { mut v =>
         let id = v.scope_id().child("action")
         let look = ui.Style {
             radius: app.theme.R_CTL
@@ -246,8 +254,8 @@ priv fn stop_focus(mut v: ui.View<Msg>, busy: bool) {
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
             v.decorative()
             // The mark's three strokes stand a point closer than the face sets them.
-            app.kit.cells(mut v, "mark", rules.link_ui.STOP_MARK, app.theme.mono(12.0), 6.2, app.theme.ink())
-            app.kit.text(mut v, "word", rules.link_ui.STOP_FOCUS, app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink()))
+            app.kit.cells(mut v, "mark", rules.link_ui.STOP_MARK, app.theme.mono(12.0), STOP_MARK_STEP, app.theme.ink())
+            app.kit.text(mut v, "word", rules.link_ui.STOP_FOCUS, app.theme.text(word, app.theme.ink()))
         }
     }
 }
@@ -268,7 +276,8 @@ priv fn lock_line(mut v: ui.View<Msg>, line: rules.link_ui.LinkLine, room: f32) 
             .Held => app.theme.ink()
         }
         icon(mut v, "icon", .Link, 12.0, ink)
-        let font = ui.Font { line_height: T_LOCK * 1.35, trim_line_height: false, ..app.theme.sans(T_LOCK) }
+        // A whole line, so the slip's top edge is sharp.
+        let font = ui.Font { line_height: LOCK_LINE, trim_line_height: false, ..app.theme.sans(T_LOCK) }
         let words = fitted(mut v, line.short, font, room - 16.0 - 12.0 - 6.0)
         // Short for the eye, it is said in full.
         app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
@@ -329,8 +338,15 @@ priv fn words(s: app.State, mut v: ui.View<Msg>, f: rules.widget.Face, hold: boo
         } else {
             v.row("name", ui.Box { w: .Fill, h: .Fixed(16.0), gap: 6.0, align: .Center }) { mut v =>
                 let dot: f32 = if f.color is .Some(_) { 9.0 + 6.0 } else { 0.0 }
-                if f.color is .Some(c) { app.kit.dot_sized(mut v, "dot", c, 9.0) }
-                let font = ui.Font { line_height: 16.0, trim_line_height: false, ..app.theme.medium(T_PAGE) }
+                if f.color is .Some(c) {
+                    // Half a point under the line's middle, where its nine points fall on whole ones.
+                    v.col("mark", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                        v.spacer("over", .Fixed(0.0), .Fixed(1.0))
+                        app.kit.dot_sized(mut v, "dot", c, 9.0)
+                    }
+                }
+                // The page's own weight: the name is not set heavier than the words round it.
+                let font = ui.Font { line_height: 16.0, trim_line_height: false, ..app.theme.sans(T_PAGE) }
                 let shown = fitted(mut v, f.name, font, room - dot)
                 // Cut short for the eye, it is still said whole.
                 app.kit.text(mut v, "b", shown, app.theme.text(font, app.theme.ink()))
