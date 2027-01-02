@@ -170,12 +170,6 @@ pub fn from_left<M>(mut v: ui.View<M>, share: f64) {
     if off > 0.0 { v.margin_x(-off, off) }
 }
 
-/// A part of the shell that has arrived by this share: it fades in as one. Onboarding's card comes so.
-pub fn arriving(s: ui.Style, share: f64) -> ui.Style {
-    if share >= 1.0 { return s }
-    ui.Style { opacity: share.to_f32(), group_opacity: true, ..s }
-}
-
 // ---- how a part fades ----
 
 // The window adds up light where a page adds up the numbers of a colour. Left alone, a part at half its share is far brighter here than
@@ -200,17 +194,51 @@ priv fn fade_through(share: f64) -> f32 {
     ((fade_curve(s * FADE_GROUND + (1.0 - s) * FADE_TURF) - own) / fade_curve(FADE_TURF)).max(0.0).min(1.0).to_f32()
 }
 
-/// A part of the shell that has arrived by this share, for a part with a ground of its own. With `veil` over its place it is as bright
-/// as a page shows it, and the garden behind it as dim: the part lets through what the veil then leaves of the garden.
+/// A part of the shell that has arrived by this share, for a part with a ground of its own and light words. With `veil` over its place it
+/// is as bright as a page shows it, and the garden behind it as dim: the part lets through what the veil then leaves of the garden.
+/// Each thing in the part fades on its own, so dark words on something bright would fade into it: a part with those is `standing`.
 pub fn coming(s: ui.Style, share: f64) -> ui.Style {
     if share >= 1.0 { return s }
-    let on = fade_light(share)
     // From its first moment it is there for the pointer, however faint.
     let least: f32 = if share > 0.0 { 0.001 } else { 0.0 }
-    ui.Style { opacity: (on / (on + fade_through(share))).max(least), group_opacity: true, ..s }
+    ui.Style { opacity: (1.0 - fade_over(share)).max(least), ..s }
 }
 
-/// The black that lies over the place of a part that is `coming`, and is gone when the part has arrived.
+/// A part that fades in as one thing, dark words and all. It is drawn whole from its first moment, the garden is laid over it again with
+/// `garden_again`, and the veil over that: as bright as a page shows it, and the words keep their edge.
+pub fn standing(s: ui.Style, share: f64) -> ui.Style { if share > 0.0 { s } else { ui.Style { opacity: 0.0, ..s } } }
+
+/// How much of what shows in a coming part's place, before the veil, is the garden behind it.
+priv fn fade_over(share: f64) -> f32 {
+    let on = fade_light(share)
+    let through = fade_through(share)
+    if on + through <= 0.0 { 1.0 } else { through / (on + through) }
+}
+
+/// The garden once more over a part that is `standing`: over what lies `left` from the window's left edge, `wide` and `tall` up from its
+/// foot. Where the part is not, the garden lies on itself and nothing changes. `over` says that the part is an overlay.
+pub fn garden_again<M>(s: State, mut v: ui.View<M>, key: str, share: f64, left: f32, wide: ui.Sizing, tall: ui.Sizing, over: bool) {
+    if share <= 0.0 || share >= 1.0 { return }
+    let vp = v.vp()
+    let at = v.style(ui.Style { overlay: over, blocks_input: false, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } })
+    v.col(key, ui.Box { style: at, w: .Fill, h: .Fill, justify: .End }) { mut v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("clip", ui.Box { style: clip, w: wide, h: tall, justify: .End }) { mut v =>
+            let thin = ui.Style { opacity: fade_over(share) }
+            if s.image.is_none() {
+                let dark = v.style(ui.Style { bg: .Some(app.theme.black()), ..thin })
+                v.rect("garden", ui.Box { style: dark, w: .Fixed(vp.w), h: .Fixed(vp.h) })
+            } else {
+                let faint = v.style(thin)
+                v.image_styled("garden", ui.Size { w: vp.w, h: vp.h }, s.image, faint)
+            }
+            v.decorative()
+            if left != 0.0 { v.margin_x(-left, left) }
+        }
+    }
+}
+
+/// The black that lies over the place of a part that is `coming` or `standing`, and is gone when the part has arrived.
 pub fn veil(share: f64) -> ui.Color {
     app.theme.black().with_alpha((1.0 - fade_light(share) - fade_through(share)).max(0.0).min(1.0))
 }

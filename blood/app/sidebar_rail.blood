@@ -215,11 +215,12 @@ priv fn ground(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     v.describe_label("Open sidebar")
 }
 
-/// The rail. Under the open sidebar only its ground is drawn: the sidebar has every button of it where the rail has it.
+/// The rail. Under the open sidebar only its ground is drawn: the sidebar has every button of it where the rail has it. While a sidebar
+/// that is pinned open arrives with it, the whole rail shows through the sidebar.
 pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     let vp = v.vp()
     let h = app.theme.nav_h(vp.h)
-    let open = !s.sidebar.rail_live()
+    let open = !s.sidebar.rail_live() && s.garden.shares().rail >= 1.0
     let paper = v.style(ui.Style { bg: .Some(app.theme.ground()) })
     let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, MARK_TOP) })
     v.stack("rail", ui.Box { style: paper, w: .Fixed(app.theme.RAIL), h: .Fill }) { mut v =>

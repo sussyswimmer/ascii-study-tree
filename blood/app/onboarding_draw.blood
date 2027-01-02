@@ -505,7 +505,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.onboarding.Msg>) {
     // On the way in it comes in the rail's place: the dimming fades in with the card, and the card rises to where it stands.
     let come = s.garden.shares().rail
     let low = app.short_of(come, 10.0)
-    let dim = v.style(app.arriving(ui.Style {
+    let dim = v.style(app.standing(ui.Style {
         overlay: true, blocks_input: true, bg: .Some(app.theme.dim(0.6)), pad: ui.Insets { top: edge - 1.0 + low, bottom: edge - 1.0 - low, ..ui.Insets.all(edge - 1.0) }
     }, come))
     v.row("wrap", ui.Box { style: dim, w: .Fill, h: .Fill, align: .Center }) { mut v =>
@@ -530,6 +530,9 @@ pub fn draw(s: app.State, mut v: ui.View<app.onboarding.Msg>) {
             }
         }
     }
+    // On the way in the garden shows through the dimming and the card alike.
+    app.garden_again(s, mut v, "garden", come, 0.0, .Fill, .Fill, true)
+    app.veil_left(mut v, "veil", come, vp.w + 10.0, true)
     let name = match s.onboarding.menu_for {
         .Entry => "Section for new subjects"
         .Row(_) => "Section"

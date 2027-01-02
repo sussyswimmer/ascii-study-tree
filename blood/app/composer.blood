@@ -374,7 +374,9 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     // What stands over the bar comes after it, so Tab reaches Start or Stop first. It takes no room of its own under the bar: it is
     // stood on its foot there and reaches up over the bar, to 8 under the window's top.
     let room = std.num.max<f32>(0.0, vp.h - app.theme.COMPOSER_PX - 8.0)
-    v.col("over", ui.Box { w: .Fixed(w), h: .Fixed(0.0), justify: .End }) { mut v =>
+    // While the bar arrives, these arrive with it, each on the bare garden.
+    let over = v.style(app.coming(ui.Style {}, s.garden.shares().composer))
+    v.col("over", ui.Box { style: over, w: .Fixed(w), h: .Fixed(0.0), justify: .End }) { mut v =>
         let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_H } })
         v.stack("above", ui.Box { style: lift, w: .Fill, h: .Fixed(room + app.theme.COMPOSER_H) }) { mut v => app.composer_slips.draw(s, g, mut v, w) }
     }
