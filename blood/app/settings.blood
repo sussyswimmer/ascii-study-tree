@@ -434,7 +434,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             }
         }
         app.kit.rule(mut v, "index-rule")
-        let foot = 88.0 + index_h(rows.len())
+        let foot = s.card_foot() + index_h(rows.len())
         v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: app.kit.panel_body_max(vp.h, s.card_top(), foot) }) { mut v =>
             let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 16.0 } })
             v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>

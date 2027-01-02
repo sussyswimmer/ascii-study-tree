@@ -223,7 +223,7 @@ pub fn shown(s: app.State) -> rules.shell_collection.Collection {
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let c = shown(s)
     let room = app.kit.panel_room(v.vp().w, false)
-    let spec = app.kit.PanelSpec { label: "Collection", top: s.card_top() }
+    let spec = app.kit.PanelSpec { label: "Collection", top: s.card_top(), foot: s.card_foot() }
     app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
         app.kit.text(mut v, "title", "Collection", ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
         v.describe_heading()

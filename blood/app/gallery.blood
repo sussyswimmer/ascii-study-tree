@@ -64,7 +64,7 @@ priv fn in_menu(m: app.kit.MenuMsg) -> Msg { Msg.Menu(m) }
 /// The gallery's card. It stands where a panel stands, at the top right of the garden's window.
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let g = s.gallery
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Kit", count: "${g.pressed} pressed", wide: true, top: s.card_top() }, Msg.Close) { mut v =>
+    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: "Kit", count: "${g.pressed} pressed", wide: true, top: s.card_top(), foot: s.card_foot() }, Msg.Close) { mut v =>
         let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } })
         v.col("parts", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
             heading(mut v, "h-buttons", "Buttons")

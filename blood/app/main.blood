@@ -256,6 +256,12 @@ pub fn State.has_top_line(s: State) -> bool { if s.read is .Some(g) { g.subjects
 /// Where the card's top is in the window: 16, or 42 where the top line keeps its strip above it. A card gives this to its panel.
 pub fn State.card_top(s: State) -> f32 { if app.notes.showing(s) && strip(s.beside(), s.room.w) { 42.0 } else { 16.0 } }
 
+/// What is kept free under the card: the composer, and the quiet line over it while one stands there. A card gives this to its panel.
+pub fn State.card_foot(s: State) -> f32 { if s.has_slip() { 108.0 } else { 88.0 } }
+
+/// Whether a quiet line stands over the composer's bar. What Stop came to hides it, and the card keeps its room all the same.
+pub fn State.has_slip(s: State) -> bool { if s.read is .Some(g) { !(app.composer.slip_under(s, g) is .None) } else { false } }
+
 /// The card at the top right: the one screen that is open.
 priv fn draw_card(s: State, mut v: ui.View<Msg>) {
     if s.gallery_on {

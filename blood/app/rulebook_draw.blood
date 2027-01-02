@@ -109,7 +109,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     // Tab to a stop that is out of the card's sight is the card's own (`tab_look`).
     if !s.rulebook.tab_next.is_none() { v.key(.Tab, ui.Mods {}, Msg.TabTo(true)) }
     if !s.rulebook.tab_prev.is_none() { v.key(.Tab, ui.Mods { shift: true }, Msg.TabTo(false)) }
-    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: TITLE, wide: true, top: s.card_top() }, Msg.Close) { mut v =>
+    app.kit.panel(mut v, "card", app.kit.PanelSpec { label: TITLE, wide: true, top: s.card_top(), foot: s.card_foot() }, Msg.Close) { mut v =>
         detection(mut v, s, room)
         try_part(mut v, s, room)
         if s.rulebook.rules is .Some(_) {

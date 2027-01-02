@@ -121,12 +121,6 @@ priv fn tab_w(s: app.State, i: u64) -> f32 {
     app.stats_page.text_w(font, rules.shell_stats.STATS_TAB_LABELS[i], app.theme.T_BODY.to_f64()).to_f32() + tab_pad(s) * 2.0
 }
 
-/// Whether the quiet "Tracking" line stands over the composer: a session the tracker noticed is under way.
-priv fn tracking(s: app.State) -> bool {
-    if s.read is .Some(g) && g.open_session is .Some(o) { return o.source == .Auto }
-    false
-}
-
 /// How many lines a text takes in a width.
 priv fn lines_of(font: Option<scene.font.Font>, text: str, px: f32, room: f32) -> f32 {
     if room <= 0.0 { return 1.0 }
@@ -139,7 +133,7 @@ pub fn frame(s: app.State) -> Frame {
     let left = if s.sidebar.pinned { app.theme.SIDE } else { app.theme.RAIL }
     let w = (s.room.w - left - 32.0).min(app.STATS_W).max(240.0)
     let strip = app.strip(.Stats(s.sidebar.pinned), s.room.w)
-    let max_h = (if strip { s.room.h - 42.0 - 84.0 } else { s.room.h - 104.0 }) - (if tracking(s) { 20.0 } else { 0.0 })
+    let max_h = (if strip { s.room.h - 42.0 - 84.0 } else { s.room.h - 104.0 }) - (if s.has_slip() { 20.0 } else { 0.0 })
     let known = !(st.data is .None)
     let inner = w - PAD * 2.0
 

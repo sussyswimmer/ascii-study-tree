@@ -415,7 +415,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let room = app.kit.panel_room(v.vp().w, true)
     let n: u64 = if s.inbox.list is .Some(l) { l.len() } else { 0 }
-    let spec = app.kit.PanelSpec { label: "Review inbox", wide: true, top: s.card_top() }
+    let spec = app.kit.PanelSpec { label: "Review inbox", wide: true, top: s.card_top(), foot: s.card_foot() }
     app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
         app.kit.text(mut v, "title", "Review inbox", ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
         v.describe_heading()

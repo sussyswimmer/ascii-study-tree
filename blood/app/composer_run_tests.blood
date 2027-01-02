@@ -472,14 +472,16 @@ test "composer which quiet line has the place" {
     let (s, _) = staged("visitor", 1100.0, 720.0)
     let .Some(g) = s.read else { assert false; return }
     assert slip(s, g) is .Lucky
+    // A card keeps 20 more clear under it for the line, and keeps them while what Stop came to hides it.
+    assert s.card_foot() == 108.0
     s.composer.result = "Economics: 12 min. Counted."
-    assert slip(s, g) is .None
+    assert slip(s, g) is .None && s.card_foot() == 108.0
     s.composer.result = ""
     s.composer.error = "No."
     assert slip(s, g) is .None
     s.composer.error = ""
     s.composer.list_open = true
-    assert slip(s, g) is .None
+    assert slip(s, g) is .None && s.card_foot() == 88.0
     s.composer.list_open = false
     s.composer.link_open = true
     assert slip(s, g) is .None

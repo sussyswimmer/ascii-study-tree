@@ -340,12 +340,17 @@ pub fn lucky(s: app.State, g: rules.Garden, secs: Option<i64>) -> Option<rules.l
 /// Which quiet line has the place over the bar. Each gives way as in the original: the tracked session's line first, then the link lock's,
 /// the blocking line, and the lucky visitors'. What Stop came to has the place while it shows.
 pub fn slip(s: app.State, g: rules.Garden) -> Slip {
+    let it = slip_under(s, g)
+    if s.composer.result != "" && !(it is .Tracking) { .None } else { it }
+}
+
+/// The same, whether or not what Stop came to lies over it.
+pub fn slip_under(s: app.State, g: rules.Garden) -> Slip {
     let c = s.composer
     if manual_session(g) is .Some(o) {
         if c.error != "" { return .None }
         let locked = rules.link_ui.is_locked(.Some(s.link.clone()))
-        if locked || link_words(s) != "" { return if c.result != "" { .None } else { .Link } }
-        if c.result != "" { return .None }
+        if locked || link_words(s) != "" { return .Link }
         if rules.blocking.cue_shown(blocking(s, g), c.cue_hidden, false) { return .Block }
         if lucky(s, g, .Some(live_secs(s, g, o))) is .Some(_) { return .Lucky }
         return .None
@@ -355,7 +360,7 @@ pub fn slip(s: app.State, g: rules.Garden) -> Slip {
     let slipped = slip_shown(s)
     if tracked && !listed && !slipped { return .Tracking }
     let busy = listed || slipped || fresh(s, g) || c.error != "" || tracked
-    if busy || c.result != "" { return .None }
+    if busy { return .None }
     if rules.blocking.cue_shown(blocking(s, g), c.cue_hidden, false) { return .Block }
     if lucky(s, g, .None) is .Some(_) { return .Lucky }
     .None

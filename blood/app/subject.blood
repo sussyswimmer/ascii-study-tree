@@ -201,7 +201,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let room = app.kit.panel_room(v.vp().w, false)
     let open = running(s)
     let this_runs = is_running(s, x.id)
-    let spec = app.kit.PanelSpec { label: "${x.name} details", top: s.card_top() }
+    let spec = app.kit.PanelSpec { label: "${x.name} details", top: s.card_top(), foot: s.card_foot() }
     app.kit.panel_with(mut v, "card", spec, Msg.Close, { mut v =>
         if mode is .Rename {
             // The field stands where the name did, and what is wrong with the name under it, in the head.

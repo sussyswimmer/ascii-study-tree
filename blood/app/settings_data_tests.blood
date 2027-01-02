@@ -120,7 +120,9 @@ test "settings import is refused while a session is open" {
     assert app.settings.reads(d, at.child("ask").child("why").child("words"), "Stop the session first.")
     d.press(mut b, app.settings_data.replace_id(at))
     assert b.s.settings.data.stage is .Asking(_, _)
-    d.press(mut b, app.settings_data.cancel_id(at))
+    // The session's line over the composer makes the card shorter, so the question's buttons are reached with Tab, which brings them into sight.
+    d.focus(mut b, app.settings_data.cancel_id(at))
+    d.key(mut b, .Enter)
     // With no question up, the reason stands under the row and no file can be chosen.
     assert app.settings.reads(d, at.child("blocked").child("words"), "Stop the session first.")
     assert app.settings.said(d, app.settings_data.choose_id(at)) == "Choose a file to import, button, dimmed"
