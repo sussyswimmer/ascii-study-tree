@@ -270,6 +270,10 @@ test "segments are radio buttons: one is picked, a press picks another, Left and
     p.focus(mut t, cell(0))
     p.key(mut t, .Left)
     assert t.pick == 2
+    p.key(mut t, .Down)
+    assert t.pick == 0
+    p.key(mut t, .Up)
+    assert t.pick == 2
     p.focus(mut t, cell(1))
     p.key(mut t, .Space)
     assert t.pick == 1 && t.under == 0

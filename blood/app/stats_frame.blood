@@ -558,8 +558,11 @@ pub fn pinned(s: app.State, f: Frame) -> Option<str> {
     .None
 }
 
-/// What lies over everything while the card is open.
+priv fn in_key(k: app.kit.CardKey) -> app.stats.Msg { app.stats.Msg.Key(k) }
+
+/// What lies over everything while the card is open, and the arrows, which are the card's while the keyboard is in it.
 pub fn draw_over(s: app.State, mut v: ui.View<app.stats.Msg>) {
+    if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
     let f = frame(s)
     if pinned(s, f) is .Some(words) {
         let line = app.stats_page.READ_H.to_f32()

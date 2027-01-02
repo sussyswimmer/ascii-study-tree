@@ -486,9 +486,12 @@ priv fn steps(mut v: ui.View<ListMsg>, id: str, ctl: Ctl) {
     v.on_key(.Down, ui.Mods { opt: true }, ListMsg.Step(id.clone(), 1, ctl))
 }
 
-/// What lies over everything while the card is open: the pickers' lists and the menus.
+priv fn in_key(k: app.kit.CardKey) -> Msg { Msg.Key(k) }
+
+/// What lies over everything while the card is open: the pickers' lists, the menus, and the arrows while the keyboard is in the card.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
     let r = s.rulebook
+    if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
     if r.try_.as_app { v.scope("try", in_try) { mut v => app.rulebook_apps.pop(mut v, "pop", r.try_.pick, try_see(r)) } }
     if r.allow.form is .Some(f) {
         if f.match_on == .App { v.scope("allow", in_allow) { mut v => v.scope("form", in_form_pick) { mut v => app.rulebook_apps.pop(mut v, "pop", f.pick, f.see(r.form_apps(.Allow))) } } }

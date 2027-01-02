@@ -157,6 +157,8 @@ pub enum Msg {
     TryMeant
     List(rules.RuleKind, ListMsg)
     Menu(app.kit.MenuMsg)
+    /// A key that reads the card down.
+    Key(app.kit.CardKey)
 }
 
 // ---- where things are drawn ----
@@ -455,6 +457,7 @@ priv fn set_try_as(mut s: app.State, to: rules.MatchOn) {
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move m {
+        .Key(k) => app.card_focus.ask(mut s, k)
         .Close => {
             // Escape while a rule is held lets go of the rule, and the card stays.
             if s.rulebook.allow.drag is .Some(_) || s.rulebook.block.drag is .Some(_) {

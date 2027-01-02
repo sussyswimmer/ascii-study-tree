@@ -14,6 +14,28 @@ pub struct State {
     pub back: ui.Id = ui.Id.none()
     /// Who was just given it by a press of the pointer, which shows no ring.
     pub quiet: ui.Id = ui.Id.none()
+    /// What the keys asked of the open card's list since the last look (Rules and Stats).
+    pub keys: Vec<app.kit.CardKey> = []
+}
+
+/// A key asked something of the open card's list. It is scrolled at the next look, where the window can be reached.
+pub fn ask(mut s: app.State, k: app.kit.CardKey) { if s.card_focus.inside { s.card_focus.keys.push(k) } }
+
+/// Scrolls the open card as its keys asked. A field that is typed in holds the arrows and nothing moves, and Stats is scrolled only from
+/// its view: on its name's row, its filters and its tabs the arrows are held too. True when the card moved.
+pub fn scroll(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
+    let keys = std.mem.take(mut s.card_focus.keys)
+    if keys.is_empty() || !s.card_open() { return false }
+    let at = w.focused()
+    let card = s.card_id()
+    if s.panel is .Stats && at != card && !app.kit.inside(w, at, card.child("body")) { return false }
+    let typing = if w.a11y.node(at) is .Some(n) { n.role is .TextField } else { false }
+    let moved = false
+    for k in keys {
+        if typing && k != .PageUp && k != .PageDown { continue }
+        if app.kit.card_scroll(mut w, card, k, t_ns) { moved = true }
+    }
+    moved
 }
 
 /// A card opened: it gets the keyboard. Another card's place in the window is no place to go back to.
@@ -33,17 +55,20 @@ pub fn closed(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     cmds.focus(to)
 }
 
-/// After a turn of the window: notes where the keyboard is, and who gets it if the card closes now.
-pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>) {
+/// After a turn of the window: notes where the keyboard is, and who gets it if the card closes now. True when it went into the card or
+/// out of it, because a card that keeps the arrows has them only while the keyboard is in it.
+pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>) -> bool {
     let at = w.focused()
     if !s.card_focus.quiet.is_none() && at == s.card_focus.quiet {
         w.eph.pointer_focus = true
         s.card_focus.quiet = ui.Id.none()
     }
     s.card_focus.by_hand = w.eph.pointer_focus
-    if s.panel is .None { return }
+    if s.panel is .None { return false }
+    let was = s.card_focus.inside
     s.card_focus.inside = app.kit.inside(w, at, s.card_id())
     s.card_focus.back = if s.card_focus.inside || at.is_none() || at == picture() { way_back(s, w) } else { ui.Id.none() }
+    s.card_focus.inside != was
 }
 
 priv fn way_back(s: app.State, w: ui.Scene<app.Msg>) -> ui.Id {

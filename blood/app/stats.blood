@@ -123,6 +123,8 @@ pub enum Msg {
     Blur(u64)
     /// The wait before the next read is over.
     Reread
+    /// A key that reads the view down.
+    Key(app.kit.CardKey)
 }
 
 /// The faces the charts are painted with and the page measures words with, from the folder that holds Tilth's fonts.
@@ -522,6 +524,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     let light_only = match m { .Point(_, _, _) => true, .Leave(_) => true, .Press(_) => true, .Step(_, _) => true, .Blur(_) => true, _ => false }
     match move m {
         .Close => cmds.send(app.Msg.Close)
+        .Key(k) => app.card_focus.ask(mut s, k)
         .Range(i) => pick_range(mut s, i)
         .Tab(i) => set_tab(mut s, i)
         .TabKey(a) => {

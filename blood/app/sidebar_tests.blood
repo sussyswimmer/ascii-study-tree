@@ -959,3 +959,32 @@ test "a name opened to be changed is marked whole, and so is a field Tab comes t
     r.type_in("x")
     assert !r.say(r.w.focused()).contains("abc")
 }
+
+test "with Rules or Stats open the arrow keys are the card's: Rules scrolls a step a press, Stats moves on its ranges, the garden stays" {
+    let r = rig()
+    r.settle()
+    let view = r.s.garden.view()
+    r.run(.Open(.Rules))
+    r.show()
+    assert r.w.scroll_of(app.rulebook.body()) == 0.0
+    r.key(.Down)
+    assert r.w.scroll_of(app.rulebook.body()) == app.kit.CARD_STEP
+    r.key(.Down)
+    r.key(.Down)
+    assert r.w.scroll_of(app.rulebook.body()) == 3.0 * app.kit.CARD_STEP
+    r.key(.Up)
+    r.key(.Left)
+    assert r.w.scroll_of(app.rulebook.body()) == 2.0 * app.kit.CARD_STEP
+    assert r.s.garden.view() == view
+    r.key(.Escape)
+    r.run(.Open(.Stats))
+    r.show()
+    for k in [ui.KeyIn.Down, .Left, .Up, .Right, .Home, .PageDown] { r.key(k) }
+    assert r.s.garden.view() == view
+    // With no card open they are the garden's again.
+    r.key(.Escape)
+    r.input(.Focus { id: ui.Id.none() })
+    let heard = r.s.garden.heard()
+    r.key(.Down)
+    assert r.s.garden.heard() == heard + 1
+}
