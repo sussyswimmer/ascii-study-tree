@@ -234,6 +234,8 @@ test "Stats: beside the pinned sidebar in the smallest window the lines over the
     assert f.filters_h == 58.0
     assert f.tab_rows.len() == 2
     assert f.tabs_h == 64.0
+    // The export's own line is an 8th over its 30, so what the view holds starts that much lower and a chart lands on the original's row.
+    assert s.stats.page.tops[0] == app.stats_page.PAD_TOP + 0.125
     // In a window this narrow a range and a tab keep 7 beside their words, and in a wider one 10 and 9.
     let id = app.stats_frame.tab_id(s, 0)
     let .Some(narrow) = d.w.rect_of(id) else { assert false; return }
@@ -1023,6 +1025,55 @@ test "Stats: the days keep to one line at the row's end when a list is picked be
     assert days.h < 20.0
     assert days.x > clear.x + clear.w
     assert near(days.x + days.w, end.x + end.w)
+}
+
+test "Stats: the days on a line of their own stand centred on it, in a line that takes only their height" {
+    let (s, d) = open_at(760.0, 520.0)
+    s.sidebar.pinned = true
+    d.turn(mut s)
+    let f = app.stats_frame.frame(s)
+    let li = f.lines.len() - 1
+    assert li > 0
+    let .Some(days) = d.w.rect_of(days_id(li)) else { assert false; return }
+    let .Some(line) = d.w.rect_of(card().child("filters").child("line").index(li)) else { assert false; return }
+    assert line.h == 12.0
+    // The letters start over the line's top: pushed down to it they stood 3 low.
+    assert days.y < line.y
+    assert days.y + days.h / 2.0 > line.y && days.y + days.h / 2.0 < line.y + line.h
+}
+
+/// How far an edge is from the nearest whole pixel. The host measures a line of letters to a 16th, so an edge under one may be a hair off.
+fn off_pixel(at: f32) -> f32 { (at - at.round()).abs() }
+
+test "Stats: the card ends on a whole pixel in every view, so its rule is as sharp at the foot as at the sides" {
+    let sizes: [(f32, f32); 3] = [(1100.0, 720.0), (1600.0, 1000.0), (760.0, 520.0)]
+    for size in sizes {
+        let (s, d) = open_at(size.0, size.1)
+        for word in ["today", "7d", "all"] {
+            d.press(mut s, range_id(range_of(word)))
+            for t in rules.shell_stats.STATS_TAB_IDS {
+                go(mut d, mut s, t)
+                let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+                let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
+                assert off_pixel(body.y + body.h) < 0.05
+                assert off_pixel(c.y + c.h) < 0.05
+            }
+        }
+    }
+}
+
+test "Stats: a card with a problem in it ends on a whole pixel too" {
+    let (s, d) = open()
+    s.stats.saved = "The file could not be saved."
+    s.stats.save_failed = true
+    d.turn(mut s)
+    let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+    assert off_pixel(c.y + c.h) < 0.05
+    s.stats.saved = ""
+    s.stats.failed = true
+    d.turn(mut s)
+    let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+    assert off_pixel(c.y + c.h) < 0.05
 }
 
 test "Stats: the card makes room for whichever quiet line stands over the composer" {

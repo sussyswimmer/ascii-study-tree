@@ -243,7 +243,7 @@ pub fn settle(mut s: app.State) -> bool {
     let counted = s.stats.tab != app.stats_page.TAB_GARDEN && s.stats.tab != app.stats_page.TAB_RECORDS
     s.stats.days = if counted && s.stats.range is .Some(r) { rules.shell_stats.span_text(r.from, r.to) } else { "" }
     let f = app.stats_frame.frame(s)
-    let want = app.stats_page.Want { tab: s.stats.tab, width: f.chart_w.to_f64(), room: f.room.to_f64(), scale: s.room.scale.to_f64() }
+    let want = app.stats_page.Want { tab: s.stats.tab, width: f.chart_w.to_f64(), room: f.room.to_f64(), scale: s.room.scale.to_f64(), late: app.stats_frame.late(f).to_f64() }
     let laid = s.stats.stale || s.stats.want != .Some(want)
     if laid {
         s.stats.stale = false

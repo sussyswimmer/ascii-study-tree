@@ -26,6 +26,8 @@ const HEAD_TOP_TWO: f32 = 9.0
 const HEAD_FOOT_TWO: f32 = 5.0
 /// The days the range comes to, on a line of their own.
 const DAYS_H: f32 = 12.0
+/// How far the box of the days reaches over their line and under it.
+const DAYS_SPARE: f32 = 6.0
 /// A tab, the room beside its word and between two.
 const TAB_H: f32 = 32.0
 const TAB_PAD: f32 = 9.0
@@ -127,6 +129,15 @@ priv fn lines_of(font: Option<scene.font.Font>, text: str, px: f32, room: f32) -
     (width(font, text, px) / room).ceil().max(1.0)
 }
 
+/// How far under a whole pixel the view starts. The line of the export is 30.125 tall, which shows only where it stands under the name: a chart's place
+/// there can round to the next row, and so it does in the original.
+pub fn late(f: Frame) -> f32 { if f.export_under { 0.125 } else { 0.0 } }
+
+/// How tall a problem is in a room: its lines, which are not whole, with 6 over and under them.
+priv fn problem_h(s: app.State, words: str, room: f32) -> f32 {
+    12.0 + app.stats_type.prose(app.theme.T_SMALL) * lines_of(s.stats.fonts.sans, words, app.theme.T_SMALL, room - 22.0)
+}
+
 /// Where everything stands, from the window's size and what the card shows.
 pub fn frame(s: app.State) -> Frame {
     let st = s.stats
@@ -207,7 +218,8 @@ pub fn frame(s: app.State) -> Frame {
     let foot_h = if st.saved == "" {
         0.0
     } else if st.save_failed {
-        FOOT_TOP + 12.0 + FOOT_LINE * lines_of(st.fonts.sans, st.saved, app.theme.T_SMALL, inner - 22.0)
+        // Whole, though its lines are not: what is over it then ends on a pixel, and so does the card.
+        problem_h(s, st.saved, inner).round() + FOOT_TOP
     } else {
         FOOT_TOP + FOOT_LINE * lines_of(st.fonts.sans, st.saved, app.theme.T_SMALL, inner - 4.0)
     }
@@ -442,8 +454,10 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
                         .Clear => app.stats_type.small_button(mut v, "clear", "Clear", "Clear", app.theme.button_quiet(app.theme.BTN_SMALL_H), false, app.stats.Msg.Clear)
                         .Days => {
                             // The days the range comes to, for the views that count by it, at the row's end.
-                            v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
-                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, line_h(f.lines[li]), false, false, true)
+                            // On a line of their own the letters start over the line's top, so their box reaches over it and under it alike.
+                            let tall = line_h(f.lines[li]) + 2.0 * DAYS_SPARE
+                            v.row("end", ui.Box { w: .Fill, h: .Fixed(tall), align: .Center, justify: .End }) { mut v =>
+                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, tall, false, false, true)
                             }
                         }
                     }
@@ -556,16 +570,18 @@ priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
         let pad = v.style(ui.Style {
             pad: ui.Insets {
                 left: app.stats_page.PAD_LEFT.to_f32()
-                top: app.stats_page.PAD_TOP.to_f32() - lift
+                top: app.stats_page.PAD_TOP.to_f32() + late(f) - lift
                 right: app.stats_page.PAD_RIGHT.to_f32()
-                bottom: app.stats_page.PAD_BOTTOM.to_f32()
+                bottom: s.stats.page.foot.to_f32()
             }
         })
         v.col("in", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
             v.describe_label(rules.shell_stats.STATS_TAB_LABELS[s.stats.tab])
             if s.stats.failed {
                 app.kit.problem(mut v, "unread", app.stats.UNREAD)
-                v.spacer("unread-gap", .Fill, .Fixed(GAP))
+                // What is under it starts on a pixel.
+                let tall = problem_h(s, app.stats.UNREAD, f.chart_w)
+                v.spacer("unread-gap", .Fill, .Fixed((tall + GAP).round() - tall))
             }
             let none = app.stats_chart.Picture {}
             let c = app.stats_chart.cell(s.room.scale.to_f64())
@@ -621,7 +637,12 @@ pub fn draw(s: app.State, mut v: ui.View<app.stats.Msg>) {
         tabs(s, mut v, f)
         body(s, mut v, f)
         foot(s, mut v)
-        v.spacer("bottom", .Fill, .Fixed(BOTTOM))
+        // The card ends on a pixel, so the rule round it is as sharp there as at its sides.
+        let over = if s.stats.saved != "" && s.stats.save_failed {
+            let tall = problem_h(s, s.stats.saved, f.w - PAD * 2.0)
+            tall - tall.round()
+        } else { 0.0 }
+        v.spacer("bottom", .Fill, .Fixed(BOTTOM - over))
     }
     app.kit.solid(mut v)
 }

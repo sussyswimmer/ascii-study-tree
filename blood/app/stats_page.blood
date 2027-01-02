@@ -137,26 +137,34 @@ pub struct Page {
     parts: Vec<Part> = []
     tops: Vec<f64> = []
     height: f64 = 0.0
+    /// The edge under the last part. A view's lines are not whole, and what they leave over goes here: the view is whole pixels tall, so the
+    /// card's rule under it is one sharp row, and a view scrolled to its end still has its charts on the pixels.
+    foot: f64 = PAD_BOTTOM
     /// A chart's row, in the screen's own units.
     cell_h: f64 = 16.0
 }
 
-/// What a page is built for: the tab, how wide a chart may be, the tallest the view can be (0 when that is not known) and the screen's density.
+/// What a page is built for: the tab, how wide a chart may be, the tallest the view can be (0 when that is not known), the screen's density, and
+/// how far under a whole pixel the view starts.
 @derive(Copy, Eq, Show)
-pub struct Want { tab: u64, width: f64, room: f64, scale: f64 }
+pub struct Want { tab: u64, width: f64, room: f64, scale: f64, late: f64 = 0.0 }
 
 pub struct Builder {
     parts: Vec<Part>
     tops: Vec<f64>
     /// Where the next part starts in the view.
     y: f64
+    late: f64
     width: f64
     room: f64
     cols: i64
     cell_h: f64
 }
 
-pub fn Builder.page(move b: Builder) -> Page { Page { parts: move b.parts, tops: move b.tops, height: b.y + PAD_BOTTOM, cell_h: b.cell_h } }
+pub fn Builder.page(move b: Builder) -> Page {
+    let height = (b.y + PAD_BOTTOM).round()
+    Page { parts: move b.parts, tops: move b.tops, height, foot: height - b.y, cell_h: b.cell_h }
+}
 
 pub fn time(seconds: f64) -> str { scene.charts.amount(seconds / 60.0, .Minutes) }
 pub fn time_i(seconds: i64) -> str { time(seconds.to_f64()) }
@@ -180,7 +188,7 @@ pub fn Builder.note(mut b: Builder, words: str) {
 /// starts on the first screen, else on a screen of its own.
 pub fn Builder.fit(b: Builder, noted: bool) -> Option<i64> {
     if b.room <= 0.0 { return .None }
-    let top = (b.y + 1.0 + HEAD_H + (if noted { NOTE_LIFT + NOTE_H } else { 0.0 }) + HEAD_GAP).round()
+    let top = (b.y - b.late + 1.0 + HEAD_H + (if noted { NOTE_LIFT + NOTE_H } else { 0.0 }) + HEAD_GAP).round()
     let least = LEAST_ROWS * b.cell_h
     let over = if top + least + READ_PX <= b.room { top } else { HEAD_PX }
     .Some(((b.room - over - READ_PX) / b.cell_h).floor().to_i64())
@@ -615,7 +623,8 @@ pub fn build(
     let b = Builder {
         parts: []
         tops: []
-        y: PAD_TOP
+        y: PAD_TOP + want.late
+        late: want.late
         width: want.width
         room: want.room
         cols: scene.charts.cols_for(want.width - RING, want.scale)
