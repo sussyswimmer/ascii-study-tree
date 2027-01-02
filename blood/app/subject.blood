@@ -46,6 +46,8 @@ pub enum Msg {
     AskDelete
     Delete
     Keep
+    /// Enter on the question itself, which answers nothing.
+    Rest
     /// Something in the keyword rules.
     Words(app.keywords.Msg)
 }
@@ -92,6 +94,7 @@ pub fn name_id() -> ui.Id { card_id().child("head").child("rename").child("name"
 /// What is wrong with the name that was typed, under its field.
 pub fn name_problem_id() -> ui.Id { card_id().child("head").child("rename").child("problem") }
 pub fn action_id(key: str) -> ui.Id { body_id().child("actions").child("small").child(key).child("action") }
+pub fn ask_id() -> ui.Id { body_id().child("confirm").child("ask") }
 pub fn confirm_id(key: str) -> ui.Id { body_id().child("confirm").child("row").child(key).child("action") }
 /// How many pigments a row of this room holds: all eight, or as many as fit.
 pub fn swatches_per(room: f32) -> u64 {
@@ -264,6 +267,10 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
                 v.spacer("air", .Fill, .Fixed(14.0))
                 let st = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_BODY), app.theme.T_BODY * 1.5), app.theme.ink()), x.name))
                 app.faces.write_box(mut v, "ask", "Delete ${x.name}? Its wood stays on the tree. You can restore it from Settings.", .Fill, .Hug, st, room)
+                // It has the keyboard first, so Enter does nothing until Tab has gone on to a button. It is read as what heads the two.
+                v.describe_heading()
+                v.on_click(Msg.Rest)
+                v.on_key(.Escape, ui.Mods {}, Msg.Keep)
                 v.spacer("under", .Fill, .Fixed(12.0))
                 v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                     app.kit.button_esc(mut v, "delete", "Delete", app.kit.Btn { kind: .Strong }, Msg.Delete, Msg.Keep)
@@ -381,14 +388,17 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .AskDelete => {
             if is_running(s, x.id) { return }
             s.subject.mode = .Delete
-            app.card_focus.hand(mut s, action_id("delete"), confirm_id("delete"), mut cmds)
+            // The keyboard goes to the question and not to its Delete: a stray Enter deletes nothing, and Tab is one step from it.
+            app.card_focus.hand(mut s, action_id("delete"), ask_id(), mut cmds)
         }
         .Keep => {
             if s.subject.mode is .Delete {
                 s.subject.mode = .Main
-                cmds.focus(action_id("delete"))
+                app.card_focus.note(mut s, confirm_id("cancel"), [confirm_id("delete"), ask_id()])
+                app.card_focus.arrive(mut s, action_id("delete"), mut cmds)
             }
         }
+        .Rest => ()
         .Delete => {
             s.subject.problem = ""
             s.ask(.Subject, "delete", .DeleteSubject { id: x.id.clone() })

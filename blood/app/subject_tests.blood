@@ -315,11 +315,16 @@ test "Delete asks first; Cancel and Escape go back, and Delete takes the subject
     let d = desk(mut r, 1100.0, 720.0)
     d.press(mut r, action_id("delete"))
     assert r.s.subject.mode is .Delete
-    assert d.w.a11y.speak(at("confirm").child("ask")) == "Delete Economics? Its wood stays on the tree. You can restore it from Settings., text"
+    assert d.w.a11y.speak(at("confirm").child("ask")) == "Delete Economics? Its wood stays on the tree. You can restore it from Settings., heading"
     assert d.w.a11y.speak(confirm_id("delete")) == "Delete, button"
     assert d.w.a11y.speak(confirm_id("cancel")) == "Cancel, button"
     // The other actions and the keyword rules are not there while it asks.
     assert d.w.rect_of(start_id()) is .None && d.w.rect_of(action_id("rename")) is .None && d.w.rect_of(at("keywords")) is .None
+    // The keyboard is on the question: a stray Enter deletes nothing, and Tab goes on to Delete.
+    assert d.w.focused() == ask_id()
+    d.key(mut r, .Enter)
+    assert r.s.subject.mode is .Delete && the(r).name == "Economics"
+    d.key(mut r, .Tab)
     assert d.w.focused() == confirm_id("delete")
     // Escape goes back to the card, which stays open.
     d.key(mut r, .Escape)
@@ -483,10 +488,10 @@ test "the pointer leaves no ring on the question Delete asks, and a key leaves o
     let r = rig(.Subject("sub-1"), "")
     let d = desk(mut r, 1100.0, 720.0)
     d.press(mut r, action_id("delete"))
-    assert d.w.focused() == confirm_id("delete") && d.w.eph.pointer_focus
+    assert d.w.focused() == ask_id() && d.w.eph.pointer_focus
     d.key(mut r, .Escape)
     assert d.w.focused() == action_id("delete")
     // Asked from the keyboard, the question shows where the keyboard is.
     d.key(mut r, .Enter)
-    assert d.w.focused() == confirm_id("delete") && !d.w.eph.pointer_focus
+    assert d.w.focused() == ask_id() && !d.w.eph.pointer_focus
 }
