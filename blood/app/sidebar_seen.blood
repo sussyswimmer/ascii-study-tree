@@ -9,7 +9,8 @@ priv const RAIL_AIR: f32 = 4.0 + app.theme.HEAD_H + 10.0
 priv const SIDE_AIR: f32 = 96.0
 
 /// Scrolls the open list, the sidebar's or the rail's, just far enough for `at` to be whole in it with some air. True when it moved.
-/// `given` says the app gave it the keyboard, as a menu that closes does, and not Tab: then what is in sight stays where it is.
+/// `given` says the app gave it the keyboard, as a menu that closes does or a field that opens, and not Tab: then what is in sight stays
+/// where it is, under the fade at the foot too.
 priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, given: bool, t_ns: u64) -> bool {
     let list = if open { app.sidebar.scroll_id() } else { app.sidebar.dots_id() }
     if !app.kit.inside(w, at, list) { return false }
@@ -17,7 +18,7 @@ priv fn bring(mut w: ui.Scene<app.Msg>, at: ui.Id, open: bool, given: bool, t_ns
     let .Some(b) = w.rect_of(list) else { return false }
     let foot: f32 = if open { app.sidebar.REVEAL_FOOT } else { 0.0 }
     let most = if open { SIDE_AIR } else { RAIL_AIR }
-    if given && f.y >= b.y && f.y + f.h <= b.y + b.h - foot { return false }
+    if given && f.y >= b.y && f.y + f.h <= b.y + b.h { return false }
     let air = if given || b.h < f.h + foot + 2.0 * most { app.sidebar.REVEAL_AIR } else { most }
     let now = w.scroll_of(list)
     let above = b.y + air - f.y

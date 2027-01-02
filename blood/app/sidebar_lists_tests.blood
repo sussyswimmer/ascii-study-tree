@@ -51,6 +51,28 @@ test "Add subject opens a field there; a name and Enter add it, and the keyboard
     assert r.w.focused() == app.sidebar.row_main_id(r.s, x.id)
 }
 
+test "a field that opens whole in sight leaves the lists where they are, near their foot too" {
+    let near: u64 = 0
+    for n in 0..20 {
+        let r = app.sidebar.rig_at(app.WINDOW_W, 800.0 + n.to_f32() * 4.0, "")
+        r.hover_open()
+        let .Some(b) = r.w.rect_of(app.sidebar.scroll_id()) else { assert false; return }
+        // Pressed where it stands: nothing is wheeled first.
+        let (x, y) = r.mid(add_subject_id())
+        if y >= b.y + b.h { continue }
+        let was = r.w.scroll_of(app.sidebar.scroll_id())
+        r.click(x, y)
+        r.turn()
+        assert r.w.focused() == field_at(r.s)
+        // Where the field's foot stood when it opened.
+        let low = foot(r, field_at(r.s)) + r.w.scroll_of(app.sidebar.scroll_id()) - was
+        if low > b.y + b.h { continue }
+        assert r.w.scroll_of(app.sidebar.scroll_id()) == was
+        if low > b.y + b.h - app.sidebar.REVEAL_FOOT { near += 1 }
+    }
+    assert near > 0
+}
+
 test "a section's own plus adds into that section, and unfolds it first" {
     let r = app.sidebar.rig()
     r.hover_open()
