@@ -545,7 +545,7 @@ pub fn World.answer(mut w: World, move ask: app.Ask, now: i64, zone: base.zone.Z
     }
 }
 
-/// The sample at a moment that is worth a look: "session" (one is on, with idle and distracted time), "tracked" (the tracker found one), "visitor" (a gold
+/// The sample at a moment that is worth a look: "session" (one is on, with idle and distracted time), "tracked" (the tracker found one), "idle", "distracted" and "clock" (a session as its last sample left it, or with none), "visitor" (a gold
 /// hare is here), "link" (a session locked to a link), "away" (the same, with the user in another app and the overlay over it), "lockin" (a blocked app is in front), "new" (a garden nobody has been in, so onboarding shows),
 /// "recovery", "recovery-busy" and "recovery-newer" (it cannot be opened), "mac" (a Mac that gives no window titles), "news" (the garden is seen again after hours away), "met" (today's goal is met).
 /// Any other word leaves the sample as it is.
@@ -554,6 +554,9 @@ pub fn World.at_moment(mut w: World, moment: str, mut s: app.State) {
     match moment {
         "session" => w.study(.Manual, now)
         "tracked" => w.study(.Auto, now)
+        "idle" => w.study_in(.Some(.Idle), now)
+        "distracted" => w.study_in(.Some(.Distract), now)
+        "clock" => w.study_in(.None, now)
         "visitor" => {
             w.garden.visit = .Some(rules.Visit { visitor: "gold-hare", arrived_at: now - HOUR, leaves_at: now + 23 * HOUR, plants_left: 3, luck: 2 })
             w.garden.stretch_s = 2 * 3600 + 600
@@ -615,6 +618,15 @@ priv fn World.study(mut w: World, source: rules.Source, now: i64) {
     w.garden.open_session = .Some(rules.Session {
         id: "ses-open", subject_id: .Some("sub-1"), started_at: now - 49 * MINUTE, focused_s: 42 * 60, points: 42, source, idle_s: 300, distracted_s: 120
         state: .Some(.Study)
+    })
+    w.garden.stretch_s = 72 * 60
+}
+
+/// A session the user started, as its last sample left it: idle, pulled away, or with no sample at all (the clock drives it).
+priv fn World.study_in(mut w: World, state: Option<rules.SampleState>, now: i64) {
+    w.garden.open_session = .Some(rules.Session {
+        id: "ses-open", subject_id: .Some("sub-1"), started_at: now - 49 * MINUTE, focused_s: 42 * 60, points: 42, source: .Manual, idle_s: 300, distracted_s: 120
+        state
     })
     w.garden.stretch_s = 72 * 60
 }
