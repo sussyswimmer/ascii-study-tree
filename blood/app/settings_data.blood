@@ -12,6 +12,8 @@ pub struct State {
     pub saving: bool = false
     pub saved: str = ""
     pub save_failed: bool = false
+    /// Whether the pointer pressed Choose. The answer that takes the keyboard then shows no ring.
+    pub by_hand: bool = false
 }
 
 pub fn State.new() -> State { State { stage: rules.settings_ui.ImportStage.idle() } }
@@ -25,7 +27,7 @@ pub fn choose_id(block: ui.Id) -> ui.Id { block.child("import").child("ctl").chi
 pub fn cancel_id(block: ui.Id) -> ui.Id { block.child("ask").child("actions").child("cancel").child("action") }
 pub fn replace_id(block: ui.Id) -> ui.Id { block.child("ask").child("actions").child("replace").child("action") }
 
-priv fn small_line() -> ui.Font { app.theme.prose(app.theme.T_SMALL) }
+priv fn small_line() -> ui.Font { app.settings.small_lines() }
 
 /// Why an import cannot start now; "" when it can.
 priv fn blocked(s: app.State) -> str {
@@ -48,7 +50,8 @@ priv fn why(mut v: ui.View<app.settings.Msg>, key: str, words: str) {
 }
 
 /// A line that says how something went: plain, or on the warm ground when it went wrong.
-priv fn said(mut v: ui.View<app.settings.Msg>, key: str, words: str, failed: bool) {
+/// `last` is whether the section ends with it: the room under it is then the next section's own.
+priv fn said(mut v: ui.View<app.settings.Msg>, key: str, words: str, failed: bool, last: bool) {
     if words == "" { return }
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if failed { app.kit.problem(mut v, "slip", words) } else {
@@ -56,7 +59,7 @@ priv fn said(mut v: ui.View<app.settings.Msg>, key: str, words: str, failed: boo
             v.text_box("words", words, .Fill, .Hug, st)
             v.describe_live_polite()
         }
-        v.spacer("under", .Fill, .Fixed(8.0))
+        if !last { v.spacer("under", .Fill, .Fixed(8.0)) }
     }
 }
 
@@ -68,7 +71,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
     app.settings.row(mut v, "export", "Export everything", "Your whole garden as one file, in your Downloads folder.", "") { mut v =>
         app.kit.button_named(mut v, "go", "Export", "Export everything", app.kit.Btn { small: true, disabled: d.saving }, app.settings.Msg.Data(.Export))
     }
-    said(mut v, "export-said", d.saved, d.save_failed)
+    said(mut v, "export-said", d.saved, d.save_failed, false)
     app.settings.row(mut v, "import", "Import", rules.settings_ui.IMPORT_NOTE, "") { mut v =>
         app.kit.button_named(mut v, "choose", "Choose a file", "Choose a file to import", app.kit.Btn { small: true, disabled: stop != "" || busy || asking }, app.settings.Msg.Data(.Choose))
     }
@@ -77,12 +80,12 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
         v.spacer("blocked-under", .Fill, .Fixed(8.0))
     }
     match d.stage {
-        .Reading(name) => said(mut v, "import-said", "Checking ${name}.", false)
-        .Importing(_) => said(mut v, "import-said", "Importing. The garden here is backed up first.", false)
+        .Reading(name) => said(mut v, "import-said", "Checking ${name}.", false, true)
+        .Importing(_) => said(mut v, "import-said", "Importing. The garden here is backed up first.", false, false)
         .Idle(error, done) => {
             match error {
-                .Some(words) => said(mut v, "import-said", words, true)
-                .None => { if done { said(mut v, "import-said", rules.settings_ui.IMPORT_DONE, false) } }
+                .Some(words) => said(mut v, "import-said", words, true, true)
+                .None => { if done { said(mut v, "import-said", rules.settings_ui.IMPORT_DONE, false, true) } }
             }
         }
         .Asking(_, _) => ()
@@ -95,7 +98,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
     let box = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line_raised()) })
     v.col("ask", ui.Box { style: box, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label("Import ${c.name}")
-        let name = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.semi(app.theme.T_BODY) }, app.theme.ink()), c.name))
+        let name = v.style(app.faces.styled(app.theme.text(app.settings.lined(app.theme.semi(app.theme.T_BODY), app.settings.LINE_LABEL), app.theme.ink()), c.name))
         app.faces.write_box(mut v, "name", c.name, .Fill, .Hug, name)
         v.spacer("a", .Fill, .Fixed(2.0))
         let holds = v.style(app.theme.text(small_line(), app.theme.ink2()))
@@ -134,7 +137,7 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 pub fn escape(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
     match rules.settings_ui.import_escape(s.settings.data.stage) {
         .Cancel => {
-            cancel(mut s, mut cmds)
+            cancel(mut s, mut cmds, false)
             true
         }
         .Hold => true
@@ -143,10 +146,10 @@ pub fn escape(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
 }
 
 /// The question goes, and the keyboard is back on the button that began it.
-priv fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+priv fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, by_hand: bool) {
     s.settings.data.stage = rules.settings_ui.ImportStage.idle()
     s.settings.data.text = ""
-    cmds.focus(choose_id(block()))
+    app.settings.give(mut s, mut cmds, choose_id(block()), by_hand)
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
@@ -163,10 +166,11 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             if !(s.settings.data.stage is .Idle(_, _)) { return }
             // What the last file came to goes as soon as another is asked for.
             s.settings.data.stage = rules.settings_ui.ImportStage.idle()
+            s.settings.data.by_hand = s.card_focus.by_hand
             s.ask(.Settings, "pick", .PickImport)
         }
         .Cancel => {
-            if s.settings.data.stage is .Asking(_, _) { cancel(mut s, mut cmds) }
+            if s.settings.data.stage is .Asking(_, _) { cancel(mut s, mut cmds, s.card_focus.by_hand) }
         }
         .Replace => {
             if blocked(s) != "" { return }
@@ -225,7 +229,8 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
                         .Good(.Import(summary)) => {
                             s.settings.data.stage = .Asking(rules.settings_ui.Chosen { name, text, summary }, .None)
                             // The question takes the keyboard when it comes, so its answers are next.
-                            cmds.focus(cancel_id(block()))
+                            s.settings.bring_from = s.settings.scroll
+                            app.settings.give(mut s, mut cmds, cancel_id(block()), s.settings.data.by_hand)
                         }
                         .Good(_) => ()
                         .Bad(why) => s.settings.data.stage = .Idle(.Some("${name}: ${why}"), false)

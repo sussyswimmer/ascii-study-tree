@@ -32,13 +32,22 @@ test "settings import asks before it replaces the garden" {
     assert app.settings.said(d, at.child("ask").child("holds")).starts_with("Exported ")
     assert app.settings.said(d, at.child("ask").child("holds")).ends_with("9 subjects, 214 sessions, 131 h., text")
     assert d.w.focused() == cancel
+    // The pointer chose the file, so Cancel wears no ring.
+    assert !d.w.focus_visible()
     assert app.settings.said(d, choose) == "Choose a file to import, button, dimmed"
+    // The question came into sight whole, by the shorter way: its foot rests twelve points over the card's.
+    d.show(mut b)
+    let .Some(ask) = d.w.rect_of(at.child("ask")) else { assert false; return }
+    let .Some(room) = d.w.rect_of(app.settings.body_id()) else { assert false; return }
+    assert ((ask.y + ask.h) - (room.y + room.h - 12.0)).abs() <= 0.5
+    assert b.s.settings.bring_from < 0.0
     assert app.settings.said(d, replace) == "Replace this garden, button"
     // Escape takes the question back and leaves Settings open.
     d.key(mut b, .Escape)
     assert !app.settings.there(d, at.child("ask"))
     assert b.s.panel is .Settings
     assert d.w.focused() == choose
+    assert d.w.focus_visible()
     // Cancel does the same.
     d.press(mut b, choose)
     d.press(mut b, cancel)
@@ -61,6 +70,25 @@ test "settings import asks before it replaces the garden" {
     assert app.settings.reads(d, at.child("import-said").child("words"), rules.settings_ui.IMPORT_DONE)
 }
 
+test "settings import brings its question into sight whole when the file comes late" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 5)
+    let at = app.settings.block_id(5)
+    // The file is picked and checked while the button is dim, so the keyboard is nowhere for a while.
+    b.hold = true
+    d.press(mut b, app.settings_data.choose_id(at))
+    let pick = b.s.take_asks()
+    d.good(mut b, pick)
+    d.show(mut b)
+    let check = b.s.take_asks()
+    d.good(mut b, check)
+    d.show(mut b)
+    assert d.w.focused() == app.settings_data.cancel_id(at)
+    let .Some(ask) = d.w.rect_of(at.child("ask")) else { assert false; return }
+    let .Some(room) = d.w.rect_of(app.settings.body_id()) else { assert false; return }
+    assert ((ask.y + ask.h) - (room.y + room.h - 12.0)).abs() <= 0.5
+}
+
 test "settings import says why a file is refused" {
     let (d, b) = app.settings.open()
     d.go(mut b, 5)
@@ -80,6 +108,10 @@ test "settings import says why a file is refused" {
     d.good(mut b, check)
     assert app.settings.reads(d, app.settings.slip_of(5, "import-said"), "notes.json: That file is not a Tilth export.")
     assert !app.settings.there(d, at.child("ask"))
+    // The refusal ends the section: the room under it is the next section's own and nothing more.
+    let .Some(said) = d.w.rect_of(at.child("import-said")) else { assert false; return }
+    let .Some(whole) = d.w.rect_of(at) else { assert false; return }
+    assert said.y + said.h == whole.y + whole.h
     // Asking for another file takes those words away, and they stay away when nothing is picked.
     d.press(mut b, choose)
     let _ = b.s.take_asks()

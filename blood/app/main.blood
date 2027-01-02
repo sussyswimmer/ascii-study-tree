@@ -185,6 +185,7 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     s.focus_seen = at
     // The button that was pressed may be seen with the keyboard first, and then the control it gave it to.
     let given = at == s.focus_given
+    // A control that went dim may drop the keyboard first, a turn before the one named takes it.
     if given { s.focus_given = ui.Id.none() }
     s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
     // Onboarding's rows scroll in a list of their own.
