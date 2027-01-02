@@ -93,7 +93,7 @@ pub fn plan(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.
     let rest = w - 14.0 - state_w - time_w - stop_w - gap * (parts - 1.0)
     // The name keeps its room: it gives way only once the bar is down to its least.
     let name_room = std.num.max<f32>(0.0, std.num.min<f32>(NAME_MOST, rest - BAR_ROOM_LEAST) - dot)
-    let name = app.composer_pick.fitted(mut v, whole, name_font(), name_room)
+    let name = app.kit.clipped(mut v, whole, name_font(), name_room)
     // A name that was cut keeps all the room it had, as on a page, so the bar stands in the same place wherever the cut falls.
     let name_w = if name != whole { name_room } else { std.f32.ceil(app.faces.width(mut v, name, name_font())) }
     let open = rest - name_w - dot

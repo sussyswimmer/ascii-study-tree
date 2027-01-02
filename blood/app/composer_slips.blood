@@ -65,7 +65,7 @@ priv fn tracking(mut v: ui.View<app.composer.Msg>, line: str, room: f32) {
             app.kit.text(mut v, "mark", "\u{25cf}", app.theme.text(mark_font(), app.theme.ink()))
             v.decorative()
             v.margin_x(0.0, snapped(10.0, mark_w) - mark_w)
-            let words = app.composer_pick.fitted(mut v, line, slip_font(), room - 22.0 - 16.0)
+            let words = app.kit.clipped(mut v, line, slip_font(), room - 22.0 - 16.0)
             let _ = words_to(mut v, "words", words, slip_font(), app.theme.ink2(), 10.0 + mark_w + 7.0)
             v.describe_label(app.composer.tracking_said(line))
             v.describe_live_polite()
@@ -86,7 +86,7 @@ priv fn block_cue(mut v: ui.View<app.composer.Msg>, titles: rules.Titles, room: 
         v.margin_x(-1.0, -1.0)
         let fix_w = slip_button_w(mut v, rules.blocking.CUE_FIX)
         let whole = rules.blocking.cue_text(titles)
-        let words = app.composer_pick.fitted(mut v, whole, slip_font(), room - 17.0 - 16.0 - 8.0 * 3.0 - 2.0 - fix_w - SLIP_BTN_H)
+        let words = app.kit.clipped(mut v, whole, slip_font(), room - 17.0 - 16.0 - 8.0 * 3.0 - 2.0 - fix_w - SLIP_BTN_H)
         // Each part starts on the whole point a page rounds its place to.
         let end = words_to(mut v, "words", words, slip_font(), app.theme.ink(), 12.0 + mark_w + 8.0)
         v.describe_label(whole)
@@ -122,7 +122,7 @@ priv fn lucky(mut v: ui.View<app.composer.Msg>, line: rules.lucky.LuckyLine, roo
     let more_w: f32 = if line.more != "" { 8.0 + 10.0 + more_meter + std.f32.ceil(v.measure_text(line.more, font)) } else { 0.0 }
     let inside = room - 22.0
     let with_more = line.more != "" && lead + text_w + more_w <= inside
-    let words = app.composer_pick.fitted(mut v, line.text, font, inside - lead)
+    let words = app.kit.clipped(mut v, line.text, font, inside - lead)
     let ink = if line.here { app.theme.ink() } else { app.theme.ink2() }
     v.stack("lucky", ui.Box { w: .Hug, h: .Hug }) { mut v =>
         let id = v.scope_id().child("action")
@@ -232,7 +232,7 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
     }
     if s.composer.result != "" {
         let font = app.theme.sans(app.theme.T_BODY)
-        let words = app.composer_pick.fitted(mut v, s.composer.result, font, w - 26.0 - 20.0)
+        let words = app.kit.clipped(mut v, s.composer.result, font, w - 26.0 - 20.0)
         layer(mut v, "came", .Center, 0.0, over_hair(14.0)) { mut v => app.kit.note(mut v, "result", words) }
     }
     if listed { layer(mut v, "pick", .Start, 0.0, over_hair(8.0)) { mut v => app.composer_pick.list(s, g, mut v, w) } }

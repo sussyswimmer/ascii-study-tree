@@ -580,11 +580,11 @@ test "composer words are cut whole letters at a time, with an ellipsis, only whe
         let font = app.theme.medium(app.theme.T_ROW)
         let name = "Français avancé et littérature"
         let whole = v.measure_text(name, font)
-        out.push(app.composer_pick.fitted(mut v, name, font, whole + 1.0))
-        out.push(app.composer_pick.fitted(mut v, name, font, whole * 0.6))
-        out.push(app.composer_pick.fitted(mut v, name, font, 1.0))
-        out.push(app.composer_pick.fitted(mut v, "", font, 10.0))
-        let cut = app.composer_pick.fitted(mut v, name, font, whole * 0.6)
+        out.push(app.kit.clipped(mut v, name, font, whole + 1.0))
+        out.push(app.kit.clipped(mut v, name, font, whole * 0.6))
+        out.push(app.kit.clipped(mut v, name, font, 1.0))
+        out.push(app.kit.clipped(mut v, "", font, 10.0))
+        let cut = app.kit.clipped(mut v, name, font, whole * 0.6)
         out.push(if v.measure_text(cut, font) <= whole * 0.6 { "fits" } else { "wide" })
     })
     assert out[0] == "Français avancé et littérature"

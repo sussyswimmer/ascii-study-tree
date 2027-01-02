@@ -132,7 +132,7 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
     if !rules.link_ui.is_locked(.Some(s.link.clone())) {
         app.composer_slips.frame(mut v, "link-cue", ui.Insets { left: 12.0, top: 2.0, right: 12.0, bottom: 2.0 }, 28.0) { mut v =>
             small_icon(mut v, "icon", .Link, 14.0, 1.0, app.theme.warn())
-            let words = app.composer_pick.fitted(mut v, rules.link_ui.NOT_LOCKED, font, room - 24.0 - 22.0)
+            let words = app.kit.clipped(mut v, rules.link_ui.NOT_LOCKED, font, room - 24.0 - 22.0)
             let _ = app.composer_slips.words_to(mut v, "words", words, font, app.theme.ink(), 12.0 + 14.0 + 8.0)
             v.describe_label(rules.link_ui.NOT_LOCKED)
         }
@@ -149,7 +149,7 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
         small_icon(mut v, "icon", .Link, 14.0, 1.0, ink)
         let whole: str = if s.composer.link_error != "" { s.composer.link_error.clone() } else { line.text.clone() }
         let button_w: f32 = if line.button is .Some(b) { app.composer_slips.slip_button_w(mut v, b.text) + 10.0 } else { 0.0 }
-        let words = app.composer_pick.fitted(mut v, whole, font, room - 12.0 - right - 22.0 - button_w)
+        let words = app.kit.clipped(mut v, whole, font, room - 12.0 - right - 22.0 - button_w)
         let end = app.composer_slips.words_to(mut v, "words", words, font, app.theme.ink(), 12.0 + 14.0 + 8.0)
         v.describe_label(whole)
         if s.composer.link_error != "" { v.describe_live_polite() }

@@ -19,22 +19,6 @@ priv const KEY_FROM_W_BESIDE: f32 = 880.0
 /// Whether the window has room for the hotkey's cap: with the sidebar out the composer has less of it.
 pub fn cap_fits(s: app.State, window_w: f32) -> bool { window_w > (if s.sidebar.is_open() { KEY_FROM_W_BESIDE } else { KEY_FROM_W }) }
 
-/// Words cut to the room they have, with an ellipsis where they were cut. Nothing is cut mid-letter.
-pub fn fitted<Msg>(mut v: ui.View<Msg>, words: str, plain: ui.Font, room: f32) -> str {
-    if app.faces.width(mut v, words, plain) <= room { return words.clone() }
-    let all: Vec<u32> = []
-    for c: u32 in words.chars() { all.push(c) }
-    let keep = all.len()
-    while keep > 0 {
-        keep -= 1
-        let out: str = ""
-        for i in 0..keep { out.push_scalar(all[i]) }
-        let cut = "$out\u{2026}"
-        if app.faces.width(mut v, cut, plain) <= room { return cut }
-    }
-    ""
-}
-
 /// The hotkey as it is written on keys. For the eye: Start and Stop say it to a screen reader.
 pub fn key_cap(mut v: ui.View<app.composer.Msg>, key: str, keys: str) {
     let st = v.style(ui.Style { pad: ui.Insets { left: 9.0, top: 5.0, right: 9.0, bottom: 4.0 }, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line2()) })
@@ -166,7 +150,7 @@ priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
     let room = std.num.max<f32>(0.0, most - fixed)
     // A name that is cut keeps all the room it may have, so the chip ends where the question's room begins.
     let cut = app.faces.width(mut v, sub.name, font) > room
-    let name = fitted(mut v, sub.name, font, room)
+    let name = app.kit.clipped(mut v, sub.name, font, room)
     v.row("target", ui.Box { w: .Hug, h: .Fill, min_w: CHIP_LEAST }) { mut v =>
         v.describe_label(app.composer.starts_text(sub.name))
         let id = v.scope_id()
@@ -306,7 +290,7 @@ pub fn list(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
                         v.decorative()
                     }
                 }
-                app.kit.text(mut v, "name", fitted(mut v, words, font, room), app.theme.text(font, app.theme.ink()))
+                app.kit.text(mut v, "name", app.kit.clipped(mut v, words, font, room), app.theme.text(font, app.theme.ink()))
                 v.decorative()
             }
             v.on_input({ (move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> => row_hears(i, active, move e) })
