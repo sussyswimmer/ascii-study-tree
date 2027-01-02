@@ -80,6 +80,22 @@ fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
     d.show(mut r)
 }
 
+/// The timer that gives the keyboard to what Tab brought into sight.
+fn Desk.wished(mut d: Desk, mut r: Rig) {
+    if r.s.sidebar.wish.is_none() { return }
+    ui.dispatch_with(mut d.w, mut r, app.Msg.Sidebar(.Wish { n: r.s.sidebar.wish_n, tries: 1 }), rig_draw, rig_on)
+    d.show(mut r)
+}
+
+/// A press as a hand makes it: down, a look at the window, and up.
+fn Desk.slow(mut d: Desk, mut r: Rig, id: ui.Id) {
+    let .Some(b) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+    d.w.input_with(mut r, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
 fn body() -> ui.Id { card_id().child("body") }
 fn at(name: str) -> ui.Id { body().child("in").child(name) }
 fn form(id: str) -> ui.Id { item_id(id).child("more") }
@@ -380,6 +396,9 @@ test "Enter on the slider splits: the first part keeps the session's place and t
     d.key(mut r, .End)
     d.press(mut r, act_id("inb-3", "split"))
     d.key(mut r, .Home)
+    // The form's button is under the card's foot: Tab brings it up.
+    d.key(mut r, .Tab)
+    d.wished(mut r)
     d.press(mut r, form_id("inb-3", "go"))
     assert ids(r) == ["inb-1", "inb-1-b", "inb-2", "inb-3-b"]
     assert one(r, "inb-3-b").focused_s / 60 == yp.second
@@ -522,6 +541,8 @@ test "Tab goes through the card in order, and the whole of it works without a po
     d.key(mut r, .Space)
     assert d.w.focused() == slider_id("inb-3")
     d.key(mut r, .Tab)
+    // Its button is under the card's foot, so the keyboard is on its way there until it is in sight.
+    d.wished(mut r)
     assert d.w.focused() == form_id("inb-3", "go")
     d.key(mut r, .Tab)
     assert d.w.focused() == form_id("inb-3", "cancel")
@@ -653,4 +674,34 @@ test "the sample's inbox answers a split as the store does: two parts from the r
     let told = false
     for n in news { if n is .Planted(q) { told = q.id == plant.id } }
     assert told
+}
+
+test "the pointer leaves no ring on what a form or a planted session hands the keyboard to, and a key leaves one" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    // The slider and Discard's question take the keyboard as the button that was pressed had it: without a ring.
+    d.slow(mut r, act_id("inb-1", "split"))
+    assert d.w.focused() == slider_id("inb-1") && d.w.eph.pointer_focus
+    d.slow(mut r, form_id("inb-1", "cancel"))
+    assert d.w.focused() == act_id("inb-1", "split") && d.w.eph.pointer_focus
+    // A click too quick to be seen held is known by the keyboard having been elsewhere.
+    d.press(mut r, act_id("inb-1", "discard"))
+    assert d.w.focused() == form_id("inb-1", "go") && d.w.eph.pointer_focus
+    // A key after the pointer: Escape brings the ring back with the keyboard, and Enter keeps it.
+    d.key(mut r, .Escape)
+    assert d.w.focused() == act_id("inb-1", "discard") && !d.w.eph.pointer_focus
+    d.key(mut r, .Enter)
+    assert d.w.focused() == form_id("inb-1", "go") && !d.w.eph.pointer_focus
+    d.key(mut r, .Escape)
+    d.focus(mut r, act_id("inb-1", "split"))
+    d.key(mut r, .Enter)
+    assert d.w.focused() == slider_id("inb-1") && !d.w.eph.pointer_focus
+    d.key(mut r, .Escape)
+    // A session planted by a press: the next one's Plant has the keyboard, and no ring.
+    let next = ids(r)[1].clone()
+    d.slow(mut r, act_id("inb-1", "plant"))
+    assert d.w.focused() == act_id(next, "plant") && d.w.eph.pointer_focus
+    // What a key brings up next shows where the keyboard is.
+    d.key(mut r, .Enter)
+    assert !d.w.eph.pointer_focus
 }

@@ -242,8 +242,13 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             changed(mut s)
             cmds.focus(app.onboarding_draw.entry_id())
         }
-        .Skip => skip(mut s, mut cmds)
+        .Skip => {
+            app.card_focus.note(mut s, app.onboarding_draw.skip_id(), [])
+            skip(mut s, mut cmds)
+        }
         .Forward => {
+            // The last step's "Not now" goes on as well.
+            app.card_focus.note(mut s, app.onboarding_draw.forward_id(), [app.onboarding_draw.skip_id()])
             match s.onboarding.step {
                 .Subjects => done_subjects(mut s, mut cmds)
                 .Apps => done_apps(mut s, mut cmds)
@@ -469,11 +474,11 @@ priv fn enter(mut s: app.State, step: rules.settings_ui.OnboardStep, mut cmds: u
         }
         .Login => {
             s.onboarding.login_on = true
-            cmds.focus(app.onboarding_draw.login_id())
+            app.card_focus.arrive(mut s, app.onboarding_draw.login_id(), mut cmds)
         }
         .Titles => {
             s.onboarding.given = titles_given(s)
-            cmds.focus(app.onboarding_draw.forward_id())
+            app.card_focus.arrive(mut s, app.onboarding_draw.forward_id(), mut cmds)
         }
     }
 }
@@ -545,7 +550,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
                         forward(mut s, mut cmds)
                         return
                     }
-                    if app.onboarding_draw.first_check(all) is .Some(id) { cmds.focus(app.onboarding_draw.check_id(all, id)) }
+                    if app.onboarding_draw.first_check(all) is .Some(id) { app.card_focus.arrive(mut s, app.onboarding_draw.check_id(all, id), mut cmds) }
                     s.onboarding.apps = .Some(all)
                 }
                 .Good(_) => {}

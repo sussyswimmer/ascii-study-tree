@@ -328,7 +328,7 @@ priv fn start_tour(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.visits.tour_asked = false
     s.visits.up = true
     // The keyboard starts on the way forward, so Enter walks the tour.
-    cmds.focus(app.visits_tour.next_id())
+    app.card_focus.arrive(mut s, app.visits_tour.next_id(), mut cmds)
 }
 
 /// Finished or skipped, it is done: it does not come back unasked.
@@ -374,7 +374,7 @@ priv fn choose(mut s: app.State, i: u64, mut cmds: ui.Cmds<app.Msg>) {
     if view.choices[i].confirm is .Some(_) {
         // A question puts the keyboard on the safe answer.
         s.visits.rec.asking = .Some(i)
-        cmds.focus(app.visits_recovery.no_id())
+        app.card_focus.hand(mut s, app.visits_recovery.choice_id(i), app.visits_recovery.no_id(), mut cmds)
         return
     }
     run(mut s, action, mut cmds)
@@ -451,6 +451,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             cmds.after(std.time.millis(rules.visits.SEEN_EVERY_MS), app.Msg.Visits(.Mark(n)))
         }
         .ShowTour => {
+            // Settings' own button asked: the tour's first button shows a ring as that one did.
+            app.card_focus.note(mut s, app.settings.block_id(6).child("tour").child("ctl").child("show").child("action"), [])
             s.visits.tour_asked = true
             stage(mut s, mut cmds)
         }

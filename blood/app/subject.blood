@@ -375,7 +375,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .AskDelete => {
             if is_running(s, x.id) { return }
             s.subject.mode = .Delete
-            cmds.focus(confirm_id("delete"))
+            app.card_focus.hand(mut s, action_id("delete"), confirm_id("delete"), mut cmds)
         }
         .Keep => {
             if s.subject.mode is .Delete {

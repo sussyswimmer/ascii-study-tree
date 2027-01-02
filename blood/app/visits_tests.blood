@@ -919,3 +919,11 @@ test "Show the tour again in Settings closes it and starts the tour" {
     d.hand(mut s, app.Msg.Settings(.Tour))
     assert s.panel is .None && s.visits.tour == .Some(0) && d.there(tour_card())
 }
+
+test "the tour the pointer brings shows no ring on Next" {
+    let (s2, d2) = app.onboarding.first("new", 1100.0, 720.0)
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    d2.press(mut s2, app.onboarding_draw.skip_id())
+    assert s2.visits.tour == .Some(0) && d2.w.focused() == app.visits_tour.next_id() && d2.w.eph.pointer_focus
+}

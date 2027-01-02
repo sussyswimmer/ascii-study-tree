@@ -923,6 +923,12 @@ pub fn panel_reveal<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, given: bool, t_ns: u
     panel_bring(mut w, card, at, t_ns)
 }
 
+/// Brings `at`, which was given the keyboard, into sight in the panel `card` unless the whole of it shows already.
+pub fn panel_given<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, at: ui.Id, t_ns: u64) -> bool {
+    if in_sight(w, card, at) { return false }
+    panel_bring(mut w, card, at, t_ns)
+}
+
 /// Whether the whole of `at` shows in the body of the panel `card`.
 priv fn in_sight<Msg>(w: ui.Scene<Msg>, card: ui.Id, at: ui.Id) -> bool {
     let .Some(f) = w.rect_of(at) else { return false }

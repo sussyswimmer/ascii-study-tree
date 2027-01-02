@@ -477,19 +477,20 @@ pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
 priv fn put(mut s: app.State, id: str, move item: Item) { s.inbox.items.insert(id.clone(), move item) }
 
 /// The first control of a form takes the keyboard: its list of subjects, its slider, or the first of its buttons that can be pressed.
-priv fn focus_form(s: app.State, id: str, mode: Mode, mut cmds: ui.Cmds<app.Msg>) {
+/// The list shows its ring however the form was opened; the slider and a button show none after a press of the pointer.
+priv fn focus_form(mut s: app.State, id: str, mode: Mode, mut cmds: ui.Cmds<app.Msg>) {
     match mode {
         .Main => {}
         .Plant => {
             let .Some((live, pick)) = menu_for(s, id) else { return }
-            if live.len() > 0 { cmds.focus(select_id(id)) } else { cmds.focus(form_id(id, if pick == "" { "cancel" } else { "go" })) }
+            if live.len() > 0 { cmds.focus(select_id(id)) } else { app.card_focus.hand(mut s, act_id(id, "plant"), form_id(id, if pick == "" { "cancel" } else { "go" }), mut cmds) }
         }
         .Reassign => {
             let .Some((live, _)) = menu_for(s, id) else { return }
-            if live.len() > 0 { cmds.focus(select_id(id)) } else { cmds.focus(form_id(id, "cancel")) }
+            if live.len() > 0 { cmds.focus(select_id(id)) } else { app.card_focus.hand(mut s, act_id(id, "reassign"), form_id(id, "cancel"), mut cmds) }
         }
-        .Split => cmds.focus(slider_id(id))
-        .Discard => cmds.focus(form_id(id, "go"))
+        .Split => app.card_focus.hand(mut s, act_id(id, "split"), slider_id(id), mut cmds)
+        .Discard => app.card_focus.hand(mut s, act_id(id, "discard"), form_id(id, "go"), mut cmds)
     }
 }
 
@@ -498,7 +499,7 @@ priv fn open_form(mut s: app.State, id: str, mode: Mode, mut cmds: ui.Cmds<app.M
     if item.busy { return }
     item.mode = mode
     put(mut s, id, move item)
-    focus_form(s, id, mode, mut cmds)
+    focus_form(mut s, id, mode, mut cmds)
 }
 
 /// Sends an action on a session to the store, and keeps what to say and where it stood for when the answer is back.
@@ -520,6 +521,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Close => cmds.send(app.Msg.Close)
         .Key(k) => { if s.panel is .Inbox { s.inbox.keys.push(k) } }
         .Plant(id) => {
+            app.card_focus.note(mut s, act_id(id, "plant"), [])
             let .Some(g) = s.read else { return }
             let .Some((_, x)) = session_in(s, id) else { return }
             let subject = subject_in(g, x)
@@ -542,9 +544,13 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             item.error = ""
             put(mut s, id, move item)
             if s.inbox.menu_of == id { s.inbox.menu = app.kit.MenuState {} }
-            cmds.focus(act_id(id, from.key()))
+            // Cancel, or Escape anywhere in the form.
+            app.card_focus.note(mut s, form_id(id, "cancel"), [form_id(id, "go"), slider_id(id), select_id(id)])
+            app.card_focus.arrive(mut s, act_id(id, from.key()), mut cmds)
         }
         .Go(id) => {
+            // The form's own button, or Enter on its slider or its list.
+            app.card_focus.note(mut s, form_id(id, "go"), [slider_id(id), select_id(id)])
             let .Some(g) = s.read else { return }
             let .Some((_, x)) = session_in(s, id) else { return }
             let item = s.inbox.item(id)
@@ -673,7 +679,8 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             // Focus goes to the session that took its place, or the last, or the card.
             let n = r.sessions.len()
             if s.panel is .Inbox {
-                if n == 0 { cmds.focus(close_id()) } else { cmds.focus(act_id(r.sessions[std.num.min(p.at, n - 1)].id, "plant")) }
+                // After a press of the pointer it shows no ring, as the button that was pressed showed none.
+                app.card_focus.arrive(mut s, if n == 0 { close_id() } else { act_id(r.sessions[std.num.min(p.at, n - 1)].id, "plant") }, mut cmds)
             }
             s.inbox.list = .Some(r.sessions.clone())
         }
