@@ -629,3 +629,24 @@ test "composer with the sidebar out the hotkey gives way sooner" {
     s.sidebar.pinned = true
     assert app.composer_pick.cap_fits(s, 881.0) && !app.composer_pick.cap_fits(s, 880.0)
 }
+
+test "composer pulled away in the narrowest window, the bar gives its room away to no rounding" {
+    let (s, _) = staged("session", 760.0, 520.0)
+    let .Some(g) = s.read.clone() else { assert false; return }
+    let .Some(o) = g.open_session else { assert false; return }
+    let one = rules.Session { state: .Some(rules.SampleState.Distract), focused_s: 2520, idle_s: 300, distracted_s: 120, ..o }
+    s.read = .Some(rules.Garden { open_session: .Some(one), ..g })
+    let p = plan_at(s, 760.0, 520.0)
+    assert p.word == .Some("Distracted") && p.aside == "5m idle \u{00b7} 2m distracted"
+    let w = ui.Scene.open<u8>(64, 400.0, 200.0)
+    let sh = ui.FakeShell {}
+    let wide: Vec<f32> = []
+    let _ = w.step_with(0u8, mut sh, ui.OutlineText {}, { (n: u8, mut v: ui.View<u8>) -> () =>
+        let _ = n
+        wide.push(v.measure_text("Distracted", app.composer_run.state_font()))
+        wide.push(v.measure_text("Economics", app.composer_run.name_font()))
+    })
+    // Each part is as wide as its words, and not a whole point more: the hotkey fits here by half a point.
+    assert wide[0] != wide[0].ceil() || wide[1] != wide[1].ceil()
+    assert (p.state_w - 14.0 - wide[0] - 14.0 - 1.0).abs() < 0.01 && (p.name_w - wide[1]).abs() < 0.01
+}

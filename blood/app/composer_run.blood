@@ -83,10 +83,11 @@ pub fn plan(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.
     // The sidebar out in a narrow window leaves the composer little: its parts close up, so the name and the bar keep what there is.
     let close = s.sidebar.is_open() && v.vp().w <= CLOSE_TO_W
     let gap: f32 = if close { 8.0 } else { GAP }
-    let state_w: f32 = if word is .Some(t) { 7.0 + 7.0 + std.f32.ceil(v.measure_text(t, state_font())) + (if close { 8.0 } else { 14.0 }) + 1.0 } else { 0.0 }
-    let time_w = std.f32.ceil(v.measure_text(clock, clock_font()))
+    // Widths are as they are measured: rounded up, they cost the narrowest window the hotkey, which fits there by half a point.
+    let state_w: f32 = if word is .Some(t) { 7.0 + 7.0 + v.measure_text(t, state_font()) + (if close { 8.0 } else { 14.0 }) + 1.0 } else { 0.0 }
+    let time_w = v.measure_text(clock, clock_font())
     // Stop with the rule at its left: its word with 24 on each side, 14 where the parts close up, and never under 92 otherwise.
-    let stop_word = std.f32.ceil(v.measure_text(app.composer.STOP, app.theme.semi(15.0)))
+    let stop_word = v.measure_text(app.composer.STOP, app.theme.semi(15.0))
     let stop_w = if close { stop_word + 28.0 + 1.0 } else { std.num.max<f32>(92.0, stop_word + 48.0 + 1.0) }
     let parts: f32 = if word is .Some(_) { 5.0 } else { 4.0 }
     // What the state, the timer and Stop leave, with the gaps between the row's parts, inside the bar's edge and its room at the left.
@@ -95,10 +96,10 @@ pub fn plan(s: app.State, g: rules.Garden, o: rules.Session, mut v: ui.View<app.
     let name_room = std.num.max<f32>(0.0, std.num.min<f32>(NAME_MOST, rest - BAR_ROOM_LEAST) - dot)
     let name = app.kit.clipped(mut v, whole, name_font(), name_room)
     // A name that was cut keeps all the room it had, as on a page, so the bar stands in the same place wherever the cut falls.
-    let name_w = if name != whole { name_room } else { std.f32.ceil(app.faces.width(mut v, name, name_font())) }
+    let name_w = if name != whole { name_room } else { app.faces.width(mut v, name, name_font()) }
     let open = rest - name_w - dot
     let cell = BAR_PITCH
-    let figures = std.f32.ceil(v.measure_text(aside, aside_font()))
+    let figures = v.measure_text(aside, aside_font()).round()
     let key: f32 = if keys != "" && app.composer_pick.cap_fits(s, v.vp().w) { app.composer_pick.key_cap_w(mut v, keys) + gap } else { 0.0 }
     Plan {
         word,
