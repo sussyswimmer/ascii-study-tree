@@ -346,6 +346,10 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
             app.widget.picture(mut s, id)
             r.invalidate(.Widget)
         }
+        if app.stats.unmeasured(s) && r.is_open(.Garden) {
+            let _ = r.with_window(.Garden, { mut win => { app.stats.measure(mut s, win) } })
+            r.invalidate(.Garden)
+        }
         if app.stats.owes(s) {
             let shown = false
             let _ = r.with_window(.Garden, { mut win => { shown = app.stats.upload(mut s, mut win) } })

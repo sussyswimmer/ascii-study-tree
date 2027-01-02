@@ -1,0 +1,180 @@
+/// Where the Stats card sets a line of words: on the pixel row the original's browser sets it on. A window measures a typeface in its own way (on
+/// Linux the rise and the fall of a face are whole pixels, rounded up, and elsewhere they are not whole), so words centred in a row by the window's
+/// measure stand up to a pixel under the original's. Here the baseline's place is worked out as the browser does it, and the words are moved so
+/// that the window's own baseline falls there, whatever the window's measure is.
+namespace app.stats_type
+
+/// One face at one size as the window measures it: how far under the top of a line of its words the baseline lies, and how tall that line is.
+@derive(Copy, Eq, Show)
+pub struct Host { face: u8, px: f32, base: f32, h: f32 }
+
+/// What the window said of the faces the card writes in. None before a window has been asked, and in tests: then words are centred by the
+/// window's own measure.
+@derive(Eq, Show)
+pub struct Lines {
+    pub known: Vec<Host> = []
+    /// The window was asked at this scale.
+    pub scale: f32 = 0.0
+}
+
+/// The sizes the card writes in.
+priv fn sizes() -> Vec<f32> { [12.0, 12.5, 13.0, 14.0, 16.0] }
+
+priv fn faces() -> Vec<u8> { [app.theme.SANS, app.theme.SANS_MEDIUM, app.theme.SANS_SEMI, app.theme.MONO] }
+
+/// Asks the window how it measures the card's faces.
+pub fn read(win: ui.Window, scale: f32) -> Lines needs { ui.WindowHost } {
+    let known: Vec<Host> = []
+    for face in faces() {
+        for px in sizes() {
+            if win.font_metrics(px, face) is .Some(m) { known.push(Host { face, px, base: m.base(), h: m.line_h() }) }
+        }
+    }
+    // The signs of a list are in a face of their own, which the card's has no glyphs for.
+    for sign in [HERE, NOT_HERE] {
+        let face = app.faces.of(app.theme.sans(app.theme.T_BODY), sign).face
+        let px = app.theme.T_BODY
+        let has = false
+        for h in known { if h.face == face && h.px == px { has = true } }
+        if !has && win.font_metrics(px, face) is .Some(m) { known.push(Host { face, px, base: m.base(), h: m.line_h() }) }
+    }
+    Lines { known, scale }
+}
+
+pub fn Lines.of(l: Lines, font: ui.Font) -> Option<Host> {
+    for h in l.known {
+        if h.face == font.face && h.px == font.size_pt { return .Some(h) }
+    }
+    .None
+}
+
+/// How far a face rises over its baseline and falls under it at a size, as the browser counts them: whole pixels, rounded to the nearest.
+pub fn css_rise(face: u8, px: f32) -> (f32, f32) {
+    if face == app.theme.MONO { return ((px * 1.02 + 0.5).floor(), (px * 0.3 + 0.5).floor()) }
+    ((px * 1.025 + 0.5).floor(), (px * 0.275 + 0.5).floor())
+}
+
+/// How far under the top of a box the browser puts the baseline of a line `line` tall that is centred in the box: the letters stand in the middle
+/// of their line, a whole pixel up where the room is not even.
+pub fn css_base(face: u8, px: f32, line: f32, box: f32) -> f32 {
+    let (a, d) = css_rise(face, px)
+    (box - line) / 2.0 + ((line - (a + d)) / 2.0).floor() + a
+}
+
+/// How far under the top of a line `line` tall the window puts the baseline of words written with that line height, untrimmed.
+pub fn host_base(h: Host, line: f32) -> f32 { h.base + ui.line_inset(line, h.h, h.base) }
+
+/// How much lower than the browser the window sets words that wrap in lines `line` tall: what the room over them gives up. 0 where the window's
+/// measure is not known.
+pub fn sink(l: Lines, font: ui.Font, line: f32) -> f32 {
+    let .Some(h) = l.of(font) else { return 0.0 }
+    host_base(h, line) - css_base(font.face, font.size_pt, line, line)
+}
+
+/// The signs before what a list names: here, and not here yet.
+pub const HERE: str = "\u{25cf}"
+pub const NOT_HERE: str = "\u{25cb}"
+
+/// The face the window lends for a sign draws it 2 lower on its line than the one the original's browser takes: measured, rows 744 to 754
+/// against 742 to 753 on the same baseline.
+const SIGN_LIFT: f32 = 2.0
+
+/// A sign on the line of the words beside it, which are in `beside`: the child "sign" of a box `wide` by `box`. The sign's own face has
+/// another height, so a sign that is centred stands over or under the line by up to 2, and not by the same in every row.
+pub fn sign<Msg>(mut v: ui.View<Msg>, key: str, sign: str, style: ui.Style, beside: ui.Font, l: Lines, line: f32, box: f32, wide: f32) {
+    let styled = app.faces.styled(style, sign)
+    if l.of(styled.font) is .Some(h) {
+        v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(box) }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fixed(0.0), .Fixed((css_base(beside.face, beside.size_pt, line, box) - h.base - SIGN_LIFT).max(0.0)))
+            let st = v.style(styled)
+            app.faces.write(mut v, "sign", sign, st)
+            v.decorative()
+        }
+    } else {
+        v.row(key, ui.Box { w: .Fixed(wide), h: .Fixed(box), align: .Center }) { mut v =>
+            v.decorative()
+            let st = v.style(styled)
+            app.faces.write(mut v, "sign", sign, st)
+            v.decorative()
+        }
+    }
+}
+
+/// The room over the words in a box `box` tall, so that their baseline is where the browser puts that of a line `line` tall centred in the box.
+/// None where the window's measure of the face is not known.
+pub fn lead(l: Lines, font: ui.Font, line: f32, box: f32) -> Option<f32> {
+    let .Some(h) = l.of(font) else { return .None }
+    .Some((css_base(font.face, font.size_pt, line, box) - h.base).max(0.0))
+}
+
+/// Words on one line in a box `box` tall, on the row where the browser sets a line `line` tall that is centred in the box. The words are the child "words".
+/// `heading` tells a screen reader that they head what follows.
+/// `whole` gives the words a whole number of pixels of room, so that what stands after them starts on a pixel, as it does in the original once
+/// it is drawn.
+pub fn set<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style, l: Lines, line: f32, box: f32, heading: bool = false, whole: bool = false) {
+    let styled = app.faces.styled(style, words)
+    let w: ui.Sizing = if whole { .Fixed(app.faces.width(mut v, words, style.font).round()) } else { .Hug }
+    if lead(l, styled.font, line, box) is .Some(top) {
+        v.col(key, ui.Box { w, h: .Fixed(box) }) { mut v =>
+            v.spacer("lead", .Fixed(0.0), .Fixed(top))
+            let st = v.style(styled)
+            app.faces.write(mut v, "words", words, st)
+            if heading { v.describe_heading() }
+        }
+    } else {
+        v.row(key, ui.Box { w, h: .Fixed(box), align: .Center }) { mut v =>
+            let st = v.style(styled)
+            app.faces.write(mut v, "words", words, st)
+            if heading { v.describe_heading() }
+        }
+    }
+}
+
+/// The line of running words at a size: 1.45 of it, as the original's pages have it.
+pub fn prose(px: f32) -> f32 { px * 1.45 }
+
+/// How wide a small button with `word` on it is: its word, 10 and the rule on each side, to the nearest whole pixel. The original's browser
+/// draws a box from the pixel nearest its left edge to the one nearest its right, so its rule is one sharp pixel; a box that ends between two
+/// pixels is drawn soft there, which shows on a button that stands at a row's right end.
+pub fn small_button_w<Msg>(mut v: ui.View<Msg>, word: str) -> ui.Sizing {
+    .Fixed((app.faces.width(mut v, word, app.theme.medium(app.theme.T_SMALL)) + 22.0).round())
+}
+
+/// A small button of the card, a whole number of pixels wide, with its word in the middle of it. The press, the focus and the name are the
+/// child "action", as in the kit's. `waits` is the kit's too: its press is being answered, so it looks as a disabled one does and keeps
+/// the keyboard.
+pub fn small_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style, waits: bool, move msg: Msg) {
+    let wide = small_button_w(mut v, word)
+    let look = if waits { app.theme.dead(look, app.theme.DEAD) } else { look }
+    v.stack(key, ui.Box { w: wide, h: .Fixed(app.theme.BTN_SMALL_H) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let none = ui.Insets.zero()
+        // The keyboard on it is said by the ring alone, as in the original.
+        let st = if waits { v.style(ui.Style { pad: none, ..look }) } else { v.style(ui.Style { pad: none, focus_for: id, ..app.kit.quiet_focus(look, v.is_hovered(id)) }) }
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !waits { v.cursor(.Pointer) }
+        v.describe_label(label)
+        if waits { v.describe(0u8, app.kit.DIMMED) }
+        let ink = if !waits && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
+            app.faces.write(mut v, "word", word, t)
+        }
+    }
+}
+
+/// Where the keyboard's ring is drawn for `id`, in a stack that `id`'s control fills: `inset` inside the stack's edge on each side. The
+/// window draws its ring 2 clear of a shape and 1.5 wide, so a shape 3.5 inside an edge puts the ring
+/// just inside that edge, as the original draws a tab's, and one 1.5 inside puts it 2 outside, as the original draws a chart's. `wide` is the
+/// shape's width where it is not the stack's: a chart's ring goes round its whole line.
+pub fn ring<Msg>(mut v: ui.View<Msg>, id: ui.Id, inset: f32, wide: f32 = 0.0) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset, right: if wide > 0.0 { 0.0 } else { inset }, bottom: inset } })
+    v.row("ring", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { focus_for: id })
+        v.rect("at", ui.Box { style: st, w: if wide > 0.0 { .Fixed(wide) } else { .Fill }, h: .Fill })
+        v.decorative()
+    }
+}

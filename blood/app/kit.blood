@@ -653,41 +653,61 @@ pub fn step_button<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, ca
 // ---- segments ----
 
 /// One choice out of a few, side by side in one ruled box: the picked one in inverse video. A group of radio buttons named `label`.
-/// The arrows move the pick, as they do in any such group. Choice `i` is the child at index `i`, and its button is "cell"/"b" in it.
-pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], picked: u64, send: |u64| -> Msg, pad_x: f32 = 10.0) {
+/// The arrow keys move the pick and say so with `step`. Choice `i` is the child at index `i`, and its button is "cell"/"b" in it.
+pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], picked: u64, send: |u64| -> Msg, step: |u64| -> Msg, pad_x: f32 = 10.0) {
     let n = options.len()
-    let frame = v.style(ui.Style { radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), clip_children: true, pad: ui.Insets.all(1.0) })
-    v.row(key, ui.Box { style: frame, w: .Hug, h: .Hug }) { mut v =>
+    // Nothing is cut at the box: the keyboard's ring goes round a cell and over the box's rule.
+    let frame = v.style(ui.Style { radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), pad: ui.Insets.all(1.0) })
+    // A word's width is not a whole number of pixels, and a frame that ends between two is drawn soft there. So the box is a whole number wide,
+    // as a page's is once it is drawn, and the last cell takes what that leaves.
+    let wide: f32 = 2.0
+    for i in 0..n {
+        let font = if i == picked { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
+        wide += app.faces.width(mut v, options[i], font) + pad_x * 2.0 + (if i > 0 { 1.0 } else { 0.0 })
+    }
+    v.row(key, ui.Box { style: frame, w: if n > 0 { .Fixed(wide.round()) } else { .Hug }, h: .Hug }) { mut v =>
         v.describe_label(label)
         for i in 0..n {
             let on = i == picked
-            v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            let last = i + 1 == n
+            v.row_ix(i, ui.Box { w: if last { .Fill } else { .Hug }, h: .Hug }) { mut v =>
+                let id = v.scope_id().child("cell").child("b")
                 if i > 0 {
-                    let bar = v.style(ui.Style { bg: .Some(app.theme.line2()) })
+                    // The rule before a cell lies on the cell's own ground: it is lost in the picked one's fill, which so starts a pixel sooner.
+                    let under = if on { app.theme.accent() } else if v.is_hovered(id) { app.theme.over(app.theme.hover(), app.theme.LINE_2) } else { app.theme.line2() }
+                    let bar = v.style(ui.Style { bg: .Some(under) })
                     v.rect("bar", ui.Box { style: bar, w: .Fixed(1.0), h: .Fixed(26.0) })
                     v.decorative()
                 }
-                let id = v.scope_id().child("cell").child("b")
                 let st = v.style(ui.Style {
-                    focus_for: id
                     pad: ui.Insets.zero()
                     bg: .Some(if on { app.theme.accent() } else { ui.Color.clear() })
                     hover_bg: .Some(if on { app.theme.accent() } else { app.theme.hover() })
                     pressed_bg: .Some(if on { app.theme.accent() } else { app.theme.press() })
                 })
-                v.stack("cell", ui.Box { w: .Hug, h: .Fixed(26.0) }) { mut v =>
+                v.stack("cell", ui.Box { w: if last { .Fill } else { .Hug }, h: .Fixed(26.0) }) { mut v =>
+                    // The keyboard's ring goes round the cell 1 clear of it, where the window draws one 2 clear of its shape.
+                    let half = v.style(ui.Style { pad: ui.Insets.all(0.5) })
+                    v.row("ring", ui.Box { style: half, w: .Fill, h: .Fill }) { mut v =>
+                        v.decorative()
+                        let at = v.style(ui.Style { focus_for: id })
+                        v.rect("at", ui.Box { style: at, w: .Fill, h: .Fill })
+                        v.decorative()
+                    }
                     v.button_box("b", "", .Fill, .Fill, st, send(i))
                     v.cursor(.Pointer)
                     v.describe_label(options[i])
                     v.describe_radio(on)
                     if n > 0 {
-                        v.on_key(.Right, ui.Mods {}, send((picked + 1) % n))
-                        v.on_key(.Left, ui.Mods {}, send((picked + n - 1) % n))
-                        v.on_key(.Down, ui.Mods {}, send((picked + 1) % n))
-                        v.on_key(.Up, ui.Mods {}, send((picked + n - 1) % n))
+                        // The arrow keys pick the next one and the one before, round the ends, as in a group of radio buttons. `step` is told,
+                        // so its owner can take the keyboard along: a press leaves it where it is.
+                        v.on_key(.Right, ui.Mods {}, step((picked + 1) % n))
+                        v.on_key(.Down, ui.Mods {}, step((picked + 1) % n))
+                        v.on_key(.Left, ui.Mods {}, step((picked + n - 1) % n))
+                        v.on_key(.Up, ui.Mods {}, step((picked + n - 1) % n))
                     }
                     let pad = v.style(ui.Style { pad: ui.Insets.xy(pad_x, 0.0) })
-                    v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center }) { mut v =>
                         v.decorative()
                         let font = if on { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
                         let lit = on || v.is_hovered(id)

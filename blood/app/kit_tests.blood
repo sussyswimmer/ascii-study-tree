@@ -70,7 +70,7 @@ fn draw(t: T, mut v: ui.View<M>) {
                         can_less: t.n > 0
                         can_more: t.n < 5
                     }, M.Less, M.More)
-                    segments(mut v, "seg", "Range", RANGES, t.pick, pick)
+                    segments(mut v, "seg", "Range", RANGES, t.pick, pick, pick)
                     field_keys(mut v, "f", "Subject name", t.text, "Type a name", .Fixed(220.0), typed, .Some(M.Enter), .Some(M.Escape))
                     chip_x(mut v, "chip", "macro", "Remove macro", M.Remove)
                     list_row(mut v, "row", "Reading", Row { current: t.row }, M.Row) { mut v =>

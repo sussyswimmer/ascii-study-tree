@@ -78,8 +78,8 @@ priv fn ink_of(color: str) -> ui.Color {
 priv fn step(a: app.stats.Arrow, at: u64) -> app.stats.Msg { app.stats.Msg.Step(at, a) }
 
 /// A line of words in a box of its own height, so what stands under it is where the page says.
-priv fn line(mut v: ui.View<app.stats.Msg>, key: str, words: str, h: f32, style: ui.Style) {
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), align: .Center }) { mut v => app.kit.text(mut v, "words", words, style) }
+priv fn line(mut v: ui.View<app.stats.Msg>, key: str, words: str, h: f32, style: ui.Style, l: app.stats_type.Lines) {
+    app.stats_type.set(mut v, key, words, style, l, h, h)
 }
 
 /// The small ruled button at the end of a chart's name: quieter than a plain one until the pointer or the keyboard is on it.
@@ -93,25 +93,14 @@ priv fn csv_button(mut v: ui.View<app.stats.Msg>, what: str, at: u64) {
         hover_color: .Some(app.theme.ink())
         ..app.theme.button(h)
     }
-    v.stack("csv", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v =>
-        let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
-        v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Csv(at))
-        v.cursor(.Pointer)
-        v.describe_label("Save $what as CSV")
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(11.0, 0.0) })
-        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            app.kit.text(mut v, "word", "CSV", app.theme.text(app.theme.medium(app.theme.T_SMALL), if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() }))
-        }
-    }
+    app.stats_type.small_button(mut v, "csv", "CSV", "Save $what as CSV", look, false, app.stats.Msg.Csv(at))
 }
 
 /// A chart's name, the hairline after it and its CSV button.
-priv fn head(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, at: u64) {
-    v.row("head", ui.Box { w: .Fill, h: .Fixed(app.stats_page.HEAD_H.to_f32()), gap: 12.0, align: .Center }) { mut v =>
-        app.kit.text(mut v, "title", f.title, app.theme.strong())
-        v.describe_heading()
+priv fn head(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, at: u64, l: app.stats_type.Lines) {
+    let h = app.stats_page.HEAD_H.to_f32()
+    v.row("head", ui.Box { w: .Fill, h: .Fixed(h), gap: 12.0, align: .Center }) { mut v =>
+        app.stats_type.set(mut v, "title", f.title, app.theme.strong(), l, app.stats_type.prose(app.theme.T_BODY), h, true)
         let hair = v.style(ui.Style { bg: .Some(app.theme.line2()) })
         v.rect("hair", ui.Box { style: hair, w: .Fill, h: .Fixed(1.0) })
         v.decorative()
@@ -120,7 +109,7 @@ priv fn head(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, at: u64) {
 }
 
 /// The picture with what lies over it: words the chart's face cannot draw, its numbers for a screen reader, and the one control that takes the keyboard.
-priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: scene.charts.Chart, pic: Picture, at: u64, lit: bool, c: Cell) {
+priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: scene.charts.Chart, pic: Picture, at: u64, lit: bool, c: Cell, room: f32) {
     let w = chart.cols.to_f32() * c.w
     let h = chart.rows.to_f32() * c.h
     let label = "${f.title}, chart. The arrow keys read it out."
@@ -154,7 +143,10 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
         }
         if chart.marks.len() > 0 {
             let id = v.scope_id().child("keys")
-            let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+            let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+            // The keyboard's ring goes round the picture's whole line, which ends 3 short of the view's right edge whatever the picture's
+            // width, 2 outside it as the original's does.
+            app.stats_type.ring(mut v, id, 1.5, (if room > w { room - 3.0 } else { w }) - 3.0)
             v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.Press(at))
             v.describe_label(label)
             let none = ui.Mods {}
@@ -185,31 +177,35 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
     }
 }
 
+/// A line of the words under a chart.
+const READ_LINE: f32 = 19.0
+
 /// The line under a chart: the picked mark in words, or what stands out in the chart while none is picked.
-pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 3.0 } })
+pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool, l: app.stats_type.Lines) {
+    let font = app.faces.of(if on { app.theme.medium(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_SMALL) }, words)
+    let sink = app.stats_type.sink(l, font, READ_LINE)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: (8.0 - sink).max(0.0), right: 0.0, bottom: 3.0 + sink.min(8.0) } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug, min_h: app.stats_page.READ_H.to_f32() }) { mut v =>
-        let font = app.faces.of(if on { app.theme.medium(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_SMALL) }, words)
-        let st = v.style(ui.Style { color: .Some(if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: 19.0, trim_line_height: false, ..font } })
+        let st = v.style(ui.Style { color: .Some(if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: READ_LINE, trim_line_height: false, ..font } })
         app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
         v.describe_live_polite()
     }
 }
 
 /// A list of what the hours bring, row by row: a mark, a name, and "here" or when it comes.
-priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>]) {
+priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>], l: app.stats_type.Lines) {
+    let h = app.stats_page.ITEM_H.to_f32()
     v.col("items", ui.Box { w: .Fill, h: .Hug, gap: app.stats_page.ITEM_GAP_Y.to_f32() }) { mut v =>
         for r in 0..rows.len() {
             v.row_ix(r, ui.Box { w: .Fill, h: .Fixed(app.stats_page.ITEM_H.to_f32()), gap: app.stats_page.ITEM_GAP_X.to_f32(), align: .Center }) { mut v =>
                 for i in 0..rows[r].len() {
                     let it = rows[r][i]
                     v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: app.stats_page.ITEM_GAP.to_f32(), align: .Center }) { mut v =>
-                        v.row("mark", ui.Box { w: .Fixed(app.stats_page.ITEM_MARK.to_f32()), h: .Hug }) { mut v =>
-                            app.kit.text(mut v, "sign", if it.here { "\u{25cf}" } else { "\u{25cb}" }, app.theme.text(app.theme.sans(app.theme.T_BODY), if it.here { app.theme.ink() } else { app.theme.ink3() }))
-                            v.decorative()
-                        }
-                        app.kit.text(mut v, "name", it.name, if it.here { app.theme.label() } else { app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()) })
-                        app.kit.text(mut v, "note", it.note, app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()))
+                        let body = app.theme.sans(app.theme.T_BODY)
+                        let ink = if it.here { app.theme.ink() } else { app.theme.ink3() }
+                        app.stats_type.sign(mut v, "mark", if it.here { app.stats_type.HERE } else { app.stats_type.NOT_HERE }, app.theme.text(body, ink), body, l, h, h, app.stats_page.ITEM_MARK.to_f32())
+                        app.stats_type.set(mut v, "name", it.name, if it.here { app.theme.label() } else { app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()) }, l, h, h)
+                        app.stats_type.set(mut v, "note", it.note, app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()), l, h, h)
                     }
                 }
             }
@@ -218,28 +214,35 @@ priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>]) {
 }
 
 /// One chart with its name, its note, its readout, or a list under a chart's name. `pic` is its picture and `picked` the mark that is lit.
-pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, pic: Picture, picked: Option<u64>, c: Cell) {
+/// `top` is where the page put it. A view's lines are not whole pixels tall, so a picture's place may fall between two rows: it is drawn on
+/// the nearer one, as the original's browser draws its canvas, and what is under it stays where the page put it. Drawn between two rows, every
+/// glyph of it would be blurred.
+pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, pic: Picture, picked: Option<u64>, c: Cell, l: app.stats_type.Lines, top: f64 = 0.0, room: f32 = 0.0) {
+    let asked = top + app.stats_page.HEAD_H + (if f.note != "" { app.stats_page.NOTE_LIFT + app.stats_page.NOTE_H } else { 0.0 }) + app.stats_page.HEAD_GAP
+    let nudge = (asked.round() - asked).to_f32()
     v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        head(mut v, f, at)
+        head(mut v, f, at, l)
         if f.note != "" {
             v.spacer("lift", .Fill, .Fixed(app.stats_page.NOTE_LIFT.to_f32()))
-            line(mut v, "note", f.note, app.stats_page.NOTE_H.to_f32(), app.theme.note())
+            line(mut v, "note", f.note, app.stats_page.NOTE_H.to_f32(), app.theme.note(), l)
         }
-        v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
         if f.chart is .Some(chart) {
+            v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32() + nudge))
             let mark: Option<u64> = if picked is .Some(m) && m < chart.marks.len() { .Some(m) } else { .None }
-            surface(mut v, f, chart, pic, at, !(mark is .None), c)
-            v.spacer("under", .Fill, .Fixed(app.stats_page.READ_GAP.to_f32()))
-            if mark is .Some(m) { readout(mut v, "read", chart.marks[m], true) } else { readout(mut v, "read", f.rest, false) }
+            surface(mut v, f, chart, pic, at, !(mark is .None), c, room)
+            v.spacer("under", .Fill, .Fixed(app.stats_page.READ_GAP.to_f32() - nudge))
+            if mark is .Some(m) { readout(mut v, "read", chart.marks[m], true, l) } else { readout(mut v, "read", f.rest, false, l) }
         } else {
-            items(mut v, f.items)
+            v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
+            items(mut v, f.items, l)
         }
         v.spacer("foot", .Fill, .Fixed(app.stats_page.CHART_FOOT.to_f32()))
     }
 }
 
 /// A few numbers in words above a view's charts, in the rows the page laid them in.
-pub fn facts(mut v: ui.View<app.stats.Msg>, at: u64, rows: [Vec<app.stats_page.Fact>]) {
+pub fn facts(mut v: ui.View<app.stats.Msg>, at: u64, rows: [Vec<app.stats_page.Fact>], l: app.stats_type.Lines) {
+    let value_h = app.stats_page.FACT_VALUE_H.to_f32()
     v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: app.stats_page.FACT_GAP_Y.to_f32() }) { mut v =>
             for r in 0..rows.len() {
@@ -247,10 +250,11 @@ pub fn facts(mut v: ui.View<app.stats.Msg>, at: u64, rows: [Vec<app.stats_page.F
                     for i in 0..rows[r].len() {
                         let f = rows[r][i]
                         v.col_ix(i, ui.Box { w: .Hug, h: .Fill }) { mut v =>
-                            line(mut v, "name", f.label, app.stats_page.FACT_NAME_H.to_f32(), app.theme.note())
-                            v.row("value", ui.Box { w: .Hug, h: .Fixed((app.stats_page.FACT_H - app.stats_page.FACT_NAME_H).to_f32()), align: .Center }) { mut v =>
-                                app.kit.text(mut v, "words", f.value, app.theme.label())
-                                if f.note != "" { app.kit.text(mut v, "note", " ${f.note}", app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3())) }
+                            line(mut v, "name", f.label, app.stats_page.FACT_NAME_H.to_f32(), app.theme.note(), l)
+                            v.spacer("gap", .Fixed(0.0), .Fixed((app.stats_page.FACT_H - app.stats_page.FACT_NAME_H - app.stats_page.FACT_VALUE_H).to_f32()))
+                            v.row("value", ui.Box { w: .Hug, h: .Fixed(value_h) }) { mut v =>
+                                app.stats_type.set(mut v, "words", f.value, app.theme.label(), l, value_h, value_h)
+                                if f.note != "" { app.stats_type.set(mut v, "note", " ${f.note}", app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink3()), l, value_h, value_h) }
                             }
                         }
                     }
@@ -262,18 +266,22 @@ pub fn facts(mut v: ui.View<app.stats.Msg>, at: u64, rows: [Vec<app.stats_page.F
 }
 
 /// A note that stands over a whole view.
-pub fn note(mut v: ui.View<app.stats.Msg>, at: u64, words: str) {
+pub fn note(mut v: ui.View<app.stats.Msg>, at: u64, words: str, l: app.stats_type.Lines) {
     v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        line(mut v, "note", words, app.stats_page.NOTE_H.to_f32(), app.theme.note())
+        line(mut v, "note", words, app.stats_page.NOTE_H.to_f32(), app.theme.note(), l)
         v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
     }
 }
 
 /// A view with nothing to show says so in one line.
-pub fn empty(mut v: ui.View<app.stats.Msg>, at: u64, words: str) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: app.stats_page.EMPTY_TOP.to_f32(), right: 0.0, bottom: app.stats_page.EMPTY_FOOT.to_f32() } })
+pub fn empty(mut v: ui.View<app.stats.Msg>, at: u64, words: str, l: app.stats_type.Lines) {
+    let line = app.stats_page.EMPTY_H.to_f32()
+    let font = app.faces.of(app.theme.sans(app.theme.T_BODY), words)
+    let sink = app.stats_type.sink(l, font, line)
+    let top = app.stats_page.EMPTY_TOP.to_f32()
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: (top - sink).max(0.0), right: 0.0, bottom: app.stats_page.EMPTY_FOOT.to_f32() + sink.min(top) } })
     v.col_at("part", at, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
-        let st = v.style(ui.Style { color: .Some(app.theme.ink2()), font: app.faces.of(ui.Font { line_height: app.stats_page.EMPTY_H.to_f32(), trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, words) })
+        let st = v.style(ui.Style { color: .Some(app.theme.ink2()), font: ui.Font { line_height: line, trim_line_height: false, ..font } })
         app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
     }
 }

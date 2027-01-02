@@ -57,6 +57,8 @@ pub struct State {
     pub menu_of: Pick = .Subject
     /// The term's date while it is edited: what is typed and not yet the garden's, and what is wrong with it.
     term: rules.shell_stats.TermEdit = rules.shell_stats.TermEdit { typing: false, before: "", sent: "" }
+    /// The date field the keyboard is in. An empty one says "Not set" only while it is not there.
+    pub in_date: Option<DateOf> = .None
     pub term_draft: Option<str> = .None
     pub term_error: str = ""
     /// What is typed in From and To while it is no date yet.
@@ -72,6 +74,8 @@ pub struct State {
     /// The days the range comes to, in words; "" over the views that do not count by it.
     pub days: str = ""
     pub fonts: app.stats_page.Fonts = app.stats_page.Fonts {}
+    /// How the window measures the card's faces, so its words stand on the original's rows.
+    pub lines: app.stats_type.Lines = app.stats_type.Lines {}
     pub page: app.stats_page.Page = app.stats_page.Page {}
     /// What the page was laid out for, and whether anything it shows has changed since.
     want: Option<app.stats_page.Want> = .None
@@ -98,6 +102,8 @@ pub fn State.new() -> State { State {} }
 pub enum Msg {
     Close
     Range(u64)
+    /// An arrow key in the ranges picked this one: the keyboard goes with it.
+    RangeKey(u64)
     Tab(u64)
     /// A key on the tabs.
     TabKey(Arrow)
@@ -184,7 +190,7 @@ priv fn ask(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 
 /// The card was just opened: it reads the rows, and keeps the tab and filters of the last visit.
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    let kept = State { tab: s.stats.tab, query: s.stats.query.clone(), fonts: std.mem.replace(mut s.stats.fonts, app.stats_page.Fonts {}) }
+    let kept = State { tab: s.stats.tab, query: s.stats.query.clone(), fonts: std.mem.replace(mut s.stats.fonts, app.stats_page.Fonts {}), lines: std.mem.replace(mut s.stats.lines, app.stats_type.Lines {}) }
     for p in s.stats.pictures {
         if !p.image.is_none() { kept.retired.push(p.image) }
     }
@@ -282,6 +288,12 @@ pub fn upload(mut s: app.State, mut win: ui.Window) -> bool needs { ui.WindowHos
     if !open(s) && s.stats.retired.len() == 0 { return false }
     app.stats_chart.upload(mut s.stats.pictures, mut s.stats.retired, mut win)
 }
+
+/// Whether the window has yet to say how it measures the card's faces at this scale.
+pub fn unmeasured(s: app.State) -> bool { s.stats.lines.scale != s.room.scale }
+
+/// Asks the window for its measure of the card's faces.
+pub fn measure(mut s: app.State, win: ui.Window) needs { ui.WindowHost } { s.stats.lines = app.stats_type.read(win, s.room.scale) }
 
 /// The runs of text in the charts that their face has no letters for and that have not been asked for.
 pub fn lacks(s: app.State) -> Vec<str> {
@@ -526,6 +538,10 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Close => cmds.send(app.Msg.Close)
         .Key(k) => app.card_focus.ask(mut s, k)
         .Range(i) => pick_range(mut s, i)
+        .RangeKey(i) => {
+            pick_range(mut s, i)
+            cmds.focus(app.stats_frame.range_id(i))
+        }
         .Tab(i) => set_tab(mut s, i)
         .TabKey(a) => {
             let n = rules.shell_stats.STATS_TAB_IDS.len().to_i64()
@@ -572,8 +588,12 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Typed(of, text) => typed(mut s, of, move text)
         .Enter(of) => { if of is .Term { settle_term(mut s) } }
-        .Entered(of) => { if of is .Term && s.stats.term_draft is .None { s.stats.term = rules.shell_stats.term_opened(term_saved(s)) } }
+        .Entered(of) => {
+            s.stats.in_date = .Some(of)
+            if of is .Term && s.stats.term_draft is .None { s.stats.term = rules.shell_stats.term_opened(term_saved(s)) }
+        }
         .Left(of) => {
+            if s.stats.in_date == .Some(of) { s.stats.in_date = .None }
             match of {
                 .Term => {
                     if !(s.stats.term_draft is .None) { settle_term(mut s) }

@@ -86,7 +86,7 @@ fn range_id(i: u64) -> ui.Id { card().child("head").child("title").child("line")
 fn export_id() -> ui.Id { card().child("head").child("title").child("line").child("export").child("action") }
 fn close_id() -> ui.Id { card().child("head").child("close").child("action") }
 fn clear_id(line: u64) -> ui.Id { card().child("filters").child("line").index(line).child("clear").child("action") }
-fn days_id(line: u64) -> ui.Id { card().child("filters").child("line").index(line).child("end").child("days") }
+fn days_id(line: u64) -> ui.Id { card().child("filters").child("line").index(line).child("end").child("days").child("words") }
 fn part(i: u64) -> ui.Id { card().child("body").child("in").child("part").index(i) }
 fn csv_id(i: u64) -> ui.Id { part(i).child("head").child("csv").child("action") }
 fn keys_id(i: u64) -> ui.Id { part(i).child("box").child("keys") }
@@ -160,7 +160,7 @@ test "Stats: the card opens on the overview of the last 7 days, and names its pa
     assert s.stats.tab == 0
     assert s.stats.shown.range == .Week
     assert d.says(card()) == "Stats, dialog"
-    assert d.says(card().child("head").child("title").child("line").child("name")) == "Stats, heading"
+    assert d.says(card().child("head").child("title").child("line").child("name").child("words")) == "Stats, heading"
     assert d.says(range_id(range_of("7d"))).starts_with("7 days, radio button, checked")
     assert d.says(range_id(range_of("today"))).starts_with("Today, radio button")
     assert d.says(export_id()) == "Export everything (JSON), button"
@@ -799,4 +799,186 @@ test "Stats: a garden with nothing counted says so in one line a view and draws 
     assert titles(s).contains("Animals")
     go(mut d, mut s, "records")
     assert s.stats.page.parts.len() >= 1
+}
+
+/// The faces the card writes in, measured as a Linux window measures them: whole pixels, rounded up.
+fn linux_lines() -> app.stats_type.Lines {
+    let known: Vec<app.stats_type.Host> = []
+    for face in [app.theme.SANS, app.theme.SANS_MEDIUM, app.theme.SANS_SEMI] {
+        known.push(app.stats_type.Host { face, px: 14.0, base: 15.0, h: 19.0 })
+        known.push(app.stats_type.Host { face, px: 12.5, base: 13.0, h: 17.0 })
+    }
+    known.push(app.stats_type.Host { face: app.theme.MONO, px: 16.0, base: 17.0, h: 22.0 })
+    known.push(app.stats_type.Host { face: app.theme.MONO, px: 12.0, base: 13.0, h: 17.0 })
+    app.stats_type.Lines { known, scale: 1.0 }
+}
+
+fn near(a: f32, b: f32) -> bool { (a - b).abs() < 0.01 }
+
+test "Stats: words stand on the pixel rows the original's browser sets them on, however the window measures a face" {
+    // The browser counts a face's rise and fall in whole pixels, rounded to the nearest.
+    assert app.stats_type.css_rise(app.theme.SANS, 14.0) == (14.0, 4.0)
+    assert app.stats_type.css_rise(app.theme.SANS, 12.5) == (13.0, 3.0)
+    assert app.stats_type.css_rise(app.theme.MONO, 16.0) == (16.0, 5.0)
+    assert app.stats_type.css_rise(app.theme.MONO, 12.0) == (12.0, 4.0)
+    // A tab's word: a line of 20.3 in a box of 32 has its baseline 20.85 under the top. The card's name is a line of 20 in 34, a pixel less
+    // than its face is tall, so the face starts a pixel over the line: 22 under the top.
+    assert near(app.stats_type.css_base(app.theme.SANS, 14.0, 20.3, 32.0), 20.85)
+    assert near(app.stats_type.css_base(app.theme.MONO, 16.0, 20.0, 34.0), 22.0)
+    let (s, d) = open()
+    s.stats.lines = linux_lines()
+    d.turn(mut s)
+    // A window that puts the baseline of 14 px type 15 under the top of its words gives them 5.85 of room, not the 6.5 that centres them.
+    let tab = app.stats_frame.tab_id(s, 1)
+    let .Some(box) = d.w.rect_of(tab) else { assert false; return }
+    let .Some(word) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(1).child("face").child("word").child("words")) else { assert false; return }
+    assert near(word.y - box.y, 5.85)
+    // The card's name: 22 less the 17 of 16 px mono.
+    let line = card().child("head").child("title").child("line")
+    let .Some(row) = d.w.rect_of(line) else { assert false; return }
+    let .Some(name) = d.w.rect_of(line.child("name").child("words")) else { assert false; return }
+    assert near(name.y - row.y, 5.0)
+    // A chart's name, in a row of 30: 4.85 and 1 and 14, less 15.
+    let at = first_chart(s)
+    let .Some(head) = d.w.rect_of(part(at).child("head")) else { assert false; return }
+    let .Some(title) = d.w.rect_of(part(at).child("head").child("title").child("words")) else { assert false; return }
+    assert near(title.y - head.y, 4.85)
+}
+
+test "Stats: a tab is as wide as its word and 9 on each side, and the range's box a whole number of pixels" {
+    let (s, d) = open()
+    for i in 0..9 {
+        let .Some(box) = d.w.rect_of(app.stats_frame.tab_id(s, i)) else { assert false; return }
+        let .Some(word) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(i).child("face").child("word").child("words")) else { assert false; return }
+        assert near(box.w, word.w + 18.0)
+        assert near(word.x - box.x, 9.0)
+        assert box.h == 32.0
+    }
+    let line = card().child("head").child("title").child("line")
+    let .Some(ranges) = d.w.rect_of(line.child("ranges")) else { assert false; return }
+    assert ranges.w == ranges.w.round()
+    assert ranges.x == ranges.x.round()
+    // The last cell ends at the box's inner edge, and every word starts 10 from its cell's.
+    let .Some(last) = d.w.rect_of(range_id(5)) else { assert false; return }
+    assert near(last.x + last.w, ranges.x + ranges.w - 1.0)
+    let .Some(cell) = d.w.rect_of(range_id(2)) else { assert false; return }
+    let .Some(word) = d.w.rect_of(line.child("ranges").index(2).child("cell").child("face").child("word")) else { assert false; return }
+    assert near(word.x - cell.x, 10.0)
+}
+
+test "Stats: the lines of a view are as tall as the original's, and a picture between two rows is drawn on the nearer one" {
+    let (s, d) = open()
+    go(mut d, mut s, "garden")
+    // A note of 18.125 and 10 under it, then the facts: a name of 18.125, 2, a value of 20.3, and 20 under them.
+    assert s.stats.page.parts[0] is .Note(_)
+    assert s.stats.page.parts[1] is .Facts(_)
+    let .Some(note) = d.w.rect_of(part(0)) else { assert false; return }
+    let .Some(facts) = d.w.rect_of(part(1)) else { assert false; return }
+    let .Some(chart) = d.w.rect_of(part(2)) else { assert false; return }
+    assert near(facts.y - note.y, 28.125)
+    assert app.stats_page.FACT_H == 40.425 && app.stats_page.NOTE_H == 18.125
+    assert near(chart.y - facts.y, (s.stats.page.tops[2] - s.stats.page.tops[1]).to_f32())
+    assert !near(chart.y, chart.y.round())
+    // The chart's name and rule start between two rows. Its picture does not.
+    let .Some(box) = d.w.rect_of(app.stats_frame.box_id(2)) else { assert false; return }
+    assert near(box.y, box.y.round())
+    assert (box.y - (chart.y + 40.0)).abs() <= 0.5
+    // What is under the picture stays where the page put it.
+    let fig_rows = chart_at(s, 2).rows.to_f32()
+    let .Some(read) = d.w.rect_of(part(2).child("read")) else { assert false; return }
+    assert near(read.y, chart.y + 40.0 + fig_rows * 16.0 + 3.0)
+}
+
+test "Stats: an empty date says Not set in the hand of its name until it is entered, and then how a date is typed" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    let field = app.stats_frame.date_id(.Term)
+    let .Some(box) = d.w.rect_of(field) else { assert false; return }
+    assert box.w == 126.5 && box.h == 30.0
+    let says = card().child("filters").child("dates").child("term").child("box").child("unset").child("says").child("words")
+    let .Some(unset) = d.w.rect_of(says) else { assert false; return }
+    assert near(unset.x - box.x, 13.0)
+    // The calendar's mark is 10 by 11 and ends 16 from the field's right edge.
+    let .Some(mark) = d.w.rect_of(card().child("filters").child("dates").child("term").child("box").child("cal").child("open").child("face").child("mark")) else { assert false; return }
+    assert mark.w == 10.0 && mark.h == 11.0
+    assert near(box.x + box.w - (mark.x + mark.w), 16.0)
+    d.press(mut s, field)
+    assert s.stats.in_date == .Some(app.stats.DateOf.Term)
+    assert !d.there(says)
+    // Left, it says so again.
+    d.press(mut s, app.stats_frame.tab_id(s, 0))
+    assert s.stats.in_date is .None
+    assert d.there(says)
+}
+
+test "Stats: beside Clear the lists share the room to the pixel, 10 apart, and the small buttons' rules fall on whole pixels" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    let f = app.stats_frame.frame(s)
+    let .Some(a) = d.w.rect_of(app.stats_frame.select_id(s, .Section)) else { assert false; return }
+    let .Some(b) = d.w.rect_of(app.stats_frame.select_id(s, .Subject)) else { assert false; return }
+    let .Some(c) = d.w.rect_of(app.stats_frame.select_id(s, .Source)) else { assert false; return }
+    let .Some(clear) = d.w.rect_of(clear_id(0)) else { assert false; return }
+    // Every edge on a pixel, the gaps 10, and no list more than a pixel wider than another: the room is not floored away.
+    for r in [a, b, c, clear] {
+        assert r.x == r.x.round()
+        assert r.w == r.w.round()
+    }
+    assert b.x - (a.x + a.w) == 10.0 && c.x - (b.x + b.w) == 10.0 && clear.x - (c.x + c.w) == 10.0
+    assert (a.w - b.w).abs() <= 1.0 && (b.w - c.w).abs() <= 1.0
+    // Each is what the frame's plan says.
+    if f.spot(.Subject) is .Some(sp) { assert sp.w == b.w } else { assert false }
+    // The export and a chart's CSV too.
+    let .Some(export) = d.w.rect_of(export_id()) else { assert false; return }
+    let .Some(csv) = d.w.rect_of(csv_id(first_chart(s))) else { assert false; return }
+    assert export.w == export.w.round() && csv.w == csv.w.round()
+    assert export.x == export.x.round() && csv.x == csv.x.round()
+}
+
+test "Stats: Tab stops once in the ranges and once in the tabs, at the one that is on, and an arrow key in the ranges takes the keyboard along" {
+    let (s, d) = open()
+    let on = range_of("7d")
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() { assert app.stats_frame.passed(s, range_id(i)) == (i != on) }
+    for i in 0..9 { assert app.stats_frame.passed(s, app.stats_frame.tab_id(s, i)) == (i != s.stats.tab) }
+    // From the range that is on, Tab goes to the export and not to the next range.
+    d.press(mut s, range_id(on))
+    d.key(mut s, .Tab)
+    assert d.w.focused() == export_id()
+    // Right picks the next range, and the keyboard is on it. Round the end it is on the first.
+    d.press(mut s, range_id(on))
+    d.key(mut s, .Right)
+    assert s.stats.shown.range.word() == "30d"
+    assert d.w.focused() == range_id(on + 1)
+    d.key(mut s, .Up)
+    d.key(mut s, .Up)
+    assert s.stats.shown.range.word() == "today"
+    assert d.w.focused() == range_id(0)
+    d.key(mut s, .Left)
+    assert s.stats.shown.range.word() == "custom"
+    // From the last filter Tab goes to the tab that is on, and from there into the view, past the other tabs.
+    d.press(mut s, range_id(on))
+    d.press(mut s, app.stats_frame.tab_id(s, 2))
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.key(mut s, .Escape)
+    assert d.w.focused() == app.stats_frame.select_id(s, .Source)
+    d.key(mut s, .Tab)
+    assert d.w.focused() == app.stats_frame.tab_id(s, 2)
+    d.key(mut s, .Tab)
+    assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
+}
+
+test "Stats: the keyboard's ring lies just inside a tab and round a chart's whole line, and a tab has no ground under the keyboard" {
+    let (s, d) = open()
+    let tab = app.stats_frame.tab_id(s, 1)
+    let .Some(box) = d.w.rect_of(tab) else { assert false; return }
+    let .Some(ring) = d.w.rect_of(card().child("tabs").child("row").index(0).child("tab").index(1).child("ring").child("at")) else { assert false; return }
+    assert near(ring.x - box.x, 3.5) && near(ring.y - box.y, 3.5) && near(box.w - ring.w, 7.0) && near(box.h - ring.h, 7.0)
+    // A chart's: 1.5 inside its picture at the left, the top and the foot, and 4.5 short of the view's right edge.
+    let at = first_chart(s)
+    let .Some(pic) = d.w.rect_of(app.stats_frame.box_id(at)) else { assert false; return }
+    let .Some(round) = d.w.rect_of(app.stats_frame.box_id(at).child("ring").child("at")) else { assert false; return }
+    let .Some(head) = d.w.rect_of(part(at).child("head")) else { assert false; return }
+    assert near(round.x - pic.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
+    assert near(head.x + head.w - (round.x + round.w), 4.5)
 }

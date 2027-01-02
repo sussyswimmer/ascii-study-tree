@@ -8,29 +8,31 @@ pub const HEAD_H: f64 = 30.0
 pub const HEAD_GAP: f64 = 10.0
 /// A note under a chart's name: how far under the name it starts, and its line.
 pub const NOTE_LIFT: f64 = 6.0
-pub const NOTE_H: f64 = 18.0
+pub const NOTE_H: f64 = 18.125
 /// How much nearer what is above it a note at the head of a view stands.
 pub const NOTE_RISE: f64 = 4.0
 /// Between a chart and the line that reads it out, that line, and the space under a chart.
 pub const READ_GAP: f64 = 3.0
 pub const READ_H: f64 = 30.0
 pub const CHART_FOOT: f64 = 12.0
-/// A fact: its name, its value, the space between two and under them all.
-pub const FACT_NAME_H: f64 = 18.0
-pub const FACT_H: f64 = 40.0
+/// A fact: its name, its value under it with 2 between, the space between two facts and under them all. The lines are the original's, 1.45 of their type,
+/// and are not whole: what stands under them falls on the same rows as the original's only when they add up as the original's do.
+pub const FACT_NAME_H: f64 = 18.125
+pub const FACT_H: f64 = 40.425
+pub const FACT_VALUE_H: f64 = 20.3
 pub const FACT_GAP_X: f64 = 32.0
 pub const FACT_GAP_Y: f64 = 10.0
 pub const FACTS_FOOT: f64 = 20.0
 /// One entry of a list of what the hours bring, and the space between two.
-pub const ITEM_H: f64 = 20.0
+pub const ITEM_H: f64 = 20.3
 pub const ITEM_GAP_X: f64 = 22.0
 pub const ITEM_GAP_Y: f64 = 8.0
 pub const ITEM_GAP: f64 = 8.0
 /// The place of a list entry's mark. The bundled sans has no such sign, so the system lends one and its width is the system's own.
-pub const ITEM_MARK: f64 = 13.0
+pub const ITEM_MARK: f64 = 12.8
 /// A view that has nothing to show: one line with room under it.
 pub const EMPTY_TOP: f64 = 2.0
-pub const EMPTY_H: f64 = 20.0
+pub const EMPTY_H: f64 = 20.3
 pub const EMPTY_FOOT: f64 = 18.0
 /// The view's own edges: under the rule the tabs stand on, at its foot, and beside its charts.
 pub const PAD_TOP: f64 = 18.0

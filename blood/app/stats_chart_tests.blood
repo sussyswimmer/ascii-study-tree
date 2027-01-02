@@ -125,7 +125,7 @@ test "Stats: a chart's numbers are there as rows for a reader, and a picture alo
     assert f.table.len() >= 2
     assert d.says(part(at).child("box").child("table")).starts_with("Time by subject, table")
     assert d.says(part(at).child("box").child("table").index(1)).starts_with(f.table[1])
-    assert d.says(part(at).child("head").child("title")) == "Time by subject, heading"
+    assert d.says(part(at).child("head").child("title").child("words")) == "Time by subject, heading"
 }
 
 test "Stats: a mark the keyboard picks below the view is scrolled into sight with room for its line" {

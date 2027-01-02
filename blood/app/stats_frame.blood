@@ -158,7 +158,8 @@ pub fn frame(s: app.State) -> Frame {
         widths.push(SELECT_MIN.to_f64())
         if rules.stats.is_filtered(st.shown) {
             cells.push(.Clear)
-            widths.push(small_button_w(s, "Clear").to_f64())
+            // To the fraction of a pixel, because the lists share what it leaves.
+            widths.push(app.stats_page.text_w(st.fonts.medium, "Clear", app.theme.T_SMALL.to_f64()) + 22.0)
         }
         if st.days != "" {
             cells.push(.Days)
@@ -181,11 +182,14 @@ pub fn frame(s: app.State) -> Frame {
         }
         at += counts[li]
         let gaps = (line.len().to_f32() - 1.0) * GAP
-        let each = if lists > 0.0 { ((inner - fixed - gaps) / lists).floor().min(SELECT_MAX).max(40.0) } else { 0.0 }
+        // The lists share the room evenly, which need not come to whole pixels: each is drawn from the pixel nearest its left edge to the one
+        // nearest its right, as the original's are, so one may be a pixel wider than the next and the gaps stay 10.
+        let each = if lists > 0.0 { ((inner - fixed - gaps) / lists).min(SELECT_MAX).max(40.0) } else { 0.0 }
         let x = PAD
         for c in line {
             if c is .Select(of) {
-                spots.push(Spot { of, line: li, x, y: top + li.to_f32() * (ROW_H + ROW_GAP), w: each })
+                let from = x.round()
+                spots.push(Spot { of, line: li, x: from, y: top + li.to_f32() * (ROW_H + ROW_GAP), w: (x + each).round() - from })
                 x += each + GAP
             }
         }
@@ -295,6 +299,20 @@ pub fn reveal_mark(y: f32, h: f32, body: ui.Rect, scroll: f32) -> f32 {
 // ---- drawing ----
 
 priv fn in_range(i: u64) -> app.stats.Msg { app.stats.Msg.Range(i) }
+priv fn in_range_key(i: u64) -> app.stats.Msg { app.stats.Msg.RangeKey(i) }
+
+/// The button of range `i`.
+pub fn range_id(i: u64) -> ui.Id { app.card_at("stats").child("card").child("head").child("title").child("line").child("ranges").index(i).child("cell").child("b") }
+
+/// Whether Tab passes `id` by. The ranges are one stop and the tabs are one, each at the one that is on, as a group of radio buttons and
+/// a row of tabs are in the original: the arrow keys go between them.
+pub fn passed(s: app.State, id: ui.Id) -> bool {
+    if !(s.panel is .Stats) || s.stats.data is .None { return false }
+    let on = range_at(s)
+    for i in 0..rules.shell_stats.STATS_RANGE_IDS.len() { if i != on && id == range_id(i) { return true } }
+    for i in 0..rules.shell_stats.STATS_TAB_IDS.len() { if i != s.stats.tab && id == tab_id(s, i) { return true } }
+    false
+}
 priv fn in_menu(m: app.kit.MenuMsg) -> app.stats.Msg { app.stats.Msg.Menu(m) }
 
 priv fn range_at(s: app.State) -> u64 {
@@ -305,7 +323,7 @@ priv fn range_at(s: app.State) -> u64 {
 }
 
 priv fn export_button(s: app.State, mut v: ui.View<app.stats.Msg>) {
-    app.kit.button(mut v, "export", EXPORT, app.kit.Btn { small: true, waits: s.stats.busy }, app.stats.Msg.Export)
+    app.stats_type.small_button(mut v, "export", EXPORT, EXPORT, app.theme.button(app.theme.BTN_SMALL_H), s.stats.busy, app.stats.Msg.Export)
 }
 
 priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
@@ -313,9 +331,8 @@ priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
     v.row("head", ui.Box { style: pad, w: .Fill, h: .Fixed(f.head_h), gap: 8.0, align: .Center }) { mut v =>
         v.col("title", ui.Box { w: .Fill, h: .Hug, gap: HEAD_ROW_GAP }) { mut v =>
             v.row("line", ui.Box { w: .Fill, h: .Fixed(if f.export_under { HEAD_LINE_TWO } else { HEAD_LINE }), gap: HEAD_GAP, align: .Center }) { mut v =>
-                app.kit.text(mut v, "name", TITLE, ui.Style { font: ui.Font { line_height: 20.0, ..app.theme.mono(app.theme.T_TITLE) }, color: .Some(app.theme.ink()) })
-                v.describe_heading()
-                if !(s.stats.data is .None) { app.kit.segments(mut v, "ranges", "Range", rules.shell_stats.STATS_RANGE_LABELS, range_at(s), in_range, range_pad(s)) }
+                app.stats_type.set(mut v, "name", TITLE, app.theme.text(app.theme.mono(app.theme.T_TITLE), app.theme.ink()), s.stats.lines, 20.0, if f.export_under { HEAD_LINE_TWO } else { HEAD_LINE }, true, true)
+                if !(s.stats.data is .None) { app.kit.segments(mut v, "ranges", "Range", rules.shell_stats.STATS_RANGE_LABELS, range_at(s), in_range, in_range_key, range_pad(s)) }
                 if !f.export_under {
                     v.spacer("gap", .Fill, .Fixed(0.0))
                     export_button(s, mut v)
@@ -379,14 +396,14 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
         if f.dates {
             v.row("dates", ui.Box { w: .Fill, h: .Fixed(ROW_H), gap: GAP, align: .Center }) { mut v =>
                 if s.stats.shown.range == .Term {
-                    app.stats_dates.field(mut v, "term", "Term started", .Term, app.stats.date_text(s, .Term))
+                    app.stats_dates.field(mut v, "term", "Term started", .Term, app.stats.date_text(s, .Term), s.stats.in_date == .Some(.Term), s.stats.lines)
                     if s.stats.term_error != "" {
                         app.kit.text(mut v, "error", s.stats.term_error, app.theme.body())
                         v.describe_live_polite()
                     }
                 } else {
-                    app.stats_dates.field(mut v, "from", "From", .From, app.stats.date_text(s, .From))
-                    app.stats_dates.field(mut v, "to", "To", .To, app.stats.date_text(s, .To))
+                    app.stats_dates.field(mut v, "from", "From", .From, app.stats.date_text(s, .From), s.stats.in_date == .Some(.From), s.stats.lines)
+                    app.stats_dates.field(mut v, "to", "To", .To, app.stats.date_text(s, .To), s.stats.in_date == .Some(.To), s.stats.lines)
                 }
             }
         }
@@ -394,12 +411,12 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
             v.row_at("line", li, ui.Box { w: .Fill, h: .Fixed(line_h(f.lines[li])), gap: GAP, align: .Center }) { mut v =>
                 for c in f.lines[li] {
                     match c {
-                        .Select(of) => select(s, mut v, of, f.select_w[li])
-                        .Clear => app.kit.button(mut v, "clear", "Clear", app.kit.Btn { kind: .Quiet, small: true }, app.stats.Msg.Clear)
+                        .Select(of) => select(s, mut v, of, if f.spot(of) is .Some(sp) { sp.w } else { f.select_w[li] })
+                        .Clear => app.stats_type.small_button(mut v, "clear", "Clear", "Clear", app.theme.button_quiet(app.theme.BTN_SMALL_H), false, app.stats.Msg.Clear)
                         .Days => {
                             // The days the range comes to, for the views that count by it, at the row's end.
                             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
-                                app.kit.text(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()))
+                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, line_h(f.lines[li]))
                             }
                         }
                     }
@@ -431,9 +448,12 @@ priv fn tabs(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
 priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
     let on = i == s.stats.tab
     let label = rules.shell_stats.STATS_TAB_LABELS[i]
-    v.stack_at("tab", i, ui.Box { w: .Fixed(tab_w(s, i)), h: .Fixed(TAB_H) }) { mut v =>
+    // As wide as its word is when the window writes it, which closes up pairs of letters that the page's own count of a width cannot.
+    v.stack_at("tab", i, ui.Box { w: .Hug, h: .Fixed(TAB_H) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(app.theme.press()) })
+        // A tab has no ground of its own, pressed or not, and the keyboard's ring lies just inside its edge.
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+        app.stats_type.ring(mut v, id, 3.5)
         v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Tab(i))
         v.cursor(.Pointer)
         v.describe_label(label)
@@ -444,9 +464,11 @@ priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
         v.on_key(.Home, none, tab_key(.Home))
         v.on_key(.End, none, tab_key(.End))
         let lit = on || v.is_hovered(id)
-        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(tab_pad(s), 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill }) { mut v =>
             v.decorative()
-            app.kit.text(mut v, "word", label, app.theme.text(if on { app.theme.semi(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_BODY) }, if lit { app.theme.ink() } else { app.theme.ink3() }))
+            let look = app.theme.text(if on { app.theme.semi(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_BODY) }, if lit { app.theme.ink() } else { app.theme.ink3() })
+            app.stats_type.set(mut v, "word", label, look, s.stats.lines, app.stats_type.prose(app.theme.T_BODY), TAB_H)
         }
         if on {
             v.col("under", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -485,15 +507,17 @@ priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
                 match s.stats.page.parts[i] {
                     .Figure(fig) => {
                         let lit: Option<u64> = if s.stats.picked is .Some(m) && m.part == i { .Some(m.mark) } else { .None }
+                        let top = if i < s.stats.page.tops.len() { s.stats.page.tops[i] } else { 0.0 }
+                        let room = f.w - (app.stats_page.PAD_LEFT + app.stats_page.PAD_RIGHT).to_f32()
                         if i < s.stats.pictures.len() {
-                            app.stats_chart.figure(mut v, i, fig, s.stats.pictures[i], lit, c)
+                            app.stats_chart.figure(mut v, i, fig, s.stats.pictures[i], lit, c, s.stats.lines, top, room)
                         } else {
-                            app.stats_chart.figure(mut v, i, fig, none, lit, c)
+                            app.stats_chart.figure(mut v, i, fig, none, lit, c, s.stats.lines, top, room)
                         }
                     }
-                    .Facts(rows) => app.stats_chart.facts(mut v, i, rows)
-                    .Note(words) => app.stats_chart.note(mut v, i, words)
-                    .Empty(words) => app.stats_chart.empty(mut v, i, words)
+                    .Facts(rows) => app.stats_chart.facts(mut v, i, rows, s.stats.lines)
+                    .Note(words) => app.stats_chart.note(mut v, i, words, s.stats.lines)
+                    .Empty(words) => app.stats_chart.empty(mut v, i, words, s.stats.lines)
                 }
             }
         }
@@ -571,7 +595,7 @@ pub fn draw_over(s: app.State, mut v: ui.View<app.stats.Msg>) {
             })
             v.col("pin", ui.Box { style: edge, w: .Fixed(f.w), h: .Fixed(line) }) { mut v =>
                 v.decorative()
-                app.stats_chart.readout(mut v, "read", words, true)
+                app.stats_chart.readout(mut v, "read", words, true, s.stats.lines)
             }
         }
     }

@@ -138,7 +138,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             app.kit.set_row(mut v, "minimum", "Minimum session", "") { mut v => app.kit.set_value(mut v, "value", "10 minutes") }
 
             heading(mut v, "h-segments", "Segments")
-            app.kit.segments(mut v, "range", "Range", RANGES, g.range, pick_range)
+            app.kit.segments(mut v, "range", "Range", RANGES, g.range, pick_range, pick_range)
 
             heading(mut v, "h-field", "Field and chips")
             v.row("add", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
