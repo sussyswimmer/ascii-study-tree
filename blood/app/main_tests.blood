@@ -386,6 +386,28 @@ test "a control the keyboard moves to is scrolled into sight in its card, so Tab
     assert d.w.scroll_of(body) < was
     let after = d.w.scroll_of(body)
     assert !s.follow_focus(mut d.w, 0) && d.w.scroll_of(body) == after
+    // A press gives the keyboard to a control that stands in sight near an edge. The button pressed is seen with the keyboard first,
+    // and the card keeps still all the same.
+    d.show(s)
+    let near = ui.Id.none()
+    let from = ui.Id.none()
+    for _ in 0..60 {
+        d.w.input_with(mut s, .Key { key: .Tab }, garden_draw, drive)
+        let at = d.w.focused()
+        if !app.kit.inside(d.w, at, body) { continue }
+        let .Some(f) = d.w.rect_of(at) else { continue }
+        if f.y >= b.y && f.y < b.y + lead - 1.0 { near = at } else if f.y > b.y + lead && f.y + f.h < b.y + b.h - lead { from = at }
+    }
+    assert !near.is_none() && !from.is_none()
+    let _ = s.follow_focus(mut d.w, 0)
+    let _ = d.w.set_host_scroll(body, after, .Settled, 0)
+    d.show(s)
+    s.focus_given = near
+    d.w.input_with(mut s, .Focus { id: from }, garden_draw, drive)
+    let _ = s.follow_focus(mut d.w, 0)
+    d.w.input_with(mut s, .Focus { id: near }, garden_draw, drive)
+    let _ = s.follow_focus(mut d.w, 0)
+    assert d.w.scroll_of(body) == after
 }
 
 test "a frame is painted only while the window is up, and with motion paused only when one is owed" {

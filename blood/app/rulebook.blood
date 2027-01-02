@@ -95,6 +95,7 @@ pub struct State {
     pub menu_placed: bool = false
     /// Something to bring into the card's sight at the next look.
     pub reveal: ui.Id = ui.Id.none()
+    pub reveal_tries: u8 = 0
     /// The stop after the one the keyboard is on, and the one before it, while that stop is out of the card's sight: Tab goes only to
     /// what is drawn, so the card takes the keyboard there itself.
     pub tab_next: ui.Id = ui.Id.none()
@@ -657,8 +658,9 @@ priv fn on_list(mut s: app.State, kind: rules.RuleKind, move m: ListMsg, mut cmd
                 .ToWords => cmds.focus(here.child("words").child("pick").child("field").child("in"))
             }
             // What holds a save back is never left out of the card's sight.
-            let held = match l.form { .Some(f) => f.unknown.is_some(), .None => false }
-            if held { s.rulebook.reveal = here.child("unknown") }
+            if l.form is .Some(f) {
+                if f.unknown.is_some() { s.rulebook.reveal = here.child("unknown") } else if f.error != "" { s.rulebook.reveal = here.child("error") }
+            }
         }
         .Grab(id, y) => {
             l.drag = .Some(Drag { id: id.clone(), y0: y, index: index_of(mine, id) ?? 0 })

@@ -210,11 +210,19 @@ pub fn look(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if !s.rulebook.reveal.is_none() {
         if w.rect_of(s.rulebook.reveal) is .Some(r) && w.rect_of(body()) is .Some(b) {
             let now = w.scroll_of(body())
-            let to = nearest(r, b, now)
+            // What holds a save back is brought up with the foot of its form, the pad and the line under it.
+            let more: f32 = if s.rulebook.reveal == s.rulebook.keys_to { 0.0 } else { 12.0 }
+            let to = nearest(ui.Rect { h: r.h + more, ..r }, b, now)
             if to != now && w.set_host_scroll(body(), to, .Settled, t_ns) { changed = true }
+            s.rulebook.reveal = ui.Id.none()
+        } else {
+            // What was just said is not drawn yet: it is looked for again once it is, and not for ever.
+            s.rulebook.reveal_tries += 1
+            changed = true
+            if s.rulebook.reveal_tries > 4 { s.rulebook.reveal = ui.Id.none() }
         }
-        s.rulebook.reveal = ui.Id.none()
     }
+    if s.rulebook.reveal.is_none() { s.rulebook.reveal_tries = 0 }
     if !s.rulebook.keys_to.is_none() { s.rulebook.keys_seen = in_sight(w, s.rulebook.keys_to) }
     changed
 }

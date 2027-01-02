@@ -182,8 +182,9 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     // While nothing has the keyboard, Enter and Space end an opening, so the window is drawn again.
     if at.is_none() != s.focus_seen.is_none() && s.garden.can_end() { side = true }
     s.focus_seen = at
+    // The button that was pressed may be seen with the keyboard first, and then the control it gave it to.
     let given = at == s.focus_given
-    s.focus_given = ui.Id.none()
+    if given { s.focus_given = ui.Id.none() }
     s.focus_busy = app.visits.busy_at(w, at, if s.card_open() { .Some(s.card_id()) } else { .None })
     // Onboarding's rows scroll in a list of their own.
     if s.onboarding.up { return app.kit.panel_reveal(mut w, app.onboarding_draw.list_id(), given, t_ns) || side }
@@ -358,6 +359,7 @@ priv fn take_in(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .TabTo(id) => {
             s.tab_moved = id
+            s.focus_given = ui.Id.none()
             app.sidebar.focus_to(mut s, id, mut cmds)
         }
         .Widget(on) => s.ask(.Shell, "", .SetWidget { on })

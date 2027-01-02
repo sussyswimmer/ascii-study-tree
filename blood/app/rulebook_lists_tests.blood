@@ -150,6 +150,29 @@ test "rules card: adding a rule, from the keyboard" {
     assert d.has(add_at(.Allow))
 }
 
+test "rules card: a form that opens in sight moves nothing, and what it says is wrong comes whole into sight" {
+    let (r, d) = desk("")
+    let add = add_at(.Block)
+    d.see(mut r, add)
+    // Enough room under the button for the form's first field, and no more.
+    d.wheel(mut r, 80.0)
+    let was = d.w.scroll_of(body())
+    d.press(mut r, add)
+    assert d.w.focused() == form_name(.Block, .None) && d.sees(form_name(.Block, .None))
+    assert d.w.scroll_of(body()) == was
+    d.type(mut r, "abc")
+    d.key(mut r, .Tab)
+    d.key(mut r, .Tab)
+    d.type(mut r, "|")
+    d.key(mut r, .Enter)
+    let box = form_at(.Block, .None).child("error")
+    assert d.said(problem(box)).contains(app.rulebook_form.NO_WORD)
+    assert d.sees(box)
+    // And the foot of its form with it.
+    let (.Some(at), .Some(b)) = (d.w.rect_of(box), d.w.rect_of(body())) else { assert false; return }
+    assert at.y + at.h + 11.5 <= b.y + b.h
+}
+
 test "rules card: Escape and Cancel put an unfinished rule away, and the keyboard back" {
     let (r, d) = desk("")
     d.see(mut r, add_at(.Block))
