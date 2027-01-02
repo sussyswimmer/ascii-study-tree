@@ -416,7 +416,7 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
                         .Days => {
                             // The days the range comes to, for the views that count by it, at the row's end.
                             v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
-                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, line_h(f.lines[li]))
+                                app.stats_type.set(mut v, "days", s.stats.days, app.theme.text(app.theme.mono(12.0), app.theme.ink3()), s.stats.lines, 12.0, line_h(f.lines[li]), false, false, true)
                             }
                         }
                     }

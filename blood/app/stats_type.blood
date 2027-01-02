@@ -110,22 +110,25 @@ pub fn lead(l: Lines, font: ui.Font, line: f32, box: f32) -> Option<f32> {
 
 /// Words on one line in a box `box` tall, on the row where the browser sets a line `line` tall that is centred in the box. The words are the child "words".
 /// `heading` tells a screen reader that they head what follows.
+/// `end` is for words that end a row which is exactly as wide as they are: they keep to one line though the row comes out a hair
+/// narrower, and end where their box does.
 /// `whole` gives the words a whole number of pixels of room, so that what stands after them starts on a pixel, as it does in the original once
 /// it is drawn.
-pub fn set<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style, l: Lines, line: f32, box: f32, heading: bool = false, whole: bool = false) {
-    let styled = app.faces.styled(style, words)
-    let w: ui.Sizing = if whole { .Fixed(app.faces.width(mut v, words, style.font).round()) } else { .Hug }
+pub fn set<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style, l: Lines, line: f32, box: f32, heading: bool = false, whole: bool = false, end: bool = false) {
+    let styled = if end { ui.Style { font: app.theme.righted(app.faces.of(style.font, words)), ..style } } else { app.faces.styled(style, words) }
+    let wide = app.faces.width(mut v, words, style.font)
+    let w: ui.Sizing = if end { .Fixed(wide.ceil() + 1.0) } else if whole { .Fixed(wide.round()) } else { .Hug }
     if lead(l, styled.font, line, box) is .Some(top) {
         v.col(key, ui.Box { w, h: .Fixed(box) }) { mut v =>
             v.spacer("lead", .Fixed(0.0), .Fixed(top))
             let st = v.style(styled)
-            app.faces.write(mut v, "words", words, st)
+            if end { app.faces.write_box(mut v, "words", words, w, .Hug, st) } else { app.faces.write(mut v, "words", words, st) }
             if heading { v.describe_heading() }
         }
     } else {
         v.row(key, ui.Box { w, h: .Fixed(box), align: .Center }) { mut v =>
             let st = v.style(styled)
-            app.faces.write(mut v, "words", words, st)
+            if end { app.faces.write_box(mut v, "words", words, w, .Hug, st) } else { app.faces.write(mut v, "words", words, st) }
             if heading { v.describe_heading() }
         }
     }

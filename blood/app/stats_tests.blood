@@ -982,6 +982,18 @@ test "Stats: the keyboard's ring lies just inside a tab and round a chart's whol
     assert near(round.x - pic.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
     assert near(head.x + head.w - (round.x + round.w), 4.5)
 }
+test "Stats: the days keep to one line at the row's end when a list is picked beside them" {
+    let (s, d) = open()
+    d.press(mut s, app.stats_frame.select_id(s, .Source))
+    d.press(mut s, item_id(1))
+    let .Some(days) = d.w.rect_of(days_id(0)) else { assert false; return }
+    let .Some(clear) = d.w.rect_of(clear_id(0)) else { assert false; return }
+    let .Some(end) = d.w.rect_of(card().child("filters").child("line").index(0).child("end")) else { assert false; return }
+    assert days.h < 20.0
+    assert days.x > clear.x + clear.w
+    assert near(days.x + days.w, end.x + end.w)
+}
+
 test "Stats: a press on a date's name puts the keyboard in its field" {
     let (s, d) = open()
     d.press(mut s, range_id(range_of("term")))
