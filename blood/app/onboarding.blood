@@ -673,7 +673,7 @@ priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let given = titles_given(s)
     if given != s.onboarding.given {
         s.onboarding.given = given
-        cmds.focus(app.onboarding_draw.forward_id())
+        app.card_focus.pass(mut s, app.onboarding_draw.forward_id(), mut cmds)
     }
 }
 
