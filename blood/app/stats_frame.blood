@@ -306,6 +306,10 @@ pub fn range_id(i: u64) -> ui.Id { app.card_at("stats").child("card").child("hea
 
 /// Whether Tab passes `id` by. The ranges are one stop and the tabs are one, each at the one that is on, as a group of radio buttons and
 /// a row of tabs are in the original: the arrow keys go between them.
+/// How far inside the view's edge the shape of its ring lies: the window draws the ring 3.5 out from a shape, and the original's lies
+/// just inside the view.
+const VIEW_RING: f32 = 3.5
+
 pub fn passed(s: app.State, id: ui.Id) -> bool {
     if !(s.panel is .Stats) || s.stats.data is .None { return false }
     let on = range_at(s)
@@ -481,9 +485,48 @@ priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
     }
 }
 
+priv fn view_key(k: app.kit.CardKey) -> app.stats.Msg { app.stats.Msg.ViewKey(k) }
+
+/// Where Tab stops at the view itself, after the tabs and before what the view holds, as the original's does: the keyboard's ring lies just
+/// inside the view's edge, and the arrows, Page Up and Down, Home and End scroll it. It takes no room: it lies under the view, which is
+/// drawn after it, so the pointer reaches it only where the view has nothing of its own.
+/// The rule over the view is the view's own edge in the original, so the ring goes round it too, and is drawn after it. Nothing can be
+/// laid out before where it stands, so the stop is a box twice the view's height and 2, centred on the view's top, that keeps to its lower half
+/// and one row over it.
+priv fn view_stop(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
+    if s.stats.failed || s.stats.data is .None { return }
+    let tall = s.stats.page.height.to_f32().min(f.body_max)
+    // Neither box is kept from a screen reader: the stop is found in the card through them.
+    v.row("view", ui.Box { w: .Fill, h: .Fixed(0.0), align: .Center }) { mut v =>
+        let lower = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: tall, right: 0.0, bottom: 1.0 } })
+        v.col("at", ui.Box { style: lower, w: .Fill, h: .Fixed(2.0 * (tall + 1.0)) }) { mut v =>
+            v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                let id = v.scope_id().child("keys")
+                app.stats_type.ring(mut v, id, VIEW_RING)
+                let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+                v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.ViewPress)
+                v.describe_label("${rules.shell_stats.STATS_TAB_LABELS[s.stats.tab]}, view. The arrow keys scroll it.")
+                for shift in [false, true] {
+                    let mods = ui.Mods { shift }
+                    v.on_key(.Up, mods, view_key(.Up))
+                    v.on_key(.Down, mods, view_key(.Down))
+                    v.on_key(.PageUp, mods, view_key(.PageUp))
+                    v.on_key(.PageDown, mods, view_key(.PageDown))
+                    v.on_key(.Home, mods, view_key(.Top))
+                    v.on_key(.End, mods, view_key(.End))
+                }
+            }
+        }
+    }
+}
+
+/// Where Tab stops at the view.
+pub fn view_id() -> ui.Id { card().child("view").child("at").child("in").child("keys") }
+
 /// The view: the one part that scrolls, under the rule the tabs stand on.
 priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
     app.kit.rule2(mut v, "rule")
+    view_stop(s, mut v, f)
     // A note that heads a view stands a little nearer the tabs than a chart's name does.
     let lift: f32 = if s.stats.page.parts.len() > 0 && s.stats.page.parts[0] is .Note(_) && !s.stats.failed { app.stats_page.NOTE_RISE.to_f32() } else { 0.0 }
     v.scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: f.body_max }) { mut v =>

@@ -956,7 +956,7 @@ test "Stats: Tab stops once in the ranges and once in the tabs, at the one that 
     assert d.w.focused() == range_id(0)
     d.key(mut s, .Left)
     assert s.stats.shown.range.word() == "custom"
-    // From the last filter Tab goes to the tab that is on, and from there into the view, past the other tabs.
+    // From the last filter Tab goes to the tab that is on, and from there to the view and into it, past the other tabs.
     d.press(mut s, range_id(on))
     d.press(mut s, app.stats_frame.tab_id(s, 2))
     d.press(mut s, app.stats_frame.select_id(s, .Source))
@@ -964,6 +964,8 @@ test "Stats: Tab stops once in the ranges and once in the tabs, at the one that 
     assert d.w.focused() == app.stats_frame.select_id(s, .Source)
     d.key(mut s, .Tab)
     assert d.w.focused() == app.stats_frame.tab_id(s, 2)
+    d.key(mut s, .Tab)
+    assert d.w.focused() == app.stats_frame.view_id()
     d.key(mut s, .Tab)
     assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
 }
@@ -1026,3 +1028,29 @@ test "Stats: a press on a date's name puts the keyboard in its field" {
 }
 
 
+test "Stats: Tab stops at the view itself after the tabs, with a ring just inside its edge, and the arrow keys scroll it there" {
+    let (s, d) = open_at(app.WINDOW_W, 520.0)
+    d.press(mut s, app.stats_frame.tab_id(s, 1))
+    d.key(mut s, .Tab)
+    let view = app.stats_frame.view_id()
+    assert d.w.focused() == view
+    // Back goes to the tab that is on, and on into the view.
+    assert s.tab_back == app.stats_frame.tab_id(s, 1)
+    // The ring's shape is 3.5 inside the view and the rule over it, so the ring the window draws 3.5 out from it lies just inside them.
+    let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
+    let .Some(rule) = d.w.rect_of(card().child("rule")) else { assert false; return }
+    let .Some(at) = d.w.rect_of(card().child("view").child("at").child("in").child("ring").child("at")) else { assert false; return }
+    assert near(at.x - body.x, 3.5) && near(at.y - rule.y, 3.5)
+    assert near(body.x + body.w - (at.x + at.w), 3.5) && near(body.y + body.h - (at.y + at.h), 3.5)
+    assert near(body.y - rule.y, 1.0)
+    // The view is taller than its room in this window: Down goes 40 on, Home back to the top, and the keyboard stays.
+    assert s.stats.page.height.to_f32() > body.h + 40.0
+    assert s.stats.scroll == 0.0
+    d.key(mut s, .Down)
+    assert near(s.stats.scroll, 40.0)
+    d.key(mut s, .Home)
+    assert s.stats.scroll == 0.0
+    assert d.w.focused() == view
+    d.key(mut s, .Tab)
+    assert app.kit.inside(d.w, d.w.focused(), card().child("body"))
+}
