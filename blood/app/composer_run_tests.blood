@@ -133,7 +133,7 @@ fn plan_at(s: app.State, width: f32, height: f32) -> app.composer_run.Plan {
             if s.read is .Some(g) && manual_session(g) is .Some(o) { out = .Some(app.composer_run.plan(s, g, o, mut c, composer_w(c.vp().w))) }
         })
     })
-    out ?? app.composer_run.Plan { word: .None, name: "", secs: 0, clock: "", legend: "", aside: "", keys: "", fit: app.composer_run.Fit { cells: 0, aside: false, key: false }, state_w: 0.0, stop_w: 0.0, gap: 0.0 }
+    out ?? app.composer_run.Plan { word: .None, name: "", name_w: 0.0, secs: 0, clock: "", legend: "", aside: "", keys: "", fit: app.composer_run.Fit { cells: 0, aside: false, key: false }, state_w: 0.0, stop_w: 0.0, gap: 0.0 }
 }
 
 test "composer the bar's fit: the hotkey only where it costs the bar nothing, the figures only whole" {
@@ -202,6 +202,10 @@ test "composer a long name gives way to the bar, and never mid-letter" {
     let .Some(what) = d.w.rect_of(row_part("what")) else { assert false; return }
     let .Some(stop) = d.w.rect_of(row_part("stop")) else { assert false; return }
     assert inside(what, bar) && what.w <= app.composer_run.NAME_MOST + 0.5 && inside(stop, bar)
+    // The cut name keeps all the room it had, so the bar starts where it would with any other name that is too long.
+    assert what.w == p.name_w + 18.0
+    let .Some(meter) = d.w.rect_of(row_part("meter")) else { assert false; return }
+    assert (meter.x - (what.x + what.w + p.gap)).abs() < 0.6
     // A screen reader still gets nothing cut: the chip at rest says the whole name.
     let _ = d.send(mut s2, .Stop)
     assert d.says(chip_id()).starts_with("Start studies Lịch sử Việt Nam thời kỳ cận đại và hiện đại.")
