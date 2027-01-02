@@ -21,6 +21,8 @@ pub struct State {
     /// does not clear.
     pub left: Option<rules.HotkeyAction> = .None
     pub left_ns: u64 = 0
+    /// The field that records was pressed with the pointer, and no key but one with Ctrl, Alt or Win has been pressed since: it has no ring.
+    pub by_hand: bool = false
     /// Whether the window had the keyboard when it was last looked at.
     pub front: bool = false
 }
@@ -283,6 +285,13 @@ priv fn mods_to(mut s: app.State, mods: u8) {
     }
 }
 
+/// Any key shows where the keyboard is, but a hotkey's own keys say nothing of how the field was reached: a field pressed with the
+/// pointer stays without its ring while they are held and after they are saved or refused.
+priv fn hush(mut s: app.State, mods: u8) {
+    let .Some(a) = s.settings.hot.live else { return }
+    if (mods & 11u8) == 0u8 { s.settings.hot.by_hand = false } else if s.settings.hot.by_hand { s.card_focus.quiet = recorder_id(block(), a) }
+}
+
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move m {
         .Begin(a) => {
@@ -292,6 +301,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.settings.hot.errors[ix(a)] = ""
             s.settings.hot.left = .None
             s.settings.hot.asked = .Some(a)
+            s.settings.hot.by_hand = s.card_focus.by_hand
             s.ask(.Settings, "hot:rec:on", .RecordHotkey { on: true })
         }
         .Small(a) => {
@@ -307,6 +317,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Key { down, key, code, mods, repeat } => {
             if down {
+                hush(mut s, mods)
                 mods_to(mut s, mods)
                 step(mut s, true, press(key, code, mods, repeat))
             } else {
@@ -315,6 +326,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             }
         }
         .Typed { text, mods } => {
+            hush(mut s, mods)
             mods_to(mut s, mods)
             for ch: u32 in text.chars() {
                 let .Some((key, code)) = key_names(.Char { ch }) else { return }
@@ -370,7 +382,7 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
             let keys = if row_of(s, act) is .Some(h) { h.keys.clone() } else { "" }
             app.settings.say(mut s, rules.settings_ui.hotkey_said(act, keys))
             // Try again goes when its keys work: the keyboard goes to the row's field, as it does from Clear.
-            if again { cmds.focus(recorder_id(block(), act)) }
+            if again { app.settings.give(mut s, mut cmds, recorder_id(block(), act), s.card_focus.by_hand) }
         }
         .Good(_) => ()
         .Bad(why) => {

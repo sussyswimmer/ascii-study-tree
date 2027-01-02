@@ -227,3 +227,20 @@ test "settings recorder pressed with the pointer wears no keyboard ring, and one
     assert b.s.settings.hot.live == .Some(.Open)
     assert d.w.focus_visible()
 }
+
+test "settings recorder pressed with the pointer stays without its ring once its keys are saved, until a key of another kind" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    d.press(mut b, app.settings.rec(.Open))
+    let held = ui.Mods { cmd: true, opt: true }
+    d.chord(mut b, .Char { ch: 107u32 }, held)
+    assert !d.w.focus_visible()
+    d.send(mut b, .Hot(.Key { down: false, key: "k", code: "KeyK", mods: app.settings_hotkeys.mod_bits(held, false), repeat: false }))
+    assert b.w.desktop.hotkeys[1].keys == "Ctrl+Alt+K"
+    assert d.w.focused() == app.settings.rec(.Open) && !d.w.focus_visible()
+    // A key that is no part of a hotkey's keys shows where the keyboard is, as Escape does.
+    d.press(mut b, app.settings.rec(.Open))
+    d.key(mut b, .Escape)
+    assert b.s.settings.hot.live is .None
+    assert d.w.focused() == app.settings.rec(.Open) && d.w.focus_visible()
+}

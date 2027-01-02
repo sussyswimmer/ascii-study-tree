@@ -935,3 +935,17 @@ test "the tour the pointer brings shows no ring on Next" {
     d2.press(mut s2, app.onboarding_draw.skip_id())
     assert s2.visits.tour == .Some(0) && d2.w.focused() == app.visits_tour.next_id() && d2.w.eph.pointer_focus
 }
+
+test "the tour asked for with the pointer has the keyboard on Next without a ring, and by key with one" {
+    for by_key in [false, true] {
+        let (s, d) = here(1100.0, 720.0)
+        d.hand(mut s, app.Msg.Open(.Settings))
+        let show = app.settings.block_id(6).child("tour").child("ctl").child("show").child("action")
+        if by_key {
+            d.focus(mut s, show)
+            d.key(mut s, .Enter)
+        } else { d.hand(mut s, app.Msg.Settings(.Tour)) }
+        assert d.w.focused() == app.visits_tour.next_id()
+        assert d.w.focus_visible() == by_key
+    }
+}

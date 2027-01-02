@@ -226,8 +226,8 @@ pub fn busy_at<M>(w: ui.Scene<M>, at: ui.Id, card: Option<ui.Id>) -> bool {
 }
 
 /// Where the keyboard goes when a card that held it closes: back where it came from, else to the composer.
-priv fn give_back(before: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
-    if before.is_none() { cmds.send(app.Msg.Composer(.Ready)) } else { cmds.focus(before) }
+priv fn give_back(mut s: app.State, before: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
+    if before.is_none() { cmds.send(app.Msg.Composer(.Ready)) } else { app.card_focus.pass(mut s, before, mut cmds) }
 }
 
 /// News has come: its card is looked for a place, and waits out of sight while there is none.
@@ -278,7 +278,7 @@ priv fn seek(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let clear = n.at is .Some(_)
     if n.arrival is .Searching { n.arrival = if clear { .Clear } else { .Waiting } }
     // Hidden with the keyboard in it (the window shrank, a card opened over it): the keyboard goes back where it was.
-    if was && !clear && in_news(focus) { give_back(n.before, mut cmds) }
+    if was && !clear && in_news(focus) { give_back(mut s, n.before, mut cmds) }
     let view = n.views[view_at(n, n.shape)]
     if !(n.entered is .Made) {
         let how = rules.visits.news_entrance(n.arrival is .Clear, n.entered is .Waited, typing)
@@ -305,7 +305,7 @@ priv fn close_news(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let .Some(n) = move taken else { return }
     app.notes.waiting(mut s, .None, mut cmds)
     s.visits.looking = false
-    if in_news(s.focus_seen) { give_back(n.before, mut cmds) }
+    if in_news(s.focus_seen) { give_back(mut s, n.before, mut cmds) }
 }
 
 // ---- the tour ----
@@ -338,7 +338,7 @@ priv fn end_tour(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.visits.toured = true
     s.visits.up = s.recovery is .Some(_)
     s.ask(.Visits, "toured", .Set { key: rules.visits.TOUR_DONE, value: "1" })
-    give_back(s.visits.tour_before, mut cmds)
+    give_back(mut s, s.visits.tour_before, mut cmds)
     seek(mut s, mut cmds)
 }
 
@@ -352,7 +352,7 @@ priv fn turn(mut s: app.State, how: rules.visits.TourTurn, mut cmds: ui.Cmds<app
             // Each step is read out as it shows. The first is read as the card takes the keyboard.
             if next > 0 { app.notes.say(mut s, rules.visits.tour_said(next, steps)) }
             // Back is not there on the first step: the keyboard goes to the way forward.
-            if next == 0 { cmds.focus(app.visits_tour.next_id()) }
+            if next == 0 { app.card_focus.hand(mut s, app.visits_tour.back_id(), app.visits_tour.next_id(), mut cmds) }
         }
     }
 }
