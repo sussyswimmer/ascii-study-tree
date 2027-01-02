@@ -278,6 +278,11 @@ test "settings index jumps to a section, follows the scroll and is walked by key
     assert b.s.settings.at == 1
     d.chord(mut b, .Tab, ui.Mods { shift: true })
     assert d.w.focused() == close_id()
+    // So does a press on a bare spot of the card give the mark back to the section in view. The press of the index itself does not.
+    d.press(mut b, jump_id(1, 6))
+    assert b.s.settings.at == 6
+    d.click(mut b, body.x + 4.0, body.y + body.h - 4.0)
+    assert b.s.settings.at == 7
     // Focus in a section marks it.
     d.go(mut b, 3)
     d.focus(mut b, sw(4, .Plant))

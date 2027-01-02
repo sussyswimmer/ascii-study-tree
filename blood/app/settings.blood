@@ -84,6 +84,8 @@ pub struct State {
     /// The section the index marks, the one it keeps marked (a jump, or where the keyboard is; -1 for none), and one to jump to.
     pub at: i64 = 0
     pub held: i64 = -1
+    /// The window's number for a press stands at WAITS.
+    pub armed: bool = false
     pub jump: i64 = -1
     /// Where the body glides to after a jump, and when it was last moved.
     pub glide: Option<f32> = .None
@@ -670,11 +672,22 @@ pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
 }
 
+priv fn within(r: Option<ui.Rect>, x: f32, y: f32) -> bool {
+    let .Some(b) = r else { return false }
+    x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+}
+
+/// A number no press has. The window's number for a press stands at it while the index keeps a section marked, and the next press puts
+/// it back to its own: that shows even a click whose press and release came in one turn, as in hands.blood, which has the number first.
+const WAITS: u64 = 0xFFFFFFFFFFFFFFFE
+
 /// After a turn of the window. True when the card is to be drawn again.
 pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if !(s.panel is .Settings) {
         let was = s.settings.live || s.settings.keys
         if s.settings.live { leave(mut s) }
+        if w.eph.grip_serial == WAITS { w.eph.grip_serial = 0 }
+        s.settings.armed = false
         s.settings.keys = false
         s.settings.field_box = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         return was
@@ -722,12 +735,19 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         s.settings.held = -1
         s.settings.glide = .None
     }
+    // A press in the card, but for one on the index itself, gives the mark back to the section in view.
+    if s.settings.armed && w.eph.grip_serial != WAITS && (!w.eph.press.is_none() || !(w.eph.pointer is .Away)) {
+        let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+        if within(w.rect_of(card), x, y) && !within(w.rect_of(card.child("index")), x, y) { s.settings.held = -1 }
+    }
     // Focus in a section marks it: with the keyboard, that is where you are.
     if moved && keys {
         for i in 0..8 {
             if app.kit.inside(w, at, block_id(i)) { s.settings.held = i.to_i64() }
         }
     }
+    s.settings.armed = s.settings.held >= 0 && !s.garden.can_end() && w.eph.grip is .None && w.eph.press.is_none()
+    if s.settings.armed { w.eph.grip_serial = WAITS } else if w.eph.grip_serial == WAITS { w.eph.grip_serial = 0 }
     if s.settings.jump >= 0 {
         let i = s.settings.jump.to_u64()
         s.settings.jump = -1
