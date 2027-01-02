@@ -74,6 +74,11 @@ test "settings lists sections, subjects and rules that were removed, newest firs
     let .Some(card) = d.w.rect_of(app.settings.card_id()) else { assert false; return }
     let .Some(btn) = d.w.rect_of(app.settings_trash.restore_id(at, "sec-9")) else { assert false; return }
     assert btn.x + btn.w <= card.x + card.w - 16.0
+    // Each row is 42 points tall, its rule among them.
+    for x in all {
+        let .Some(one) = d.w.rect_of(at.child("rows").child(x.id)) else { assert false; return }
+        assert (one.h - 42.0).abs() < 0.01
+    }
     // The keyboard goes to the row that takes a restored one's place.
     d.press(mut b, app.settings_trash.restore_id(at, gone.id))
     assert d.w.focused() == app.settings_trash.restore_id(at, "sec-9")

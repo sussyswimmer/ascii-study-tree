@@ -100,7 +100,8 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
 priv fn item_row(mut v: ui.View<app.settings.Msg>, it: Item, ruled: bool, room: f32) {
     v.col(it.id, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         if ruled { app.kit.rule(mut v, "rule") }
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 6.0) })
+        // Each row is 42 points from the next, its rule among them.
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: if ruled { 5.0 } else { 6.0 } } })
         v.row("row", ui.Box { style: pad, w: .Fill, h: .Hug, min_h: if ruled { 41.0 } else { 42.0 }, gap: 10.0, align: .Center }) { mut v =>
             match it.color {
                 .Some(c) => app.kit.dot(mut v, "dot", c)
