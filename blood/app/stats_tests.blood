@@ -1025,6 +1025,24 @@ test "Stats: the days keep to one line at the row's end when a list is picked be
     assert near(days.x + days.w, end.x + end.w)
 }
 
+test "Stats: the card makes room for whichever quiet line stands over the composer" {
+    for moment in ["tracked", "visitor", "link", "mac"] {
+        let (s, d) = open()
+        let tall = app.stats_frame.frame(s).max_h
+        d.world.at_moment(moment, mut s)
+        d.world.show(mut s)
+        let cmds = ui.Cmds.new<app.Msg>()
+        app.on(mut s, .News(.Read), mut cmds)
+        d.turn(mut s)
+        let .Some(g) = s.read else { assert false; return }
+        assert app.composer.slip(s, g) != .None
+        assert app.stats_frame.frame(s).max_h == tall - 20.0
+        // The view is laid out again for the room there is.
+        let .Some(c) = d.w.rect_of(card()) else { assert false; return }
+        assert c.h <= tall - 20.0
+    }
+}
+
 test "Stats: a press on a date's name puts the keyboard in its field" {
     let (s, d) = open()
     d.press(mut s, range_id(range_of("term")))
