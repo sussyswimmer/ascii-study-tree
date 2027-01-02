@@ -349,9 +349,9 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                 v.describe_label("$name, $mins")
                 let tint: Option<app.theme.Tint> = if subject is .Some(sub) { .Some(app.theme.tint(sub.color)) } else { .None }
                 app.kit.button(mut v, "plant", "Plant", app.kit.Btn { kind: .Primary, small: true, tint, disabled: item.busy, w }, Msg.Plant(id.clone()))
-                app.kit.button(mut v, "reassign", "Reassign", app.kit.Btn { small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Reassign))
-                app.kit.button(mut v, "split", "Split", app.kit.Btn { small: true, disabled: item.busy || range is .None, w }, Msg.Open(id.clone(), .Split))
-                app.kit.button(mut v, "discard", "Discard", app.kit.Btn { kind: .Quiet, small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Discard))
+                app.kit.button(mut v, "reassign", "Reassign", app.kit.Btn { on: .Some(app.theme.raise()), small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Reassign))
+                app.kit.button(mut v, "split", "Split", app.kit.Btn { on: .Some(app.theme.raise()), small: true, disabled: item.busy || range is .None, w }, Msg.Open(id.clone(), .Split))
+                app.kit.button(mut v, "discard", "Discard", app.kit.Btn { on: .Some(app.theme.raise()), kind: .Quiet, small: true, disabled: item.busy, w }, Msg.Open(id.clone(), .Discard))
             }
         }
 

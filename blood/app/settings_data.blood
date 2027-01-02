@@ -113,8 +113,8 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
         }
         v.spacer("e", .Fill, .Fixed(10.0))
         v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .End }) { mut v =>
-            app.kit.button(mut v, "cancel", "Cancel", app.kit.Btn { kind: .Quiet, small: true, disabled: importing }, app.settings.Msg.Data(.Cancel))
-            app.kit.button(mut v, "replace", "Replace this garden", app.kit.Btn { kind: .Strong, small: true, disabled: importing || stop != "" }, app.settings.Msg.Data(.Replace))
+            app.kit.button(mut v, "cancel", "Cancel", app.kit.Btn { on: .Some(app.theme.raise()), kind: .Quiet, small: true, disabled: importing }, app.settings.Msg.Data(.Cancel))
+            app.kit.button(mut v, "replace", "Replace this garden", app.kit.Btn { on: .Some(app.theme.raise()), kind: .Strong, small: true, disabled: importing || stop != "" }, app.settings.Msg.Data(.Replace))
         }
     }
 }

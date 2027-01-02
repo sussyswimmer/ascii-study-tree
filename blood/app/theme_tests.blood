@@ -125,6 +125,13 @@ test "a raised slip's hairline is the line laid over the slip" {
     assert apart(line_raised(), 45u8, 42u8, 39u8) <= 1.5
 }
 
+test "a button on a raised slip lies over the slip, not over the card's ground" {
+    let it = on_ground(button(30.0), raise())
+    assert apart(it.hover_bg ?? ground(), 39u8, 36u8, 32u8) <= 1.5
+    assert apart(it.pressed_bg ?? ground(), 50u8, 47u8, 42u8) <= 1.5
+    assert apart(button(30.0).hover_bg ?? raise(), 30u8, 28u8, 25u8) <= 1.5
+}
+
 test "a tick box has the greys a browser gives it" {
     assert apart(box_well(), 59u8, 59u8, 59u8) == 0.0 && apart(box_tick(), 59u8, 59u8, 59u8) == 0.0
     assert apart(box_edge(), 133u8, 133u8, 133u8) == 0.0 && apart(box_edge_hover(), 172u8, 172u8, 172u8) == 0.0

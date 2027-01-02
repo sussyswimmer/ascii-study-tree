@@ -260,7 +260,7 @@ pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.A
         if f.unknown is .Some(u) {
             v.col("unknown", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                 app.kit.problem(mut v, "words", unknown_text(u.word))
-                if u.meant is .Some(a) { app.kit.button(mut v, "meant", meant_text(a.name), app.kit.Btn { small: true }, FormMsg.Meant) }
+                if u.meant is .Some(a) { app.kit.button(mut v, "meant", meant_text(a.name), app.kit.Btn { on: .Some(app.theme.raise()), small: true }, FormMsg.Meant) }
             }
             v.spacer("unknown-gap", .Fill, .Fixed(10.0))
         }
@@ -272,7 +272,7 @@ pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.A
         v.spacer("acts-gap", .Fill, .Fixed(12.0))
         v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
             app.kit.button(mut v, "save", SAVE, app.kit.Btn { kind: .Primary, small: true, disabled: f.busy }, FormMsg.Save)
-            app.kit.button(mut v, "cancel", CANCEL, app.kit.Btn { small: true }, FormMsg.Cancel)
+            app.kit.button(mut v, "cancel", CANCEL, app.kit.Btn { on: .Some(app.theme.raise()), small: true }, FormMsg.Cancel)
         }
         if f.error != "" {
             v.spacer("error-gap", .Fill, .Fixed(10.0))

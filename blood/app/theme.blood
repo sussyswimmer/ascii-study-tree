@@ -64,6 +64,8 @@ pub fn line_raised() -> ui.Color { over(raise(), LINE) }
 pub fn line2() -> ui.Color { over(ground(), LINE_2) }
 pub fn hover() -> ui.Color { over(ground(), HOVER) }
 pub fn press() -> ui.Color { over(ground(), PRESS) }
+/// A button that stands on a ground of its own, such as a raised slip: what the pointer lays over it lies over that ground.
+pub fn on_ground(look: ui.Style, bg: ui.Color) -> ui.Style { ui.Style { hover_bg: .Some(over(bg, HOVER)), pressed_bg: .Some(over(bg, PRESS)), ..look } }
 /// A filled button's fill with the pointer on it.
 pub fn lit(fill: ui.Color) -> ui.Color { ui.Color.over_srgb(fill, white(), LIT) }
 

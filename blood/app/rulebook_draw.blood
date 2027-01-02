@@ -303,11 +303,12 @@ priv fn status_box(mut v: ui.View<Msg>, key: str, b: rules.blocking.Blocking, ro
     let whole = b.works && !b.cue
     let unavailable = match b.why { .Some(w) => w == .Unavailable, .None => false }
     let held = !whole && (b.cue || unavailable)
+    let ground = if held { app.theme.warn_ground() } else { app.theme.raise() }
     let st = v.style(ui.Style {
         radius: app.theme.R_CTL
         border_w: if held { 0.0 } else { 1.0 }
         border: .Some(if held { ui.Color.clear() } else { app.theme.line_raised() })
-        bg: .Some(if held { app.theme.warn_ground() } else { app.theme.raise() })
+        bg: .Some(ground)
         clip_children: true
     })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
@@ -331,7 +332,7 @@ priv fn status_box(mut v: ui.View<Msg>, key: str, b: rules.blocking.Blocking, ro
                 gap: 8.0
                 room: room - 24.0
             })
-            if b.to_titles { app.kit.button(mut v, "fix", rules.blocking.STATUS_FIX, app.kit.Btn { small: true }, Msg.ToTitles) }
+            if b.to_titles { app.kit.button(mut v, "fix", rules.blocking.STATUS_FIX, app.kit.Btn { on: .Some(ground), small: true }, Msg.ToTitles) }
         }
     }
 }

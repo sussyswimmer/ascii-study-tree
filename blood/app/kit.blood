@@ -431,6 +431,19 @@ pub struct Btn {
     pub w: ui.Sizing = .Hug
     /// A height of its own, beside a taller field. 0 is the kind's own.
     pub h: f32 = 0.0
+    /// What it stands on, where that is not the card's own ground: a raised slip.
+    pub on: Option<ui.Color> = .None
+}
+
+/// How a button looks, `h` tall.
+pub fn btn_look(spec: Btn, h: f32) -> ui.Style {
+    let look = match spec.kind {
+        .Plain => app.theme.button(h)
+        .Primary => return app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
+        .Strong => app.theme.button_strong(h)
+        .Quiet => app.theme.button_quiet(h)
+    }
+    if spec.on is .Some(bg) { app.theme.on_ground(look, bg) } else { look }
 }
 
 /// A button with its word. A disabled one keeps its role and name and does nothing. The press, the focus and the name are the child
@@ -440,12 +453,7 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move ms
 /// A button whose word is short and whose name for a screen reader says more: "Remove", named "Remove Economics".
 pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, spec: Btn, move msg: Msg) {
     let h = if spec.h > 0.0 { spec.h } else if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
-    let look = match spec.kind {
-        .Plain => app.theme.button(h)
-        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
-        .Strong => app.theme.button_strong(h)
-        .Quiet => app.theme.button_quiet(h)
-    }
+    let look = btn_look(spec, h)
     word_button(mut v, key, word, label, spec.w, h, look, spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg)
 }
 
@@ -1406,12 +1414,7 @@ pub fn panel_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, spec: PanelSpec
 /// Drawn and named as `button` draws it; `escape` is sent only while this button has the keyboard.
 pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg, move escape: Msg) {
     let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
-    let look = match spec.kind {
-        .Plain => app.theme.button(h)
-        .Primary => app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
-        .Strong => app.theme.button_strong(h)
-        .Quiet => app.theme.button_quiet(h)
-    }
+    let look = btn_look(spec, h)
     let dead = spec.disabled
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
     let hugs = spec.w is .Hug
