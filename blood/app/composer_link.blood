@@ -99,7 +99,8 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             // Eight under the head here, not six, and the note on a whole line, so the slip's top edge is drawn sharp.
             v.spacer("gap1", .Fixed(0.0), .Fixed(2.0))
             note(mut v, "why", rules.link_ui.SET_UP_WHY, false, std.f32.ceil(app.theme.T_SMALL * 1.5))
-            v.spacer("gap2", .Fixed(0.0), .Fixed(8.0))
+            // The window sets words low in a line this tall: the steps stand two higher than their lines would have them.
+            v.spacer("gap2", .Fixed(0.0), .Fixed(6.0))
             v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 for i in 0u64..rules.link_ui.SET_UP_STEPS.len() {
                     v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -110,7 +111,7 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
                     }
                 }
             }
-            v.spacer("gap3", .Fixed(0.0), .Fixed(12.0))
+            v.spacer("gap3", .Fixed(0.0), .Fixed(14.0))
             v.row("do", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
                 app.kit.button(mut v, "show", rules.link_ui.SET_UP_BUTTON, app.kit.Btn { small: true, waits: s.composer.busy }, .SetUp)
                 if text != "" { app.kit.button(mut v, "remove", rules.link_ui.REMOVE_LINK, app.kit.Btn { small: true }, .LinkRemove) }
