@@ -159,12 +159,14 @@ priv fn lucky(mut v: ui.View<app.composer.Msg>, line: rules.lucky.LuckyLine, roo
 
 /// A garden nobody has studied in yet: how to begin, written in the sky over the island on a plate of the garden's own black.
 priv fn hint(mut v: ui.View<app.composer.Msg>, live: bool) {
-    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 }, bg: .Some(app.theme.black()) })
+    // The window sets words lower in a tall line than a page does: the head stands two higher and the first line one, in a plate of the same size.
+    let st = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 6.0, right: 14.0, bottom: 10.0 }, bg: .Some(app.theme.black()) })
     v.col("hint", ui.Box { style: st, w: .Hug, h: .Hug }) { mut v =>
         app.kit.text(mut v, "head", app.composer.HINT_HEAD, app.theme.text(ui.Font { line_height: 24.0, trim_line_height: false, ..app.theme.mono(app.theme.T_TITLE) }, app.theme.ink()))
-        v.spacer("gap", .Fixed(0.0), .Fixed(2.0))
+        v.spacer("gap", .Fixed(0.0), .Fixed(3.0))
         let line = app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.6, trim_line_height: false, ..app.theme.sans(app.theme.T_BODY) }, app.theme.ink2())
         app.kit.text(mut v, "how", if live { app.composer.HINT_PICK } else { app.composer.HINT_ADD }, line)
+        v.spacer("gap2", .Fixed(0.0), .Fixed(1.0))
         app.kit.text(mut v, "grows", app.composer.HINT_GROWS, line)
     }
 }
