@@ -982,6 +982,28 @@ test "Stats: the keyboard's ring lies just inside a tab and round a chart's whol
     assert near(round.x - pic.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
     assert near(head.x + head.w - (round.x + round.w), 4.5)
 }
+
+test "Stats: the sign before a name in a list is 12.8 wide and has a line of its own height to stand on, in every row alike" {
+    let (s, d) = open()
+    go(mut d, mut s, "garden")
+    let seen: u64 = 0
+    for i in 0..s.stats.page.parts.len() {
+        let list = part(i).child("items")
+        if !d.there(list) { continue }
+        let .Some(row) = d.w.rect_of(list.index(0)) else { assert false; return }
+        let .Some(first) = d.w.rect_of(list.index(0).index(0)) else { assert false; return }
+        let .Some(mark) = d.w.rect_of(list.index(0).index(0).child("mark")) else { assert false; return }
+        let .Some(name) = d.w.rect_of(list.index(0).index(0).child("name")) else { assert false; return }
+        // Its box reaches over the line by what the sign is lifted, so the sign can start over the line's top.
+        assert near(mark.w, 12.8) && near(mark.h, app.stats_page.ITEM_H.to_f32() + 2.0 * app.stats_type.SIGN_LIFT)
+        assert near(mark.x, first.x) && near(mark.y, row.y - app.stats_type.SIGN_LIFT)
+        assert near(name.y, row.y)
+        assert near(name.x - mark.x, 12.8 + 8.0)
+        seen += 1
+    }
+    assert seen >= 2
+}
+
 test "Stats: the days keep to one line at the row's end when a list is picked beside them" {
     let (s, d) = open()
     d.press(mut s, app.stats_frame.select_id(s, .Source))

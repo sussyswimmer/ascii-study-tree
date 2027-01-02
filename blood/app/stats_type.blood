@@ -75,24 +75,25 @@ pub fn sink(l: Lines, font: ui.Font, line: f32) -> f32 {
 pub const HERE: str = "\u{25cf}"
 pub const NOT_HERE: str = "\u{25cb}"
 
-/// The face the window lends for a sign draws it 2 lower on its line than the one the original's browser takes: measured, rows 744 to 754
-/// against 742 to 753 on the same baseline.
-const SIGN_LIFT: f32 = 2.0
+/// The face the window lends for a sign draws it a row lower on its line than the one the original's browser takes: measured, its rows 744
+/// to 754 against 742 to 753. The window sets words on whole rows, so the lift is a whole row: a part of one would lift some rows by two.
+pub const SIGN_LIFT: f32 = 1.0
 
-/// A sign on the line of the words beside it, which are in `beside`: the child "sign" of a box `wide` by `box`. The sign's own face has
-/// another height, so a sign that is centred stands over or under the line by up to 2, and not by the same in every row.
+/// A sign on the line of the words beside it, which are in `beside`: the child "sign" of a box `wide` across. The sign's own face has
+/// another height, so a sign that is centred stands over or under the line, and not by the same in every row. The box is taller than the
+/// line by the lift above and below, so that in a row that centres it the sign can start over the line's top.
 pub fn sign<Msg>(mut v: ui.View<Msg>, key: str, sign: str, style: ui.Style, beside: ui.Font, l: Lines, line: f32, box: f32, wide: f32) {
     let styled = app.faces.styled(style, sign)
     if l.of(styled.font) is .Some(h) {
-        v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(box) }) { mut v =>
+        v.col(key, ui.Box { w: .Fixed(wide), h: .Fixed(box + 2.0 * SIGN_LIFT) }) { mut v =>
             v.decorative()
-            v.spacer("lead", .Fixed(0.0), .Fixed((css_base(beside.face, beside.size_pt, line, box) - h.base - SIGN_LIFT).max(0.0)))
+            v.spacer("lead", .Fixed(0.0), .Fixed((css_base(beside.face, beside.size_pt, line, box) - h.base).max(0.0)))
             let st = v.style(styled)
             app.faces.write(mut v, "sign", sign, st)
             v.decorative()
         }
     } else {
-        v.row(key, ui.Box { w: .Fixed(wide), h: .Fixed(box), align: .Center }) { mut v =>
+        v.row(key, ui.Box { w: .Fixed(wide), h: .Fixed(box + 2.0 * SIGN_LIFT), align: .Center }) { mut v =>
             v.decorative()
             let st = v.style(styled)
             app.faces.write(mut v, "sign", sign, st)
