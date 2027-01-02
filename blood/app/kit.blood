@@ -475,16 +475,20 @@ pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, s
 /// Said of a control that can do nothing now and still has the keyboard, in the word a screen reader has for a disabled one.
 pub const DIMMED: str = "dimmed"
 
+/// The room at each side of a button's word. A button as wide as its word is a whole number of points wide, so both of its sides are
+/// sharp wherever it is set: the room takes up what its width is short of one, a quarter of a point a side at most.
+priv fn side_pad<Msg>(mut v: ui.View<Msg>, word: str, hugs: bool, look: ui.Style) -> f32 {
+    let room = look.pad.left + look.border_w
+    if !hugs { return room }
+    let wide = app.faces.width(mut v, word, look.font)
+    ((wide + 2.0 * room + 0.5).floor() - wide) / 2.0
+}
+
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
 /// A `dead` one that `keeps` the keyboard is not marked as disabled, because a control that is marked so loses the keyboard at once.
 priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg) {
-    let hugs = w is .Hug
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
-    // A button as wide as its word is a whole number of points wide, so both of its sides are sharp wherever it is set: the room
-    // beside the word takes up what its width is short of one, a quarter of a point a side at most.
-    let room = look.pad.left + look.border_w
-    let wide = app.faces.width(mut v, word, look.font)
-    let side = if hugs { ((wide + 2.0 * room + 0.5).floor() - wide) / 2.0 } else { room }
+    let side = side_pad(mut v, word, w is .Hug, look)
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
@@ -1438,14 +1442,14 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
     let look = btn_look(spec, h)
     let dead = spec.disabled
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
-    let hugs = spec.w is .Hug
+    let side = side_pad(mut v, label, spec.w is .Hug, look)
     v.stack(key, ui.Box { w: spec.w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
         let st = if dead {
             v.style(ui.Style { pad: none, ..look })
         } else {
-            v.style(ui.Style { pad: none, focus_for: id, ..look })
+            v.style(ui.Style { pad: none, focus_for: id, ..quiet_focus(look, v.is_hovered(id)) })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         if !dead { v.cursor(.Pointer) }
@@ -1453,7 +1457,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         if dead { v.describe(ui.DISABLED, "") }
         v.on_key(.Escape, ui.Mods {}, move escape)
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, label) })
