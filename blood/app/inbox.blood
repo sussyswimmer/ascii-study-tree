@@ -203,13 +203,11 @@ priv fn select(mut v: ui.View<Msg>, id: str, label: str, name: str, open: bool, 
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
             v.decorative()
             let font = app.theme.sans(app.theme.T_BODY)
-            app.kit.text(mut v, "name", app.kit.clipped(mut v, name, font, room - 25.0 - 8.0 - 10.0), app.theme.text(font, app.theme.ink()))
-            v.spacer("gap", .Fill, .Fixed(0.0))
-            v.canvas_static("mark", ui.Size { w: 10.0, h: 6.0 }) { mut c =>
-                let pen = ui.canvas.StrokeStyle { width: 1.5, ink: app.theme.ink2(), caps: ui.CAP_ROUND }
-                c.line(ui.canvas.Pt.new(1.0, 1.0), ui.canvas.Pt.new(5.0, 5.0), pen)
-                c.line(ui.canvas.Pt.new(5.0, 5.0), ui.canvas.Pt.new(9.0, 1.0), pen)
+            // A name too long for the box ends in three dots, on the one line: 13 before it and 31 after.
+            v.row("clip", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                app.kit.text(mut v, "name", app.kit.clipped(mut v, name, font, room - 44.0), app.theme.text(font, app.theme.ink()))
             }
+            v.canvas_static("mark", ui.Size { w: 10.0, h: 6.0 }) { mut c => app.kit.paint_path(mut c, "M1 1l4 4 4-4", 1.0, 1.8, app.theme.ink2()) }
         }
     }
 }

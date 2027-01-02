@@ -634,6 +634,13 @@ test "a long name in any script is cut to its row, and the card holds in the sma
         d.send(mut r, .Inbox(.At("inb-1", one(r, "inb-1").started_at)))
         d.send(mut r, .Inbox(.Back("inb-1")))
         d.send(mut r, .Inbox(.Open("inb-2", .Plant)))
+        if size.0 >= 760.0 {
+            // In the form's list it is one line, cut short of the arrow.
+            let pick = form("inb-2").child("pick").child("select")
+            let (.Some(box), .Some(word), .Some(mark)) = (d.w.rect_of(pick), d.w.rect_of(pick.child("face").child("clip").child("name")), d.w.rect_of(pick.child("face").child("mark"))) else { assert false; return }
+            assert word.h < 24.0 && word.x + word.w <= mark.x - 8.0
+            assert (word.y + word.h / 2.0 - box.y - box.h / 2.0).abs() <= 1.0
+        }
         d.send(mut r, .Inbox(.Select("inb-2")))
         d.key(mut r, .Escape)
         d.send(mut r, .Inbox(.Back("inb-2")))
