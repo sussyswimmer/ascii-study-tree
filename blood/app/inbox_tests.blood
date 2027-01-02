@@ -621,7 +621,7 @@ test "a long name in any script is cut to its row, and the card holds in the sma
             assert (c.w - app.theme.panel_w(size.0, true)).abs() <= 2.0
             // The name is cut short of the minutes, which stay whole at the row's right.
             let .Some(row) = d.w.rect_of(item_id("inb-1")) else { assert false; return }
-            let .Some(name) = d.w.rect_of(item_id("inb-1").child("head").child("name")) else { assert false; return }
+            let .Some(name) = d.w.rect_of(item_id("inb-1").child("head").child("who").child("name")) else { assert false; return }
             let .Some(mins) = d.w.rect_of(item_id("inb-1").child("head").child("mins")) else { assert false; return }
             assert name.x + name.w <= mins.x && mins.x + mins.w <= row.x + row.w - 13.0
             // The four buttons fit the row.

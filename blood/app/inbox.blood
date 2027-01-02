@@ -317,14 +317,20 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
             v.decorative()
             let archived = if subject is .Some(sub) { sub.archived } else { false }
             if subject is .Some(sub) { app.kit.dot(mut v, "dot", sub.color) } else { app.kit.ring(mut v, "dot") }
-            let name_font = app.kit.lined(app.theme.semi(app.theme.T_BODY), app.theme.T_BODY * 1.45)
+            // No rule named its subject: said in the word, and set apart by its slant.
+            let face = if subject is .Some(_) { app.theme.semi(app.theme.T_BODY) } else { app.theme.slant(app.theme.T_BODY) }
+            let name_font = app.kit.lined(face, app.theme.T_BODY * 1.45)
             let mins_font = app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45)
             let tag_w: f32 = if archived { v.measure_text("Archived", app.theme.medium(app.theme.T_SMALL)) + 14.0 + 9.0 } else { 0.0 }
-            // The row holds the dot, the name, the tag if any, the room between and the minutes, 9 apart.
-            let name_room = inner - 10.0 - 3.0 * 9.0 - v.measure_text(mins, mins_font) - tag_w - 1.0
-            app.kit.text(mut v, "name", app.kit.clipped(mut v, name, name_font, name_room), app.theme.text(name_font, if subject is .Some(_) { app.theme.ink() } else { app.theme.ink2() }))
+            // The dot, the name, the tag if any and the minutes stand 9 apart, and the name takes what the others leave.
+            let name_room = inner - 10.0 - 2.0 * 9.0 - v.measure_text(mins, mins_font) - tag_w
+            v.row("who", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                let ink = if subject is .Some(_) { app.theme.ink() } else { app.theme.ink2() }
+                // The slanted word's last letter leans out past its own width, so a space that is not to break follows it: letters are cut where the words end.
+                let word = if subject is .Some(_) { app.kit.clipped(mut v, name, name_font, name_room) } else { "$name\u{a0}" }
+                app.kit.text(mut v, "name", word, app.theme.text(name_font, ink))
+            }
             if archived { app.kit.tag(mut v, "tag", "Archived") }
-            v.spacer("gap", .Fill, .Fixed(0.0))
             app.kit.text(mut v, "mins", mins, app.theme.text(mins_font, app.theme.ink()))
         }
         let when_pad = v.style(ui.Style { pad: ui.Insets { left: 19.0, top: 2.0, right: 0.0, bottom: 12.0 } })

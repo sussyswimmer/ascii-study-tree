@@ -75,7 +75,12 @@ test "the typefaces are looked for where the program is" {
     provide { std.sys.Host } {
         let .Some(dir) = font_dir() else { assert false; return }
         let set = font_set(dir)
-        assert set.len() == 4
+        assert set.len() == 5
+        // The slanted one is its own file where it is there, and the upright one stands in where it is not.
+        let own = set.items[4].clone()
+        assert own.face == SLANT && own.spec.ends_with(SLANT_FILE)
+        let bare = font_set("nowhere")
+        assert bare.items[4].face == SLANT && bare.items[4].spec == bare.items[2].spec
     }
 }
 

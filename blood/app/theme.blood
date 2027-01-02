@@ -113,6 +113,8 @@ pub const SANS: u8 = 16u8
 pub const SANS_MEDIUM: u8 = 17u8
 pub const SANS_SEMI: u8 = 18u8
 pub const MONO: u8 = 19u8
+/// The semibold one leaned over, for a word set apart by its slant. It holds Latin letters alone.
+pub const SLANT: u8 = 20u8
 
 pub const T_SMALL: f32 = 12.5
 pub const T_BODY: f32 = 14.0
@@ -124,6 +126,7 @@ pub fn sans(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS) }
 pub fn medium(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS_MEDIUM) }
 pub fn semi(pt: f32) -> ui.Font { ui.Font.sized(pt, SANS_SEMI) }
 pub fn mono(pt: f32) -> ui.Font { ui.Font.sized(pt, MONO) }
+pub fn slant(pt: f32) -> ui.Font { ui.Font.sized(pt, SLANT) }
 /// Running words that may wrap: the body's line is 1.45 of its size.
 pub fn prose(pt: f32) -> ui.Font { ui.Font { line_height: pt * 1.45, trim_line_height: false, ..ui.Font.sized(pt, SANS) } }
 pub fn centered(f: ui.Font) -> ui.Font { ui.Font { align: .Center, ..f } }
@@ -377,6 +380,8 @@ pub fn problem() -> ui.Style { ui.Style { bg: .Some(warn_ground()), color: .Some
 
 pub const FONT_FILES: [str; 4] = ["IBMPlexSans-Regular.ttf", "IBMPlexSans-Medium.ttf", "IBMPlexSans-SemiBold.ttf", "JetBrainsMono-Regular.ttf"]
 pub const FONT_FACES: [u8; 4] = [SANS, SANS_MEDIUM, SANS_SEMI, MONO]
+/// The slanted one beside them (tools/slant.py). A folder without it still serves: the upright one stands in.
+pub const SLANT_FILE: str = "TilthSlant-SemiBold.ttf"
 
 /// Where an installed Tilth has its typefaces: `fonts` beside the program, and in a Mac's app `Contents/Resources/fonts`, because only programs
 /// may lie beside one there.
@@ -414,15 +419,19 @@ pub fn font_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Proces
 }
 
 /// The faces to register on every window: each file's whole path, so the system's own fonts are never asked for them.
-pub fn font_set(dir: str) -> ui.app.FontSet {
+pub fn font_set(dir: str) -> ui.app.FontSet needs { std.sys.Fs } {
     let fonts = ui.app.FontSet.new()
-    for i in 0u64..4 {
-        let path = std.path.join_in(std.path.host_flavor(), dir, FONT_FILES[i])
-        // A path with no slash in it would be read as a family's name.
-        let spec = if path.contains("/") || path.contains("\\") { path.clone() } else { "./$path" }
-        fonts.add(FONT_FACES[i], spec, 0u8)
-    }
+    for i in 0u64..4 { fonts.add(FONT_FACES[i], font_path(dir, FONT_FILES[i]), 0u8) }
+    let slant = font_path(dir, SLANT_FILE)
+    let there = std.sys.Fs.exists(slant) ?? false
+    fonts.add(SLANT, if there { slant } else { font_path(dir, FONT_FILES[2]) }, 0u8)
     fonts
+}
+
+/// A path with no slash in it would be read as a family's name.
+priv fn font_path(dir: str, file: str) -> str {
+    let path = std.path.join_in(std.path.host_flavor(), dir, file)
+    if path.contains("/") || path.contains("\\") { path } else { "./$path" }
 }
 
 /// The same faces asked of the system by name, for when the files are not found: what it has nearest stands in.
@@ -432,5 +441,6 @@ pub fn font_names() -> ui.app.FontSet {
     fonts.add(SANS_MEDIUM, "IBM Plex Sans Medium", 0u8)
     fonts.add(SANS_SEMI, "IBM Plex Sans SemiBold", 0u8)
     fonts.add(MONO, "JetBrains Mono", 0u8)
+    fonts.add(SLANT, "IBM Plex Sans SemiBold", 0u8)
     fonts
 }

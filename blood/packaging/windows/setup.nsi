@@ -189,6 +189,7 @@ Section un.Tilth
   Delete "$INSTDIR\fonts\IBMPlexSans-Regular.ttf"
   Delete "$INSTDIR\fonts\IBMPlexSans-Medium.ttf"
   Delete "$INSTDIR\fonts\IBMPlexSans-SemiBold.ttf"
+  Delete "$INSTDIR\fonts\TilthSlant-SemiBold.ttf"
   Delete "$INSTDIR\fonts\IBMPlexSans-OFL.txt"
   Delete "$INSTDIR\fonts\JetBrainsMono-Regular.ttf"
   Delete "$INSTDIR\fonts\JetBrainsMono-OFL.txt"
