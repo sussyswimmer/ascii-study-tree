@@ -152,7 +152,7 @@ pub fn panel_box(s: app.State, win_w: f64, win_h: f64) -> Option<rules.visits.Bo
     if !s.card_open() { return .None }
     let w = app.beside_w(s.beside(), win_w.to_f32()).to_f64().min(win_w - 32.0)
     let top = s.card_top().to_f64()
-    .Some(boxed(win_w - 16.0 - w, top, w, (win_h - top - 88.0).max(0.0)))
+    .Some(boxed(win_w - 16.0 - w, top, w, (win_h - top - s.card_foot().to_f64()).max(0.0)))
 }
 
 /// The part of the window the garden leaves free for a card: right of the rail (or of a pinned sidebar), under the top line, above the composer.
