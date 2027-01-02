@@ -12,8 +12,6 @@ pub struct State {
     pub saving: bool = false
     pub saved: str = ""
     pub save_failed: bool = false
-    /// Whether the pointer pressed Choose. The answer that takes the keyboard then shows no ring.
-    pub by_hand: bool = false
 }
 
 pub fn State.new() -> State { State { stage: rules.settings_ui.ImportStage.idle() } }
@@ -98,7 +96,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
     let box = v.style(ui.Style { pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 14.0 }, radius: app.theme.R_CTL, bg: .Some(app.theme.raise()), border_w: 1.0, border: .Some(app.theme.line_raised()) })
     v.col("ask", ui.Box { style: box, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label("Import ${c.name}")
-        let name = v.style(app.faces.styled(app.theme.text(app.settings.lined(app.theme.semi(app.theme.T_BODY), app.settings.LINE_LABEL), app.theme.ink()), c.name))
+        let name = v.style(app.faces.styled(app.theme.text(app.kit.lined(app.theme.semi(app.theme.T_BODY), app.settings.LINE_LABEL), app.theme.ink()), c.name))
         app.faces.write_box(mut v, "name", c.name, .Fill, .Hug, name)
         v.spacer("a", .Fill, .Fixed(2.0))
         let holds = v.style(app.theme.text(small_line(), app.theme.ink2()))
@@ -137,7 +135,9 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 pub fn escape(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
     match rules.settings_ui.import_escape(s.settings.data.stage) {
         .Cancel => {
-            cancel(mut s, mut cmds, false)
+            // A key did it, so the button shows its ring.
+            s.card_focus.noted = false
+            cancel(mut s, mut cmds)
             true
         }
         .Hold => true
@@ -146,10 +146,10 @@ pub fn escape(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) -> bool {
 }
 
 /// The question goes, and the keyboard is back on the button that began it.
-priv fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, by_hand: bool) {
+priv fn cancel(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.settings.data.stage = rules.settings_ui.ImportStage.idle()
     s.settings.data.text = ""
-    app.settings.give(mut s, mut cmds, choose_id(block()), by_hand)
+    app.card_focus.arrive(mut s, choose_id(block()), mut cmds)
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
@@ -166,11 +166,14 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             if !(s.settings.data.stage is .Idle(_, _)) { return }
             // What the last file came to goes as soon as another is asked for.
             s.settings.data.stage = rules.settings_ui.ImportStage.idle()
-            s.settings.data.by_hand = s.card_focus.by_hand
+            app.card_focus.note(mut s, choose_id(block()), [])
             s.ask(.Settings, "pick", .PickImport)
         }
         .Cancel => {
-            if s.settings.data.stage is .Asking(_, _) { cancel(mut s, mut cmds, s.card_focus.by_hand) }
+            if s.settings.data.stage is .Asking(_, _) { {
+                app.card_focus.note(mut s, cancel_id(block()), [replace_id(block())])
+                cancel(mut s, mut cmds)
+            } }
         }
         .Replace => {
             if blocked(s) != "" { return }
@@ -230,7 +233,7 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
                             s.settings.data.stage = .Asking(rules.settings_ui.Chosen { name, text, summary }, .None)
                             // The question takes the keyboard when it comes, so its answers are next.
                             s.settings.bring_from = s.settings.scroll
-                            app.settings.give(mut s, mut cmds, cancel_id(block()), s.settings.data.by_hand)
+                            app.card_focus.arrive(mut s, cancel_id(block()), mut cmds)
                         }
                         .Good(_) => ()
                         .Bad(why) => s.settings.data.stage = .Idle(.Some("${name}: ${why}"), false)

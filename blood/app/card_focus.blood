@@ -33,7 +33,7 @@ pub fn scroll(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if keys.is_empty() || !s.card_open() { return false }
     let at = w.focused()
     let card = s.card_id()
-    if s.panel is .Stats && at != card && !app.kit.inside(w, at, card.child("body")) { return false }
+    if s.panel is .Stats && at != card && at != app.stats_frame.view_id() && !app.kit.inside(w, at, card.child("body")) { return false }
     let typing = if w.a11y.node(at) is .Some(n) { n.role is .TextField } else { false }
     let moved = false
     for k in keys {
@@ -61,7 +61,7 @@ pub fn closed(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 /// Gives the keyboard to `to` where no one button brought it up: a card closed, a session began or ended. Where the pointer had put the
 /// keyboard where it was, `to` shows no ring either.
 pub fn pass(mut s: app.State, to: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
-    if s.card_focus.by_hand { s.card_focus.quiet = to }
+    s.card_focus.quiet = if s.card_focus.by_hand { to } else { ui.Id.none() }
     cmds.focus(to)
 }
 
@@ -72,7 +72,7 @@ pub fn note(mut s: app.State, from: ui.Id, keys: [ui.Id]) { s.card_focus.noted =
 /// Gives the keyboard to `to`, which the button noted last brought up, at once or a little later. After a press of the pointer it shows
 /// no ring, as what was pressed showed none; after a key it shows its ring.
 pub fn arrive(mut s: app.State, to: ui.Id, mut cmds: ui.Cmds<app.Msg>) {
-    if s.card_focus.noted { s.card_focus.quiet = to }
+    s.card_focus.quiet = if s.card_focus.noted { to } else { ui.Id.none() }
     cmds.focus(to)
 }
 

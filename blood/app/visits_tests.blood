@@ -941,10 +941,14 @@ test "the tour asked for with the pointer has the keyboard on Next without a rin
         let (s, d) = here(1100.0, 720.0)
         d.hand(mut s, app.Msg.Open(.Settings))
         let show = app.settings.block_id(6).child("tour").child("ctl").child("show").child("action")
+        // The button is near the card's foot, so it is brought into sight first.
+        let _ = d.w.set_host_scroll(app.settings.card_id().child("body"), 100000.0, .Settled, 0)
+        d.show(s)
         if by_key {
             d.focus(mut s, show)
+            assert d.w.focused() == show
             d.key(mut s, .Enter)
-        } else { d.hand(mut s, app.Msg.Settings(.Tour)) }
+        } else { d.press(mut s, show) }
         assert d.w.focused() == app.visits_tour.next_id()
         assert d.w.focus_visible() == by_key
     }

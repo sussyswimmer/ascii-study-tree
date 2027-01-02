@@ -62,10 +62,6 @@ pub fn Sw.from(word: str) -> Option<Sw> {
     }
 }
 
-/// A key that scrolls the card.
-@derive(Copy, Eq, Show)
-pub enum Nudge { Up, Down, PageUp, PageDown, Home, End }
-
 pub struct State {
     /// What the store said to something asked here that has no row of its own; "" when nothing went wrong.
     pub problem: str = ""
@@ -94,13 +90,10 @@ pub struct State {
     pub scroll: f32 = 0.0
     /// Where the card stood when a chosen file's question came up, until the question has been brought into sight. Under 0 is none.
     pub bring_from: f32 = -1.0
-    pub nudge: Option<Nudge> = .None
+    pub nudge: Option<app.kit.CardKey> = .None
     /// Whether the keyboard's focus is in the card, so its arrows scroll the card and not the garden.
     pub keys: bool = false
     pub focus_seen: ui.Id
-    /// Where the field with the keyboard stands in the window, and the part of the card it may show in. No width: no field has it.
-    pub field_box: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    pub field_room: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     /// The card is scrolling to the control that took the keyboard.
     pub following: bool = false
     /// The heading a screen reader is sent to after a jump, and a number that rises with each.
@@ -142,7 +135,7 @@ pub enum Msg {
     /// Tab off the index: into the section it marks, or back to Close.
     Into(u64)
     Back
-    Nudge(Nudge)
+    Nudge(app.kit.CardKey)
     Goals(app.settings_goals.Msg)
     /// One animal fewer or more.
     Animals(i64)
@@ -296,20 +289,14 @@ priv fn jump_word(s: app.State, mut v: ui.View<Msg>, rows: Vec<Vec<u64>>, i: u64
     }
 }
 
-/// A section: its heading, ruled off from the one above, and what `body` draws under it.
 /// The original's rows are a fraction of a point taller than these whole ones. Each section gives back the whole points its rows fall
 /// short of, so the next one starts where the original's does.
 priv const SHORT: [f32; 7] = [0.0, 1.0, 2.0, 1.0, 2.0, 1.0, 1.0]
 
-/// Gives `id` the keyboard. After a press of the pointer (`by_hand`) it shows no ring, as a press itself shows none.
-pub fn give(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, id: ui.Id, by_hand: bool) {
-    if by_hand { s.card_focus.quiet = id }
-    cmds.focus(id)
-}
-
 /// The room over the rule of section `i`, which is not the first.
 priv fn lead(i: u64) -> f32 { 18.0 + SHORT[i - 1] }
 
+/// A section: its heading, ruled off from the one above, and what `body` draws under it.
 priv fn block(s: app.State, mut v: ui.View<Msg>, i: u64, body: |mut ui.View<Msg>| -> ()) {
     let sec = rules.settings_ui.sections()[i]
     v.col(KEYS[i], ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -318,7 +305,7 @@ priv fn block(s: app.State, mut v: ui.View<Msg>, i: u64, body: |mut ui.View<Msg>
         app.kit.rule(mut v, "rule")
         // The heading's letters stand a point higher in their line than the original sets them: the point is taken above and given back below.
         v.spacer("air", .Fill, .Fixed(13.0))
-        app.kit.text(mut v, "heading", sec.title, app.theme.text(lined(app.theme.semi(app.theme.T_BODY), LINE_HEADING), app.theme.ink()))
+        app.kit.text(mut v, "heading", sec.title, app.theme.text(app.kit.lined(app.theme.semi(app.theme.T_BODY), LINE_HEADING), app.theme.ink()))
         v.describe_heading()
         if i == 7 && s.settings.trash.held { v.on_click(Msg.Rest) }
         if s.settings.spoken_at == i { v.request_a11y_focus(s.settings.spoken) }
@@ -334,16 +321,14 @@ pub const LINE_LABEL: f32 = 20.0
 pub const LINE_NOTE: f32 = 18.0
 pub const LINE_TAIL: f32 = 19.0
 
-/// `f` on lines `pitch` apart.
-pub fn lined(f: ui.Font, pitch: f32) -> ui.Font { ui.Font { line_height: pitch, trim_line_height: false, ..f } }
 /// A row's note, and any other small running words of the card.
-pub fn small_lines() -> ui.Font { lined(app.theme.sans(app.theme.T_SMALL), LINE_NOTE) }
+pub fn small_lines() -> ui.Font { app.kit.lined(app.theme.sans(app.theme.T_SMALL), LINE_NOTE) }
 
 /// A quiet line under a section's rows.
 pub fn note(mut v: ui.View<Msg>, key: str, words: str) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.spacer("air", .Fill, .Fixed(7.0))
-        app.kit.text(mut v, "words", words, app.theme.text(lined(app.theme.sans(app.theme.T_SMALL), LINE_TAIL), app.theme.ink3()))
+        app.kit.text(mut v, "words", words, app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), LINE_TAIL), app.theme.ink3()))
         v.spacer("under", .Fill, .Fixed(1.0))
     }
 }
@@ -388,7 +373,7 @@ priv const LINE_NAME: f32 = 18.0
 priv fn row_text(mut v: ui.View<Msg>, label: str, note: str) {
     let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 1.0 } })
     v.col("text", ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
-        app.kit.text(mut v, "label", label, app.theme.text(lined(app.theme.medium(app.theme.T_BODY), LINE_NAME), app.theme.ink()))
+        app.kit.text(mut v, "label", label, app.theme.text(app.kit.lined(app.theme.medium(app.theme.T_BODY), LINE_NAME), app.theme.ink()))
         v.spacer("under", .Fixed(0.0), .Fixed(2.0))
         if note != "" { app.kit.text(mut v, "note", note, app.theme.text(small_lines(), app.theme.ink3())) }
     }
@@ -456,7 +441,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             v.key(.Down, ui.Mods {}, Msg.Nudge(.Down))
             v.key(.PageUp, ui.Mods {}, Msg.Nudge(.PageUp))
             v.key(.PageDown, ui.Mods {}, Msg.Nudge(.PageDown))
-            v.key(.Home, ui.Mods {}, Msg.Nudge(.Home))
+            v.key(.Home, ui.Mods {}, Msg.Nudge(.Top))
             v.key(.End, ui.Mods {}, Msg.Nudge(.End))
         }
         let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 7.0, right: 8.0, bottom: 0.0 } })
@@ -536,29 +521,6 @@ priv fn garden(s: app.State, mut v: ui.View<Msg>) {
 /// Nothing of Settings lies over the garden's window but its card.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
     let _ = s.settings.live
-    // A field with the keyboard wears the ring however it got it: two points wide, one clear of the field. Cut by the card's edge it would lie over the index, so there it waits.
-    let f = s.settings.field_box
-    let l = s.settings.field_room
-    if !(f.w > 0.0) || f.y - FIELD_RING_OUT < l.y || f.y + f.h + FIELD_RING_OUT > l.y + l.h { return }
-    let over = v.style(ui.Style { pad: ui.Insets { left: f.x - FIELD_RING_OUT, top: f.y - FIELD_RING_OUT, right: 0.0, bottom: 0.0 } })
-    v.col("field-ring", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
-        v.decorative()
-        let ring = v.style(ui.Style { border_w: FIELD_RING_W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + FIELD_RING_OUT - FIELD_RING_W })
-        v.rect("ring", ui.Box { style: ring, w: .Fixed(f.w + 2.0 * FIELD_RING_OUT), h: .Fixed(f.h + 2.0 * FIELD_RING_OUT) })
-    }
-}
-
-pub const FIELD_RING_W: f32 = 2.0
-pub const FIELD_RING_OUT: f32 = 3.0
-pub fn field_ring_id() -> ui.Id { app.over_at("settings-over").child("field-ring").child("ring") }
-
-/// Whether `id` is one of the card's fields for typing.
-priv fn typed_in(id: ui.Id) -> bool {
-    if id.is_none() { return false }
-    for i in 0..7 {
-        if id == app.settings_goals.field_id(block_id(0), i) { return true }
-    }
-    id == app.settings_desk.time_id(false) || id == app.settings_desk.time_id(true)
 }
 
 /// Says a line to a screen reader, through the window's one quiet line.
@@ -601,6 +563,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Quiet(q) => app.settings_desk.on_quiet(mut s, move q, mut cmds)
         .Data(d) => app.settings_data.on(mut s, move d, mut cmds)
         .Tour => {
+            // Noted before the card closes and the keyboard leaves the button: the tour's first button shows a ring if this one did.
+            app.card_focus.note(mut s, block_id(6).child("tour").child("ctl").child("show").child("action"), [])
             s.settings.tour_asked += 1
             close(mut s, mut cmds)
             cmds.send(app.Msg.Visits(.ShowTour))
@@ -689,7 +653,6 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         if w.eph.grip_serial == WAITS { w.eph.grip_serial = 0 }
         s.settings.armed = false
         s.settings.keys = false
-        s.settings.field_box = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
         return was
     }
     let card = card_id()
@@ -707,15 +670,6 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     }
     if app.settings_hotkeys.watch(mut s, w) { changed = true }
     if app.settings_trash.watch(mut s, at) { changed = true }
-    let none = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    let f = if typed_in(at) { w.rect_of(at) ?? none } else { none }
-    let was = s.settings.field_box
-    let room = s.settings.field_room
-    if f.x != was.x || f.y != was.y || f.w != was.w || f.h != was.h || b.y != room.y || b.h != room.h {
-        s.settings.field_box = f
-        s.settings.field_room = b
-        changed = true
-    }
     let max = (inner.h - b.h).max(0.0)
     let now = w.scroll_of(body)
     // A control that takes the keyboard is brought into sight, and that scroll is not the user's own.
@@ -725,10 +679,7 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if s.settings.nudge is .Some(n) {
         s.settings.nudge = .None
         s.settings.glide = .None
-        to = match n {
-            .Up => now - 40.0, .Down => now + 40.0, .PageUp => now - (b.h - 40.0).max(40.0), .PageDown => now + (b.h - 40.0).max(40.0),
-            .Home => 0.0, .End => max,
-        }
+        to = app.kit.card_key_to(n, now, b.h).min(max)
         by_hand = true
     }
     if by_hand {

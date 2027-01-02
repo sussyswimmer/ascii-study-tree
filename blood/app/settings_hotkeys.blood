@@ -46,7 +46,6 @@ pub enum Msg {
     Left
 }
 
-priv const ACTIONS: [rules.HotkeyAction; 4] = [.Toggle, .Open, .Widget, .Link]
 /// The small button counts as Cancel for this long after the keyboard left a recording field.
 priv const LEFT_NS: u64 = 1500000000
 
@@ -138,7 +137,7 @@ priv fn heard(move e: ui.InputEvent, mac: bool) -> ui.Reply<app.settings.Msg> {
 }
 
 pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
-    app.kit.text(mut v, "lede", "They work anywhere on this computer while Tilth runs.", app.theme.text(app.settings.lined(app.theme.sans(app.theme.T_SMALL), app.settings.LINE_TAIL), app.theme.ink3()))
+    app.kit.text(mut v, "lede", "They work anywhere on this computer while Tilth runs.", app.theme.text(app.kit.lined(app.theme.sans(app.theme.T_SMALL), app.settings.LINE_TAIL), app.theme.ink3()))
     let .Some(d) = s.desktop.desktop else {
         app.settings.waiting(s, mut v, true)
         return
@@ -301,11 +300,12 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.settings.hot.errors[ix(a)] = ""
             s.settings.hot.left = .None
             s.settings.hot.asked = .Some(a)
-            s.settings.hot.by_hand = s.card_focus.by_hand
+            app.card_focus.note(mut s, recorder_id(block(), a), [])
+            s.settings.hot.by_hand = s.card_focus.noted
             s.ask(.Settings, "hot:rec:on", .RecordHotkey { on: true })
         }
         .Small(a) => {
-            app.settings.give(mut s, mut cmds, recorder_id(block(), a), s.card_focus.by_hand)
+            app.card_focus.hand(mut s, small_id(block(), a), recorder_id(block(), a), mut cmds)
             let just_left = s.settings.hot.left == .Some(a) && s.now_ns - s.settings.hot.left_ns <= LEFT_NS
             s.settings.hot.left = .None
             if s.settings.hot.live == .Some(a) { return cancel(mut s) }
@@ -313,6 +313,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             if row_of(s, a) is .Some(h) && h.keys != "" { save(mut s, a, "", false) }
         }
         .Again(a) => {
+            app.card_focus.note(mut s, again_id(block(), a), [])
             if row_of(s, a) is .Some(h) { save(mut s, a, h.keys, true) }
         }
         .Key { down, key, code, mods, repeat } => {
@@ -382,7 +383,7 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
             let keys = if row_of(s, act) is .Some(h) { h.keys.clone() } else { "" }
             app.settings.say(mut s, rules.settings_ui.hotkey_said(act, keys))
             // Try again goes when its keys work: the keyboard goes to the row's field, as it does from Clear.
-            if again { app.settings.give(mut s, mut cmds, recorder_id(block(), act), s.card_focus.by_hand) }
+            if again { app.card_focus.arrive(mut s, recorder_id(block(), act), mut cmds) }
         }
         .Good(_) => ()
         .Bad(why) => {

@@ -89,20 +89,20 @@ test "a day's field stands five points from the button on each side of it, and t
 
 test "a field that holds the keyboard wears a ring two points wide and one clear of it, pressed or reached by Tab" {
     let (d, b) = app.settings.open()
-    assert !app.settings.there(d, app.settings.field_ring_id())
+    assert !app.settings.there(d, app.over_at("field-ring").child("ring"))
     d.press(mut b, app.settings.goal_field(2))
     d.show(mut b)
     let .Some(f) = d.w.rect_of(app.settings.goal_field(2)) else { assert false; return }
     assert d.w.focused() == app.settings.goal_field(2)
-    let .Some(r) = d.w.rect_of(app.settings.field_ring_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(app.over_at("field-ring").child("ring")) else { assert false; return }
     assert r.x == f.x - 3.0 && r.y == f.y - 3.0 && r.w == f.w + 6.0 && r.h == f.h + 6.0
     // It goes with the keyboard, and is gone when a button has it.
     d.focus(mut b, app.settings.goal_field(3))
     d.show(mut b)
     let .Some(f) = d.w.rect_of(app.settings.goal_field(3)) else { assert false; return }
-    let .Some(r) = d.w.rect_of(app.settings.field_ring_id()) else { assert false; return }
+    let .Some(r) = d.w.rect_of(app.over_at("field-ring").child("ring")) else { assert false; return }
     assert r.y == f.y - 3.0
     d.focus(mut b, app.settings.day(3, "more"))
     d.show(mut b)
-    assert !app.settings.there(d, app.settings.field_ring_id())
+    assert !app.settings.there(d, app.over_at("field-ring").child("ring"))
 }

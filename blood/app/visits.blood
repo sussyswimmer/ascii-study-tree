@@ -451,8 +451,6 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             cmds.after(std.time.millis(rules.visits.SEEN_EVERY_MS), app.Msg.Visits(.Mark(n)))
         }
         .ShowTour => {
-            // Settings' own button asked: the tour's first button shows a ring as that one did.
-            app.card_focus.note(mut s, app.settings.block_id(6).child("tour").child("ctl").child("show").child("action"), [])
             s.visits.tour_asked = true
             stage(mut s, mut cmds)
         }
