@@ -186,8 +186,8 @@ pub struct State {
     pub focus_given: ui.Id = ui.Id.none()
     /// Whether that control is typed in, or is in the open card: news that comes then leaves the keyboard where it is.
     pub focus_busy: bool = false
-    /// Where the field with the keyboard stands in the open card or in onboarding, for its ring. No width while there is none.
-    pub field_ring: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The field with the keyboard, for its ring.
+    pub field_ring: app.field_ring.Ring = app.field_ring.Ring {}
     /// Where Tab and Shift+Tab are told to go from it, and where the last one pressed went.
     pub tab_on: ui.Id = ui.Id.none()
     pub tab_back: ui.Id = ui.Id.none()

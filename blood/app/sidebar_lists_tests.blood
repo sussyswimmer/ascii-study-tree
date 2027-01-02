@@ -338,10 +338,10 @@ test "the field with the keyboard wears its ring whether a key or the pointer br
         assert false
         return
     }
-    let f = r.s.sidebar.field_box
+    let f = r.s.field_ring.at
     assert f.w > 0.0
-    assert box.x == f.x - app.sidebar_side.RING_OUT && box.y == f.y - app.sidebar_side.RING_OUT
-    assert box.w == f.w + 2.0 * app.sidebar_side.RING_OUT && box.h == f.h + 2.0 * app.sidebar_side.RING_OUT
+    assert box.x == f.x - app.field_ring.OUT && box.y == f.y - app.field_ring.OUT
+    assert box.w == f.w + 2.0 * app.field_ring.OUT && box.h == f.h + 2.0 * app.field_ring.OUT
     r.key(.Escape)
     r.turn()
     assert !r.there(ring)

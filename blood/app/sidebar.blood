@@ -201,8 +201,6 @@ pub struct State {
     pub rail_scroll: f32 = 0.0
     /// The sidebar's lists: where they are, how far they are scrolled, and where they are to be scrolled to.
     pub list: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    /// Where the field a name is typed in is drawn, while it has the keyboard: its ring goes round it.
-    pub field_box: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     pub side_scroll: f32 = 0.0
     pub scroll_to: Option<f32> = .None
     pub blocks: Vec<Block> = []

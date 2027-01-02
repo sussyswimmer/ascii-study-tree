@@ -46,12 +46,9 @@ priv fn note(mut v: ui.View<app.composer.Msg>, key: str, words: str, bad: bool, 
     v.describe_live_polite()
 }
 
-/// The link's field. With the keyboard in it, it wears the page's ring round it: two wide, one off its edge.
-priv fn field(s: app.State, mut v: ui.View<app.composer.Msg>, text: str) {
-    v.stack("at", ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
-        app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
-        if s.composer.link_ring { app.kit.ring_round(mut v) }
-    }
+/// The link's field.
+priv fn field(mut v: ui.View<app.composer.Msg>, text: str) {
+    app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
 }
 
 /// The slip before Start, in the place of the list of subjects. `error` is the composer's own, shown here while the slip covers its place.
@@ -81,12 +78,12 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             if narrow {
                 // A narrow window: the switch goes under the field.
                 v.col("row", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    field(s, mut v, text)
+                    field(mut v, text)
                     check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
                 }
             } else {
                 v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
-                    field(s, mut v, text)
+                    field(mut v, text)
                     check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
                 }
             }

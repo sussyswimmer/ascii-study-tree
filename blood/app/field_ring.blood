@@ -1,29 +1,47 @@
 /// The ring a field wears while it has the keyboard, however it got it: a line of two points in the ring's ink, one point clear of the
-/// field, as every field of the original's cards and of its onboarding has. A button's ring is the window's own and comes with the keys.
-/// The window draws none round a field, so the field's place is read after each turn and the ring is laid over the card there.
+/// field, as every field of the original has: in a card, in onboarding, in the link's slip and in the sidebar's lists. The question at
+/// the composer is no such field: its bar shows the keyboard for it. A button's ring is the window's own and comes with the keys.
+/// The window draws none round a field, so the field's place is read after each turn and the ring is laid over what holds it.
 namespace app.field_ring
 
 /// How far the ring's outer edge stands from the field, and how wide its line is.
 pub const OUT: f32 = 3.0
 pub const W: f32 = 2.0
 
-priv fn none() -> ui.Rect { ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+/// What holds the field, which says in which layer of the window its ring is drawn.
+@derive(std.Eq)
+pub enum In {
+    Card
+    Onboarding
+    Slip
+    Side
+}
 
-/// Where the field with the keyboard stands, if it is a field of the open card or of onboarding and shows whole. A box of no width
-/// otherwise. A field that is scrolled part of the way out of its list wears none, since the ring would lie over what the list is under.
-pub fn place(s: app.State, w: ui.Scene<app.Msg>) -> ui.Rect {
+/// The ring: what holds its field, and where that field stands. No width while there is none.
+pub struct Ring {
+    pub over: In = .Card
+    pub at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// The ring of the field with the keyboard, if a ring is to show. A field that is scrolled part of the way out of its list wears none,
+/// since the ring would lie over what the list is under.
+pub fn place(s: app.State, w: ui.Scene<app.Msg>) -> Ring {
     let at = w.focused()
-    if at.is_none() { return none() }
-    let .Some(n) = w.a11y.node(at) else { return none() }
-    if !(n.role is .TextField) { return none() }
-    let list = if s.onboarding.up { app.onboarding_draw.list_id() } else if s.card_open() { s.card_id().child("body") } else { return none() }
-    if !s.onboarding.up && !app.kit.inside(w, at, s.card_id()) { return none() }
-    let .Some(f) = w.rect_of(at) else { return none() }
-    if app.kit.inside(w, at, list) {
-        let .Some(b) = w.rect_of(list) else { return none() }
-        if !shows(f, b) { return none() }
+    if at.is_none() { return Ring {} }
+    let .Some(n) = w.a11y.node(at) else { return Ring {} }
+    if !(n.role is .TextField) { return Ring {} }
+    // What holds the field, and the list in it that scrolls.
+    let (over, list): (In, ui.Id) = if s.onboarding.up { (.Onboarding, app.onboarding_draw.list_id()) }
+        else if app.kit.inside(w, at, app.composer.slip_id()) { (.Slip, ui.Id.none()) }
+        else if app.kit.inside(w, at, app.sidebar.side_id()) { (.Side, app.sidebar.scroll_id()) }
+        else if s.card_open() && app.kit.inside(w, at, s.card_id()) { (.Card, s.card_id().child("body")) }
+        else { return Ring {} }
+    let .Some(f) = w.rect_of(at) else { return Ring {} }
+    if !list.is_none() && app.kit.inside(w, at, list) {
+        let .Some(b) = w.rect_of(list) else { return Ring {} }
+        if !shows(f, b) { return Ring {} }
     }
-    f
+    Ring { over, at: f }
 }
 
 /// Whether a ring round `f` lies whole within `b`, top to bottom.
@@ -31,10 +49,10 @@ pub fn shows(f: ui.Rect, b: ui.Rect) -> bool { f.w > 0.0 && f.y - OUT >= b.y && 
 
 /// After a turn of the window: notes where the ring goes. True when that changed, so the window is drawn again.
 pub fn look(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
-    let f = place(s, w)
-    let was = s.field_ring
-    if f.x == was.x && f.y == was.y && f.w == was.w && f.h == was.h { return false }
-    s.field_ring = f
+    let to = place(s, w)
+    let (f, was) = (to.at, s.field_ring.at)
+    if to.over == s.field_ring.over && f.x == was.x && f.y == was.y && f.w == was.w && f.h == was.h { return false }
+    s.field_ring = to
     true
 }
 
@@ -46,12 +64,12 @@ pub fn box_of(f: ui.Rect) -> ui.Rect {
     ui.Rect { x: x - OUT, y: y - OUT, w: (f.x + f.w).round() - x + 2.0 * OUT, h: (f.y + f.h).round() - y + 2.0 * OUT }
 }
 
-/// The ring, as a layer of the window over the card. Onboarding lies over the whole window, so there the layer lies over it in turn,
-/// and lets every press through.
-pub fn draw<Msg>(s: app.State, mut v: ui.View<Msg>) {
-    if !(s.field_ring.w > 0.0) { return }
-    let r = box_of(s.field_ring)
-    let at = v.style(ui.Style { overlay: s.onboarding.up, blocks_input: false, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+/// The ring, where its field is in `over`: a layer that fills the window, and lets every press through. Onboarding lies over the whole
+/// window, so there the layer lies over it in turn.
+pub fn draw<Msg>(s: app.State, mut v: ui.View<Msg>, over: In) {
+    if s.field_ring.over != over || !(s.field_ring.at.w > 0.0) { return }
+    let r = box_of(s.field_ring.at)
+    let at = v.style(ui.Style { overlay: over == .Onboarding, blocks_input: false, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
     v.col("field-ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
         v.decorative()
         let ring = v.style(ui.Style { border_w: W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + OUT - W })

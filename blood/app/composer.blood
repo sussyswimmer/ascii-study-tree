@@ -73,8 +73,6 @@ pub struct State {
     pub block_ring: bool = false
     /// Whether the bar of a running session has the keyboard, and shows it: not after a press with the mouse.
     pub bar_ring: bool = false
-    /// Whether the link's field has the keyboard: it wears a ring then, however it got it, as a field does.
-    pub link_ring: bool = false
     /// Whether the keyboard is in the link's slip or nowhere, so the slip may put it where there is something to do. And whether a browser
     /// answered at the last look.
     pub slip_free: bool = false
@@ -180,7 +178,8 @@ pub fn stop_id() -> ui.Id { bar_id().child("row").child("stop").child("in").chil
 pub fn above_id() -> ui.Id { at().child("over").child("above") }
 /// The link's slip, its field and its first button.
 pub fn slip_id() -> ui.Id { above_id().child("slip").child("card") }
-pub fn link_field_id() -> ui.Id { slip_id().child("row").child("at").child("link").child("in") }
+pub fn link_field_id() -> ui.Id { slip_id().child("row").child("link").child("in") }
+pub fn slip_close_id() -> ui.Id { slip_id().child("head").child("close").child("action") }
 pub fn set_up_id() -> ui.Id { slip_id().child("do").child("show").child("action") }
 
 /// How wide the composer's bar is in a window this wide.
@@ -508,11 +507,9 @@ pub fn follow(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
     s.composer.slip_held = held || s.composer.slip_held && !at.is_none() && w.control(at) is .None
     let ring = (at == start_id() || at == stop_id()) && w.focus_visible()
     let bar = at == bar_id() && w.focus_visible()
-    let link = at == link_field_id()
-    if ring == s.composer.block_ring && bar == s.composer.bar_ring && link == s.composer.link_ring { return false }
+    if ring == s.composer.block_ring && bar == s.composer.bar_ring { return false }
     s.composer.block_ring = ring
     s.composer.bar_ring = bar
-    s.composer.link_ring = link
     true
 }
 

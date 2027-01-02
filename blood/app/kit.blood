@@ -695,20 +695,6 @@ pub fn field_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, hi
     }
 }
 
-/// The ring a page draws round a field that has the keyboard, however it got it: two wide, one off the field's edge. Laid over the
-/// field in a stack of the field's own size; it takes no room and the pointer passes through.
-pub const FIELD_RING_W: f32 = 2.0
-pub const FIELD_RING_OUT: f32 = 3.0
-pub fn ring_round<Msg>(mut v: ui.View<Msg>) {
-    // Taller than the row it is centred in, and wider by its margins, so it stands out of the field's box by as much on every side.
-    v.row("ring", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-        v.decorative()
-        let st = v.style(ui.Style { border_w: FIELD_RING_W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + FIELD_RING_OUT - FIELD_RING_W })
-        v.rect("at", ui.Box { style: st, w: .Fill, h: .Fixed(app.theme.FIELD_H + 2.0 * FIELD_RING_OUT) })
-        v.margin_x(-FIELD_RING_OUT, -FIELD_RING_OUT)
-    }
-}
-
 // ---- chips, tags and counts ----
 
 /// A word a rule looks for, or a key: mono on a pressed ground.

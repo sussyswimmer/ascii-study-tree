@@ -559,6 +559,23 @@ test "composer a link to a front page stands for its whole site" {
     assert !s.composer.whole
 }
 
+test "composer the link's field wears the ring every field wears while it has the keyboard, over the slip" {
+    let (s, d) = at_rest()
+    d.press(mut s, link_button_id())
+    assert d.w.focused() == link_field_id()
+    assert app.field_ring.look(mut s, d.w) && s.field_ring.over == .Slip && !app.field_ring.look(mut s, d.w)
+    d.show(mut s)
+    let .Some(f) = d.w.rect_of(link_field_id()) else { assert false; return }
+    let r = app.field_ring.box_of(f)
+    let .Some(ring) = d.w.rect_of(app.over_at("field-ring").child("ring")) else { assert false; return }
+    assert f.h == app.theme.FIELD_H && ring.x == r.x && ring.y == r.y && ring.w == r.w && ring.h == r.h
+    // The ring is the field's alone: with the keyboard on Close there is none.
+    d.focus(mut s, slip_close_id())
+    assert app.field_ring.look(mut s, d.w)
+    d.show(mut s)
+    assert !d.has(app.over_at("field-ring").child("ring"))
+}
+
 test "composer what is not a link starts nothing and says so in the slip" {
     let (s, d) = at_rest()
     d.press(mut s, link_button_id())

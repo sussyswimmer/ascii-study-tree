@@ -12,9 +12,6 @@ pub const DOT_ROOM: f32 = 16.0
 pub const DOT_AIR: f32 = 3.0
 /// The room beside the lists, at each side.
 priv const LIST_PAD: f32 = 8.0
-/// The focus ring of a field: its width, and how far its outer edge stands off the field (a gap of 1 and the ring).
-pub const RING_W: f32 = 2.0
-pub const RING_OUT: f32 = 3.0
 
 // ---- words ----
 
@@ -502,17 +499,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                         }
                     }
                 }
-                // The field with the keyboard wears the focus ring however it got it, as a field does.
-                let f = s.sidebar.field_box
-                let l = s.sidebar.list
-                if open && f.w > 0.0 && f.y - RING_OUT >= l.y && f.y + f.h + RING_OUT <= l.y + l.h {
-                    let at = v.style(ui.Style { pad: ui.Insets { left: f.x - RING_OUT, top: f.y - RING_OUT, right: 0.0, bottom: 0.0 } })
-                    v.col("field-ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
-                        v.decorative()
-                        let ring = v.style(ui.Style { border_w: RING_W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + RING_OUT - RING_W })
-                        v.rect("ring", ui.Box { style: ring, w: .Fixed(f.w + 2.0 * RING_OUT), h: .Fixed(f.h + 2.0 * RING_OUT) })
-                    }
-                }
+                if open { app.field_ring.draw(s, mut v, .Side) }
             }
             // Just after hover slid it out, a press where the pointer rests still means the rail button beneath. It stands beside
             // the panel and not in it: a panel that has only begun to fade in is not there for the pointer, and the press would be lost.

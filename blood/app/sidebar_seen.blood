@@ -159,12 +159,6 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         }
         s.sidebar.side_scroll = w.scroll_of(app.sidebar.scroll_id())
         s.sidebar.list = rect_or_none(w, app.sidebar.scroll_id())
-        let f = if s.sidebar.focus_field { rect_or_none(w, app.sidebar_lists.field_at(s)) } else { ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
-        let was = s.sidebar.field_box
-        if f.x != was.x || f.y != was.y || f.w != was.w || f.h != was.h {
-            s.sidebar.field_box = f
-            again = true
-        }
         if s.sidebar.drag is .Some(_) { s.sidebar.blocks = app.sidebar_lists.blocks(s, w) }
     }
 
