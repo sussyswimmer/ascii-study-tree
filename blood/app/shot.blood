@@ -8,7 +8,7 @@
 ///   --scale=2          pixels to a point
 ///   --frames=200       how many frames, at 30 a second
 ///   --do=STEPS         what hands do before the last frame, one after another with a + between them:
-///                      click:X,Y  point:X,Y  turn:DX,DY  zoom:F  pan:RIGHT,AHEAD  home  rain  wait:SECONDS
+///                      click:X,Y  point:X,Y  turn:DX,DY  zoom:F  pan:RIGHT,AHEAD  home  rain  celebrate  plants:N  wait:SECONDS
 namespace app.shot
 
 priv fn number(s: str) -> f64 { (try std.json.decode<f64>(s)).ok() ?? 0.0 }
@@ -94,6 +94,11 @@ pub fn asked() -> Option<u8> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
             "pan" => p.pan(x, y)
             "home" => p.home()
             "rain" => p.rain()
+            "celebrate" => p.celebrate()
+            "plants" => {
+                let _ = p.flag("--plants=${x.to_i64()}")
+                p.show(bare(), 1782050000000)
+            }
             "wait" => { secs = x }
             _ => {}
         }
