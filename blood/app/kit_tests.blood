@@ -297,6 +297,8 @@ test "a field has a name, takes what is typed, and gives Enter and Escape to its
     assert t.escaped == 1
     let .Some(r) = p.w.rect_of(id) else { assert false; return }
     assert r.h == app.theme.FIELD_H && r.w == 220.0
+    // Its words stand 13 in from its edge: the 12 of room a page gives them inside a line of 1.
+    assert app.theme.FIELD_PAD == 13.0 && app.theme.field().pad.left == 13.0 && app.theme.field().pad.right == 13.0
 }
 
 test "a chip's remove button is named for its word and works from the keyboard" {

@@ -139,6 +139,8 @@ pub const COMPOSER_PX: f32 = 68.0
 pub const BTN_H: f32 = 36.0
 pub const BTN_SMALL_H: f32 = 30.0
 pub const FIELD_H: f32 = 36.0
+/// How far a field's words stand in from its outer edge.
+pub const FIELD_PAD: f32 = 13.0
 pub const ICON_BTN: f32 = 34.0
 pub const ICON: f32 = 18.0
 
@@ -311,7 +313,8 @@ pub fn icon_button(on: bool) -> ui.Style {
 /// Where something is typed: one step darker than the ground it lies in, ruled round.
 pub fn field() -> ui.Style {
     ui.Style {
-        pad: ui.Insets.xy(12.0, 0.0)
+        // A page has 12 of room inside a line of 1; here the room is counted from the field's outer edge.
+        pad: ui.Insets.xy(FIELD_PAD, 0.0)
         radius: R_CTL
         border_w: 1.0
         border: .Some(edge_line())
