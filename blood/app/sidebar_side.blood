@@ -325,8 +325,9 @@ priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, l
         // The name, the pin and the way back in.
         let top = v.style(ui.Style { pad: ui.Insets { left: 15.0, top: 8.0, right: 8.0, bottom: 0.0 } })
         v.row("top", ui.Box { style: top, w: .Fill, h: .Fixed(app.theme.TOP_H), gap: 2.0, align: .Center }) { mut v =>
-            v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 11.0, align: .Center }) { mut v =>
-                small(mut v, "mark", "\\|/", app.theme.mono(15.0), app.theme.ink())
+            v.row("brand", ui.Box { w: .Fill, h: .Hug, gap: 11.0, align: .Baseline }) { mut v =>
+                // As large as the rail's own mark, which it stands on.
+                small(mut v, "mark", "\\|/", app.theme.mono(13.0), app.theme.ink())
                 v.decorative()
                 small(mut v, "name", "Tilth", app.theme.mono(15.0), app.theme.ink())
             }
