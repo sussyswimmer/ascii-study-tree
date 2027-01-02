@@ -865,9 +865,14 @@ pub struct PanelSpec {
     pub width: f32 = 0.0
     /// Where the card's top is in the window: 16, or 42 under the top line's own strip in a narrow window.
     pub top: f32 = 16.0
-    /// What is kept free under the card, so it is never over the composer.
-    pub foot: f32 = 88.0
+    /// What is kept free under the card, from `card_foot`.
+    pub foot: f32 = CARD_FOOT
 }
+
+/// What is kept free under every card, so it is never over the composer, and how much more while a quiet line stands over the bar.
+pub const CARD_FOOT: f32 = 88.0
+pub const SLIP_ROOM: f32 = 20.0
+pub fn card_foot(slip: bool) -> f32 { if slip { CARD_FOOT + SLIP_ROOM } else { CARD_FOOT } }
 
 /// A card's head: its name, a count and Close, with the rule under it.
 pub const PANEL_HEAD_H: f32 = 52.0
