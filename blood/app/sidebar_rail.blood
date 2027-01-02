@@ -278,20 +278,17 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                 }
                 // More subjects than the rail is tall: the end that runs on fades, and only that end.
                 let room = list_room(vp.h)
-                let clear = ui.Color.from_rgb(0x0e0d0bu32, 0.0)
                 if s.sidebar.rail_scroll > 1.0 {
-                    let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: app.theme.ground(), to: clear, vertical: true }), pad: ui.Insets { left: 0.0, top: 0.0, right: 1.0, bottom: 0.0 } })
                     v.col("up", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         v.decorative()
-                        v.rect("fade", ui.Box { style: fade, w: .Fill, h: .Fixed(FADE_H) })
+                        app.kit.fade(mut v, "fade", FADE_H, false)
                     }
                 }
                 if s.sidebar.rail_scroll + room < tall - 1.0 {
-                    let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: clear, to: app.theme.ground(), vertical: true }) })
                     v.col("down", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                         v.decorative()
                         v.spacer("lead", .Fill, .Fill)
-                        v.rect("fade", ui.Box { style: fade, w: .Fill, h: .Fixed(FADE_H) })
+                        app.kit.fade(mut v, "fade", FADE_H, true)
                     }
                 }
             }

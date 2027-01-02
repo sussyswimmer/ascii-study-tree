@@ -32,6 +32,20 @@ pub fn rule<Msg>(mut v: ui.View<Msg>, key: str) {
     v.decorative()
 }
 
+/// Where a list runs out under something: the ground comes in over it, `h` points from nothing to whole, downward or upward. One band
+/// a point, each at its own share, because the window's own gradient mixes light and leaves the rows under it far too bright.
+pub fn fade<Msg>(mut v: ui.View<Msg>, key: str, h: f32, down: bool) {
+    let n = h.round().to_u64()
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        for i in 0..n {
+            let at = if down { i } else { n - 1 - i }
+            let st = v.style(ui.Style { bg: .Some(app.theme.veil((at.to_f32() + 0.5) / n.to_f32())) })
+            v.rect("b$i", ui.Box { style: st, w: .Fill, h: .Fixed(1.0) })
+        }
+    }
+}
+
 /// The stronger rule between parts.
 pub fn rule2<Msg>(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(app.theme.line2()) })

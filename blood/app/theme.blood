@@ -70,6 +70,14 @@ pub fn faint(share: f32) -> f32 {
 /// Black over the garden, or over anything, that takes `share` of its brightness.
 pub fn dim(share: f32) -> ui.Color { black().with_alpha(1.0 - ui.Color.over_srgb(white(), black(), share).r) }
 
+/// The ground laid over whatever is there, hiding `share` of it as a page would: worked out for bone ink, and near enough for every
+/// bright thing a list holds.
+pub fn veil(share: f32) -> ui.Color {
+    let i = ink().r
+    let g = ground().r
+    ground().with_alpha(((i - ui.Color.over_srgb(ink(), ground(), share).r) / (i - g)).max(0.0).min(1.0))
+}
+
 /// A colour of something that lies on the ground at `share`, mixed here so a dark word on a bright fill keeps its place between them.
 pub fn faded(c: ui.Color, share: f32) -> ui.Color { if c.a == 0.0 { c } else { ui.Color.over_srgb(ground(), c, share) } }
 
