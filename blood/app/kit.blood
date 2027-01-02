@@ -316,8 +316,6 @@ pub fn icon_sized<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, in
     v.decorative()
 }
 
-/// A square button that holds one icon and is named by `label`. `on` shows it held down (a pin that is set).
-/// Its focus and its action are on the child "action".
 /// How far inside a button's box the shape stands that its focus ring is drawn round, so the ring's outer edge is the box's own.
 pub const RING_IN: f32 = 3.5
 
@@ -332,6 +330,8 @@ pub fn ring_inside<Msg>(mut v: ui.View<Msg>, id: ui.Id) {
     }
 }
 
+/// A square button that holds one icon and is named by `label`. `on` shows it held down (a pin that is set).
+/// Its focus and its action are on the child "action".
 pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, move msg: Msg) {
     icon_button_sized(mut v, key, label, which, on, app.theme.ICON_BTN, app.theme.ICON_BTN, move msg)
 }
@@ -978,10 +978,10 @@ pub fn panel_bring<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, at: ui.Id, t_ns: u64)
     w.set_host_scroll(body, to, .Settled, t_ns)
 }
 
-/// A part of a panel under its own small heading, ruled off from what is above it.
 /// A part's heading: the body's size, heavy, on a line of 1.3 of it as the original's, so what stands under it stands where it does there.
 pub fn heading_look() -> ui.Style { ui.Style { font: lined(app.theme.semi(app.theme.T_BODY), app.theme.T_BODY * 1.3), ..app.theme.strong() } }
 
+/// A part of a panel under its own small heading, ruled off from what is above it.
 pub fn block<Msg>(mut v: ui.View<Msg>, key: str, heading: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.spacer("lead", .Fill, .Fixed(18.0))
