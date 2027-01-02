@@ -468,13 +468,19 @@ pub const DIMMED: str = "dimmed"
 priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg) {
     let hugs = w is .Hug
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
+    // A button as wide as its word is a whole number of points wide, so both of its sides are sharp wherever it is set: the room
+    // beside the word takes up what its width is short of one, a quarter of a point a side at most.
+    let room = look.pad.left + look.border_w
+    let wide = app.faces.width(mut v, word, look.font)
+    let side = if hugs { ((wide + 2.0 * room + 0.5).floor() - wide) / 2.0 } else { room }
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
         let st = if dead {
             v.style(ui.Style { pad: none, ..look })
         } else {
-            v.style(ui.Style { pad: none, focus_for: id, ..look })
+            // The keyboard on a button shows as its ring alone: the ground stays the resting one until the pointer is on it.
+            v.style(ui.Style { pad: none, focus_for: id, ..quiet_focus(look, v.is_hovered(id)) })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         if !dead { v.cursor(.Pointer) }
@@ -482,9 +488,8 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         if dead { if keeps { v.describe(0u8, DIMMED) } else { v.describe(ui.DISABLED, "") } }
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
         // A ruled box keeps its words inside its rule.
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
-        let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
-        v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
             app.faces.write(mut v, "word", word, t)
