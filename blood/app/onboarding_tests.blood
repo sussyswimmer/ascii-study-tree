@@ -345,8 +345,8 @@ test "sections are added, picked for new subjects and for a row, renamed and rem
         assert d.speak(id).contains("IB DP Further Mathematics")
         let box = d.at(id)
         let face = (match who { .Entry => app.onboarding_draw.card_id().child("entry"), .Row(k) => app.onboarding_draw.row_id(k).child("in").child("line") }).child("pick").child("face")
-        let word = d.at(face.child("clip").child("word"))
-        assert word.h < 24.0 && word.x + word.w <= d.at(face.child("arrow")).x - 8.0
+        let word = d.at(face.child("clip").child("name"))
+        assert word.h < 24.0 && word.x + word.w <= d.at(face.child("mark")).x - 8.0
         assert (word.y + word.h / 2.0 - box.y - box.h / 2.0).abs() <= 1.0
     }
     // Removing a section leaves its subjects, in no section, and the keyboard goes to the box.
