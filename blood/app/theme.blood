@@ -141,6 +141,8 @@ pub fn righted(f: ui.Font) -> ui.Font { ui.Font { align: .Right, ..f } }
 /// Drawn with a ruler: a control's corner and a card's.
 pub const R_CTL: f32 = 2.0
 pub const R_CARD: f32 = 3.0
+/// A card's corner at its hairline, which lies a point outside the card.
+pub const R_RULED: f32 = 4.0
 
 pub const RAIL: f32 = 52.0
 pub const SIDE: f32 = 272.0
@@ -264,7 +266,7 @@ pub fn surface() -> ui.Style { ui.Style { bg: .Some(ground()), color: .Some(ink(
 
 /// A part that lies on the garden: the ground, ruled round with the one hairline. Its corner is a card's.
 pub fn card() -> ui.Style {
-    ui.Style { bg: .Some(ground()), border_w: 1.0, border: .Some(rim()), radius: R_CARD, color: .Some(ink()), font: sans(T_BODY), clip_children: true }
+    ui.Style { bg: .Some(ground()), border_w: 1.0, border: .Some(rim()), radius: R_RULED, color: .Some(ink()), font: sans(T_BODY), clip_children: true }
 }
 
 /// The composer's bar, and a card that stands on it: the ground with the hairline round it, outside the box the page measures, so the

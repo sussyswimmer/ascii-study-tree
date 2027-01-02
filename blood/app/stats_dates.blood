@@ -202,7 +202,7 @@ pub fn draw(mut v: ui.View<app.stats.Msg>, c: Calendar, x: f32, y: f32, today: s
         v.decorative()
         let frame = v.style(ui.Style { pad: ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 } })
         v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
-            let panel = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_CARD, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            let panel = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_RULED, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
             v.col("panel", ui.Box { style: panel, w: .Fixed(W), h: .Hug }) { mut v =>
                 v.describe_label("Calendar, ${month_words(c.month)}")
                 v.describe(ui.EXPANDED, rules.shell_stats.day_words(c.at))

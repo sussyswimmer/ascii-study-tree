@@ -334,17 +334,34 @@ priv fn lines_in(mut v: ui.View<app.sidebar.Msg>, words: str, plain: ui.Font, wi
     lines
 }
 
+/// Where the entries under a note of `n` lines start, from the note's top: the original's lines are a quarter point short of whole, and it
+/// starts the entries on the nearest whole point.
+priv fn note_room(n: f32) -> f32 { (n * NOTE_LINE + 14.0 + 0.5).floor() }
+
+/// The room under a note's words, which makes the note a whole number of points tall. One of two lines or more that stands over the
+/// entries ends a point before they start, which sets their words where the original's are; `slack` gives the point back at the foot.
+priv fn note_foot(n: f32, over: bool) -> f32 {
+    if n > 1.0 { note_room(n) - (if over { 1.0 } else { 0.0 }) - 6.0 - n * NOTE_LINE } else { 8.0 }
+}
+
+priv fn slack(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) {
+    if words != "" && lines_in(mut v, words, note_font(), width - 24.0) > 1.0 { v.spacer("slack", .Fill, .Fixed(1.0)) }
+}
+
 priv fn note_h(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) -> f32 {
-    if words == "" { 0.0 } else { lines_in(mut v, words, note_font(), width - 24.0) * NOTE_LINE + 14.0 }
+    if words == "" { return 0.0 }
+    let n = lines_in(mut v, words, note_font(), width - 24.0)
+    if n > 1.0 { note_room(n) } else { n * NOTE_LINE + 14.0 }
 }
 
 priv fn error_h(mut v: ui.View<app.sidebar.Msg>, words: str, width: f32) -> f32 {
     if words == "" { 0.0 } else { lines_in(mut v, words, app.theme.prose(app.theme.T_SMALL), width - 38.0) * app.theme.T_SMALL * 1.45 + 24.0 }
 }
 
-priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, width: f32) {
+priv fn draw_note(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, width: f32, over: bool) {
     if words == "" { return }
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: 8.0 } })
+    let foot = note_foot(lines_in(mut v, words, note_font(), width - 24.0), over)
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 6.0, right: 12.0, bottom: foot } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v =>
         let st = v.style(app.faces.styled(app.theme.text(note_font(), app.theme.ink2()), words))
         app.faces.write_box(mut v, "words", words, .Fill, .Hug, st, width - 24.0)
@@ -413,7 +430,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         app.kit.MenuMore { min_w: wide, extra_h: extra, lead_w: if dots.len() > 0 { 18.0 } else { 0.0 } },
         { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
             let _ = w
-            draw_note(mut v, "ask", asked, inside)
+            draw_note(mut v, "ask", asked, inside, true)
             if colour { swatches(mut v, list, at) }
         },
         { (mut v: ui.View<app.sidebar.Msg>, i: u64) -> () =>
@@ -421,7 +438,8 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         },
         { (mut v: ui.View<app.sidebar.Msg>, w: f32) -> () =>
             let _ = w
-            draw_note(mut v, "note", told, inside)
+            slack(mut v, asked, inside)
+            draw_note(mut v, "note", told, inside, false)
             if wrong != "" {
                 let pad = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
                 v.col("wrong", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => app.kit.problem(mut v, "slip", wrong) }

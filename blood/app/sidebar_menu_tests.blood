@@ -191,6 +191,14 @@ test "Move to section lists the sections and No section, marks where it is, and 
     assert labels(r) == ["Sciences", "Languages", "Practice tests", "No section"]
     assert entries(r.s)[0].item.checked && !entries(r.s)[1].item.checked
     assert r.say(item(0)).contains("checked")
+    // The menu's name stands nine points under its top, and the mark of where it is a point above the middle of its row.
+    r.turn()
+    let .Some(head) = r.w.rect_of(panel().child("title")) else { assert false; return }
+    let .Some(name) = r.w.rect_of(panel().child("title").child("words")) else { assert false; return }
+    assert name.y == head.y + 9.0
+    let .Some(row) = r.w.rect_of(item(0)) else { assert false; return }
+    let .Some(mark) = r.w.rect_of(panel().index(0).child("face").child("mark").child("dot")) else { assert false; return }
+    assert (mark.y + mark.h / 2.0) < (row.y + row.h / 2.0)
     choose(mut r, "Languages")
     assert r.order("sec-2").contains("sub-1")
     assert r.s.sidebar.said == "Economics moved to Languages."
@@ -273,6 +281,11 @@ test "Delete asks first, says where the subject can be found again, and deletes 
     choose(mut r, "Delete...")
     assert question(r.s) == "Delete Biology? Its wood stays on the tree. You can restore it from Settings."
     assert labels(r) == ["Delete", "Cancel"]
+    // Under the question the entries start on a whole point, and the menu is a whole number of points tall.
+    r.turn()
+    let .Some(first) = r.w.rect_of(item(0)) else { assert false; return }
+    let .Some(box) = r.w.rect_of(panel()) else { assert false; return }
+    assert first.y == first.y.floor() && box.h == box.h.floor()
     choose(mut r, "Cancel")
     assert r.s.sidebar.menu_view is .Main && r.subject("Biology") is .Some(_)
     choose(mut r, "Delete...")

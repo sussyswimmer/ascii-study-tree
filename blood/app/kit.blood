@@ -1176,6 +1176,14 @@ pub fn menu_place(x: f32, y: f32, w: f32, h: f32, window_w: f32, window_h: f32) 
     (px.round() - 1.0, py.round() - 1.0)
 }
 
+/// The mark of the entry that is on. Its face sets the disc a point under the row's middle, so two points under lift it there.
+priv fn menu_mark<Msg>(mut v: ui.View<Msg>) {
+    v.col("mark", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink()))
+        v.spacer("under", .Fixed(0.0), .Fixed(2.0))
+    }
+}
+
 /// The room an entry's words have in a menu `w` wide.
 priv fn item_room(w: f32, it: MenuItem) -> f32 { w - MENU_INSET - (if it.checked { 22.0 } else { 0.0 }) }
 
@@ -1247,12 +1255,13 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
         under_menu(mut v, px, py, w + 2.0, h)
         v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
             // Its hairline lies outside its own width, as a card's does, and takes its room beside the pad.
-            let panel = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: app.theme.R_CARD, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            let panel = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: app.theme.R_RULED, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
             v.scroll("panel", ui.Box { style: panel, w: .Fixed(w + 2.0), h: .Hug, max_h: menu_height(99999.0, vp.h) }) { mut v =>
                 v.describe_label(label)
                 v.describe(ui.EXPANDED, "menu")
                 if title != "" {
-                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
+                    // The title's letters stand a point under where their own line would set them, as the original's taller line does.
+                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 3.0 } })
                     v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
                         text(mut v, "words", clipped(mut v, title, app.theme.semi(app.theme.T_SMALL), w - 32.0), app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
                     }
@@ -1282,7 +1291,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                             let name = clipped(mut v, it.label, face, item_room(w, it))
                             let words = v.style(app.faces.styled(app.theme.text(face, if it.disabled { app.theme.ink3() } else { app.theme.ink() }), name))
                             app.faces.write_box(mut v, "words", name, .Fill, .Hug, words)
-                            if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
+                            if it.checked { menu_mark(mut v) }
                         }
                     }
                 }
@@ -1334,12 +1343,13 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
         under_menu(mut v, px, py, w + 2.0, h)
         v.col("frame", ui.Box { style: frame, w: .Fill, h: .Fill }) { mut v =>
             // Its hairline lies outside its own width, as a card's does, and takes its room beside the pad.
-            let panel = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: app.theme.R_CARD, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
+            let panel = v.style(ui.Style { pad: ui.Insets.all(4.0), radius: app.theme.R_RULED, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(app.theme.ground()) })
             v.scroll("panel", ui.Box { style: panel, w: .Fixed(w + 2.0), h: .Hug, max_h: menu_height(99999.0, vp.h) }) { mut v =>
                 v.describe_label(label)
                 v.describe(ui.EXPANDED, "menu")
                 if title != "" {
-                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 4.0 } })
+                    // The title's letters stand a point under where their own line would set them, as the original's taller line does.
+                    let tp = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 9.0, right: 12.0, bottom: 3.0 } })
                     v.row("title", ui.Box { style: tp, w: .Fill, h: .Fixed(title_h) }) { mut v =>
                         text(mut v, "words", clipped(mut v, title, app.theme.semi(app.theme.T_SMALL), w - 32.0), app.theme.text(app.theme.semi(app.theme.T_SMALL), app.theme.ink3()))
                     }
@@ -1371,7 +1381,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                             let name = clipped(mut v, it.label, face, item_room(w, it) - more.lead_w)
                             let words = v.style(app.faces.styled(app.theme.text(face, if it.disabled { app.theme.ink3() } else { app.theme.ink() }), name))
                             app.faces.write_box(mut v, "words", name, .Fill, .Hug, words)
-                            if it.checked { text(mut v, "dot", "\u{25cf}", app.theme.text(app.theme.mono(9.0), app.theme.ink())) }
+                            if it.checked { menu_mark(mut v) }
                         }
                     }
                 }
@@ -1432,8 +1442,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
         v.on_key(.Escape, ui.Mods {}, move escape)
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
         let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
-        let fw: ui.Sizing = if hugs { .Hug } else { .Fill }
-        v.row("face", ui.Box { style: pad, w: fw, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, label) })
             app.faces.write(mut v, "word", label, t)
