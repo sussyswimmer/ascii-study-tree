@@ -17,8 +17,6 @@ pub struct State {
     pub lucky_asks: u64 = 0
     /// The part is to be brought to the top of the card at the window's next turn.
     pub lucky_due: bool = false
-    /// What the keys asked of the card since the window's last turn.
-    pub keys: Vec<app.kit.CardKey> = []
 }
 
 // The catalogues' looks, as far as the card needs them: art stays in assets.
@@ -86,7 +84,6 @@ pub enum Msg {
 pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
     s.collection.problem = ""
-    s.collection.keys.clear()
 }
 
 /// Where the card and its Lucky visitors head are in the garden's window.
@@ -263,7 +260,7 @@ priv fn in_key(k: app.kit.CardKey) -> Msg { Msg.Key(k) }
 /// What lies over everything while the card is open: the keys it keeps from the garden.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
     let _ = s.still
-    app.kit.card_keys(mut v, "keys", in_key)
+    if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
@@ -274,19 +271,14 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.collection.lucky_due = true
             if !(s.panel is .Collection) { cmds.send(app.Msg.Open(.Collection)) }
         }
-        .Key(k) => { if s.panel is .Collection { s.collection.keys.push(k) } }
+        .Key(k) => app.card_focus.ask(mut s, k)
     }
 }
 
-/// After a turn of the window: the card's list is scrolled as the keys asked, and the Lucky visitors part is brought to the top when the
-/// composer's line asked for it. Called where the window can be reached. True when the card's body moved.
+/// After a turn of the window: the Lucky visitors part is brought to the top when the composer's line asked for it. Called where the window can be reached. True when the card's body moved.
 pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
-    let keys = std.mem.take(mut s.collection.keys)
     if !(s.panel is .Collection) { return false }
     let moved = false
-    for k in keys {
-        if app.kit.card_scroll(mut w, card_id(), k, t_ns) { moved = true }
-    }
     if s.collection.lucky_due && w.rect_of(lucky_id()) is .Some(_) {
         s.collection.lucky_due = false
         if app.kit.card_show(mut w, card_id(), lucky_id(), t_ns) { moved = true }

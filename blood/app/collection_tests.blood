@@ -59,6 +59,11 @@ fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
     d.show(mut r)
 }
 
+fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
+    d.w.input_with(mut r, .Focus { id }, rig_draw, rig_on)
+    d.show(mut r)
+}
+
 fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
     let .Some(b) = d.w.rect_of(id) else { assert false; return }
     d.w.input_with(mut r, .Down { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, rig_draw, rig_on)
@@ -178,6 +183,8 @@ test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not
     let r = rig(.Collection, "")
     let d = desk(mut r, 1100.0, 720.0)
     assert d.w.scroll_of(body()) == 0.0
+    // The card was given the keyboard as it opened.
+    d.focus(mut r, card_id())
     let view = r.s.garden.view()
     d.key(mut r, .Down)
     assert d.w.scroll_of(body()) == app.kit.CARD_STEP
@@ -200,7 +207,7 @@ test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not
     assert d.w.scroll_of(body()) == 0.0
     // The garden was not moved by any of them.
     assert r.s.garden.view() == view
-    assert r.s.collection.keys.len() == 0
+    assert r.s.card_focus.keys.len() == 0
 }
 
 test "the composer's line opens the card at its Lucky visitors part, and again when it is already open" {
@@ -219,6 +226,7 @@ test "the composer's line opens the card at its Lucky visitors part, and again w
     assert d.w.scroll_of(body()) > 0.0
     let was = d.w.scroll_of(body())
     // Scrolled away and asked for again: it comes back, and the card stays open.
+    d.focus(mut r, card_id())
     d.key(mut r, .Home)
     assert d.w.scroll_of(body()) == 0.0
     d.send(mut r, .Collection(.Lucky))
@@ -238,7 +246,7 @@ test "Escape and the close button close the card" {
     assert r.s.panel is .None
     // Shut, it keeps no key.
     d.send(mut r, .Collection(.Key(.Down)))
-    assert r.s.collection.keys.len() == 0
+    assert r.s.card_focus.keys.len() == 0
 }
 
 test "a garden that is not read yet shows every species as not found" {

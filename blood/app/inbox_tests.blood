@@ -489,6 +489,8 @@ test "what the store refuses is said under its own session, which stays as it wa
 test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not the garden, while no form holds them" {
     let r = rig(.Inbox, "")
     let d = desk(mut r, 1100.0, 520.0)
+    // The card was given the keyboard as it opened.
+    d.focus(mut r, card_id())
     let view = r.s.garden.view()
     assert d.w.scroll_of(body()) == 0.0
     d.key(mut r, .Down)
@@ -505,7 +507,7 @@ test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not
     d.key(mut r, .Up)
     d.key(mut r, .Left)
     d.key(mut r, .Right)
-    assert r.s.garden.view() == view && r.s.inbox.keys.len() == 0
+    assert r.s.garden.view() == view && r.s.card_focus.keys.len() == 0
     // How far a key goes: a step, a page short of one step, the ends.
     assert app.kit.card_key_to(.Down, 0.0, 300.0) == 40.0 && app.kit.card_key_to(.Up, 30.0, 300.0) == 0.0
     // A page is all but a step of what is in sight, and seven eighths of a body under 320, as a browser's is.
@@ -601,7 +603,7 @@ test "the list is read again when the garden changes, and another garden starts 
     assert r.s.panel is .None
     d.send(mut r, .News(.Read))
     d.send(mut r, .Inbox(.Key(.Down)))
-    assert r.s.inbox.keys.len() == 0
+    assert r.s.card_focus.keys.len() == 0
 }
 
 test "a long name in any script is cut to its row, and the card holds in the smallest window and in one too small for it" {
@@ -743,4 +745,33 @@ test "a form opened with the pointer starts right under the session's time, and 
     assert d.w.focused() == form_id("inb-1", "go") && !d.w.focus_visible()
     d.key(mut r, .Tab)
     assert d.w.focused() == form_id("inb-1", "cancel") && d.w.focus_visible()
+}
+
+fn panned(mut r: Rig, move m: app.Msg, move cmds: ui.Cmds<app.Msg>) -> ui.Cmds<app.Msg> {
+    let pans = m is .Hand(h) && h is .Pan
+    let after = rig_on(mut r, move m, move cmds)
+    if pans { r.s.notes.said = "panned" }
+    move after
+}
+
+test "a card keeps the arrows while the keyboard is in it, and the garden has them after a press on the garden" {
+    for panel in [app.Panel.Inbox, app.Panel.Collection, app.Panel.Rules, app.Panel.Settings, app.Panel.Stats] {
+        let r = rig(panel, "")
+        let d = desk(mut r, 1100.0, 720.0)
+        d.focus(mut r, r.s.card_id())
+        assert r.s.card_focus.inside
+        for shift in [false, true] {
+            d.w.input_with(mut r, .Key { key: .Left, mods: ui.Mods { shift } }, rig_draw, panned)
+            d.show(mut r)
+            assert r.s.notes.said != "panned"
+        }
+        // Stats leaves the garden only the strip beside the composer.
+        let (x, y): (f32, f32) = if panel is .Stats { (90.0, 690.0) } else { (300.0, 300.0) }
+        d.w.input_with(mut r, .Down { x, y }, rig_draw, rig_on)
+        d.w.input_with(mut r, .Up { x, y }, rig_draw, rig_on)
+        d.show(mut r)
+        assert r.s.card_open() && !r.s.card_focus.inside
+        d.w.input_with(mut r, .Key { key: .Left }, rig_draw, panned)
+        assert r.s.notes.said == "panned"
+    }
 }

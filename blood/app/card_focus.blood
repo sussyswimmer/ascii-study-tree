@@ -14,7 +14,7 @@ pub struct State {
     pub back: ui.Id = ui.Id.none()
     /// Who was just given it by a press of the pointer, which shows no ring.
     pub quiet: ui.Id = ui.Id.none()
-    /// What the keys asked of the open card's list since the last look (Rules and Stats).
+    /// What the keys asked of the open card's list since the last look.
     pub keys: Vec<app.kit.CardKey> = []
     /// What the pointer held down when the window was last looked at, and whether the button noted last was set off by the pointer.
     pub held: ui.Id = ui.Id.none()

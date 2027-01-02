@@ -174,7 +174,7 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     }
     if app.field_ring.look(mut s, w) { side = true }
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
-    if app.inbox.follow(mut s, mut w, t_ns) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) || app.card_focus.scroll(mut s, mut w, t_ns) { return true }
+    if app.inbox.follow(mut s, w) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) || app.card_focus.scroll(mut s, mut w, t_ns) { return true }
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }
     let at = w.focused()
     if at == s.focus_seen { return side }

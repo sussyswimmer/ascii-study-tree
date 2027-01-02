@@ -51,8 +51,6 @@ pub struct State {
     pub menu_of: str = ""
     /// The session whose list of subjects is to open at the window's next turn, by its button.
     pub menu_due: str = ""
-    /// What the keys asked of the card since the window's last turn.
-    pub keys: Vec<app.kit.CardKey> = []
     pub pending: Vec<Pending> = []
     pub asked: u64 = 0
 }
@@ -149,7 +147,6 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     let _ = cmds.len()
     s.inbox.problem = ""
     s.inbox.said = ""
-    s.inbox.keys.clear()
     s.inbox.menu = app.kit.MenuState {}
     s.inbox.menu_of = ""
     s.inbox.menu_due = ""
@@ -482,7 +479,7 @@ priv fn menu_for(s: app.State, id: str) -> Option<(Vec<rules.Subject>, str)> {
 
 /// What lies over everything while the card is open: the keys it keeps from the garden, and a form's list of subjects.
 pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    app.kit.card_keys(mut v, "keys", in_key)
+    if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
     if !s.inbox.menu.open { return }
     let .Some((live, pick)) = menu_for(s, s.inbox.menu_of) else { return }
     let label = if s.inbox.item(s.inbox.menu_of).mode is .Plant { "Plant as" } else { "Subject" }
@@ -536,7 +533,7 @@ priv fn act(mut s: app.State, id: str, action: rules.InboxAction, words: str, su
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     match move m {
         .Close => cmds.send(app.Msg.Close)
-        .Key(k) => { if s.panel is .Inbox { s.inbox.keys.push(k) } }
+        .Key(k) => app.card_focus.ask(mut s, k)
         .Plant(id) => {
             app.card_focus.note(mut s, act_id(id, "plant"), [])
             let .Some(g) = s.read else { return }
@@ -632,16 +629,12 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     }
 }
 
-/// After a turn of the window: the card's list is scrolled as the keys asked, and a form's list of subjects opens by its button. Called
-/// where the window can be reached. True when something changed that is to be drawn.
-pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
-    let keys = std.mem.take(mut s.inbox.keys)
+/// After a turn of the window: a form's list of subjects opens by its button. Called where the window can be reached. True when
+/// something changed that is to be drawn.
+pub fn follow(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
     let due = std.mem.take(mut s.inbox.menu_due)
     if !(s.panel is .Inbox) { return false }
     let moved = false
-    for k in keys {
-        if app.kit.card_scroll(mut w, card_id(), k, t_ns) { moved = true }
-    }
     if due != "" {
         if menu_for(s, due) is .Some((live, pick)) {
             if w.rect_of(select_id(due)) is .Some(r) {
