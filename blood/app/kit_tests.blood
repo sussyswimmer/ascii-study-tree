@@ -570,3 +570,9 @@ test "a tick box is a grey well with an edge until it is ticked, then all fill; 
     assert tick_fixed(id).bg == .Some(ui.Color.from_rgb(0x757575u32, 1.0)) && tick_fixed(id).border_w == 0.0
     assert TICK_W == 0.16
 }
+
+test "a word in a row of cells has the next 64th over its width, as a page gives it" {
+    assert up_64(33.4375) == 33.453125
+    assert up_64(15.6625) == 15.671875
+    assert up_64(28.7) == 28.703125
+}
