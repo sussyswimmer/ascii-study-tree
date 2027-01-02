@@ -295,7 +295,8 @@ pub struct Led {
 @derive(Copy, Eq)
 pub enum Mark { None, Full, Hollow }
 
-const MARK_D: f32 = 7.0
+/// The mark is as wide as the original's, a dot of the garden's hand at nine points.
+pub const MARK_D: f32 = 5.4
 
 /// The words as they are broken: what stands beside the lead on the first line, and what wraps under it.
 pub fn led_break<Msg>(mut v: ui.View<Msg>, rest: str, font: ui.Font, left: f32) -> (str, str) {

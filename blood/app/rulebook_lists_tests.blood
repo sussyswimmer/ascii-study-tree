@@ -472,6 +472,10 @@ test "rules card: Add stands 4 under the last rule, and the form in its place 6 
     assert app.rulebook_form.PAD == 12.0 && app.rulebook_form.HINT_OVER == 6.0
 }
 
+test "rules card: the blocklist's mark is 5.4 wide, as the round letter the original marks it with" {
+    assert app.rulebook_parts.MARK_D == 5.4
+}
+
 test "rules card: the first heading has 2 over it, and the lists 4 under their rows" {
     assert FIRST_AIR == 2.0 && LIST_UNDER == 4.0 && NEW_OVER == 6.0
 }
