@@ -187,7 +187,12 @@ test "a subject dragged down its section drops where the line shows, and the pre
         assert false
         return
     }
-    assert mark.h == 2.0 && mark.x == 18.0 && mark.w == app.theme.SIDE - 36.0
+    // Ten from each side of the sidebar, as wide as the rows it lies between.
+    assert mark.h == 2.0 && mark.x == 10.0 && mark.w == app.theme.SIDE - 20.0
+    // The row in hand shows no "..." of its own: the pointer has left it, and only a press gave it the keyboard.
+    assert app.sidebar_side.left_by_hand(false, false, true, false)
+    assert !app.sidebar_side.left_by_hand(true, false, true, false) && !app.sidebar_side.left_by_hand(false, true, true, false)
+    assert !app.sidebar_side.left_by_hand(false, false, true, true)
     assert (mark.y + 1.0 - foot(r, app.sidebar.row_main_id(r.s, "sub-3"))).abs() <= 1.0
     r.input(.Up { x, y })
     assert !r.s.sidebar.dragging()

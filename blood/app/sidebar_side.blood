@@ -486,7 +486,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                         if d.aim is .Some(a) {
                             let l = s.sidebar.list
                             if a.y >= l.y - 1.0 && a.y <= l.y + l.h + 1.0 {
-                                let at = v.style(ui.Style { pad: ui.Insets { left: 18.0, top: (a.y - 1.0).round(), right: 18.0, bottom: 0.0 } })
+                                let at = v.style(ui.Style { pad: ui.Insets { left: DROP_SIDE, top: (a.y - 1.0).round(), right: DROP_SIDE, bottom: 0.0 } })
                                 v.col("drop", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
                                     v.decorative()
                                     let ink = v.style(ui.Style { bg: .Some(app.theme.ink()) })
