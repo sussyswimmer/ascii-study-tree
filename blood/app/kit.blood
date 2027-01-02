@@ -1120,22 +1120,23 @@ pub fn MenuState.on(mut s: MenuState, m: MenuMsg, items: [MenuItem]) -> Option<u
     .None
 }
 
-/// Where a menu of this size stands in a window, from where it was asked for: kept 8 from the edges, and above the place when there is no
-/// room below it.
+/// Where the outer corner of a menu stands in a window, from where it was asked for: kept 8 from the edges, and above the place when there is no
+/// room below it. `w` and `h` are its size with the hairline round it, which a page draws outside the menu, so only what is inside it is placed.
 pub fn menu_place(x: f32, y: f32, w: f32, h: f32, window_w: f32, window_h: f32) -> (f32, f32) {
-    let right = window_w - w - 8.0
+    let tall = h - 2.0
+    let right = window_w - (w - 2.0) - 8.0
     let px = if x > right { right } else { x }
     let px = if px < 8.0 { 8.0 } else { px }
-    let below = y + h <= window_h - 8.0
-    let py = if below { y } else if y - h < 8.0 { 8.0 } else { y - h }
-    (px.round(), py.round())
+    let below = y + tall <= window_h - 8.0
+    let py = if below { y } else if y - tall < 8.0 { 8.0 } else { y - tall }
+    (px.round() - 1.0, py.round() - 1.0)
 }
 
 /// The room an entry's words have in a menu `w` wide.
 priv fn item_room(w: f32, it: MenuItem) -> f32 { w - MENU_INSET - (if it.checked { 22.0 } else { 0.0 }) }
 
-/// How tall a menu this long stands: no taller than the window less 8 at each end. What does not fit is scrolled to.
-pub fn menu_height(h: f32, window_h: f32) -> f32 { h.min((window_h - 16.0).max(MENU_ITEM_H)) }
+/// How tall a menu this long stands with its hairline: no taller inside it than the window less 8 at each end. What does not fit is scrolled to.
+pub fn menu_height(h: f32, window_h: f32) -> f32 { h.min((window_h - 14.0).max(MENU_ITEM_H)) }
 
 /// After a turn of the window: the entry the keys have just moved to is brought into sight in the menu drawn at `id`. True when the menu moved.
 pub fn MenuState.follow<Msg>(mut s: MenuState, mut w: ui.Scene<Msg>, id: ui.Id, t_ns: u64) -> bool {
@@ -1180,7 +1181,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
     let title_h: f32 = if title == "" { 0.0 } else { 30.0 }
     let h = n.to_f32() * MENU_ITEM_H + 8.0 + title_h + 2.0
     let h = menu_height(h, vp.h)
-    let (px, py) = menu_place(state.x - 1.0, state.y - 1.0, w + 2.0, h, vp.w, vp.h)
+    let (px, py) = menu_place(state.x, state.y, w + 2.0, h, vp.w, vp.h)
     let over = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, send(.Close { refocus: true }))
@@ -1267,7 +1268,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
     let title_h: f32 = if title == "" { 0.0 } else { 30.0 }
     let h = n.to_f32() * MENU_ITEM_H + 8.0 + title_h + 2.0 + more.extra_h
     let h = menu_height(h, vp.h)
-    let (px, py) = menu_place(state.x - 1.0, state.y - 1.0, w + 2.0, h, vp.w, vp.h)
+    let (px, py) = menu_place(state.x, state.y, w + 2.0, h, vp.w, vp.h)
     let over = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack(key, ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         v.key(.Escape, ui.Mods {}, send(.Close { refocus: true }))

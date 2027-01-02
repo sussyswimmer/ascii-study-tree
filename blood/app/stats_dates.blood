@@ -178,7 +178,7 @@ priv fn in_calendar(m: Msg) -> app.stats.Msg { app.stats.Msg.Calendar(m) }
 pub fn draw(mut v: ui.View<app.stats.Msg>, c: Calendar, x: f32, y: f32, today: str) {
     if !c.open || !base.zone.is_date(c.month) { return }
     let vp = v.vp()
-    let (px, py) = app.kit.menu_place(x - 1.0, y - 1.0, W, H, vp.w, vp.h)
+    let (px, py) = app.kit.menu_place(x, y, W, H, vp.w, vp.h)
     let over = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack("calendar", ui.Box { style: over, w: .Fill, h: .Fill }) { mut v =>
         let none = ui.Mods {}

@@ -486,12 +486,13 @@ test "a menu opens on its first entry that can be chosen and steps over the ones
     assert MenuState.open_at(0.0, 0.0, only).at == 1
 }
 
-test "a menu stays inside the window" {
-    assert menu_place(40.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 50.0)
-    assert menu_place(600.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (428.0, 50.0)
-    assert menu_place(-20.0, 50.0, 204.0, 150.0, 640.0, 480.0) == (8.0, 50.0)
-    assert menu_place(40.0, 400.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 250.0)
-    assert menu_place(40.0, 100.0, 204.0, 460.0, 640.0, 480.0) == (8.0 + 32.0, 8.0)
+test "a menu stays inside the window, 8 from its edges inside its hairline, and one that opens upward ends where it was asked for" {
+    assert menu_place(41.0, 51.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 50.0)
+    assert menu_place(600.0, 51.0, 204.0, 150.0, 640.0, 480.0) == (429.0, 50.0)
+    assert menu_place(-20.0, 51.0, 204.0, 150.0, 640.0, 480.0) == (7.0, 50.0)
+    // Upward: 148 tall inside the hairline, so its foot is at 400 and the hairline under it there.
+    assert menu_place(41.0, 400.0, 204.0, 150.0, 640.0, 480.0) == (40.0, 251.0)
+    assert menu_place(41.0, 100.0, 204.0, 460.0, 640.0, 480.0) == (40.0, 7.0)
 }
 
 test "an open menu takes the keys and the pointer: arrows move, Enter chooses, Escape and a press outside close it" {
