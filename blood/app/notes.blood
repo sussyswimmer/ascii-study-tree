@@ -30,6 +30,12 @@ pub struct State {
     pub waiting: str = ""
     /// Whether this launch has said that the window titles were lost. Another garden does not make it be said again.
     pub lost_told: bool = false
+    /// Where the pointer rests on the streak; none off it.
+    pub streak_at: Option<(f32, f32)> = .None
+    /// Counts the pointer's moves there: only the last one's rest brings the slip with the best streak.
+    pub streak_moves: i64 = 0
+    /// Whether that slip shows, until the pointer leaves the streak.
+    pub streak_tip: bool = false
 }
 
 pub fn State.new() -> State { State {} }
@@ -40,6 +46,12 @@ pub enum Msg {
     Next(i64)
     /// The note with this number takes a step of its fade.
     Fade(i64)
+    /// The pointer is on the streak, there.
+    StreakOver { x: f32, y: f32 }
+    /// It left, or pressed.
+    StreakOut
+    /// It has rested since the move with this number.
+    StreakRest(i64)
 }
 
 // ---- what other screens ask of the notes ----
@@ -144,9 +156,42 @@ priv fn draw_line(s: app.State, g: rules.Garden, mut v: ui.View<Msg>, ghost: boo
         if ghost { v.decorative() } else { v.describe_label("${line.streak}, ${line.best.lower()}, today ${line.day}") }
         let font = ui.Font { line_height: LINE_H, trim_line_height: false, ..app.theme.mono(12.0) }
         app.kit.text(mut v, "streak", line.streak, app.theme.text(font, app.theme.ink2()))
+        // Only the streak hears the pointer: the rest of the line lets it through to the garden.
+        if !ghost { v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Down), streak_hover) }
         let sep = v.style(ui.Style { pad: ui.Insets.xy(LINE_PAD_X, 0.0), color: .Some(app.theme.ink3()), font })
         v.text("dot", "\u{00b7}", sep)
         app.kit.text(mut v, "day", line.day, app.theme.text(font, app.theme.ink()))
+    }
+}
+
+priv fn streak_hover(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Move => .Send(.StreakOver { x: e.rect.x + e.x, y: e.rect.y + e.y })
+        .Leave | .Down { button: _, clicks: _ } => .Send(.StreakOut)
+        _ => .Pass
+    }
+}
+
+/// How long the pointer rests on the streak before the best one shows, and how far under the pointer the slip stands.
+priv const TIP_MS: i64 = 500
+priv const TIP_UNDER: f32 = 18.0
+
+/// The best streak, in a slip by the pointer that rests on the streak. A screen reader has it from the line itself.
+priv fn draw_tip(s: app.State, g: rules.Garden, mut v: ui.View<Msg>) {
+    let .Some(at) = s.notes.streak_at else { return }
+    if !s.notes.streak_tip || !s.has_top_line() { return }
+    let words = rules.shell_onboard.top_line(g.today, g.streak).best
+    let font = ui.Font { line_height: 20.0, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }
+    // Whole inside the window, with the room the top line keeps from its edge.
+    let wide = (app.faces.width(mut v, words, font) + 24.0).ceil()
+    let left = at.0.min(v.vp().w - LINE_RIGHT - wide).max(app.theme.RAIL).round()
+    let place = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left, top: (at.1 + TIP_UNDER).round(), right: 0.0, bottom: 0.0 } })
+    v.col("streak-tip", ui.Box { style: place, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let slip = v.style(ui.Style { pad: ui.Insets.xy(11.0, 5.0), radius: app.theme.R_CTL, ..app.theme.card() })
+        v.row("slip", ui.Box { style: slip, w: .Hug, h: .Fixed(30.0), align: .Center }) { mut v =>
+            app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+        }
     }
 }
 
@@ -175,6 +220,7 @@ pub fn draw_slips(s: app.State, mut v: ui.View<Msg>, push: f32) {
     let .Some(g) = s.read else { return }
     if s.onboarding.up || s.opening is .Wait { return }
     let vp = v.vp()
+    draw_tip(s, g, mut v)
     if head(s) is .Some(n) {
         let shared = app.strip(s.beside(), vp.w)
         let lined = s.has_top_line()
@@ -212,6 +258,24 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Fade(n) => {
             if s.notes.queue.len() > 0 && s.notes.queue[0].n == n {
                 s.notes.faded += 1
+                s.owed = true
+            }
+        }
+        .StreakOver { x, y } => {
+            // A slip that shows stays where it came up, as the pointer goes on over the words.
+            if s.notes.streak_tip { return }
+            s.notes.streak_at = .Some((x, y))
+            s.notes.streak_moves += 1
+            cmds.after(std.time.millis(TIP_MS), app.Msg.Notes(.StreakRest(s.notes.streak_moves)))
+        }
+        .StreakOut => {
+            s.notes.streak_at = .None
+            if s.notes.streak_tip { s.owed = true }
+            s.notes.streak_tip = false
+        }
+        .StreakRest(n) => {
+            if s.notes.streak_at is .Some(_) && n == s.notes.streak_moves && !s.notes.streak_tip {
+                s.notes.streak_tip = true
                 s.owed = true
             }
         }

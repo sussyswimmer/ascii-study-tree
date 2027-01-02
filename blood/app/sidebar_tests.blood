@@ -1007,3 +1007,23 @@ test "the pointer is a hand over what can be pressed, a bar over the field and a
     r.show()
     assert r.w.cursor() == ui.PointerCursor.Default
 }
+
+test "the pointer that rests on the streak brings the best one, and takes it away as it goes" {
+    let r = rig()
+    r.settle()
+    let tip = ui.key("root").child("slips").child("streak-tip").child("slip")
+    let (x, y) = r.mid(ui.key("root").child("line").child("notes").child("line").child("streak"))
+    r.move_to(x, y)
+    r.wait(300)
+    assert !r.there(tip)
+    // Still moving: the rest starts again.
+    r.move_to(x + 2.0, y)
+    r.wait(300)
+    assert !r.there(tip)
+    r.wait(300)
+    let .Some(at) = r.w.rect_of(tip) else { assert false; return }
+    assert at.y > y && at.x + at.w <= app.WINDOW_W
+    r.move_to(600.0, 300.0)
+    r.wait(50)
+    assert !r.there(tip)
+}

@@ -288,8 +288,10 @@ test "the top line says the streak and today against the goal, and moves left of
     let .Some(r) = d1.w.rect_of(line) else { assert false; return }
     assert r.y == 10.0 && (r.x + r.w - (WINDOW_W - 14.0)).abs() <= 0.5
     assert d1.w.a11y.speak(line).starts_with("streak 6, best streak 9, today 1:12 / 2:00")
-    // A press on the line goes through it to the garden.
+    // The streak keeps the pointer, for its slip. A press on the rest of the line goes through it to the garden.
     d1.click(mut s, r.x + 10.0, r.y + 8.0)
+    assert s.garden.heard() == 0
+    d1.click(mut s, r.x + r.w - 12.0, r.y + 8.0)
     assert s.garden.heard() == 1
     // Beside a card it stands the card's width and 16 further left.
     s.panel = .Settings
