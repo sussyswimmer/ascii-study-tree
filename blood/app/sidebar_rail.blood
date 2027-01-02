@@ -51,7 +51,8 @@ priv fn near(g: rules.Garden, live: [u64], i: u64) -> Near {
 priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Rail, near: Near, current: bool, h: f32, face: |mut ui.View<app.sidebar.Msg>, bool| -> ()) {
     v.stack("b", ui.Box { w: .Fixed(BUTTON_W), h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        // The ring of what is open stands round the button, as everywhere; any other's is drawn inside it.
+        let st = v.style(ui.Style { focus_for: if current { id } else { ui.NO_KEY }, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, app.sidebar.Msg.RailKey(what.clone()))
         v.cursor(.Pointer)
         if near.back is .Some(to) { v.on_key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.RailTab(to.clone())) }
@@ -72,6 +73,7 @@ priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Ra
             v.decorative()
             face(mut v, lit)
         }
+        if !current { app.kit.ring_inside(mut v, id) }
     }
 }
 
@@ -232,9 +234,12 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
                 v.decorative()
                 let pressed = s.sidebar.rail_down is .Some(_) && s.sidebar.rail_what == app.sidebar.Rail.Opener
                 let lit = app.sidebar.on_mark(s)
-                let face = v.style(ui.Style { focus_for: app.sidebar.opener_id(), radius: app.theme.R_CTL, bg: .Some(if pressed { app.theme.press() } else if lit { app.theme.hover() } else { ui.Color.clear() }) })
-                v.col("box", ui.Box { style: face, w: .Fixed(BUTTON_W), h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                    app.kit.text(mut v, "glyphs", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+                let face = v.style(ui.Style { radius: app.theme.R_CTL, bg: .Some(if pressed { app.theme.press() } else if lit { app.theme.hover() } else { ui.Color.clear() }) })
+                v.stack("box", ui.Box { style: face, w: .Fixed(BUTTON_W), h: .Fill }) { mut v =>
+                    v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        app.kit.text(mut v, "glyphs", "\\|/", app.theme.text(app.theme.mono(13.0), app.theme.ink()))
+                    }
+                    app.kit.ring_inside(mut v, app.sidebar.opener_id())
                 }
             }
             // Today against its goal, in the slot the sidebar's own line takes. The top line and the sidebar say the figures.
@@ -344,6 +349,8 @@ pub fn draw_tip(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
         let under = if sp.what is .Opener { app.sidebar.on_mark(s) } else { v.is_hovered(id) }
         let shown = under || (s.sidebar.focus_keys && s.sidebar.focus == id)
         if !shown { continue }
+        // The mark has no slip: the sidebar it opens says what it is.
+        if sp.what is .Opener { continue }
         let words = name_of(s, sp.what)
         if words == "" { continue }
         let font = ui.Font { line_height: 20.0, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }

@@ -424,3 +424,27 @@ test "the lists stay where they are when a menu gives the keyboard back to a row
         }
     }
 }
+
+test "a row and a head wear the focus ring inside their own box, and a head's small buttons show one by one" {
+    let r = app.sidebar.rig()
+    r.hover_open()
+    // The ring is drawn round a shape that far inside the row that its outer edge is the row's own, as a page draws it there.
+    let row = app.sidebar.row_id(r.s, "sub-1").child("main")
+    let .Some(box) = r.w.rect_of(row.child("action")) else { assert false; return }
+    let .Some(at) = r.w.rect_of(row.child("ring").child("at")) else { assert false; return }
+    assert at.x == box.x + app.kit.RING_IN && at.y == box.y + app.kit.RING_IN
+    assert at.w == box.w - 2.0 * app.kit.RING_IN && at.h == box.h - 2.0 * app.kit.RING_IN
+    let head = app.sidebar.group_id("sec-1").child("head").child("main")
+    let .Some(hb) = r.w.rect_of(head.child("action")) else { assert false; return }
+    let .Some(ha) = r.w.rect_of(head.child("ring").child("at")) else { assert false; return }
+    assert ha.x == hb.x + app.kit.RING_IN && ha.w == hb.w - 2.0 * app.kit.RING_IN && ha.h == hb.h - 2.0 * app.kit.RING_IN
+    // The "..." and the "+" keep their ring round them: they have no shape laid inside.
+    assert !r.there(app.sidebar.row_id(r.s, "sub-1").child("tail").child("more").child("ring"))
+    // A head's small button shows under the pointer, while its own menu is open, or with the keys on the button itself: the keys on
+    // the head's name show neither, and a press that left the keyboard on a button shows nothing once the pointer has gone.
+    assert app.sidebar_side.head_tool_shows(true, false, false, false)
+    assert app.sidebar_side.head_tool_shows(false, true, false, false)
+    assert app.sidebar_side.head_tool_shows(false, false, true, true)
+    assert !app.sidebar_side.head_tool_shows(false, false, false, true)
+    assert !app.sidebar_side.head_tool_shows(false, false, true, false)
+}

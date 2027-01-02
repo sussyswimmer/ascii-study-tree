@@ -762,6 +762,25 @@ test "Tab goes through every badge of the rail, and back, scrolling the list as 
     assert r.w.focused() == rail_button("rules")
 }
 
+test "the mark has no slip beside it, and a rail button wears its focus ring inside its own box" {
+    let r = rig()
+    r.key(.Tab)
+    r.turn()
+    assert r.w.focused() == opener_id() && r.w.focus_visible()
+    assert !r.there(app.over_at("nav-over").child("tip"))
+    r.key(.Tab)
+    r.turn()
+    assert r.there(app.over_at("nav-over").child("tip"))
+    // The ring is drawn round a shape that far inside the button that its outer edge is the button's own.
+    let b = rail_id().child("in").child("stats").child("box").child("b")
+    let .Some(box) = r.w.rect_of(b.child("action")) else { assert false; return }
+    let .Some(at) = r.w.rect_of(b.child("ring").child("at")) else { assert false; return }
+    assert at.x == box.x + app.kit.RING_IN && at.y == box.y + app.kit.RING_IN && at.w == box.w - 2.0 * app.kit.RING_IN && at.h == box.h - 2.0 * app.kit.RING_IN
+    let .Some(m) = r.w.rect_of(mark_id()) else { assert false; return }
+    let .Some(ma) = r.w.rect_of(mark_id().child("ring").child("at")) else { assert false; return }
+    assert ma.x == m.x + app.kit.RING_IN && ma.w == m.w - 2.0 * app.kit.RING_IN
+}
+
 test "the keyboard comes to the rail once, at its head, and a press on the rail's bare ground presses nothing" {
     let r = rig()
     r.key(.Tab)

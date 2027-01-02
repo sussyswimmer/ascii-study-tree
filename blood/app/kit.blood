@@ -293,6 +293,20 @@ pub fn icon_sized<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, in
 
 /// A square button that holds one icon and is named by `label`. `on` shows it held down (a pin that is set).
 /// Its focus and its action are on the child "action".
+/// How far inside a button's box the shape stands that its focus ring is drawn round, so the ring's outer edge is the box's own.
+pub const RING_IN: f32 = 3.5
+
+/// Where a button in a tight place wears its focus ring: just inside its own box, as a page draws it there, and not round it where the
+/// next button or the window's edge would cut it. Laid over the button in its stack; the pointer passes through.
+pub fn ring_inside<Msg>(mut v: ui.View<Msg>, id: ui.Id) {
+    let at = v.style(ui.Style { pad: ui.Insets.all(RING_IN) })
+    v.col("ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { focus_for: id })
+        v.rect("at", ui.Box { style: st, w: .Fill, h: .Fill })
+    }
+}
+
 pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, move msg: Msg) {
     icon_button_sized(mut v, key, label, which, on, app.theme.ICON_BTN, app.theme.ICON_BTN, move msg)
 }
@@ -301,10 +315,11 @@ pub fn icon_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, 
 pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, w: f32, h: f32, move msg: Msg) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
+        let st = v.style(app.theme.icon_button(on))
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.cursor(.Pointer)
         v.describe_label(label)
+        ring_inside(mut v, id)
         let lit = on || v.is_hovered(id)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
@@ -318,11 +333,12 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: 
 pub fn icon_button_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: Icon, on: bool, w: f32, h: f32, move msg: Msg, hooks: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
+        let st = v.style(app.theme.icon_button(on))
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.cursor(.Pointer)
         v.describe_label(label)
         hooks(mut v)
+        ring_inside(mut v, id)
         let lit = on || v.is_hovered(id)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
@@ -952,15 +968,16 @@ pub struct Row {
 pub fn nav_row(h: f32, current: bool) -> Row { Row { h, gap: 13.0, pad_left: 9.0, pad_right: 12.0, current } }
 
 /// A row that can be picked, named `label`. `face` draws what it shows (a dot, the name, a figure), which is decoration: the name is the
-/// row's. Its focus and its action are on the child "action".
+/// row's. Its focus and its action are on the child "action"; its focus ring lies just inside its box, as a page draws a row's.
 pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move msg: Msg, face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(spec.h) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.cursor(.Pointer)
         v.describe_label(label)
         if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        ring_inside(mut v, id)
         let pad = v.style(ui.Style { pad: ui.Insets { left: spec.pad_left, top: 0.0, right: spec.pad_right, bottom: 0.0 } })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: spec.gap, align: .Center }) { mut v =>
             v.decorative()
@@ -981,12 +998,13 @@ pub fn row_name<Msg>(mut v: ui.View<Msg>, key: str, words: str, current: bool) {
 pub fn list_row_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move msg: Msg, hooks: |mut ui.View<Msg>| -> (), face: |mut ui.View<Msg>| -> ()) {
     v.stack(key, ui.Box { w: .Fill, h: .Fixed(spec.h) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
+        let st = v.style(ui.Style { pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.cursor(.Pointer)
         hooks(mut v)
         v.describe_label(label)
         if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        ring_inside(mut v, id)
         let pad = v.style(ui.Style { pad: ui.Insets { left: spec.pad_left, top: 0.0, right: spec.pad_right, bottom: 0.0 } })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: spec.gap, align: .Center }) { mut v =>
             v.decorative()

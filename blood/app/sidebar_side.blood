@@ -126,6 +126,40 @@ priv fn tools_show(mut v: ui.View<app.sidebar.Msg>, s: app.State, here: ui.Id, i
     false
 }
 
+/// A row's or a head's small button, "..." or "+": `MORE` square, quieter than a panel's icon buttons until the pointer is on it, then
+/// on the pressed ground. An open menu under it changes nothing but that it shows. Its focus ring stands round it, as a page's does,
+/// and `light` is how much of it shows. The press, the focus and the name are the child "action".
+priv fn more_button(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which: app.kit.Icon, light: f32, move msg: app.sidebar.Msg, hooks: |mut ui.View<app.sidebar.Msg>| -> ()) {
+    let whole = v.style(ui.Style { opacity: light })
+    v.stack(key, ui.Box { style: whole, w: .Fixed(MORE), h: .Fixed(MORE) }) { mut v =>
+        let id = v.scope_id().child("action")
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.press()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        hooks(mut v)
+        let lit = v.is_hovered(id)
+        v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() })
+        }
+    }
+}
+
+/// Whether one of a section head's small buttons shows: with the pointer on the head, while its own menu is open, or with the keyboard
+/// on the button itself by the keys. The head's own focus shows neither, as in the original.
+pub fn head_tool_shows(under: bool, menu_open: bool, own_focus: bool, keys: bool) -> bool { under || menu_open || (own_focus && keys) }
+
+/// Whether a press of the pointer alone left the keyboard in a row the pointer has gone from: the row's figure stays away and its
+/// buttons do not show, as with a row that is being dragged.
+pub fn left_by_hand(under: bool, menu_open: bool, focused: bool, keys: bool) -> bool { !under && !menu_open && focused && !keys }
+
+/// The light of a button that is not shown: too little to see on the ground, enough for it to be there.
+pub const UNSEEN: f32 = 0.002
+/// How far the drop line keeps from the sidebar's sides.
+pub const DROP_SIDE: f32 = 10.0
+/// How far a row's figure is lifted.
+pub const FIG_LIFT: f32 = 1.0
+
 /// A hidden button still takes the keyboard, and shows as soon as it has it.
 priv fn shown(on: bool) -> f32 { if on { 1.0 } else { 0.004 } }
 
@@ -150,6 +184,7 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
         let here = v.scope_id()
         let more = here.child("tail").child("more").child("action")
         let tools = tools_show(mut v, s, here, [here.child("main").child("action"), more], menu_open)
+        let bare = tools && left_by_hand(v.hover_within(here), menu_open, true, s.sidebar.focus_keys)
         let label = if x.archived { "${x.name}, archived" } else { row_label(x, studying, s.desktop.mac) }
         let spec = app.kit.Row { h: app.theme.ROW_H, gap: 6.0, pad_left: 10.0, pad_right: 10.0, current }
         app.kit.list_row_hooked(mut v, "main", label, spec, app.sidebar.Msg.Pick(.Subject(x.id.clone())), { (mut v: ui.View<app.sidebar.Msg>) -> () =>
@@ -173,10 +208,10 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
             app.faces.write_name(mut v, "name", name, v.style(app.faces.styled(app.theme.text(font, ink), name)))
             if fig != "" { figure(mut v, "fig", fig, if tools { ui.Color.clear() } else if studying { app.theme.ink() } else { app.theme.ink3() }) }
         })
-        let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: MORE_PAD, bottom: 0.0 }, opacity: shown(tools) })
+        let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: MORE_PAD, bottom: 0.0 }, opacity: shown(tools && !bare) })
         v.row("tail", ui.Box { style: at, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             v.spacer("lead", .Fill, .Fixed(0.0))
-            app.kit.icon_button_hooked(mut v, "more", "More for ${x.name}", .More, menu_open, MORE, MORE, app.sidebar.Msg.Menu { of: .Subject(x.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            more_button(mut v, "more", "More for ${x.name}", .More, 1.0, app.sidebar.Msg.Menu { of: .Subject(x.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                 if menu_open { v.describe(ui.EXPANDED, "") }
             })
         }
@@ -217,7 +252,6 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
             let menu_open = s.sidebar.menu == app.sidebar.MenuFor.Section(sec.id.clone())
             let add = here.child("tools").child("add").child("action")
             let more = here.child("tools").child("more").child("action")
-            let tools = tools_show(mut v, s, here, [here.child("main").child("action"), add, more], menu_open)
             let spec = app.kit.Row { h: HEAD_MAIN_H, gap: 8.0, pad_left: 11.0, pad_right: 6.0 }
             app.kit.list_row_hooked(mut v, "main", head_label(sec.name, subjects.len(), s.desktop.mac), spec, app.sidebar.Msg.Pick(.Section(sec.id.clone())), { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                 grip(mut v, .Section(sec.id.clone()), .Section(sec.id.clone()))
@@ -232,10 +266,13 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
                 let st = v.style(app.faces.styled(app.theme.text(font, if lit { app.theme.ink() } else { app.theme.ink3() }), name))
                 app.faces.write_name(mut v, "name", name, st)
             })
-            let hide = v.style(ui.Style { opacity: shown(tools) })
-            v.row("tools", ui.Box { style: hide, w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                app.kit.icon_button_sized(mut v, "add", "Add subject to ${sec.name}", .Plus, false, MORE, MORE, app.sidebar.Msg.Begin(.AddSubject(.Some(sec.id.clone()))))
-                app.kit.icon_button_hooked(mut v, "more", "More for ${sec.name}", .More, menu_open, MORE, MORE, app.sidebar.Msg.Menu { of: .Section(sec.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
+            let under = v.hover_within(here)
+            let keys = s.sidebar.focus_keys
+            let add_on = head_tool_shows(under, false, s.sidebar.focus == add, keys)
+            let more_on = head_tool_shows(under, menu_open, s.sidebar.focus == more, keys)
+            v.row("tools", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                more_button(mut v, "add", "Add subject to ${sec.name}", .Plus, shown(add_on), app.sidebar.Msg.Begin(.AddSubject(.Some(sec.id.clone()))), { (mut v: ui.View<app.sidebar.Msg>) -> () => })
+                more_button(mut v, "more", "More for ${sec.name}", .More, shown(more_on), app.sidebar.Msg.Menu { of: .Section(sec.id.clone()), button: true }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
                     if menu_open { v.describe(ui.EXPANDED, "") }
                 })
             }
