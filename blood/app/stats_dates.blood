@@ -124,6 +124,7 @@ priv fn mark_button(mut v: ui.View<app.stats.Msg>, key: str, label: str, path: s
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, opacity: if dead { app.theme.faint(app.theme.DEAD) } else { 1.0 }, ..app.theme.icon_button(false) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !dead { v.cursor(.Pointer) }
         v.describe_label(label)
         if dead { v.describe(ui.DISABLED, "") }
         let lit = !dead && v.is_hovered(id)
@@ -259,6 +260,7 @@ priv fn day_cell(mut v: ui.View<app.stats.Msg>, at: u64, day: str, number: i64, 
             pressed_bg: .Some(if here { app.theme.accent() } else if dead { ui.Color.clear() } else { app.theme.press() })
         })
         v.button_box("day", "", .Fill, .Fill, st, in_calendar(.Pick(base.zone.day_number(day))))
+        if !dead { v.cursor(.Pointer) }
         v.describe_label(rules.shell_stats.day_words(day))
         v.describe((if dead { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }), "")
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>

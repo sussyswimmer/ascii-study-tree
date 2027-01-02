@@ -112,6 +112,7 @@ priv fn inbox(mut v: ui.View<app.visits.Msg>, words: str, k: Look) {
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(app.theme.hover()), hover_bg: .Some(app.theme.press()), pressed_bg: .Some(app.theme.press()) })
         v.button_box("action", "", .Fill, .Fill, st, app.visits.Msg.Inbox)
+        v.cursor(.Pointer)
         v.describe_label(words)
         let pad = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, gap: 8.0, align: .Center }) { mut v =>

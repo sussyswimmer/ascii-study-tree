@@ -988,3 +988,22 @@ test "with Rules or Stats open the arrow keys are the card's: Rules scrolls a st
     r.key(.Down)
     assert r.s.garden.heard() == heard + 1
 }
+
+fn Rig.cursor_on(mut r: Rig, id: ui.Id) -> ui.PointerCursor {
+    let (x, y) = r.mid(id)
+    r.move_to(x, y)
+    r.show()
+    r.w.cursor()
+}
+
+test "the pointer is a hand over what can be pressed, a bar over the field and an arrow over the ground" {
+    let r = rig()
+    r.settle()
+    assert r.cursor_on(app.composer.start_id()) == ui.PointerCursor.Pointer
+    assert r.cursor_on(app.composer.link_button_id()) == ui.PointerCursor.Pointer
+    assert r.cursor_on(app.composer.field_id()) == ui.PointerCursor.Text
+    assert r.cursor_on(rail_button("stats")) == ui.PointerCursor.Pointer
+    r.move_to(600.0, 300.0)
+    r.show()
+    assert r.w.cursor() == ui.PointerCursor.Default
+}

@@ -28,6 +28,7 @@ pub fn slip_button(mut v: ui.View<app.composer.Msg>, key: str, word: str, move m
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(word)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
@@ -73,6 +74,7 @@ priv fn block_cue(mut v: ui.View<app.composer.Msg>, titles: rules.Titles, room: 
             let id = v.scope_id().child("action")
             let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(false) })
             v.button_box("action", "", .Fill, .Fill, st, .HideCue)
+            v.cursor(.Pointer)
             v.describe_label(rules.blocking.CUE_HIDE)
             let lit = v.is_hovered(id)
             v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -101,6 +103,7 @@ priv fn lucky(mut v: ui.View<app.composer.Msg>, line: rules.lucky.LuckyLine, roo
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.rim()), bg: .Some(app.theme.ground()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, .Lucky)
+        v.cursor(.Pointer)
         v.describe_label(line.label)
         let pad = v.style(ui.Style { pad: ui.Insets { left: 11.0, top: 4.0, right: 11.0, bottom: 4.0 } })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>

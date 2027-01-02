@@ -364,6 +364,7 @@ priv fn select(s: app.State, mut v: ui.View<app.stats.Msg>, of: app.stats.Pick, 
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, font: app.theme.sans(app.theme.T_SMALL), pad: ui.Insets.zero(), ..app.theme.field() })
         v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.OpenMenu(of))
+        v.cursor(.Pointer)
         v.describe_label(label)
         v.describe(if open { ui.EXPANDED } else { 0u8 }, value)
         let pad = v.style(ui.Style { pad: ui.Insets { left: 13.0, top: 0.0, right: 9.0, bottom: 0.0 } })
@@ -439,6 +440,7 @@ priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(app.theme.press()) })
         v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Tab(i))
+        v.cursor(.Pointer)
         v.describe_label(label)
         v.describe(ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }), "")
         let none = ui.Mods {}

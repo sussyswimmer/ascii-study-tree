@@ -368,6 +368,7 @@ priv fn swatches(mut v: ui.View<app.sidebar.Msg>, list: [Entry], at: u64) {
                         v.col("box", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                             let st = v.style(ui.Style { focus_for: id, corners: .Circle, bg: .Some(app.theme.tint(hex).fill()), scale: if lit { 1.08 } else { 1.0 }, pad: ui.Insets.zero() })
                             v.button_box("pick", "", .Fixed(SWATCH), .Fixed(SWATCH), st, app.sidebar.Msg.Swatch(i))
+                            v.cursor(.Pointer)
                             v.describe_label(list[i].item.label)
                             v.describe(ui.SELECTABLE | (if on { ui.CHECKED } else { 0u8 }) | (if i == at { ui.SELECTED } else { 0u8 }), "")
                         }

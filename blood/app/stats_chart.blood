@@ -97,6 +97,7 @@ priv fn csv_button(mut v: ui.View<app.stats.Msg>, what: str, at: u64) {
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
         v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Csv(at))
+        v.cursor(.Pointer)
         v.describe_label("Save $what as CSV")
         let pad = v.style(ui.Style { pad: ui.Insets.xy(11.0, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>

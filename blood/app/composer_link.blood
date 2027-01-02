@@ -20,6 +20,7 @@ priv fn check(mut v: ui.View<app.composer.Msg>, key: str, label: str, on: bool, 
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, .LinkWhole)
+        if !dead { v.cursor(.Pointer) }
         v.describe_switch(on)
         v.describe_label(label)
         if dead { v.describe(ui.DISABLED, "") }

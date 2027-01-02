@@ -104,6 +104,7 @@ priv fn pick(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, word: str,
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.field() })
         v.button_box("action", "", .Fill, .Fill, st, app.onboarding.Msg.OpenPick { who, x: 24.0, y: 24.0 })
+        v.cursor(.Pointer)
         // The list opens under the box, wherever the rows have scrolled it to.
         v.on_input({ (move e: ui.InputEvent) -> ui.Reply<app.onboarding.Msg> =>
             let open = app.onboarding.Msg.OpenPick { who, x: e.rect.x, y: e.rect.y + e.rect.h + 2.0 }
@@ -132,6 +133,7 @@ priv fn check(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, flag: str
         // The whole row is pressed; the ring of the keyboard goes round the box alone.
         let st = v.style(ui.Style { focus_for: ui.Id.none(), radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_switch(on)
         v.describe_label(if flag == "" { name } else { "$name. $flag" })
         let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 5.0) })

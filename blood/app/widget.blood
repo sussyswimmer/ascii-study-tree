@@ -179,6 +179,7 @@ priv fn tool(mut v: ui.View<Msg>, key: str, label: str, which: app.kit.Icon, nea
         let under = v.is_hovered(id)
         let st = v.style(ui.Style { focus_for: id, radius: 0.0, ..app.kit.quiet_focus(app.theme.icon_button(false), under) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         let ink = if v.is_hovered(id) { app.theme.ink() } else if near { app.theme.ink2() } else { app.theme.ink3() }
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -202,6 +203,7 @@ priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style,
             v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..app.kit.quiet_focus(look, under) })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !busy { v.cursor(.Pointer) }
         v.describe_label(label)
         let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, min_w: GO_MIN_W, align: .Center, justify: .Center }) { mut v =>
@@ -238,6 +240,7 @@ priv fn stop_focus(mut v: ui.View<Msg>, busy: bool) {
         let under = v.is_hovered(id)
         let st = v.style(app.kit.quiet_focus(look, under))
         v.button_box("action", "", .Fill, .Fill, st, .StopFocus)
+        if !busy { v.cursor(.Pointer) }
         v.describe_label(rules.link_ui.STOP_FOCUS)
         let pad = v.style(ui.Style { pad: ui.Insets { left: 10.0, right: 12.0, top: 0.0, bottom: 0.0 }, opacity: if busy { app.theme.faint(0.5) } else { 1.0 } })
         v.row("face", ui.Box { style: pad, w: .Hug, h: .Fill, gap: 7.0, align: .Center }) { mut v =>

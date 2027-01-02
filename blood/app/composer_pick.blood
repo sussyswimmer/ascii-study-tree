@@ -91,6 +91,7 @@ pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app
                 v.style(ui.Style { bg: .Some(b.fill), hover_bg: .Some(b.over), pressed_bg: .Some(pressed), pad: ui.Insets.zero() })
             }
             v.button_box("action", "", .Fill, .Fill, st, move msg)
+            if !b.dead { v.cursor(.Pointer) }
             v.describe_label(b.label)
             if b.dead { v.describe(0u8, app.kit.DIMMED) }
             v.on_input(block_hears)
@@ -174,6 +175,7 @@ priv fn chip(mut v: ui.View<app.composer.Msg>, sub: rules.Subject, most: f32) {
         v.decorative()
     }
     v.on_input(chip_hears)
+    v.cursor(.Pointer)
 }
 
 /// The button that locks the session to a link: lit while its slip is open, filled once a link is typed that can be locked to.
@@ -189,6 +191,7 @@ priv fn link_button(s: app.State, mut v: ui.View<app.composer.Msg>) {
         }
         let st = v.style(ui.Style { focus_for: id, ..look })
         v.button_box("action", "", .Fill, .Fill, st, .LinkToggle)
+        v.cursor(.Pointer)
         v.describe_label(rules.link_ui.link_button(s.composer.address))
         if open { v.describe(ui.EXPANDED, "") }
         let lit = open || v.is_hovered(id)
@@ -291,6 +294,7 @@ pub fn list(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
                 v.decorative()
             }
             v.on_input({ (move e: ui.InputEvent) -> ui.Reply<app.composer.Msg> => row_hears(i, active, move e) })
+            v.cursor(.Pointer)
         }
     }
 }

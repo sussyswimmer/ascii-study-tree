@@ -43,6 +43,7 @@ pub fn check_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move
             pressed_bg: .Some(if on { app.theme.ink2() } else { app.theme.press() })
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         v.describe_switch(on)
         keys(mut v)
@@ -78,6 +79,7 @@ pub fn tick<Msg>(mut v: ui.View<Msg>, key: str, on: bool, action: ui.Id) {
 pub fn tick_action<Msg>(mut v: ui.View<Msg>, label: str, on: bool, move msg: Msg) {
     let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
     v.button_box("action", "", .Fill, .Fill, st, move msg)
+    v.cursor(.Pointer)
     v.describe_label(label)
     v.describe_switch(on)
 }
@@ -110,6 +112,7 @@ pub fn choice<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, w: ui.
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.field() })
         v.button_box("action", "", .Fill, .Fill, st, move open)
+        v.cursor(.Pointer)
         v.describe_label(label)
         v.describe(0u8, value)
         v.on_key(.Up, ui.Mods {}, move up)
@@ -207,6 +210,7 @@ pub fn small_icon_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, move msg:
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(false) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         keys(mut v)
         let ink = if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() }
@@ -226,6 +230,7 @@ pub fn named_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, q
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         keys(mut v)
         let ink = if v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
@@ -257,6 +262,7 @@ pub fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: bool
             opacity: if can { 1.0 } else { app.theme.faint(app.theme.DEAD) }
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if can { v.cursor(.Pointer) }
         v.describe_label(label)
         if !can { if id == focus { v.describe(0u8, app.kit.DIMMED) } else { v.describe(ui.DISABLED, "") } }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>

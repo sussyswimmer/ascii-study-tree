@@ -289,6 +289,7 @@ pub fn icon_button_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, which: 
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         let lit = on || v.is_hovered(id)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -305,6 +306,7 @@ pub fn icon_button_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, which:
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, ..app.theme.icon_button(on) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         hooks(mut v)
         let lit = on || v.is_hovered(id)
@@ -400,6 +402,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
             v.style(ui.Style { pad: none, focus_for: id, ..look })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !dead { v.cursor(.Pointer) }
         v.describe_label(label)
         if dead { if keeps { v.describe(0u8, DIMMED) } else { v.describe(ui.DISABLED, "") } }
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
@@ -452,6 +455,7 @@ pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, disabled
             focus_for: id
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !disabled { v.cursor(.Pointer) }
         v.describe_switch(on)
         v.describe_label(label)
         if disabled { v.describe(ui.DISABLED, "") }
@@ -571,6 +575,7 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], 
                 })
                 v.stack("cell", ui.Box { w: .Hug, h: .Fixed(26.0) }) { mut v =>
                     v.button_box("b", "", .Fill, .Fill, st, send(i))
+                    v.cursor(.Pointer)
                     v.describe_label(options[i])
                     v.describe_radio(on)
                     if n > 0 {
@@ -631,6 +636,7 @@ pub fn chip_x<Msg>(mut v: ui.View<Msg>, key: str, words: str, remove_label: str,
             let id = v.scope_id().child("action")
             let b = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.over(app.theme.press(), app.theme.PRESS)), pressed_bg: .Some(app.theme.over(app.theme.press(), app.theme.LINE_2)), pad: ui.Insets.zero() })
             v.button_box("action", "", .Fill, .Fill, b, move remove)
+            v.cursor(.Pointer)
             v.describe_label(remove_label)
             let lit = v.is_hovered(id)
             v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -920,6 +926,7 @@ pub fn list_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row, move 
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         v.describe_label(label)
         if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         let pad = v.style(ui.Style { pad: ui.Insets { left: spec.pad_left, top: 0.0, right: spec.pad_right, bottom: 0.0 } })
@@ -944,6 +951,7 @@ pub fn list_row_hooked<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Row
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, pad: ui.Insets.zero(), ..app.theme.row(spec.current) })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.cursor(.Pointer)
         hooks(mut v)
         v.describe_label(label)
         if spec.current { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
@@ -1151,6 +1159,7 @@ pub fn menu<Msg>(mut v: ui.View<Msg>, key: str, label: str, title: str, state: M
                             pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.press() })
                         })
                         v.button_box("item", "", .Fill, .Fill, st, send(.Pick(i)))
+                        if !it.disabled { v.cursor(.Pointer) }
                         v.describe_label(it.label)
                         let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
                         v.describe(flags, "")
@@ -1238,6 +1247,7 @@ pub fn menu_with<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, label: str, t
                             pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { app.theme.press() })
                         })
                         v.button_box("item", "", .Fill, .Fill, st, send(.Pick(i)))
+                        if !it.disabled { v.cursor(.Pointer) }
                         v.describe_label(it.label)
                         let flags = (if it.disabled { ui.DISABLED } else { ui.SELECTABLE }) | (if here { ui.SELECTED } else { 0u8 }) | (if it.checked { ui.CHECKED } else { 0u8 })
                         v.describe(flags, "")
@@ -1309,6 +1319,7 @@ pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, mov
             v.style(ui.Style { pad: none, focus_for: id, ..look })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !dead { v.cursor(.Pointer) }
         v.describe_label(label)
         if dead { v.describe(ui.DISABLED, "") }
         v.on_key(.Escape, ui.Mods {}, move escape)

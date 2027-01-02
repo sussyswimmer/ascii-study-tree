@@ -154,6 +154,7 @@ priv fn own_button(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, h:
             v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..look })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
+        if !dead { v.cursor(.Pointer) }
         v.describe_label(label)
         if dead { v.describe(flags | ui.DISABLED, value) } else if flags != 0u8 || value != "" { v.describe(flags, value) }
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
@@ -179,6 +180,7 @@ priv fn swatch(mut v: ui.View<Msg>, i: u64, hex: str, name: str, picked: bool) {
         let fill = app.theme.tint(hex).fill()
         let st = v.style(ui.Style { focus_for: id, corners: .Circle, bg: .Some(fill), hover_bg: .Some(app.theme.lit(fill)), pressed_bg: .Some(app.theme.lit(fill)) })
         v.button_box("action", "", .Fill, .Fill, st, Msg.Pick(i))
+        v.cursor(.Pointer)
         v.describe_label(name)
         v.describe(if picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
         if picked {

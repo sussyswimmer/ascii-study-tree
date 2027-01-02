@@ -245,6 +245,7 @@ pub fn pop(mut v: ui.View<PickMsg>, key: str, p: Picker, see: Seen) {
                                     v.decorative()
                                 }
                                 v.on_input({ (move e: ui.InputEvent) -> ui.Reply<PickMsg> => row_input(i, move e) })
+                                v.cursor(.Pointer)
                                 // The keyboard stays in the field, which says the row the keys are on.
                                 v.decorative()
                             }

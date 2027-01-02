@@ -53,6 +53,7 @@ priv fn button(mut v: ui.View<app.sidebar.Msg>, label: str, what: app.sidebar.Ra
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, app.sidebar.Msg.RailKey(what.clone()))
+        v.cursor(.Pointer)
         if near.back is .Some(to) { v.on_key(.Tab, ui.Mods { shift: true }, app.sidebar.Msg.RailTab(to.clone())) }
         if near.on is .Some(to) { v.on_key(.Tab, ui.Mods {}, app.sidebar.Msg.RailTab(to.clone())) }
         v.on_input_masked(ui.InputMask.of(.Move).with(.Leave), hover)
@@ -198,9 +199,10 @@ pub fn ground_at(y: f32) -> app.sidebar.Rail {
 /// The rail's ground. It is the button that opens the sidebar, so the keyboard comes to the rail once, at its head: the mark is its face
 /// and shows its focus. The pointer presses it only on the mark; anywhere on it the hover rules hear the pointer, and a pull to the right
 /// takes the sidebar out.
-priv fn ground(mut v: ui.View<app.sidebar.Msg>) {
+priv fn ground(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     v.button_box("ground", "", .Fill, .Fill, clear, app.sidebar.Msg.RailKey(.Opener))
+    if app.sidebar.on_mark(s) { v.cursor(.Pointer) }
     v.on_input_masked(ui.InputMask.of(.Move).with(.Leave).with(.Wheel), ground_hover)
     v.on_drag({ (e: ui.DragEvent) -> Option<app.sidebar.Msg> =>
         match e.kind {
@@ -222,7 +224,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.sidebar.Msg>) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, MARK_TOP) })
     v.stack("rail", ui.Box { style: paper, w: .Fixed(app.theme.RAIL), h: .Fill }) { mut v =>
         v.describe_label("Tilth")
-        if !open { ground(mut v) }
+        if !open { ground(s, mut v) }
         v.col("in", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center }) { mut v =>
             if open { return }
             v.col("mark", ui.Box { w: .Fill, h: .Fixed(BUTTON_W), align: .Center }) { mut v =>

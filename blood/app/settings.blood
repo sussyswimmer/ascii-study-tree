@@ -264,6 +264,7 @@ priv fn jump_word(s: app.State, mut v: ui.View<Msg>, rows: Vec<Vec<u64>>, i: u64
             pressed_bg: .Some(if on { app.theme.accent() } else { app.theme.press() })
         })
         v.button_box("b", "", .Fill, .Fill, st, Msg.Jump(i))
+        v.cursor(.Pointer)
         v.describe_label(secs[i].title)
         if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
         for key in ["ArrowRight", "ArrowLeft", "Home", "End"] {
