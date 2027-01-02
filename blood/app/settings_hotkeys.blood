@@ -200,7 +200,7 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
                             v.describe_label(if on { "Cancel recording" } else { "Clear the hotkey for ${name}" })
                             v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                 v.decorative()
-                                app.kit.icon_sized(mut v, "icon", .Close, 12.0, if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() })
+                                app.kit.small_cross(mut v, "icon", s.room.scale, if v.is_hovered(id) { app.theme.ink() } else { app.theme.ink3() })
                             }
                         }
                         v.spacer("end", .Fixed(4.0 + edge), .Fixed(0.0))

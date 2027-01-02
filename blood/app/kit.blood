@@ -310,9 +310,21 @@ pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
     v.decorative()
 }
 
-/// The same at another size, for a control smaller than the icon's own.
-pub fn icon_sized<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, ink: ui.Color) {
-    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => paint_path(mut c, which.path(), size / 24.0, which.stroke() * size / 24.0, ink) }
+/// The same cross twelve points wide, in a field. Its stroke is thinner than a point, which a screen of one pixel to a point can only
+/// smear over three: there each arm is a pixel a row, fainter by as much as the stroke is thinner.
+pub fn small_cross<Msg>(mut v: ui.View<Msg>, key: str, scale: f32, ink: ui.Color) {
+    let wide = Icon.Close.stroke() * 0.5
+    let fine = scale > 1.0
+    v.canvas_static(key, ui.Size { w: 12.0, h: 12.0 }) { mut c =>
+        if fine { paint_path(mut c, Icon.Close.path(), 0.5, wide, ink) } else {
+            for i in 2..10 {
+                // The arms' ends reach a little into the next pixel.
+                let pen = ui.canvas.StrokeStyle { width: 1.0, ink: ink.scale_alpha(wide * (if i == 2 || i == 9 { 0.12 } else { 0.87 })) }
+                let y = i.to_f32() + 0.5
+                for x in [i.to_f32(), 11.0 - i.to_f32()] { c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 1.0, y), pen) }
+            }
+        }
+    }
     v.decorative()
 }
 
