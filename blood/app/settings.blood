@@ -90,9 +90,6 @@ pub struct State {
     pub scroll: f32 = 0.0
     /// Where the card stood when a chosen file's question came up, until the question has been brought into sight. Under 0 is none.
     pub bring_from: f32 = -1.0
-    pub nudge: Option<app.kit.CardKey> = .None
-    /// Whether the keyboard's focus is in the card, so its arrows scroll the card and not the garden.
-    pub keys: bool = false
     pub focus_seen: ui.Id
     /// The card is scrolling to the control that took the keyboard.
     pub following: bool = false
@@ -135,7 +132,7 @@ pub enum Msg {
     /// Tab off the index: into the section it marks, or back to Close.
     Into(u64)
     Back
-    Nudge(app.kit.CardKey)
+    Key(app.kit.CardKey)
     Goals(app.settings_goals.Msg)
     /// One animal fewer or more.
     Animals(i64)
@@ -436,14 +433,6 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
         v.describe_dialog()
         v.describe_label("Settings")
         v.key(.Escape, ui.Mods {}, Msg.Escape)
-        if st.keys {
-            v.key(.Up, ui.Mods {}, Msg.Nudge(.Up))
-            v.key(.Down, ui.Mods {}, Msg.Nudge(.Down))
-            v.key(.PageUp, ui.Mods {}, Msg.Nudge(.PageUp))
-            v.key(.PageDown, ui.Mods {}, Msg.Nudge(.PageDown))
-            v.key(.Home, ui.Mods {}, Msg.Nudge(.Top))
-            v.key(.End, ui.Mods {}, Msg.Nudge(.End))
-        }
         let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 7.0, right: 8.0, bottom: 0.0 } })
         v.row("head", ui.Box { style: head, w: .Fill, h: .Fixed(app.kit.PANEL_HEAD_H - 1.0), gap: 8.0, align: .Center }) { mut v =>
             // The name stands a little above the row's middle, where the original's letters are drawn.
@@ -518,10 +507,10 @@ priv fn garden(s: app.State, mut v: ui.View<Msg>) {
     }
 }
 
-/// Nothing of Settings lies over the garden's window but its card.
-pub fn draw_over(s: app.State, mut v: ui.View<Msg>) {
-    let _ = s.settings.live
-}
+priv fn in_key(k: app.kit.CardKey) -> Msg { Msg.Key(k) }
+
+/// What lies over the garden's window while the card is open: the arrows, while the keyboard is in the card.
+pub fn draw_over(s: app.State, mut v: ui.View<Msg>) { if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) } }
 
 /// Says a line to a screen reader, through the window's one quiet line.
 pub fn say(mut s: app.State, words: str) {
@@ -545,7 +534,11 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Along(row, i) => cmds.focus(jump_id(row, i))
         .Into(i) => { if first_in(s, i) is .Some(id) { cmds.focus(id) } }
         .Back => cmds.focus(close_id())
-        .Nudge(n) => s.settings.nudge = .Some(n)
+        .Key(k) => {
+            // A key that scrolls ends a jump that is on its way.
+            if k != .Held { s.settings.glide = .None }
+            app.card_focus.ask(mut s, k)
+        }
         .Goals(g) => app.settings_goals.on(mut s, move g, mut cmds)
         .Animals(delta) => {
             let .Some(g) = s.read else { return }
@@ -648,11 +641,10 @@ const WAITS: u64 = 0xFFFFFFFFFFFFFFFE
 /// After a turn of the window. True when the card is to be drawn again.
 pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if !(s.panel is .Settings) {
-        let was = s.settings.live || s.settings.keys
+        let was = s.settings.live
         if s.settings.live { leave(mut s) }
         if w.eph.grip_serial == WAITS { w.eph.grip_serial = 0 }
         s.settings.armed = false
-        s.settings.keys = false
         return was
     }
     let card = card_id()
@@ -664,10 +656,6 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     let moved = at != s.settings.focus_seen
     s.settings.focus_seen = at
     let keys = !at.is_none() && app.kit.inside(w, at, card)
-    if keys != s.settings.keys {
-        s.settings.keys = keys
-        changed = true
-    }
     if app.settings_hotkeys.watch(mut s, w) { changed = true }
     if app.settings_trash.watch(mut s, at) { changed = true }
     let max = (inner.h - b.h).max(0.0)
@@ -676,12 +664,6 @@ pub fn watch(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
     if moved && keys { s.settings.following = true } else if now == s.settings.scroll { s.settings.following = false }
     let by_hand = now != s.settings.scroll && !s.settings.following && s.settings.glide is .None
     let to = now
-    if s.settings.nudge is .Some(n) {
-        s.settings.nudge = .None
-        s.settings.glide = .None
-        to = app.kit.card_key_to(n, now, b.h).min(max)
-        by_hand = true
-    }
     if by_hand {
         s.settings.held = -1
         s.settings.glide = .None

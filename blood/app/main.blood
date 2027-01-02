@@ -48,11 +48,9 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         v.on_input(hand)
         if s.garden.over_label() { v.cursor(.Pointer) }
         // The garden's keys. A field that is being typed in and a menu that is open take theirs first, and so does an open card its Escape.
-        // With the keyboard in Settings the arrows scroll that card.
-        if !s.settings.keys {
-            garden_keys(mut v, ui.Mods {})
-            garden_keys(mut v, ui.Mods { shift: true })
-        }
+        // With the keyboard in a card that keeps the arrows they scroll that card.
+        garden_keys(mut v, ui.Mods {})
+        garden_keys(mut v, ui.Mods { shift: true })
         // The link's slip lies over the cards and was opened last, so it has Escape before them, wherever the keyboard is.
         if app.composer.slip_shown(s) { v.key(.Escape, ui.Mods {}, .Composer(.LinkClose)) }
         if !s.card_open() && !app.visits.news_clear(s) { v.key(.Escape, ui.Mods {}, .Hand(.Escape)) }

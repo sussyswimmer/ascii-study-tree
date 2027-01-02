@@ -293,7 +293,7 @@ test "settings index jumps to a section, follows the scroll and is walked by key
 test "settings takes the arrow keys while the keyboard is in it" {
     let (d, b) = open()
     d.focus(mut b, day(0, "more"))
-    assert b.s.settings.keys
+    assert b.s.card_focus.inside
     let view = b.s.garden.view()
     d.key(mut b, .Down)
     d.key(mut b, .Down)
@@ -301,6 +301,11 @@ test "settings takes the arrow keys while the keyboard is in it" {
     assert d.w.scroll_of(body_id()) == 80.0
     d.key(mut b, .Up)
     assert d.w.scroll_of(body_id()) == 40.0
+    // Left and Right scroll nothing, and the garden does not turn to them either. Nor does it to an arrow with Shift.
+    d.key(mut b, .Left)
+    d.key(mut b, .Right)
+    d.chord(mut b, .Left, ui.Mods { shift: true })
+    assert b.s.garden.view() == view && d.w.scroll_of(body_id()) == 40.0
     d.key(mut b, .End)
     let end = d.w.scroll_of(body_id())
     assert end > 400.0
@@ -312,7 +317,6 @@ test "settings takes the arrow keys while the keyboard is in it" {
     // Escape closes the card, and the garden has its arrows again.
     d.key(mut b, .Escape)
     assert b.s.panel is .None
-    assert !b.s.settings.keys
     assert !b.s.settings.live
 }
 
