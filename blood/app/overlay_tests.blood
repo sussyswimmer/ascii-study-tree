@@ -97,8 +97,6 @@ fn title_id() -> ui.Id { sheet_id().child("title") }
 fn rule_id() -> ui.Id { sheet_id().child("rule").child("words") }
 fn goal_id() -> ui.Id { sheet_id().child("goal").child("words") }
 fn note_id() -> ui.Id { sheet_id().child("note").child("words") }
-fn allow_id() -> ui.Id { sheet_id().child("actions").child("allow").child("action") }
-fn stop_id() -> ui.Id { root().child("corner").child("stop").child("action") }
 
 /// The sample with a blocked app in front of a session of the user's own.
 fn blocked() -> (app.State, app.sample.World) {
@@ -151,6 +149,11 @@ test "a blocked app: the banner and the sheet stand in the middle of an 800 x 60
     assert sheet.x == 169.0 && sheet.y == 232.0 && sheet.w == SHEET_W + 2.0 && sheet.h == 244.0
     let banner = d.at(banner_id())
     assert banner.x == sheet.x && banner.y == 124.0 && banner.y + banner.h == sheet.y
+    // The banner's five lines stand on whole points: the second is a point taller, as the original's lines fall.
+    let first = d.at(banner_id().index(0))
+    let second = d.at(banner_id().index(1))
+    let third = d.at(banner_id().index(2))
+    assert first.h == 16.0 && second.y == first.y + 16.0 && second.h == 17.0 && third.y == second.y + 17.0
     // Middle of the screen, both ways.
     assert banner.y == 600.0 - (sheet.y + sheet.h)
     assert sheet.x == 800.0 - (sheet.x + sheet.w)
@@ -403,7 +406,8 @@ test "with no keys to unlock, the link form says nothing of them" {
     let d = over(mut s, 800.0, 600.0)
     assert lines(s) == (rules.link_ui.OVERLAY_RULE, "")
     assert d.says(rule_id()) == "This session is locked to your link., text"
-    assert d.at(back_id()).y == 373.0
+    // The line for the keys takes no room, and the sheet is still on whole points in the middle.
+    assert d.at(sheet_id()).y == 242.0 && d.at(back_id()).y == 362.0
 }
 
 test "every screen from 800 x 600 to 3840 x 2160: in the middle, on whole points, nothing over an edge" {
@@ -508,7 +512,11 @@ test "with nothing blocked and no link, the page has its name and its answers an
     assert lines(s) == ("", "")
     assert d.says(back_id()) == "Back to work, button"
     assert d.says(allow_id()) == "Allow 5 min, button"
-    assert d.at(back_id()).y == 373.0
+    // A line with no words takes no line: the sheet is 43 points shorter, and stays in the middle.
+    let sheet = d.at(sheet_id())
+    assert sheet.h == 201.0 && sheet.y == 253.0
+    assert d.at(banner_id()).y == 600.0 - (sheet.y + sheet.h) || d.at(banner_id()).y + 1.0 == 600.0 - (sheet.y + sheet.h)
+    assert d.at(back_id()).y == sheet.y + 98.0
 }
 
 test "another garden starts the page again" {
@@ -522,4 +530,25 @@ test "another garden starts the page again" {
     hears(mut s, .Another)
     assert s.overlay.problem == "" && !s.overlay.waiting && s.overlay.shows == shows + 1
     assert s.overlay.w == 800.0 && s.overlay.h == 600.0
+}
+
+test "the button the keyboard stands on wears a ring of two points, three clear of it, and the ring goes where the keyboard goes" {
+    let (s, _world) = blocked()
+    let d = over(mut s, 800.0, 600.0)
+    assert ring_look(mut s, d.w)
+    assert s.overlay.ring == back_id()
+    d.show(s)
+    let back = d.at(back_id())
+    let ring = d.at(root().child("ring").child("line"))
+    assert ring.x == back.x - 5.0 && ring.y == back.y - 5.0 && ring.w == back.w + 10.0 && ring.h == back.h + 10.0
+    assert !ring_look(mut s, d.w)
+    // Tab moves it to the other answer.
+    d.key(mut s, .Tab)
+    assert ring_look(mut s, d.w)
+    assert s.overlay.ring == allow_id()
+    d.show(s)
+    let allow = d.at(allow_id())
+    let second = d.at(root().child("ring").child("line"))
+    assert second.x == allow.x - 5.0 && second.y == allow.y - 5.0 && second.w == allow.w + 10.0
+    assert !ring_look(mut s, d.w)
 }

@@ -68,6 +68,10 @@ pub struct State {
     /// The window's size: the screen it covers.
     pub w: f32 = FIRST_W
     pub h: f32 = FIRST_H
+    /// The button the keyboard stands on, while the keyboard put it there: it wears the ring.
+    pub ring: ui.Id = ui.Id.none()
+    /// Where that button was last drawn.
+    pub ring_box: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
 pub fn State.new() -> State { State {} }
@@ -102,6 +106,8 @@ pub fn cover_text(mut s: app.State, text: str) {
 
 /// The button the keyboard starts on when the overlay's window takes it.
 pub fn back_id() -> ui.Id { ui.key("page").child("overlay").child("page").child("sheet").child("actions").child("back").child("action") }
+pub fn allow_id() -> ui.Id { ui.key("page").child("overlay").child("page").child("sheet").child("actions").child("allow").child("action") }
+pub fn stop_id() -> ui.Id { ui.key("page").child("overlay").child("corner").child("stop").child("action") }
 
 /// "1:12 left of today's goal" for 72 minutes, "0:05" for 5; seconds round up, so a goal with any time left never reads 0:00.
 pub fn goal_left_text(goal_left_s: i64) -> str {
@@ -127,6 +133,23 @@ pub fn lines(s: app.State) -> (str, str) {
 
 // ---- drawing ----
 
+/// The ring round the button the keyboard stands on: two points of bone, three clear of the button, as the page draws it.
+priv const RING_W: f32 = 2.0
+priv const RING_OFF: f32 = 3.0
+
+/// The ring, over everything else on the page: it lies outside its button's box, so it is placed by where the button was last drawn.
+priv fn ring_layer(s: app.State, mut v: ui.View<Msg>) {
+    let b = s.overlay.ring_box
+    if s.overlay.ring.is_none() || !(b.w > 0.0) { return }
+    let out = RING_OFF + RING_W
+    let at = v.style(ui.Style { pad: ui.Insets { left: b.x - out, top: b.y - out, right: 0.0, bottom: 0.0 } })
+    v.col("ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let st = v.style(ui.Style { border_w: RING_W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + out })
+        v.rect("line", ui.Box { style: st, w: .Fixed(b.w + 2.0 * out), h: .Fixed(b.h + 2.0 * out) })
+    }
+}
+
 /// A ruled box with its word, 46 tall. The press, the focus and the name are the child "action". While an answer is on its way it is
 /// dimmed and does nothing. The keyboard's focus leaves its ground as it is: the ring alone says where the keyboard stands.
 priv fn button(mut v: ui.View<Msg>, key: str, word: str, primary: bool, dead: bool, w: ui.Sizing, move msg: Msg) {
@@ -144,7 +167,7 @@ priv fn button(mut v: ui.View<Msg>, key: str, word: str, primary: bool, dead: bo
             v.style(ui.Style { pad: ui.Insets.zero(), ..look })
         } else {
             let under = v.is_hovered(id)
-            v.style(ui.Style { pad: ui.Insets.zero(), focus_for: id, ..app.kit.quiet_focus(look, under) })
+            v.style(ui.Style { pad: ui.Insets.zero(), ..app.kit.quiet_focus(look, under) })
         }
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         if !dead { v.cursor(.Pointer) }
@@ -174,7 +197,7 @@ priv fn corner(mut v: ui.View<Msg>, dead: bool) {
             opacity: if dead { app.theme.faint(app.theme.DEAD) } else { 1.0 }
         }
         let under = v.is_hovered(id)
-        let st = if dead { v.style(look) } else { v.style(ui.Style { focus_for: id, ..app.kit.quiet_focus(look, under) }) }
+        let st = if dead { v.style(look) } else { v.style(app.kit.quiet_focus(look, under)) }
         v.button_box("action", "", .Fill, .Fill, st, .Stop)
         if !dead { v.cursor(.Pointer) }
         v.describe_label(rules.link_ui.STOP_FOCUS)
@@ -200,7 +223,9 @@ priv fn banner(mut v: ui.View<Msg>) {
         let n: u64 = 0
         for line in assets.TITLE.split("\n") {
             if line.trim() == "" { continue }
-            v.stack_ix(n, ui.Box { w: .Hug, h: .Fixed(BANNER_LINE) }) { mut v => app.kit.cells(mut v, "line", line, font, BANNER_PITCH, app.theme.ink()) }
+            // Lines 16.32 apart fall 16, 17, 16 and 16 rows apart on a screen. The rows are given those heights, so each line starts on a whole point.
+            let tall: f32 = if n == 1 { 17.0 } else { 16.0 }
+            v.stack_ix(n, ui.Box { w: .Hug, h: .Fixed(tall) }) { mut v => app.kit.cells(mut v, "line", line, font, BANNER_PITCH, app.theme.ink()) }
             n += 1
         }
     }
@@ -217,10 +242,11 @@ priv fn odd(length: f32) -> f32 { if std.i64.rem_floor(length.to_i64(), 2) == 1 
 
 priv fn top(by: f32) -> ui.Insets { ui.Insets { left: 0.0, right: 0.0, top: by, bottom: 0.0 } }
 
-/// One of the sheet's lines of words.
+/// One of the sheet's lines of words. Until it has words it takes the room above it and no line, so the sheet is that much shorter.
 priv fn words(mut v: ui.View<Msg>, key: str, text: str, above: f32, font: ui.Font, line: f32, ink: ui.Color, wide: f32) {
     let room = v.style(ui.Style { pad: top(above) })
     v.col(key, ui.Box { style: room, w: .Fill, h: .Hug }) { mut v =>
+        if text == "" { return }
         let st = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: line, trim_line_height: false, ..font }, ink), text))
         app.faces.write_box(mut v, "words", text, .Fill, .Hug, st, wide)
     }
@@ -242,7 +268,11 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             v.col("corner", ui.Box { style: place, w: .Fill, h: .Hug, align: .End }) { mut v => corner(mut v, dead) }
         }
         let edge = PAGE_PAD - 1.0
-        let room = v.style(ui.Style { pad: ui.Insets { left: edge, right: edge + odd(s.overlay.w), top: edge, bottom: edge + odd(s.overlay.h) }, fade_enter: !s.held_still() })
+        // A goal line with no words takes no line, and its line is an odd number of points: the foot's room turns with it, so the
+        // sheet stays on whole points in the middle.
+        let turned: f32 = if goal == "" { 1.0 } else { 0.0 }
+        let foot: f32 = if odd(s.overlay.h) != turned { 1.0 } else { 0.0 }
+        let room = v.style(ui.Style { pad: ui.Insets { left: edge, right: edge + odd(s.overlay.w), top: edge, bottom: edge + foot }, fade_enter: !s.held_still() })
         v.col("page", ui.Box { style: room, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.describe_pane_title(TITLE)
             v.col("head", ui.Box { w: .Fill, h: .Hug, max_w: SHEET_W + 2.0 }) { mut v => banner(mut v) }
@@ -278,10 +308,23 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        ring_layer(s, mut v)
     }
 }
 
 // ---- what happens ----
+
+/// After a turn of the overlay's window: which button the keyboard stands on. True when the ring moved.
+pub fn ring_look(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
+    let at = w.focused()
+    let ring = if w.focus_visible() && (at == back_id() || at == allow_id() || at == stop_id()) { at } else { ui.Id.none() }
+    let b = w.rect_of(ring) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let o = s.overlay.ring_box
+    if ring == s.overlay.ring && b.x == o.x && b.y == o.y && b.w == o.w && b.h == o.h { return false }
+    s.overlay.ring = ring
+    s.overlay.ring_box = b
+    true
+}
 
 /// A new appearance starts with no note and its buttons ready.
 priv fn fresh(mut s: app.State) {

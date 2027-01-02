@@ -73,6 +73,16 @@ priv fn follow(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
     }
 }
 
+/// Looks at the overlay's window after a turn, for the ring of the button the keyboard stands on.
+priv fn follow_overlay(mut r: ui.app.Runner<Win, Msg>, mut s: State) {
+    let .Some(ix) = r.find_slot(Win.Overlay) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(lw) {
+        defer r.restore_slot(ix, move lw)
+        if app.overlay.ring_look(mut s, lw.session.scene) { lw.session.invalidate() }
+    }
+}
+
 /// What the command line asks for: --sample shows a made-up garden and opens no other (--sample=session and the like show it at a moment of
 /// its own: `app.sample.World.at_moment`), --gallery shows the kit, --still pauses motion,
 /// --widget and --overlay put those windows up (--overlay=800x600 at that size), and --open=stats and the like open a card. --data=<folder> keeps everything in that folder. For tests,
@@ -318,6 +328,7 @@ priv fn show(mut s: State, dir: str, jobs: std.sync.Channel<app.slow.Job>, done:
             hand_on(mut r, mut s, .Open(move card))
         }
         follow(mut r, mut s)
+        follow_overlay(mut r, mut s)
         fill_in(mut s)
         if s.paint {
             s.paint = false
