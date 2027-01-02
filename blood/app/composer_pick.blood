@@ -111,10 +111,18 @@ pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app
                     v.rect("line", ui.Box { style: line, w: .Fill, h: .Fill })
                 }
             }
-            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            // Two points of room under the word lift it one, to where a page sets a line of its size.
+            let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } })
+            v.col("face", ui.Box { style: lift, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
                 let t = v.style(ui.Style { color: .Some(app.theme.faded(b.ink, if b.dead { 0.5 } else { 1.0 })), font: block_font() })
-                v.text("word", b.word, t)
+                // The window draws dark letters on a light ground thinner than a page does: written twice in one place they are as heavy.
+                if b.ruled { v.text("word", b.word, t) } else {
+                    v.stack("heavy", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                        v.text("word", b.word, t)
+                        v.text("again", b.word, t)
+                    }
+                }
             }
         }
     }
