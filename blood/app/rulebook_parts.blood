@@ -32,15 +32,11 @@ pub fn check_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move
     v.stack(key, ui.Box { w: .Fixed(CHECK), h: .Fixed(CHECK) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style {
-            focus_for: id
-            pad: ui.Insets.zero()
-            radius: app.theme.R_CTL
-            border_w: 1.0
-            border: .Some(if on { app.theme.ink() } else { app.theme.ink3() })
-            hover_border: .Some(app.theme.ink())
-            bg: .Some(if on { app.theme.ink() } else { app.theme.well() })
-            hover_bg: .Some(if on { app.theme.ink() } else { app.theme.well() })
-            pressed_bg: .Some(if on { app.theme.ink2() } else { app.theme.press() })
+            hover_border: .Some(if on { app.theme.box_on_hover() } else { app.theme.box_edge_hover() })
+            pressed_border: .Some(if on { app.theme.box_on_press() } else { app.theme.box_edge_press() })
+            hover_bg: .Some(if on { app.theme.box_on_hover() } else { app.theme.box_well() })
+            pressed_bg: .Some(if on { app.theme.box_on_press() } else { app.theme.box_well() })
+            ..app.kit.tick_look(on, false, id)
         })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.cursor(.Pointer)
@@ -48,28 +44,23 @@ pub fn check_keys<Msg>(mut v: ui.View<Msg>, key: str, label: str, on: bool, move
         v.describe_switch(on)
         keys(mut v)
         if on {
-            let ink = app.theme.ground()
-            v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_path(mut c, "M5.5 12.5l4.2 4.2L18.5 7.5", CHECK / 24.0, 2.0, ink) }
+            v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_tick(mut c, CHECK) }
             v.decorative()
         }
     }
 }
 
 /// The face of a tick box, for a control that is wider than the box: keyboard focus on `action` is drawn round the box alone.
-pub fn tick<Msg>(mut v: ui.View<Msg>, key: str, on: bool, action: ui.Id) {
-    let hot = v.is_hovered(action)
-    let st = v.style(ui.Style {
-        focus_for: action
-        radius: app.theme.R_CTL
-        border_w: 1.0
-        border: .Some(if on || hot { app.theme.ink() } else { app.theme.ink3() })
-        bg: .Some(if on { app.theme.ink() } else { app.theme.well() })
-    })
+pub fn tick<Msg>(mut v: ui.View<Msg>, key: str, on: bool, action: ui.Id) { tick_in(mut v, key, on, action, false) }
+
+/// The same in a row that may be `faded` as a whole (a rule lifted out of its list): the pointer does not light it then, and its tick
+/// is drawn black, since a faded tick over a faded box would all but go.
+pub fn tick_in<Msg>(mut v: ui.View<Msg>, key: str, on: bool, action: ui.Id, faded: bool) {
+    let hot = !faded && v.is_hovered(action)
+    let st = v.style(app.kit.tick_look(on, hot, action))
+    let ink = if faded { ui.Color.from_rgb(0x000000u32, 1.0) } else { app.theme.box_tick() }
     v.stack(key, ui.Box { style: st, w: .Fixed(CHECK), h: .Fixed(CHECK) }) { mut v =>
-        if on {
-            let ink = app.theme.ground()
-            v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_path(mut c, "M5.5 12.5l4.2 4.2L18.5 7.5", CHECK / 24.0, 2.0, ink) }
-        }
+        if on { v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_tick_in(mut c, CHECK, ink) } }
     }
 }
 

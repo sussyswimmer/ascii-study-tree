@@ -142,11 +142,9 @@ priv fn check(mut v: ui.View<app.onboarding.Msg>, key: str, name: str, flag: str
             v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
                 v.col("lead", ui.Box { w: .Fixed(CHECK), h: .Fixed(CHECK + 1.0), justify: .End }) { mut v =>
                     let lit = v.is_hovered(id)
-                    let fill = if on { app.theme.accent() } else { app.theme.well() }
-                    let edge = if on { app.theme.accent() } else if lit { app.theme.ink2() } else { app.theme.edge_line() }
-                    let frame = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(edge), bg: .Some(fill) })
+                    let frame = v.style(app.kit.tick_look(on, lit, id))
                     v.stack("box", ui.Box { style: frame, w: .Fixed(CHECK), h: .Fixed(CHECK) }) { mut v =>
-                        if on { v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_path(mut c, "M4.5 9.5l3 3 6-7", 1.0, 2.4, app.theme.on_accent()) } }
+                        if on { v.canvas_static("tick", ui.Size { w: CHECK, h: CHECK }) { mut c => app.kit.paint_tick(mut c, CHECK) } }
                     }
                 }
                 words(mut v, "name", name, app.theme.T_BODY, 20.3, app.theme.ink())

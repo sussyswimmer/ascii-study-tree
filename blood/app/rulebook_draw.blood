@@ -437,7 +437,7 @@ priv fn rule_row(mut v: ui.View<ListMsg>, r: rules.Rule, room: f32, dragged: boo
                             let ink = app.theme.ink3()
                             v.canvas_static("icon", ui.Size { w: 14.0, h: 14.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Grip.path(), 14.0 / 24.0, 2.8 * 14.0 / 24.0, ink) }
                         }
-                        app.rulebook_parts.tick(mut v, "box", on, action)
+                        app.rulebook_parts.tick_in(mut v, "box", on, action, lifted)
                         let name = v.style(app.faces.styled(app.theme.text(ui.Font { line_height: app.theme.T_BODY * 1.45, trim_line_height: false, ..app.theme.medium(app.theme.T_BODY) }, if on { app.theme.ink() } else { app.theme.ink3() }), label))
                         app.faces.write_box(mut v, "label", label, .Fill, .Hug, name, label_w)
                     }

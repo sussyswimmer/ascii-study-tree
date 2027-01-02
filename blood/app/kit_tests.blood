@@ -557,3 +557,14 @@ test "a settings row's name stands on a line of 20.3, and a heading on one of 18
     assert (name.h - app.theme.T_BODY * SET_LINE).abs() <= 0.05 && (app.theme.T_BODY * SET_LINE - 20.3).abs() <= 0.001
     assert (heading_look().font.line_height - 18.2).abs() <= 0.001
 }
+
+test "a tick box is a grey well with an edge until it is ticked, then all fill; the pointer lights both, and its tick is 0.16 of its side" {
+    let id = ui.key("box")
+    let off = tick_look(false, false, id)
+    let on = tick_look(true, false, id)
+    assert off.border_w == 1.0 && on.border_w == 0.0
+    assert off.bg == .Some(app.theme.box_well()) && off.border == .Some(app.theme.box_edge())
+    assert on.bg == .Some(app.theme.ink())
+    assert tick_look(false, true, id).border == .Some(app.theme.box_edge_hover()) && tick_look(true, true, id).bg == .Some(app.theme.box_on_hover())
+    assert TICK_W == 0.16
+}

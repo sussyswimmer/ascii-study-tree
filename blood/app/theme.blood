@@ -25,6 +25,15 @@ pub fn ink3() -> ui.Color { ui.Color.from_rgb(0xa49c8du32, 1.0) }
 pub fn ink4() -> ui.Color { ui.Color.from_rgb(0x57524au32, 1.0) }
 /// The line that shows where a field, a button or a switch is.
 pub fn edge_line() -> ui.Color { ui.Color.from_rgb(0x7a7366u32, 1.0) }
+/// A tick box, which the original leaves to the browser: a grey well with a grey edge that lights under the pointer and dims when
+/// pressed, and ticked, bone with a grey tick, lighter under the pointer and darker when pressed.
+pub fn box_well() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
+pub fn box_edge() -> ui.Color { ui.Color.from_rgb(0x858585u32, 1.0) }
+pub fn box_edge_hover() -> ui.Color { ui.Color.from_rgb(0xacacacu32, 1.0) }
+pub fn box_edge_press() -> ui.Color { ui.Color.from_rgb(0x6e6e6eu32, 1.0) }
+pub fn box_on_hover() -> ui.Color { ui.Color.from_rgb(0xfefdfcu32, 1.0) }
+pub fn box_on_press() -> ui.Color { ui.Color.from_rgb(0xdacdb0u32, 1.0) }
+pub fn box_tick() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
 pub fn focus_ring() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
 
 /// What grows the tree where no subject lends its colour: plain bone, with the ground's black for the words on it.
