@@ -57,6 +57,10 @@ fn desk(mut r: Rig, w: f32, h: f32) -> Desk {
 fn Desk.key(mut d: Desk, mut r: Rig, key: ui.KeyIn) {
     d.w.input_with(mut r, .Key { key }, rig_draw, rig_on)
     d.show(mut r)
+    // What Tab is on its way to off the card's foot has the keyboard a moment after it is scrolled into sight.
+    if r.s.sidebar.wish.is_none() { return }
+    ui.dispatch_with(mut d.w, mut r, app.Msg.Sidebar(.Wish { n: r.s.sidebar.wish_n, tries: 1 }), rig_draw, rig_on)
+    d.show(mut r)
 }
 
 fn Desk.press(mut d: Desk, mut r: Rig, id: ui.Id) {
@@ -77,13 +81,6 @@ fn Desk.send(mut d: Desk, mut r: Rig, move m: app.Msg) {
 
 fn Desk.focus(mut d: Desk, mut r: Rig, id: ui.Id) {
     d.w.input_with(mut r, .Focus { id }, rig_draw, rig_on)
-    d.show(mut r)
-}
-
-/// The timer that gives the keyboard to what Tab brought into sight.
-fn Desk.wished(mut d: Desk, mut r: Rig) {
-    if r.s.sidebar.wish.is_none() { return }
-    ui.dispatch_with(mut d.w, mut r, app.Msg.Sidebar(.Wish { n: r.s.sidebar.wish_n, tries: 1 }), rig_draw, rig_on)
     d.show(mut r)
 }
 
@@ -398,7 +395,6 @@ test "Enter on the slider splits: the first part keeps the session's place and t
     d.key(mut r, .Home)
     // The form's button is under the card's foot: Tab brings it up.
     d.key(mut r, .Tab)
-    d.wished(mut r)
     d.press(mut r, form_id("inb-3", "go"))
     assert ids(r) == ["inb-1", "inb-1-b", "inb-2", "inb-3-b"]
     assert one(r, "inb-3-b").focused_s / 60 == yp.second
@@ -542,7 +538,6 @@ test "Tab goes through the card in order, and the whole of it works without a po
     assert d.w.focused() == slider_id("inb-3")
     d.key(mut r, .Tab)
     // Its button is under the card's foot, so the keyboard is on its way there until it is in sight.
-    d.wished(mut r)
     assert d.w.focused() == form_id("inb-3", "go")
     d.key(mut r, .Tab)
     assert d.w.focused() == form_id("inb-3", "cancel")
@@ -721,5 +716,28 @@ test "a form stands right under its session's line, 12 over its buttons" {
     let .Some(more) = d.w.rect_of(form("inb-1")) else { assert false; return }
     assert (more.y - (when.y + when.h)).abs() <= 0.05
     let .Some(lead) = d.w.rect_of(form("inb-1").child("foot-lead")) else { assert false; return }
-    assert lead.h == FOOT_LEAD && FOOT_LEAD == 12.0
+    // Twelve, and the little the sentence is short of a whole point, so the buttons' edges are sharp.
+    assert lead.h >= 12.0 && lead.h < 12.5
+    d.press(mut r, form_id("inb-1", "cancel"))
+    d.press(mut r, act_id("inb-1", "reassign"))
+    for id in [form("inb-1"), form_id("inb-1", "go")] {
+        let .Some(at) = d.w.rect_of(id) else { assert false; return }
+        assert (at.y - at.y.round()).abs() <= 0.1 && (at.h - at.h.round()).abs() <= 0.1
+    }
+}
+
+test "a form opened with the pointer starts right under the session's time, and its first button has the keyboard without a ring" {
+    let r = rig(.Inbox, "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let .Some(acts) = d.w.rect_of(item_id("inb-1").child("acts")) else { assert false; return }
+    let .Some(b) = d.w.rect_of(act_id("inb-1", "discard")) else { assert false; return }
+    d.w.input_with(mut r, .Down { x: b.x + 5.0, y: b.y + 5.0 }, rig_draw, rig_on)
+    d.show(mut r)
+    d.w.input_with(mut r, .Up { x: b.x + 5.0, y: b.y + 5.0 }, rig_draw, rig_on)
+    d.show(mut r)
+    let .Some(more) = d.w.rect_of(form("inb-1")) else { assert false; return }
+    assert (more.y - acts.y).abs() < 0.01
+    assert d.w.focused() == form_id("inb-1", "go") && !d.w.focus_visible()
+    d.key(mut r, .Tab)
+    assert d.w.focused() == form_id("inb-1", "cancel") && d.w.focus_visible()
 }

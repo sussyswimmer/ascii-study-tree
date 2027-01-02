@@ -161,11 +161,6 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 priv const PAD_X: f32 = 14.0
 priv const FORM_PAD: f32 = 12.0
 priv const FORM_SAID: f32 = 10.0
-/// The room over a form's buttons. The row over them has less of its own, and the two are one gap.
-pub const FOOT_LEAD: f32 = 12.0
-/// The room over the slider and under it, as the original's range control stands in its line.
-priv const RANGE_OVER: f32 = 8.0
-priv const RANGE_UNDER: f32 = 5.3
 /// The slider is drawn as the system's own range control is on a dark page, in the shell's ink: a knob of 16 on a groove of 8, the groove
 /// grey past the knob with a lighter line round it.
 priv const THUMB: f32 = 16.0
@@ -179,6 +174,15 @@ priv fn small_font() -> ui.Font { app.kit.lined(app.theme.sans(app.theme.T_SMALL
 priv fn note(mut v: ui.View<Msg>, key: str, words: str, color: ui.Color, room: f32 = 0.0) {
     let st = v.style(app.faces.styled(app.theme.text(small_font(), color), words))
     app.faces.write_box(mut v, key, words, .Fill, .Hug, st, room)
+}
+
+/// A time or a count at the end of a row of words. The digits' typeface sets them two points lower in their line than the original has
+/// them, so they are lifted by as much.
+priv fn figure(mut v: ui.View<Msg>, key: str, words: str) {
+    let lift = v.style(ui.Style { pad: ui.Insets { bottom: 4.0, ..ui.Insets.zero() } })
+    v.row(key, ui.Box { style: lift, w: .Hug, h: .Hug }) { mut v =>
+        app.kit.text(mut v, "words", words, app.theme.text(app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45 - 4.0), app.theme.ink()))
+    }
 }
 
 /// How wide a small button with this word is.
@@ -227,9 +231,10 @@ priv fn picker(mut v: ui.View<Msg>, id: str, label: str, pick: str, live: [rules
     }
 }
 
-/// The foot of a form: what it does, and Cancel. Escape on either backs out of the form.
-priv fn foot(mut v: ui.View<Msg>, id: str, word: str, kind: app.kit.Kind, dead: bool) {
-    v.spacer("foot-lead", .Fill, .Fixed(FOOT_LEAD))
+/// The foot of a form: what it does, and Cancel. Escape on either backs out of the form. `lead` is the room over it: twelve points, and
+/// what the lines above are short of a whole one, so the buttons' edges are sharp.
+priv fn foot(mut v: ui.View<Msg>, id: str, lead: f32, word: str, kind: app.kit.Kind, dead: bool) {
+    v.spacer("foot-lead", .Fill, .Fixed(lead))
     v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         app.kit.button_esc(mut v, "go", word, app.kit.Btn { kind, small: true, disabled: dead }, Msg.Go(id.clone()), Msg.Back(id.clone()))
         app.kit.button_esc(mut v, "cancel", "Cancel", app.kit.Btn { small: true }, Msg.Back(id.clone()), Msg.Back(id.clone()))
@@ -331,13 +336,14 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                 app.kit.text(mut v, "name", word, app.theme.text(name_font, ink))
             }
             if archived { app.kit.tag(mut v, "tag", "Archived") }
-            app.kit.text(mut v, "mins", mins, app.theme.text(mins_font, app.theme.ink()))
+            figure(mut v, "mins", mins)
         }
-        let when_pad = v.style(ui.Style { pad: ui.Insets { left: 19.0, top: 2.0, right: 0.0, bottom: 12.0 } })
+        // Lines of whole points, and twelve under them less what the head is over one: what stands under it is sharp, be it one line or two.
+        let when_pad = v.style(ui.Style { pad: ui.Insets { left: 19.0, top: 2.0, right: 0.0, bottom: 11.69 } })
         v.col("when", ui.Box { style: when_pad, w: .Fill, h: .Hug }) { mut v =>
             let aside = rules.shell_detect.inbox_aside(x.idle_s, x.distracted_s)
             let when = rules.shell_detect.inbox_when(x.started_at, x.ended_at, s.wall_ms, s.zone)
-            let st = v.style(app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink3()))
+            let st = v.style(app.theme.text(app.kit.lined(app.theme.prose(app.theme.T_SMALL), 18.0), app.theme.ink3()))
             v.text_box("words", if aside == "" { when } else { "$when \u{b7} $aside" }, .Fill, .Hug, st)
         }
 
@@ -362,13 +368,13 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                 note(mut v, "ask", if archived_name != "" { "$archived_name is archived. Plant it as:" } else { "Which subject was this?" }, app.theme.ink3(), form_w)
                 v.spacer("ask-under", .Fill, .Fixed(8.0))
                 picker(mut v, id, "Plant as", pick, live, menu_open, form_w)
-                foot(mut v, id, "Plant", .Primary, item.busy || pick == "")
+                foot(mut v, id, 12.25, "Plant", .Primary, item.busy || pick == "")
             }
         }
         if item.mode is .Reassign {
             more(mut v, FORM_PAD) { mut v =>
                 picker(mut v, id, "Subject", pick, live, menu_open, form_w)
-                foot(mut v, id, "Save", .Primary, item.busy || pick == "" || x.subject_id == .Some(pick.clone()))
+                foot(mut v, id, 12.0, "Save", .Primary, item.busy || pick == "" || x.subject_id == .Some(pick.clone()))
             }
         }
         if item.mode is .Split {
@@ -382,11 +388,11 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                                 v.decorative()
                                 app.kit.text(mut v, "label", "Split at", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink2()))
                                 v.spacer("gap", .Fill, .Fixed(0.0))
-                                app.kit.text(mut v, "time", time, app.theme.text(app.kit.lined(app.theme.mono(13.0), 13.0 * 1.45), app.theme.ink()))
+                                figure(mut v, "time", time)
                             }
-                            v.spacer("at-under", .Fill, .Fixed(RANGE_OVER))
+                            v.spacer("at-under", .Fill, .Fixed(8.12))
                             slider(mut v, id, r, c, "$time. $words", form_w)
-                            v.spacer("range-under", .Fill, .Fixed(RANGE_UNDER))
+                            v.spacer("range-under", .Fill, .Fixed(3.3))
                             v.row("ends", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                                 v.decorative()
                                 let ends = app.theme.text(app.kit.lined(app.theme.mono(12.0), 12.0 * 1.45), app.theme.ink3())
@@ -394,12 +400,12 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
                                 v.spacer("gap", .Fill, .Fixed(0.0))
                                 app.kit.text(mut v, "to", rules.shell_detect.time_text(x.ended_at, s.zone), ends)
                             }
-                            v.spacer("ends-under", .Fill, .Fixed(8.0))
+                            v.spacer("ends-under", .Fill, .Fixed(10.0))
                             let st = v.style(app.faces.styled(app.theme.text(app.theme.prose(app.theme.T_BODY), app.theme.ink()), words))
                             app.faces.write_box(mut v, "preview", words, .Fill, .Hug, st, form_w)
                             v.spacer("preview-under", .Fill, .Fixed(8.0))
                             note(mut v, "rule", "A part under 10 focused minutes is discarded.", app.theme.ink3())
-                            foot(mut v, id, "Split", .Primary, item.busy)
+                            foot(mut v, id, 12.27, "Split", .Primary, item.busy)
                         }
                     }
                 }
@@ -408,7 +414,7 @@ priv fn session(s: app.State, mut v: ui.View<Msg>, x: rules.InboxSession, g: rul
         if item.mode is .Discard {
             more(mut v, FORM_SAID) { mut v =>
                 note(mut v, "ask", "Discard this session? It will not grow the tree.", app.theme.ink3())
-                foot(mut v, id, "Discard", .Strong, item.busy)
+                foot(mut v, id, 12.25, "Discard", .Strong, item.busy)
             }
         }
         if item.error != "" {
