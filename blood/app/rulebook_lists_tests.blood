@@ -451,3 +451,27 @@ test "rules card: Escape on any control of a form puts the form away, and elsewh
 
 fn titles_note() -> ui.Id { titles_row().child("text").child("note") }
 fn titles_hint() -> ui.Id { titles_row().child("hint") }
+
+test "rules card: Add stands 4 under the last rule, and the form in its place 6 under it, 12 inside its line, its hint 6 under the words" {
+    let (r, d) = desk("")
+    d.see(mut r, add_at(.Allow))
+    let .Some(rows) = d.w.rect_of(list_at(.Allow).child("rows")) else { assert false; return }
+    let .Some(add) = d.w.rect_of(list_at(.Allow).child("add")) else { assert false; return }
+    assert (add.y - (rows.y + rows.h) - 4.0).abs() <= 0.05
+    d.focus(mut r, add_at(.Allow))
+    d.key(mut r, .Enter)
+    let form = form_at(.Allow, .None)
+    let .Some(rows2) = d.w.rect_of(list_at(.Allow).child("rows")) else { assert false; return }
+    let .Some(f) = d.w.rect_of(form) else { assert false; return }
+    assert (f.y - (rows2.y + rows2.h) - 6.0).abs() <= 0.05
+    let .Some(name) = d.w.rect_of(form.child("name")) else { assert false; return }
+    assert (name.x - f.x - 12.0).abs() <= 0.05 && (name.y - f.y - 12.0).abs() <= 0.05
+    let .Some(words) = d.w.rect_of(form.child("words")) else { assert false; return }
+    let .Some(hint) = d.w.rect_of(form.child("hint")) else { assert false; return }
+    assert (hint.y - (words.y + words.h) - 6.0).abs() <= 0.05
+    assert app.rulebook_form.PAD == 12.0 && app.rulebook_form.HINT_OVER == 6.0
+}
+
+test "rules card: the first heading has 2 over it, and the lists 4 under their rows" {
+    assert FIRST_AIR == 2.0 && LIST_UNDER == 4.0 && NEW_OVER == 6.0
+}

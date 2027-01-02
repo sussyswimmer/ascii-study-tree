@@ -206,46 +206,54 @@ priv fn words_typed(move t: str) -> FormMsg { FormMsg.Words(move t) }
 priv fn in_pick(move m: app.rulebook_apps.PickMsg) -> FormMsg { FormMsg.Pick(move m) }
 
 /// A row of the form: its name, then its control. The name over the picker of apps is a little heavier, as the original's is.
-priv fn line(mut v: ui.View<FormMsg>, key: str, name: str, heavy: bool, control: |mut ui.View<FormMsg>| -> ()) {
+priv fn line(mut v: ui.View<FormMsg>, key: str, name: str, heavy: bool, under: f32, control: |mut ui.View<FormMsg>| -> ()) {
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
         let st = v.style(app.theme.text(if heavy { app.theme.medium(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }, app.theme.ink2()))
         v.text_box("name", name, .Fixed(64.0), .Hug, st)
         v.decorative()
         control(mut v)
     }
-    v.spacer("${key}-gap", .Fill, .Fixed(8.0))
+    v.spacer("${key}-gap", .Fill, .Fixed(under))
 }
+
+/// The room under a row of the form, and under the row that the hint follows at once: the hint stands two points nearer.
+pub const LINE_UNDER: f32 = 8.0
+pub const HINT_OVER: f32 = 6.0
+/// The form's own edge, its line included.
+pub const PAD: f32 = 12.0
 
 /// The form, as wide as it is given. `add` names a form for a new rule ("Add to allowlist").
 /// Its fields are "name" / "field" / "in" and "words" / "field" / "in" (on an app: "words" / "pick" / "field" / "in"), its choice "match" / "pick" /
 /// "action", and its buttons "acts" / "save" / "action" and "acts" / "cancel" / "action".
 pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.App>>, add: str) {
-    let st = v.style(ui.Style { pad: ui.Insets.all(13.0), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line()), bg: .Some(app.theme.raise()) })
+    let st = v.style(ui.Style { pad: ui.Insets.all(PAD), radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.line()), bg: .Some(app.theme.raise()) })
     v.col(key, ui.Box { style: st, w: .Fill, h: .Hug }) { mut v =>
         v.describe_label(match f.rule { .Some(r) => "Edit ${r.label}", .None => add.clone() })
-        line(mut v, "name", NAME, false) { mut v =>
+        // The hint comes right under the words unless something is said between them.
+        let words_under = if f.unknown is .Some(_) { LINE_UNDER } else { HINT_OVER }
+        line(mut v, "name", NAME, false, LINE_UNDER) { mut v =>
             app.kit.field_keys(mut v, "field", NAME, f.label, NAME_HINT, .Fill, label_typed, .Some(FormMsg.Save), .Some(FormMsg.Cancel))
         }
-        line(mut v, "match", MATCHES, false) { mut v =>
+        line(mut v, "match", MATCHES, false, LINE_UNDER) { mut v =>
             app.rulebook_parts.choice(mut v, "pick", MATCHES, match_word(f.match_on), .Fill, FormMsg.OpenMatch, FormMsg.SetMatch(.Title), FormMsg.SetMatch(.App))
         }
         if f.match_on == .App {
-            line(mut v, "words", WORDS, true) { mut v =>
-                v.scope("pick", in_pick) { mut v =>
-                    app.rulebook_apps.field(mut v, "field", f.see(apps), app.rulebook_apps.Spec { label: WORDS, value: f.pattern.clone(), form: true })
-                }
-            }
             let none: Vec<rules.App> = []
             let also = match apps {
                 .Some(list) => rules.apps.also_text(rules.apps.also_matched(f.pattern, list))
                 .None => rules.apps.also_text(rules.apps.also_matched(f.pattern, none))
+            }
+            line(mut v, "words", WORDS, true, if also != "" { LINE_UNDER } else { words_under }) { mut v =>
+                v.scope("pick", in_pick) { mut v =>
+                    app.rulebook_apps.field(mut v, "field", f.see(apps), app.rulebook_apps.Spec { label: WORDS, value: f.pattern.clone(), form: true })
+                }
             }
             if also != "" {
                 app.rulebook_parts.said(mut v, "also", also, app.theme.ink())
                 v.spacer("also-gap", .Fill, .Fixed(6.0))
             }
         } else {
-            line(mut v, "words", WORDS, false) { mut v =>
+            line(mut v, "words", WORDS, false, words_under) { mut v =>
                 app.kit.field_keys(mut v, "field", WORDS, f.pattern, WORDS_HINT, .Fill, words_typed, .Some(FormMsg.Save), .Some(FormMsg.Cancel))
             }
         }

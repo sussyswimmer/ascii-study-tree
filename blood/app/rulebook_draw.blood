@@ -75,15 +75,25 @@ priv fn idle_left(move e: ui.InputEvent) -> ui.Reply<Msg> {
 
 priv fn gap<Msg>(mut v: ui.View<Msg>, key: str, h: f32) { v.spacer(key, .Fill, .Fixed(h)) }
 
+/// The room under a list's rows.
+pub const LIST_UNDER: f32 = 4.0
+/// The room between the rows and the form that adds a rule.
+pub const NEW_OVER: f32 = 6.0
+/// The air over the card's first heading.
+pub const FIRST_AIR: f32 = 2.0
+
 /// A part of the card under its own small heading. All but the first are ruled off from what is above them.
 priv fn part<Msg>(mut v: ui.View<Msg>, key: str, heading: str, first: bool, under: f32, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
-        if !first {
+        if first {
+            // The first part has two points of air of its own over its heading.
+            gap(mut v, "air", FIRST_AIR)
+        } else {
             gap(mut v, "lead", 18.0)
             app.kit.rule(mut v, "rule")
             gap(mut v, "air", 14.0)
         }
-        app.kit.text(mut v, "heading", heading, app.theme.strong())
+        app.kit.text(mut v, "heading", heading, app.kit.heading_look())
         v.describe_heading()
         gap(mut v, "under", under)
         body(mut v)
@@ -379,14 +389,13 @@ priv fn list_body(mut v: ui.View<ListMsg>, l: ListState, kind: rules.RuleKind, m
             }
         }
     }
-    // What was last done is said from the gap under the rows.
-    app.rulebook_parts.unseen(mut v, "said", l.said, 4.0)
+    // What was last done is said from the gap under the rows, which is all the room there is between them and the button that adds one.
+    app.rulebook_parts.unseen(mut v, "said", l.said, LIST_UNDER)
     if l.adding {
-        gap(mut v, "new-over", 6.0)
+        // The form stands six under the rows, the room under them being part of that. The room under the form is the next part's own.
+        gap(mut v, "new-over", NEW_OVER - LIST_UNDER)
         if l.form is .Some(f) { v.scope("new", in_form) { mut v => app.rulebook_form.draw(mut v, "in", f, apps, words.add) } }
-        gap(mut v, "new-under", 6.0)
     } else {
-        gap(mut v, "add-gap", 4.0)
         app.kit.list_row(mut v, "add", words.add, app.kit.Row { pad_left: 11.0, gap: 9.0 }, ListMsg.Add) { mut v =>
             let ink = app.theme.ink2()
             v.canvas_static("icon", ui.Size { w: 14.0, h: 14.0 }) { mut c => app.kit.paint_path(mut c, app.kit.Icon.Plus.path(), 14.0 / 24.0, 2.2 * 14.0 / 24.0, ink) }
