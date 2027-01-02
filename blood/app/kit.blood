@@ -340,15 +340,27 @@ pub fn meter_lit(on: f64, cells: u64) -> u64 {
     if whole >= cells.to_f64() { cells } else { whole.to_u64() }
 }
 
+/// A meter's cells stand this far apart: a hair closer than the face sets them, so neighbours join with no seam.
+pub const METER_PITCH: f32 = 6.0
+/// A meter's line is as tall as its letters are set.
+pub const METER_H: f32 = 11.0
+
+priv const METER_STROKE_LINE: f32 = 2.0
+
+/// How wide a meter of this many cells is.
+pub fn meter_w(cells: u64) -> f32 { cells.to_f32() * METER_PITCH }
+
 /// A meter drawn in characters, as the garden is: heavy cells for the part done, light ones for the rest. It is decoration: the figure it
 /// stands for is written beside it or named by whatever holds it.
 pub fn meter<Msg>(mut v: ui.View<Msg>, key: str, on: f64, cells: u64) {
     let lit = meter_lit(on, cells)
-    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(meter_w(cells)), h: .Fixed(METER_H), align: .Start }) { mut v =>
         v.decorative()
-        let font = ui.Font { letter_spacing: -0.6, ..app.theme.mono(11.0) }
-        if lit > 0 { text(mut v, "on", "\u{2501}".repeat(lit), app.theme.text(font, app.theme.leaf())) }
-        if cells > lit { text(mut v, "off", "\u{2500}".repeat(cells - lit), app.theme.text(font, app.theme.ink4())) }
+        // A page sets the strokes three under the top of their line of 11. Here a shortened line gives up its height mostly under the
+        // baseline, so it takes one this short to bring them up the two points they would stand too low.
+        let font = lined(app.theme.mono(11.0), METER_STROKE_LINE)
+        if lit > 0 { app.kit.cells(mut v, "on", "\u{2501}".repeat(lit), font, METER_PITCH, app.theme.leaf()) }
+        if cells > lit { app.kit.cells(mut v, "off", "\u{2500}".repeat(cells - lit), font, METER_PITCH, app.theme.ink4()) }
     }
 }
 
@@ -737,6 +749,8 @@ pub fn slip<Msg>(mut v: ui.View<Msg>, key: str, words: str, how: Slip) {
     }
 }
 
+priv const CELL_SPARE: f32 = 2.0
+
 /// Glyphs set one to a cell at a pitch of their own, where strokes have to meet from cell to cell (a bar of glyphs, a banner) or a mark is
 /// drawn closer than its face sets it. It is decoration: whatever holds it says what it stands for.
 pub fn cells<Msg>(mut v: ui.View<Msg>, key: str, glyphs: str, font: ui.Font, pitch: f32, ink: ui.Color) {
@@ -750,7 +764,11 @@ pub fn cells<Msg>(mut v: ui.View<Msg>, key: str, glyphs: str, font: ui.Font, pit
             let len: u64 = if b[i] < 0x80u8 { 1 } else if b[i] < 0xe0u8 { 2 } else if b[i] < 0xf0u8 { 3 } else { 4 }
             let end = std.num.min(b.len(), i + len)
             v.stack_ix(n, ui.Box { w: .Fixed(pitch), h: .Hug }) { mut v =>
-                if glyphs[i..end] != " " { v.text_box("g", glyphs[i..end], .Fixed(pitch), .Hug, st) }
+                if glyphs[i..end] != " " {
+                    // A glyph's ink may reach past its cell, as a cross's arms do: its box has room to spare each side, and gives it back.
+                    v.text_box("g", glyphs[i..end], .Fixed(pitch + 2.0 * CELL_SPARE), .Hug, st)
+                    v.margin_x(-CELL_SPARE, -CELL_SPARE)
+                }
             }
             i = end
             n += 1

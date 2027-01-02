@@ -363,7 +363,17 @@ test "a meter lights whole cells and never more than it has" {
     assert meter_lit(-1.0, 5) == 0
     let t = T {}
     let p = open(t)
-    assert p.w.rect_of(at("small").child("meter")) is .Some(_)
+    // Six points a cell on a line of eleven, as the page sets it with its cells drawn closer than the face's own width.
+    let .Some(m) = p.w.rect_of(at("small").child("meter")) else { assert false; return }
+    assert m.w == 5.0 * METER_PITCH && m.h == METER_H && meter_w(12) == 72.0
+}
+
+test "a fade brings the ground in as a page does: nothing at its start, all of it at its end" {
+    assert app.theme.veil(0.0).a == 0.0 && app.theme.veil(1.0).a == 1.0
+    let (a, b, c) = (app.theme.veil(0.25).a, app.theme.veil(0.5).a, app.theme.veil(0.75).a)
+    assert 0.0 < a && a < b && b < c && c < 1.0
+    // Half hidden on a page is far more than half of the light gone.
+    assert b > 0.7
 }
 
 test "steps say where a flow stands" {
