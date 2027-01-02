@@ -298,6 +298,24 @@ test "the pointer resting on the rail opens the sidebar after the wait, and leav
     assert r.there(opener_id())
 }
 
+test "a row that slid out under a resting pointer is lit, and shows its button, before the pointer moves" {
+    let r = rig()
+    r.hover_open()
+    let row = row_main_id(r.s, "sub-1")
+    let (_, y) = r.mid(row)
+    r.move_to(900.0, 300.0)
+    r.wait(rules.shell.CLOSE_AFTER_MS + 400)
+    assert !r.s.sidebar.is_open()
+    r.move_to(26.0, y)
+    r.wait(rules.shell.OPEN_AFTER_MS + 10)
+    r.wait(rules.shell.THROUGH_MS + 40)
+    assert r.s.sidebar.is_open() && r.w.hovered() == row
+    // Rows that move under it change which one is lit.
+    r.run(.Sidebar(.Pick(.Section("sec-1"))))
+    r.wait(50)
+    assert r.w.hovered() != row
+}
+
 test "the sidebar that slid out under a resting pointer still closes when the pointer leaves in one step" {
     let r = rig()
     r.hover_open()

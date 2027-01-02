@@ -55,6 +55,14 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
             again = true
         }
     }
+    // The sidebar came to the pointer, not the pointer to it, and its lists may change under a pointer at rest: what lies under it is lit all the same.
+    if on_it && w.eph.pointer is .Hovers && !w.has_pointer_capture() {
+        let under = match w.pick(.Control, s.sidebar.ptr_x, s.sidebar.ptr_y) {
+            .Some(p) => ui.Id { bits: p.target.owner.key }
+            .None => ui.Id.none()
+        }
+        if w.eph.hover_to(under) { again = true }
+    }
 
     // The focus. While the keyboard is on its way to a control that is not drawn yet, it is nowhere, and that is no leaving.
     let at = w.focused()
