@@ -51,7 +51,8 @@ priv fn small(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, font: ui.Fo
 
 /// A figure at a row's right: this week's minutes, a count.
 priv fn figure(mut v: ui.View<app.sidebar.Msg>, key: str, words: str, ink: ui.Color) {
-    small(mut v, key, words, app.theme.mono(12.0), ink)
+    // Two points of room under it lift it one, onto the row of the screen a page's line of 12 sets these figures on.
+    app.kit.text(mut v, key, words, ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FIG_LIFT * 2.0 }, ..app.theme.text(app.theme.mono(12.0), ink) })
 }
 
 /// A subject's dot in the room its ring takes: the ring shows, in the subject's colour, while it is studied.
@@ -161,7 +162,7 @@ pub const DROP_SIDE: f32 = 10.0
 pub const FIG_LIFT: f32 = 1.0
 
 /// A hidden button still takes the keyboard, and shows as soon as it has it.
-priv fn shown(on: bool) -> f32 { if on { 1.0 } else { 0.004 } }
+priv fn shown(on: bool) -> f32 { if on { 1.0 } else { UNSEEN } }
 
 /// A subject's row: its dot, its name and this week's minutes, with its menu at the right.
 priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, x: rules.Subject) {
@@ -257,8 +258,9 @@ priv fn section(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, 
                 grip(mut v, .Section(sec.id.clone()), .Section(sec.id.clone()))
                 if !shut { v.describe(ui.EXPANDED, "") }
             }, { (mut v: ui.View<app.sidebar.Msg>) -> () =>
-                app.sidebar_rail.arrow(mut v, !shut, app.theme.ink3())
+                // Under the pointer the arrow is lit with the name.
                 let lit = v.hover_within(here.child("main"))
+                app.sidebar_rail.arrow_lit(mut v, !shut, lit)
                 let font = app.theme.semi(app.theme.T_SMALL)
                 // The head holds the arrow, the name and the two buttons after it.
                 let room = list_w(mut v) - spec.pad_left - app.kit.Icon.Chev.size() - spec.gap - spec.pad_right - 2.0 * (MORE + 2.0)
@@ -383,7 +385,10 @@ priv fn inside(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Garden, l
             small(mut v, "label", "Today", app.theme.sans(app.theme.T_SMALL), app.theme.ink3())
             figure(mut v, "fig", day.day, if g.today.streak_day { app.theme.leaf() } else { app.theme.ink() })
             v.spacer("air", .Fill, .Fixed(0.0))
-            app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, app.sidebar.SIDE_CELLS).to_f64(), app.sidebar.SIDE_CELLS.to_u64())
+            // The meter's line stands on the figures' own, a point under the middle of the row.
+            v.col("meter-at", ui.Box { w: .Hug, h: .Fixed(app.kit.METER_H + 1.0), justify: .End }) { mut v =>
+                app.kit.meter(mut v, "meter", rules.shell.meter_cells(g.today, app.sidebar.SIDE_CELLS).to_f64(), app.sidebar.SIDE_CELLS.to_u64())
+            }
         }
         v.stack("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>

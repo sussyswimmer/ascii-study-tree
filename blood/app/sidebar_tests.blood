@@ -529,6 +529,19 @@ test "the sidebar's entries name what they open and open it; Garden goes back to
     assert r.s.panel is .Settings
 }
 
+test "the sidebar's head: the mark a size under the name, and the day's meter twelve cells of six" {
+    let r = rig()
+    r.hover_open()
+    let top = side_id().child("in").child("top").child("brand")
+    let .Some(mark) = r.w.rect_of(top.child("mark")) else { assert false; return }
+    let .Some(name) = r.w.rect_of(top.child("name")) else { assert false; return }
+    // Three cells of a 13 point face beside five of the name's 15, then 11 to the name.
+    assert std.f32.abs(mark.w / 3.0 / 13.0 - name.w / 5.0 / 15.0) < 0.01 && std.f32.abs(name.x - (mark.x + mark.w + 11.0)) < 0.01
+    assert app.kit.meter_w(app.sidebar.SIDE_CELLS.to_u64()) == 72.0 && app.kit.meter_w(app.sidebar.RAIL_CELLS.to_u64()) == 30.0
+    // A tool that is not shown leaves no trace on the ground.
+    assert app.sidebar_side.UNSEEN <= 0.002
+}
+
 test "a section folds and unfolds at its head, and the rail still shows its subjects" {
     let r = rig()
     r.hover_open()

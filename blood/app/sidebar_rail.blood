@@ -22,6 +22,19 @@ pub fn arrow<Msg>(mut v: ui.View<Msg>, open: bool, ink: ui.Color) {
     v.decorative()
 }
 
+/// The arrow of a section's head: quiet, and bright under the pointer as its name is.
+pub fn arrow_lit<Msg>(mut v: ui.View<Msg>, open: bool, lit: bool) {
+    if !lit {
+        arrow(mut v, open, app.theme.ink3())
+        return
+    }
+    let size = app.kit.Icon.Chev.size()
+    let stroke = app.kit.Icon.Chev.stroke() * size / 24.0
+    let d = if open { "M6 9l6 6 6-6" } else { app.kit.Icon.Chev.path() }
+    v.canvas_static(if open { "chev-open-lit" } else { "chev-shut-lit" }, ui.Size { w: size, h: size }) { mut c => app.kit.paint_path(mut c, d, size / 24.0, stroke, app.theme.ink()) }
+    v.decorative()
+}
+
 /// The small plus before "Add subject" and "Add section".
 pub fn plus<Msg>(mut v: ui.View<Msg>, ink: ui.Color) {
     let size = app.kit.Icon.Chev.size()
