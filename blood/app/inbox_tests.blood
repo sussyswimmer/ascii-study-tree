@@ -508,8 +508,11 @@ test "the arrow keys, Page Up and Down, Home and End scroll the card's list, not
     assert r.s.garden.view() == view && r.s.inbox.keys.len() == 0
     // How far a key goes: a step, a page short of one step, the ends.
     assert app.kit.card_key_to(.Down, 0.0, 300.0) == 40.0 && app.kit.card_key_to(.Up, 30.0, 300.0) == 0.0
-    assert app.kit.card_key_to(.PageDown, 10.0, 300.0) == 270.0 && app.kit.card_key_to(.PageUp, 500.0, 300.0) == 240.0
-    assert app.kit.card_key_to(.PageDown, 0.0, 50.0) == 40.0
+    // A page is all but a step of what is in sight, and seven eighths of a body under 320, as a browser's is.
+    assert app.kit.card_key_to(.PageDown, 10.0, 400.0) == 370.0 && app.kit.card_key_to(.PageUp, 500.0, 400.0) == 140.0
+    assert app.kit.card_key_to(.PageDown, 10.0, 296.0) == 269.0 && app.kit.card_key_to(.PageUp, 500.0, 296.0) == 241.0
+    assert app.kit.card_key_to(.PageDown, 0.0, 261.0) == 228.0
+    assert app.kit.card_key_to(.PageDown, 0.0, 40.0) == 40.0
     assert app.kit.card_key_to(.Top, 500.0, 300.0) == 0.0 && app.kit.card_key_to(.End, 5.0, 300.0) > 100000.0
     assert app.kit.card_key_to(.Held, 77.0, 300.0) == 77.0
 }

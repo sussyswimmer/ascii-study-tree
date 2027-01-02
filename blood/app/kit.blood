@@ -1525,7 +1525,9 @@ pub fn card_keys<Msg>(mut v: ui.View<Msg>, key: str, send: |CardKey| -> Msg) {
 
 /// Where a card's body is scrolled to by a key, from where it is: a step, most of a page, or an end. The body itself stops at its foot.
 pub fn card_key_to(k: CardKey, scroll: f32, body_h: f32) -> f32 {
-    let page = (body_h - CARD_STEP).max(CARD_STEP)
+    // A browser's page: all but a step of what is in sight, and of a short body seven eighths, in whole points so that what is scrolled
+    // stays sharp.
+    let page = (body_h - CARD_STEP).max(body_h * 0.875).max(CARD_STEP).round()
     let to = match k {
         .Up => scroll - CARD_STEP
         .Down => scroll + CARD_STEP
