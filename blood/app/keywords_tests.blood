@@ -391,3 +391,16 @@ test "keyword rules: a rule on an app says so, and only this subject's rules are
     // Only tags of its own are its own.
     assert owns("kw-add") && owns("kw-rules") && !owns("rules") && !owns("save:allow")
 }
+
+test "keyword rules: with no rule the field stands 8 under the note, and a resting subject's rules come right under the line that says so" {
+    let (h, d) = seat_for("sub-2", false)
+    assert ids(h).len() == 0
+    let .Some(said) = d.w.rect_of(kw().child("note")) else { assert false; return }
+    let .Some(add) = d.w.rect_of(kw().child("add")) else { assert false; return }
+    assert (add.y - (said.y + said.h) - NOTE_GAP).abs() <= 0.05 && NOTE_GAP == 8.0
+    let (h2, d2) = seat_for("sub-1", true)
+    assert ids(h2).len() == 1
+    let .Some(rest) = d2.w.rect_of(kw().child("resting")) else { assert false; return }
+    let .Some(rows) = d2.w.rect_of(kw().child("rows")) else { assert false; return }
+    assert (rows.y - (rest.y + rest.h)).abs() <= 0.05
+}

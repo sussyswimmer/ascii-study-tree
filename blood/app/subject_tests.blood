@@ -472,6 +472,13 @@ test "a long name in any script is cut to the head, and the card holds in the sm
     }
 }
 
+test "the card's first line takes 31 points, so what stands under it is on whole points" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    let .Some(sub) = d.w.rect_of(at("sub")) else { assert false; return }
+    assert (sub.h - 31.0).abs() <= 0.05
+}
+
 test "the pointer leaves no ring on the question Delete asks, and a key leaves one" {
     let r = rig(.Subject("sub-1"), "")
     let d = desk(mut r, 1100.0, 720.0)

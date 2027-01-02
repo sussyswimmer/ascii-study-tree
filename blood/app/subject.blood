@@ -119,6 +119,9 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 
 /// How tall a fact's row is under its rule: 9 above and below a line of the body's type with a figure on its baseline.
 priv const FACT_H: f32 = 38.67
+/// The room under the card's first line. With the line's 18.75 it makes 31, so the facts, Start and the small buttons under them stand
+/// on whole points and their lines are drawn on one row each.
+priv const SUB_UNDER: f32 = 12.25
 
 /// One fact of the subject: its name on the left, its figure on the right, under a rule.
 priv fn fact(mut v: ui.View<Msg>, key: str, name: str, value: str) {
@@ -203,6 +206,9 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
         if mode is .Rename {
             // The field stands where the name did, and what is wrong with the name under it, in the head.
             v.col("rename", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                // The head's room is an odd number of points, so a point over the field brings it to a whole one, a point under the
+                // head's middle as the original's stands. Its line is then drawn on one row.
+                if s.subject.name_problem == "" { v.spacer("lead", .Fill, .Fixed(1.0)) }
                 app.kit.field_keys(mut v, "name", "New name for ${x.name}", s.subject.name, "", .Fill, { (move t: str) -> Msg => Msg.Typed(move t) }, .Some(Msg.Save), .Some(Msg.Unname))
                 if s.subject.name_problem != "" {
                     v.spacer("problem-lead", .Fill, .Fixed(4.0))
@@ -223,7 +229,7 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
             v.describe_label(x.name)
         }
     }, { mut v =>
-        note(mut v, "sub", sub_line(s, x), 0.0, 12.0, app.theme.ink2(), room)
+        note(mut v, "sub", sub_line(s, x), 0.0, SUB_UNDER, app.theme.ink2(), room)
         fact(mut v, "hours", "Hours studied", scene.labels.hours_text(x.points.to_f64()))
         fact(mut v, "week", "This week", scene.labels.hours_text(x.minutes7d.to_f64()))
         fact(mut v, "last", "Last studied", rules.shell.ago_text(x.last_studied_at, s.wall_ms, s.zone))

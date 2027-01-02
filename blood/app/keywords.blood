@@ -302,6 +302,12 @@ priv fn edit_left(move e: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
+/// The room under the note, and over the field that adds a rule.
+pub const NOTE_GAP: f32 = 8.0
+/// The room under the heading. The twentieth brings the field to a whole point under a heading of 18.2 and a note of 18.75, where its
+/// line is drawn on one row.
+priv const HEAD_UNDER: f32 = 4.05
+
 /// The part of the Subject card: its heading, the rules as rows of chips, and the field that adds one. `room` is how wide the card's words are.
 pub fn draw(mut v: ui.View<Msg>, k: State, subject: rules.Subject, room: f32) {
     let mine = k.mine(subject.id)
@@ -309,14 +315,15 @@ pub fn draw(mut v: ui.View<Msg>, k: State, subject: rules.Subject, room: f32) {
         v.spacer("lead", .Fill, .Fixed(18.0))
         app.kit.rule(mut v, "rule")
         v.spacer("air", .Fill, .Fixed(14.0))
-        app.kit.text(mut v, "heading", HEADING, app.theme.strong())
+        app.kit.text(mut v, "heading", HEADING, app.kit.heading_look())
         v.describe_heading()
-        v.spacer("under", .Fill, .Fixed(4.0))
+        v.spacer("under", .Fill, .Fixed(HEAD_UNDER))
         app.rulebook_parts.note(mut v, "note", NOTE, app.theme.ink3())
-        v.spacer("note-gap", .Fill, .Fixed(8.0))
+        // The gap under the note and the one over the field are one gap while there is no rule between them.
+        if mine.len() > 0 { v.spacer("note-gap", .Fill, .Fixed(NOTE_GAP)) }
         if subject.archived && mine.len() > 0 {
+            // The rows come right under it: it has no room of its own below.
             app.rulebook_parts.note(mut v, "resting", RESTING, app.theme.ink3())
-            v.spacer("resting-gap", .Fill, .Fixed(8.0))
         }
         let quiet = app.theme.button_quiet(app.theme.BTN_SMALL_H)
         let edit_w = v.measure_text(EDIT, quiet.font) + 2.0 * (quiet.pad.left + quiet.border_w)
@@ -362,7 +369,7 @@ pub fn draw(mut v: ui.View<Msg>, k: State, subject: rules.Subject, room: f32) {
             }
         }
         // What was last done is said from the gap over the field.
-        app.rulebook_parts.unseen(mut v, "done", k.said, 8.0)
+        app.rulebook_parts.unseen(mut v, "done", k.said, NOTE_GAP)
         let can = rules.shell_detect.keyword_pattern(k.text, []) != ""
         v.row("add", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
             app.kit.field_keys(mut v, "text", add_label(subject.name), k.text, ADD_HINT, .Fill, add_typed, .Some(Msg.Add), .None)
