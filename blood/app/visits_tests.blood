@@ -675,10 +675,15 @@ test "a new garden is asked about first, with the keyboard on the way back" {
     // Escape and Go back take the question away; the keyboard is on the choice again.
     d.key(mut s, .Escape)
     assert s.visits.rec.asking is .None && d.w.focused() == choice(1) && d.asked.len() == 0
+    assert d.w.focus_visible()
     d.key(mut s, .Enter)
     assert s.visits.rec.asking == .Some(1)
     d.key(mut s, .Enter)
     assert s.visits.rec.asking is .None && d.w.focused() == choice(1) && s.recovery is .Some(_)
+    // By the pointer the way back leaves no ring.
+    d.press(mut s, choice(1))
+    d.slow(mut s, app.visits_recovery.no_id())
+    assert d.w.focused() == choice(1) && !d.w.focus_visible()
     d.press(mut s, choice(1))
     d.press(mut s, app.visits_recovery.yes_id())
     assert d.asked[0] == "recover:1" && s.recovery is .None && !d.there(rec_card())

@@ -88,6 +88,15 @@ pub fn Desk.press(mut d: Desk, mut s: app.State, id: ui.Id) {
     d.click(mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
 }
 
+/// A press as a hand makes it: down, a look at the window, and up.
+pub fn Desk.slow(mut d: Desk, mut s: app.State, id: ui.Id) {
+    let .Some(r) = d.w.rect_of(id) else { assert false; return }
+    d.w.input_with(mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, garden_draw, drive)
+    d.settle(mut s)
+    d.w.input_with(mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, garden_draw, drive)
+    d.settle(mut s)
+}
+
 pub fn Desk.key(mut d: Desk, mut s: app.State, key: ui.KeyIn) {
     d.w.input_with(mut s, .Key { key }, garden_draw, drive)
     d.settle(mut s)
@@ -273,6 +282,8 @@ test "rows are renamed and removed before anything is saved" {
     d.press(mut s, app.onboarding_draw.remove_id(2))
     assert s.onboarding.draft.subjects.len() == 2
     assert d.w.focused() == app.onboarding_draw.remove_id(3)
+    // The pointer did it, so the next Remove wears no ring; after Enter it does.
+    assert !d.w.focus_visible()
     d.press(mut s, app.onboarding_draw.remove_id(3))
     assert d.w.focused() == app.onboarding_draw.remove_id(1)
     d.press(mut s, app.onboarding_draw.remove_id(1))

@@ -71,6 +71,9 @@ pub enum FormMsg {
     Flag
     Save
     Cancel
+    /// Enter in a field saves, and Escape in the form gives up.
+    Enter
+    Escape
 }
 
 /// What the form asks of whoever holds it.
@@ -195,8 +198,8 @@ pub fn Form.on(mut f: Form, move m: FormMsg, apps: Option<Vec<rules.App>>) -> Ou
             }
         }
         .Flag => { f.flagged = !f.flagged }
-        .Save => { return f.save(apps) }
-        .Cancel => { return .Cancel }
+        .Save | .Enter => { return f.save(apps) }
+        .Cancel | .Escape => { return .Cancel }
     }
     .Nothing
 }
@@ -232,7 +235,7 @@ pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.A
         // The hint comes right under the words unless something is said between them.
         let words_under = if f.unknown is .Some(_) { LINE_UNDER } else { HINT_OVER }
         line(mut v, "name", NAME, false, LINE_UNDER) { mut v =>
-            app.kit.field_keys(mut v, "field", NAME, f.label, NAME_HINT, .Fill, label_typed, .Some(FormMsg.Save), .Some(FormMsg.Cancel))
+            app.kit.field_keys(mut v, "field", NAME, f.label, NAME_HINT, .Fill, label_typed, .Some(FormMsg.Enter), .Some(FormMsg.Escape))
         }
         line(mut v, "match", MATCHES, false, LINE_UNDER) { mut v =>
             app.rulebook_parts.choice(mut v, "pick", MATCHES, match_word(f.match_on), .Fill, FormMsg.OpenMatch, FormMsg.SetMatch(.Title), FormMsg.SetMatch(.App))
@@ -254,7 +257,7 @@ pub fn draw(mut v: ui.View<FormMsg>, key: str, f: Form, apps: Option<Vec<rules.A
             }
         } else {
             line(mut v, "words", WORDS, false, words_under) { mut v =>
-                app.kit.field_keys(mut v, "field", WORDS, f.pattern, WORDS_HINT, .Fill, words_typed, .Some(FormMsg.Save), .Some(FormMsg.Cancel))
+                app.kit.field_keys(mut v, "field", WORDS, f.pattern, WORDS_HINT, .Fill, words_typed, .Some(FormMsg.Enter), .Some(FormMsg.Escape))
             }
         }
         if f.unknown is .Some(u) {

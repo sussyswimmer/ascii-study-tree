@@ -422,7 +422,7 @@ pub fn slip_gone(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     if !s.composer.link_open || slip_shown(s) { return }
     close_slip(mut s)
     // Onboarding and the tour have the keyboard to themselves.
-    if s.composer.slip_held && !s.onboarding.up && !s.visits.up { cmds.focus(link_button_id()) }
+    if s.composer.slip_held && !s.onboarding.up && !s.visits.up { app.card_focus.pass(mut s, link_button_id(), mut cmds) }
 }
 
 priv fn open_slip(mut s: app.State) {
@@ -521,7 +521,7 @@ priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     if s.composer.link_open && browser != s.composer.slip_browser {
         // The field and the steps take each other's place. The keyboard goes to what there is to do, and never out of anything else.
         s.composer.slip_browser = browser
-        if s.composer.slip_free { cmds.focus(if browser { link_field_id() } else { set_up_id() }) }
+        if s.composer.slip_free { app.card_focus.pass(mut s, if browser { link_field_id() } else { set_up_id() }, mut cmds) }
     }
     let .Some(g) = s.read else { return }
     let open = manual_session(g)
@@ -700,7 +700,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .LinkRemove => {
             s.composer.address = ""
             s.composer.error = ""
-            cmds.focus(set_up_id())
+            app.card_focus.hand(mut s, slip_id().child("do").child("remove").child("action"), set_up_id(), mut cmds)
         }
         .Stop => {
             if !s.composer.busy {
@@ -721,9 +721,10 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Lucky => cmds.send(.Collection(.Lucky))
         .Fix => {
+            app.card_focus.note(mut s, above_id().child("quiet").child("block-cue").child("fix").child("do").child("action"), [])
             if !(s.panel is .Rules) { cmds.send(.Open(.Rules)) }
             // At the "Window titles" row, with the keyboard on its button.
-            cmds.send(.Rules(app.rulebook.Msg.ToTitles))
+            cmds.send(.Rules(app.rulebook.Msg.PointTitles))
         }
         .HideCue => {
             s.composer.cue_hidden = true

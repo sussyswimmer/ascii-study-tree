@@ -57,7 +57,7 @@ pub fn stops(s: app.State) -> Vec<ui.Id> {
     for kind in [rules.RuleKind.Allow, rules.RuleKind.Block] {
         let l = if kind == .Block { s.rulebook.block } else { s.rulebook.allow }
         let busy = match l.form { .Some(f) => f.busy, .None => false }
-        if kind == .Block { out.push(inner().child("block").child("status").child("in").child("fix").child("action")) }
+        if kind == .Block { out.push(status_fix()) }
         for r in s.rulebook.mine(kind) {
             let editing = match l.editing { .Some(id) => id == r.id, .None => false }
             if editing {

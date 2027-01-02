@@ -347,3 +347,10 @@ test "rules card: the window titles row's button stands 8 under its words, whose
     let .Some(label) = d.w.rect_of(titles_row().child("text").child("label")) else { assert false; return }
     assert (label.h - 20.3).abs() <= 0.05
 }
+
+test "rules card on a Mac: Go to Window titles leaves no ring on its button when the pointer pressed it" {
+    let (r, d) = desk("mac")
+    d.go(mut r, status_fix())
+    d.send(mut r, .Rules(.TitlesKeys(0)))
+    assert d.w.focused() == titles_ask() && !d.w.focus_visible()
+}

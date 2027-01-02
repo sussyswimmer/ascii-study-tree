@@ -104,8 +104,8 @@ pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let room = app.rulebook_parts.body_w(v.vp().w, true)
     // Escape with the keyboard in a rule's form puts the form away, not the card. Of two bindings for one key the first stands, so
     // this one comes before the card's own.
-    if s.rulebook.allow.keyed && s.rulebook.allow.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Allow, .Form(.Cancel))) }
-    if s.rulebook.block.keyed && s.rulebook.block.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Block, .Form(.Cancel))) }
+    if s.rulebook.allow.keyed && s.rulebook.allow.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Allow, .Form(.Escape))) }
+    if s.rulebook.block.keyed && s.rulebook.block.form is .Some(_) { v.key(.Escape, ui.Mods {}, Msg.List(.Block, .Form(.Escape))) }
     // Tab to a stop that is out of the card's sight is the card's own (`tab_look`).
     if !s.rulebook.tab_next.is_none() { v.key(.Tab, ui.Mods {}, Msg.TabTo(true)) }
     if !s.rulebook.tab_prev.is_none() { v.key(.Tab, ui.Mods { shift: true }, Msg.TabTo(false)) }

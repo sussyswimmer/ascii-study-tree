@@ -368,6 +368,7 @@ priv fn choose(mut s: app.State, i: u64, mut cmds: ui.Cmds<app.Msg>) {
     if i >= view.choices.len() { return }
     s.visits.rec.chosen = .Some(i)
     let .Some(action) = view.choices[i].action else {
+        app.card_focus.note(mut s, app.visits_recovery.choice_id(i), [])
         quit(mut s, mut cmds)
         return
     }
@@ -377,6 +378,7 @@ priv fn choose(mut s: app.State, i: u64, mut cmds: ui.Cmds<app.Msg>) {
         app.card_focus.hand(mut s, app.visits_recovery.choice_id(i), app.visits_recovery.no_id(), mut cmds)
         return
     }
+    app.card_focus.note(mut s, app.visits_recovery.choice_id(i), [])
     run(mut s, action, mut cmds)
 }
 
@@ -405,8 +407,8 @@ priv fn quit(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
 }
 
 /// The choices stand again: the keyboard is on the one that was chosen.
-priv fn stand_again(s: app.State, mut cmds: ui.Cmds<app.Msg>) {
-    if s.visits.rec.chosen is .Some(i) { cmds.focus(app.visits_recovery.choice_id(i)) }
+priv fn stand_again(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
+    if s.visits.rec.chosen is .Some(i) { app.card_focus.arrive(mut s, app.visits_recovery.choice_id(i), mut cmds) }
 }
 
 /// The page opened the garden. It goes without a word of its own and the keyboard with it, so which garden stands there is said, and
@@ -462,6 +464,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Choose(i) => choose(mut s, i, mut cmds)
         .Yes => {
             let .Some(i) = s.visits.rec.asking else { return }
+            app.card_focus.note(mut s, app.visits_recovery.yes_id(), [])
             let .Some(r) = s.recovery else { return }
             let view = rules.visits.recovery_view(r)
             if i < view.choices.len() { if view.choices[i].action is .Some(action) { run(mut s, action, mut cmds) } }
@@ -469,7 +472,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .No => {
             if s.visits.rec.asking is .None || s.visits.rec.busy is .Some(_) { return }
             s.visits.rec.asking = .None
-            stand_again(s, mut cmds)
+            app.card_focus.note(mut s, app.visits_recovery.no_id(), [app.visits_recovery.yes_id()])
+            stand_again(mut s, mut cmds)
         }
         .Working(n) => {
             if n != s.visits.rec.round || s.visits.rec.busy is .None || s.held_still() { return }
@@ -480,7 +484,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             // The window goes with the app. Should it still be here after a while, the choices stand again.
             if n != s.visits.rec.round || !s.visits.rec.quitting { return }
             s.visits.rec.quitting = false
-            stand_again(s, mut cmds)
+            stand_again(mut s, mut cmds)
         }
     }
 }
@@ -506,7 +510,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
                 }
                 s.visits.rec.error = rules.visits.failure_text(why, now.reason)
                 s.visits.rec.busy = .None
-                stand_again(s, mut cmds)
+                stand_again(mut s, mut cmds)
             }
         }
         return
@@ -518,7 +522,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             .Bad(why) => {
                 s.visits.rec.quitting = false
                 s.visits.rec.error = why
-                stand_again(s, mut cmds)
+                stand_again(mut s, mut cmds)
             }
         }
     }

@@ -228,7 +228,6 @@ fn form_match(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kin
 fn form_save(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("acts").child("save").child("action") }
 fn form_cancel(kind: rules.RuleKind, editing: Option<str>) -> ui.Id { form_at(kind, editing).child("acts").child("cancel").child("action") }
 fn status_says() -> ui.Id { inner().child("block").child("status").child("in").child("says") }
-fn status_fix() -> ui.Id { inner().child("block").child("status").child("in").child("fix").child("action") }
 fn titles_ask() -> ui.Id { titles_row().child("ctl").child("ask").child("action") }
 fn titles_restart() -> ui.Id { titles_row().child("ctl").child("restart").child("action") }
 
@@ -552,4 +551,33 @@ test "rules card: while the apps are read the picker says so, and says when ther
     assert r.s.rulebook.apps is .None
     app.on(mut r.s, .Rules(.TryAs(.App)), mut cmds)
     assert r.s.take_asks().len() == 1
+}
+
+test "rules card: the pointer leaves no ring on what a form or a deleted rule hands the keyboard to, and a key leaves one" {
+    let (r, d) = desk("")
+    let add = add_at(.Block)
+    d.go(mut r, add)
+    d.go(mut r, form_cancel(.Block, .None))
+    assert d.w.focused() == add && !d.w.focus_visible()
+    d.go(mut r, add)
+    d.key(mut r, .Escape)
+    assert d.w.focused() == add && d.w.focus_visible()
+    // The same from a control of the form that is no field.
+    d.go(mut r, add)
+    d.focus(mut r, form_match(.Block, .None))
+    d.key(mut r, .Escape)
+    assert d.w.focused() == add && d.w.focus_visible()
+    let ids = block_ids(r)
+    let edit = ctl_at(.Block, ids[0], .Edit)
+    d.go(mut r, edit)
+    d.go(mut r, form_save(.Block, .Some(ids[0].clone())))
+    assert d.w.focused() == edit && !d.w.focus_visible()
+    d.go(mut r, edit)
+    d.focus(mut r, form_name(.Block, .Some(ids[0].clone())))
+    d.key(mut r, .Enter)
+    assert d.w.focused() == edit && d.w.focus_visible()
+    d.go(mut r, ctl_at(.Block, ids[0], .Del))
+    assert block_ids(r).len() + 1 == ids.len()
+    let next = d.w.focused()
+    assert !next.is_none() && next != ctl_at(.Block, ids[0], .Del) && !d.w.focus_visible()
 }

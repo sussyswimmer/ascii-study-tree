@@ -137,6 +137,7 @@ pub fn restore(mut s: app.State, id: str) {
     for i in 0..all.len() {
         if all[i].id != id { continue }
         s.settings.trash.error = ""
+        app.card_focus.note(mut s, restore_id(app.settings.block_id(7), id), [])
         s.ask(.Settings, "restore:${id}", .Restore { kind: all[i].kind, id: id.clone() })
         s.settings.trash.going = id.clone()
         s.settings.trash.after = if i + 1 < all.len() { all[i + 1].id.clone() } else if i > 0 { all[i - 1].id.clone() } else { "" }
@@ -157,13 +158,14 @@ priv fn move_on(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.settings.trash.after = ""
     for it in all {
         if it.id == after {
-            cmds.focus(restore_id(app.settings.block_id(7), it.id))
+            app.card_focus.arrive(mut s, restore_id(app.settings.block_id(7), it.id), mut cmds)
             return
         }
     }
     s.settings.trash.held = true
     // The answer can come before the heading was ever drawn as one that takes the keyboard, so it is sent there until it is.
     app.sidebar.focus_to(mut s, heading_id(), mut cmds)
+    s.sidebar.wish_quiet = s.card_focus.noted
     s.settings.spoken += 1
     s.settings.spoken_at = 7
 }

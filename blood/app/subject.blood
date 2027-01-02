@@ -101,9 +101,8 @@ pub fn swatches_per(room: f32) -> u64 {
     let n = ((room + SWATCH_GAP) / (SWATCH_CELL + SWATCH_GAP)).floor()
     if n >= 8.0 { 8 } else if n < 1.0 { 1 } else { n.to_u64() }
 }
-pub fn swatch_id(i: u64, per: u64) -> ui.Id {
-    body_id().child("colour").child("swatches").index(i / std.num.max(1, per)).child(scene.theme.PIGMENT_NAMES[i]).child("action")
-}
+pub fn swatch_id(i: u64, per: u64) -> ui.Id { swatch_in(i / std.num.max(1, per), i) }
+priv fn swatch_in(row: u64, i: u64) -> ui.Id { body_id().child("colour").child("swatches").index(row).child(scene.theme.PIGMENT_NAMES[i]).child("action") }
 /// A pigment's cell: its 28 point disc with room for the ring of the one that is picked.
 priv const SWATCH_CELL: f32 = 34.0
 priv const SWATCH_GAP: f32 = 2.0
@@ -329,7 +328,7 @@ priv fn unname(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, focus: bool) {
     s.subject.name_problem = ""
     s.subject.busy = false
     s.subject.name_held = false
-    if focus { cmds.focus(action_id("rename")) }
+    if focus { app.card_focus.arrive(mut s, action_id("rename"), mut cmds) }
 }
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
@@ -347,6 +346,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Rename => {
             if s.subject.mode is .Rename {
+                app.card_focus.note(mut s, action_id("rename"), [])
                 unname(mut s, mut cmds, true)
             } else {
                 s.subject.mode = .Rename
@@ -364,6 +364,8 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Save => {
             if s.subject.busy || !(s.subject.mode is .Rename) { return }
+            // Enter in the field saves and Escape there gives up: a key did it, so the button shows its ring.
+            s.card_focus.noted = false
             if rules.classify.trim(s.subject.name) == "" || s.subject.name == x.name {
                 unname(mut s, mut cmds, true)
                 return
@@ -371,13 +373,22 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.subject.busy = true
             s.ask(.Subject, "name", .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { name: .Some(s.subject.name.clone()) } })
         }
-        .Unname => { if s.subject.mode is .Rename { unname(mut s, mut cmds, true) } }
+        .Unname => {
+            if s.subject.mode is .Rename {
+                s.card_focus.noted = false
+                unname(mut s, mut cmds, true)
+            }
+        }
         .Colour => {
             s.subject.mode = if s.subject.mode is .Colour { .Main } else { .Colour }
         }
         .Pick(i) => {
             if i >= scene.theme.PIGMENTS.len() { return }
             s.subject.problem = ""
+            // In whichever row the window's width has put it.
+            let rows: Vec<ui.Id> = []
+            for row in 0..=i { rows.push(swatch_in(row, i)) }
+            app.card_focus.note(mut s, rows[0], rows)
             s.ask(.Subject, "color", .UpdateSubject { id: x.id.clone(), patch: rules.SubjectPatch { color: .Some(scene.theme.PIGMENTS[i].clone()) } })
         }
         .Archive => {
@@ -439,7 +450,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
                 "color" => {
                     if s.subject.mode is .Colour {
                         s.subject.mode = .Main
-                        cmds.focus(action_id("colour"))
+                        app.card_focus.arrive(mut s, action_id("colour"), mut cmds)
                     }
                 }
                 "delete" => cmds.send(app.Msg.Close)

@@ -128,7 +128,7 @@ pub fn opened(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
     s.settings.at = 5
     s.settings.spoken += 1
     s.settings.spoken_at = 5
-    cmds.focus(if s.settings.data.stage is .Asking(_, _) { cancel_id(block()) } else { choose_id(block()) })
+    app.card_focus.pass(mut s, if s.settings.data.stage is .Asking(_, _) { cancel_id(block()) } else { choose_id(block()) }, mut cmds)
 }
 
 /// Escape in the card. True when the import took it: the question is taken back, or the garden is being replaced and the card stays.
@@ -182,6 +182,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
                 .Asking(c, _) => {
                     let text = c.text.clone()
                     s.settings.data.stage = .Importing(move c)
+                    app.card_focus.note(mut s, replace_id(block()), [])
                     s.ask(.Settings, "import", .ImportJson { text })
                 }
                 other => s.settings.data.stage = other
@@ -253,7 +254,7 @@ pub fn answer(mut s: app.State, p: Vec<str>, move a: app.Answer, mut cmds: ui.Cm
                                 app.settings.leave(mut s)
                                 s.settings.data.stage = rules.settings_ui.ImportStage.idle()
                                 cmds.send(app.Msg.Close)
-                            } else if s.settings.live { cmds.focus(choose_id(block())) }
+                            } else if s.settings.live { app.card_focus.arrive(mut s, choose_id(block()), mut cmds) }
                         }
                         .Bad(why) => {
                             s.settings.closing = false

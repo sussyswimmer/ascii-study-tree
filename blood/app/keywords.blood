@@ -72,12 +72,16 @@ pub struct Sent { pub tag: str, pub ask: app.Ask }
 pub struct Todo {
     pub asks: Vec<Sent> = []
     pub focus: Option<ui.Id> = .None
+    /// The button that was set off, or whether a key in a field did it: whoever the keyboard goes to next shows its ring only after a key.
+    pub by: Option<ui.Id> = .None
+    pub keyed: bool = false
 }
 
 /// Does it: asks in the name of `who`, whose `answer` hands back every tag that `owns` knows.
 pub fn Todo.run(move t: Todo, mut s: app.State, who: app.For, mut cmds: ui.Cmds<app.Msg>) {
     for a in move t.asks { s.ask(who, a.tag, move a.ask) }
-    if t.focus is .Some(id) { cmds.focus(id) }
+    if t.by is .Some(id) { app.card_focus.note(mut s, id, []) } else if t.keyed { s.card_focus.noted = false }
+    if t.focus is .Some(id) { app.card_focus.arrive(mut s, id, mut cmds) }
 }
 
 /// Whether an answer's tag is one of these.
@@ -159,6 +163,7 @@ pub fn State.on(mut k: State, move m: Msg, subject: rules.Subject, at: ui.Id) ->
         .EditSave => {
             let .Some(id) = k.editing.clone() else { return t }
             if k.edit_busy { return t }
+            t.keyed = true
             if unchanged(k) {
                 k.done_editing()
                 t.focus = .Some(edit_at(at, id))
@@ -174,6 +179,7 @@ pub fn State.on(mut k: State, move m: Msg, subject: rules.Subject, at: ui.Id) ->
         }
         .EditCancel => {
             if k.editing.clone() is .Some(id) {
+                t.keyed = true
                 k.done_editing()
                 t.focus = .Some(edit_at(at, id))
             }
@@ -190,6 +196,7 @@ pub fn State.on(mut k: State, move m: Msg, subject: rules.Subject, at: ui.Id) ->
             for j in (i + 1)..mine.len() { k.after.push(mine[j].id.clone()) }
             for j in 0..i { k.after.push(mine[i - 1 - j].id.clone()) }
             k.gone = id.clone()
+            t.by = .Some(del_at(at, id))
             t.asks.push(Sent { tag: "kw-delete", ask: .DeleteRule { id } })
         }
         .Text(text) => {

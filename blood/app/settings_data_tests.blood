@@ -68,6 +68,7 @@ test "settings import asks before it replaces the garden" {
     d.good(mut b, asked)
     assert !app.settings.there(d, at.child("ask"))
     assert app.settings.reads(d, at.child("import-said").child("words"), rules.settings_ui.IMPORT_DONE)
+    assert d.w.focused() == choose && !d.w.focus_visible()
 }
 
 test "settings import brings its question into sight whole when the file comes late" {

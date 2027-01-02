@@ -229,7 +229,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             }
             s.onboarding.draft.subjects = move kept
             changed(mut s)
-            cmds.focus(next)
+            app.card_focus.hand(mut s, app.onboarding_draw.remove_id(key), next, mut cmds)
         }
         .GroupName { key, name } => {
             for g in mut s.onboarding.draft.sections { if g.key == key { g.name = clipped(name, NAME_MAX) } }

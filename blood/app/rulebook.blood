@@ -137,8 +137,10 @@ pub enum Msg {
     IdleEscape
     IdleBlur
     Titles(app.rulebook_titles.Msg)
-    /// Bring the "Window titles" row into sight and put the keyboard on its button. The Blocklist's status asks for it, and so may the composer.
+    /// Bring the "Window titles" row into sight and put the keyboard on its button: the button in the Blocklist's status was pressed.
     ToTitles
+    /// The same, for the composer, which has noted its own button.
+    PointTitles
     /// The row that was pointed at is given the keyboard, once it is in sight. The number counts the tries.
     TitlesKeys(u8)
     /// Tab, or with false Shift and Tab, to a stop that is out of the card's sight.
@@ -188,6 +190,7 @@ pub fn form_at(kind: rules.RuleKind, editing: Option<str>) -> ui.Id {
         .None => list_at(kind).child("new").child("in")
     }
 }
+pub fn status_fix() -> ui.Id { inner().child("block").child("status").child("in").child("fix").child("action") }
 pub fn try_field() -> ui.Id { inner().child("try").child("row").child("app").child("field") }
 pub fn try_as() -> ui.Id { inner().child("try").child("row").child("as").child("action") }
 pub fn titles_row() -> ui.Id { inner().child("detect").child("titles").child("row") }
@@ -408,7 +411,7 @@ priv fn titles_keys(mut s: app.State, tries: u8, mut cmds: ui.Cmds<app.Msg>) {
     let on = match s.read { .Some(g) => g.tracker.titles == .On, .None => true }
     if on { return }
     if s.rulebook.titles.sighted && !s.rulebook.titles.go {
-        cmds.focus(titles_row().child("ctl").child("ask").child("action"))
+        app.card_focus.arrive(mut s, titles_row().child("ctl").child("ask").child("action"), mut cmds)
     } else if tries < KEYS_TRIES {
         cmds.after(KEYS_AFTER, app.Msg.Rules(Msg.TitlesKeys(tries + 1)))
     }
@@ -496,7 +499,11 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             let tag = if tm == .Ask { "titles-ask" } else { "titles-restart" }
             if s.rulebook.titles.on(tm) is .Some(ask) { s.ask(.Rules, tag, move ask) }
         }
-        .ToTitles => point(mut s, mut cmds)
+        .ToTitles => {
+            app.card_focus.note(mut s, status_fix(), [])
+            point(mut s, mut cmds)
+        }
+        .PointTitles => point(mut s, mut cmds)
         .TitlesKeys(tries) => titles_keys(mut s, tries, mut cmds)
         .TabTo(forward) => tab_to(mut s, forward, mut cmds)
         .KeysTo(tries) => keys_to(mut s, tries, mut cmds)
@@ -626,12 +633,15 @@ priv fn on_list(mut s: app.State, kind: rules.RuleKind, move m: ListMsg, mut cmd
                 l.saying = "${mine[at].label} $DELETED_TAIL"
                 // The keyboard goes to the next rule, or the one before, or the add button.
                 l.next = if at + 1 < mine.len() { mine[at + 1].id.clone() } else if at > 0 { mine[at - 1].id.clone() } else { "" }
+                app.card_focus.note(mut s, ctl_at(kind, id, .Del), [])
                 s.ask(.Rules, "delete:$key", .DeleteRule { id })
             }
         }
         .Form(fm) => {
             let editing = l.editing.clone()
             let here = form_at(kind, editing.clone())
+            // Enter and Escape in the form do what Save and Cancel do, and what they bring the keyboard to shows its ring.
+            let by_key = fm is .Enter || fm is .Escape || fm is .Pick(_)
             let out: app.rulebook_form.Out = .Nothing
             if l.form is .Some(f) {
                 let form = f.clone()
@@ -641,15 +651,19 @@ priv fn on_list(mut s: app.State, kind: rules.RuleKind, move m: ListMsg, mut cmd
             match move out {
                 .Nothing => {}
                 .Cancel => {
+                    if by_key { s.card_focus.noted = false } else { app.card_focus.note(mut s, here.child("acts").child("cancel").child("action"), []) }
                     l.form = .None
                     l.adding = false
                     l.editing = .None
                     match editing {
-                        .Some(id) => cmds.focus(ctl_at(kind, id, .Edit))
-                        .None => cmds.focus(add_at(kind))
+                        .Some(id) => app.card_focus.arrive(mut s, ctl_at(kind, id, .Edit), mut cmds)
+                        .None => app.card_focus.arrive(mut s, add_at(kind), mut cmds)
                     }
                 }
-                .Save(ask) => s.ask(.Rules, "save:$key", move ask)
+                .Save(ask) => {
+                    if by_key { s.card_focus.noted = false } else { app.card_focus.note(mut s, here.child("acts").child("save").child("action"), []) }
+                    s.ask(.Rules, "save:$key", move ask)
+                }
                 .Menu => {
                     with_list(mut s, kind, move l)
                     open_menu(mut s, .Match(kind))
@@ -713,7 +727,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
         }
         // The keyboard follows a rule that was made or edited, once it is drawn in its place.
         if std.mem.take(mut s.rulebook.want) is .Some(w) {
-            if s.rulebook.rule(w.id) is .Some(_) { cmds.focus(ctl_at(w.kind, w.id, w.ctl)) }
+            if s.rulebook.rule(w.id) is .Some(_) { app.card_focus.arrive(mut s, ctl_at(w.kind, w.id, w.ctl), mut cmds) }
         }
     } else if tag == "apps" {
         s.rulebook.asking_apps = false
@@ -765,7 +779,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             .Good(_) => {
                 l.said = std.mem.take(mut l.saying)
                 let next = std.mem.take(mut l.next)
-                if next == "" { cmds.focus(add_at(kind)) } else { s.rulebook.want = .Some(Want { kind, id: next, ctl: .On }) }
+                if next == "" { app.card_focus.arrive(mut s, add_at(kind), mut cmds) } else { s.rulebook.want = .Some(Want { kind, id: next, ctl: .On }) }
             }
             .Bad(why) => { l.error = why }
         }
@@ -816,7 +830,7 @@ pub fn news(mut s: app.State, n: app.News, mut cmds: ui.Cmds<app.Msg>) {
         let given = match s.read { .Some(g) => g.tracker.titles == .On, .None => false }
         if given && s.rulebook.titles.within {
             s.rulebook.titles.within = false
-            cmds.focus(track_switch())
+            app.card_focus.pass(mut s, track_switch(), mut cmds)
         }
     }
 }

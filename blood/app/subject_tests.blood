@@ -495,3 +495,30 @@ test "the pointer leaves no ring on the question Delete asks, and a key leaves o
     d.key(mut r, .Enter)
     assert d.w.focused() == ask_id() && !d.w.eph.pointer_focus
 }
+
+test "the pointer leaves no ring on Colour, on Rename or on the next keyword rule, and a key leaves one" {
+    let r = rig(.Subject("sub-1"), "")
+    let d = desk(mut r, 1100.0, 720.0)
+    d.press(mut r, action_id("colour"))
+    d.press(mut r, swatch_id(3, 8))
+    assert d.w.focused() == action_id("colour") && !d.w.focus_visible()
+    // The same by keys: Enter opens the pigments, Tab goes to the first, Enter picks it.
+    d.key(mut r, .Enter)
+    d.key(mut r, .Tab)
+    while d.w.focused() != swatch_id(0, 8) { d.key(mut r, .Tab) }
+    d.key(mut r, .Enter)
+    assert d.w.focused() == action_id("colour") && d.w.focus_visible()
+    // Rename pressed again puts the field away; Escape in the field does it with a ring.
+    d.press(mut r, action_id("rename"))
+    d.press(mut r, action_id("rename"))
+    assert r.s.subject.mode is .Main
+    assert d.w.focused() == action_id("rename") && !d.w.focus_visible()
+    d.press(mut r, action_id("rename"))
+    d.key(mut r, .Escape)
+    assert d.w.focused() == action_id("rename") && d.w.focus_visible()
+    d.send(mut r, .Subject(.Words(.Text("elasticity"))))
+    d.press(mut r, app.keywords.add_button_at(words_id()))
+    let two = r.s.subject.words.mine("sub-1")
+    d.press(mut r, app.keywords.del_at(words_id(), two[0].id))
+    assert d.w.focused() == app.keywords.on_at(words_id(), two[1].id) && !d.w.focus_visible()
+}

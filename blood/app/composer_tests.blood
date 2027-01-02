@@ -724,6 +724,8 @@ test "composer a link that waits when the browser goes can be removed" {
     assert d.says(remove) == "Remove the link, button"
     d.press(mut s, remove)
     assert s.composer.address == "" && !d.has(slip_part("do").child("remove")) && d.w.focused() == set_up_id()
+    // Pressed with the pointer, Remove the link leaves no ring behind it.
+    assert s.card_focus.quiet == set_up_id()
     // The browser answers again: the slip changes by itself.
     d.world.link.browser = .Some("Brave")
     d.news(mut s)
