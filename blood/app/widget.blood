@@ -194,8 +194,7 @@ priv fn go(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style,
         let pad = v.style(ui.Style { pad: ui.Insets.xy(look.pad.left + look.border_w - 1.0, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: look.color, font: app.faces.of(look.font, word) })
-            app.faces.write(mut v, "word", word, t)
+            app.kit.word_on(mut v, word, look)
         }
     }
 }

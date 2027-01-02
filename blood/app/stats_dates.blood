@@ -350,7 +350,8 @@ priv fn day_cell(mut v: ui.View<app.stats.Msg>, at: u64, day: str, number: i64, 
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             let ink = if here { app.theme.on_accent() } else if dead { app.theme.ink4() } else { app.theme.ink() }
-            app.kit.text(mut v, "n", "$number", app.theme.text(if here { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }, ink))
+            let font = if here { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
+            app.kit.word_on(mut v, "$number", ui.Style { bg: if here { .Some(app.theme.accent()) } else { .None }, ..app.theme.text(font, ink) })
         }
     }
 }

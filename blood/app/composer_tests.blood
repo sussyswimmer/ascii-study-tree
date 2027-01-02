@@ -821,13 +821,10 @@ test "composer a result said over the Stats card does not bring how to begin ove
     assert d.has(above("came").child("result")) && !d.has(hint)
 }
 
-test "composer the word on Start stands a point over its middle, written twice in one place so it is as heavy as on a page" {
+test "composer the word on Start stands a point over its middle" {
     let (_, d) = bare()
     let start = row_part("start").child("in")
-    let word = start.child("face").child("heavy")
     let .Some(block) = d.w.rect_of(start) else { assert false; return }
-    let .Some(one) = d.w.rect_of(word.child("word")) else { assert false; return }
-    let .Some(two) = d.w.rect_of(word.child("again")) else { assert false; return }
-    assert one.x == two.x && one.y == two.y && one.w == two.w && one.h == two.h
-    assert (block.y + block.h / 2.0 - one.y - one.h / 2.0 - 1.0).abs() < 0.6
+    let .Some(word) = d.w.rect_of(start.child("face").child("on").child("word")) else { assert false; return }
+    assert word.h >= app.theme.T_BODY && (block.y + block.h / 2.0 - word.y - word.h / 2.0 - 1.0).abs() < 0.6
 }

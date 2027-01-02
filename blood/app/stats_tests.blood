@@ -870,7 +870,7 @@ test "Stats: a tab is as wide as its word and 9 on each side, and the range's bo
     let .Some(last) = d.w.rect_of(range_id(5)) else { assert false; return }
     assert near(last.x + last.w, ranges.x + ranges.w - 1.0)
     let .Some(cell) = d.w.rect_of(range_id(2)) else { assert false; return }
-    let .Some(word) = d.w.rect_of(line.child("ranges").index(2).child("cell").child("face").child("word")) else { assert false; return }
+    let .Some(word) = d.w.rect_of(line.child("ranges").index(2).child("cell").child("face").child("on").child("word")) else { assert false; return }
     assert near(word.x - cell.x, 10.0)
 }
 

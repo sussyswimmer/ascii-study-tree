@@ -25,6 +25,16 @@ pub fn text<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style) {
     app.faces.write(mut v, key, words, st)
 }
 
+/// A word on a ground that is painted beside it and not round it, as a button's is: `word` in the style `look` gives it, on `look`'s ground.
+/// The window draws a letter to the weight its ground asks for, and takes the nearest filled box round the word for that ground: without one it
+/// took the dark card behind, and drew dark letters thin. So the word stands in the middle of a box of that fill with no height, which is never seen.
+pub fn word_on<Msg>(mut v: ui.View<Msg>, word: str, look: ui.Style) {
+    let ground = v.style(ui.Style { bg: look.bg })
+    v.col("on", ui.Box { style: ground, w: .Hug, h: .Fixed(0.0), justify: .Center }) { mut v =>
+        text(mut v, "word", word, ui.Style { font: look.font, color: look.color })
+    }
+}
+
 /// What stands in a closed box that opens a list: `name`, which ends in three dots where a box `w` wide has no room for it, and the arrow.
 /// `w` is left out for Tilth's own short words, which always fit. It is decoration: the button under it says the name.
 pub fn select_face<Msg>(mut v: ui.View<Msg>, name: str, font: ui.Font, w: f32 = 0.0) {
@@ -537,8 +547,7 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
-            app.faces.write(mut v, "word", word, t)
+            word_on(mut v, word, ui.Style { color: .Some(ink), ..look })
         }
     }
 }
@@ -747,7 +756,8 @@ pub fn segments<Msg>(mut v: ui.View<Msg>, key: str, label: str, options: [str], 
                         v.decorative()
                         let font = if on { app.theme.semi(app.theme.T_SMALL) } else { app.theme.sans(app.theme.T_SMALL) }
                         let lit = on || v.is_hovered(id)
-                        text(mut v, "word", options[i], app.theme.text(font, if on { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink2() }))
+                        let ink = if on { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink2() }
+                        word_on(mut v, options[i], ui.Style { bg: if on { .Some(app.theme.accent()) } else { .None }, ..app.theme.text(font, ink) })
                     }
                 }
             }

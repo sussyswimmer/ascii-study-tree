@@ -176,8 +176,7 @@ priv fn button(mut v: ui.View<Msg>, key: str, word: str, primary: bool, dead: bo
         let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: WORD_LIFT } })
         v.row("face", ui.Box { style: lift, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            let t = v.style(ui.Style { color: look.color, font: look.font })
-            v.text("word", word, t)
+            app.kit.word_on(mut v, word, look)
         }
     }
 }

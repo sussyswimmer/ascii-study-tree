@@ -190,11 +190,11 @@ test "a button's word stands in the middle of its box, and a small one is 30 tal
     let t = T {}
     let p = open(t)
     let .Some(b) = p.w.rect_of(act("go")) else { assert false; return }
-    let .Some(word) = p.w.rect_of(at("go").child("face").child("word")) else { assert false; return }
+    let .Some(word) = p.w.rect_of(at("go").child("face").child("on").child("word")) else { assert false; return }
     assert b.h == app.theme.BTN_H
     assert ((word.y + word.h / 2.0) - (b.y + b.h / 2.0)).abs() <= 0.5
     assert ((word.x + word.w / 2.0) - (b.x + b.w / 2.0)).abs() <= 0.5
-    assert word.x - b.x >= 14.0
+    assert word.x - b.x >= 14.0 && word.h >= app.theme.T_BODY
     let .Some(s) = p.w.rect_of(act("off")) else { assert false; return }
     assert s.h == app.theme.BTN_SMALL_H
 }
@@ -469,6 +469,30 @@ fn firm_ones(_t: T, mut v: ui.View<M>) {
     }
 }
 
+/// A word on the fill of a button, on the fill of one that cannot be pressed, and on no fill.
+fn grounds(_t: T, mut v: ui.View<M>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let strong = app.theme.button_primary(app.theme.bone(), app.theme.BTN_H)
+        word_on(mut v, "lit", strong)
+        word_on(mut v, "dead", app.theme.dead(strong, app.theme.DEAD))
+        word_on(mut v, "ruled", app.theme.button(app.theme.BTN_H))
+    }
+}
+
+test "a dark word on a button's fill is drawn to the weight a light ground asks for, and a light one to a dark ground's" {
+    let t = T {}
+    let w = ui.Scene.open<M>(1024, 640.0, 480.0)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = w.step_outline_with(t, mut sh, ui.OutlineText {}, grounds)
+    let dump = w.rect_of(ui.key("root").index(0).child("word"))
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, ui.tokens.Theme.Dark, mut fb)
+    let on_light: Vec<bool> = []
+    for r in fb.runs { on_light.push((r.align & ui.engine.RUN_ON_LIGHT) != 0u8) }
+    assert on_light == [true, true, false]
+}
+
 test "a button that keeps its width is a whole number of points wide and never breaks its word, however the word measures" {
     let t = T {}
     let w = ui.Scene.open<M>(1024, 640.0, 760.0)
@@ -477,7 +501,7 @@ test "a button that keeps its width is a whole number of points wide and never b
     for i in 0..WORDS.len() {
         let b = ui.key("root").index(i).child("b")
         let .Some(box) = w.rect_of(b.child("action")) else { assert false; return }
-        let .Some(word) = w.rect_of(b.child("face").child("word")) else { assert false; return }
+        let .Some(word) = w.rect_of(b.child("face").child("on").child("word")) else { assert false; return }
         assert box.w == box.w.round()
         assert word.x > box.x + 8.0 && word.x + word.w < box.x + box.w - 8.0
     }

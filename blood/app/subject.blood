@@ -165,7 +165,7 @@ priv fn own_button(mut v: ui.View<Msg>, key: str, label: str, look: ui.Style, h:
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
         v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
-            app.kit.text(mut v, "word", label, app.theme.text(look.font, ink))
+            app.kit.word_on(mut v, label, ui.Style { color: .Some(ink), ..look })
         }
     }
 }

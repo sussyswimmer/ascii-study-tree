@@ -281,7 +281,7 @@ priv fn jump_word(s: app.State, mut v: ui.View<Msg>, rows: Vec<Vec<u64>>, i: u64
             v.decorative()
             let lit = on || v.is_hovered(id)
             let ink = if on { app.theme.on_accent() } else if lit { app.theme.ink() } else { app.theme.ink2() }
-            app.kit.text(mut v, "word", secs[i].short, app.theme.text(jump_font(on), ink))
+            app.kit.word_on(mut v, secs[i].short, ui.Style { bg: if on { .Some(app.theme.accent()) } else { .None }, ..app.theme.text(jump_font(on), ink) })
         }
     }
 }
