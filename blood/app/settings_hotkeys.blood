@@ -56,6 +56,9 @@ priv fn action(word: str) -> Option<rules.HotkeyAction> {
 
 /// A row's field, which records, and the small button at its end.
 pub fn recorder_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("rec") }
+/// The keys written in the recorder of `a`.
+pub fn keys_words_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("face").child("words") }
+
 pub fn small_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("row").child("keys").child("x").child("at").child("b") }
 pub fn again_id(block: ui.Id, a: rules.HotkeyAction) -> ui.Id { block.child("rows").child(word(a)).child("problem").child("slip").child("again").child("action") }
 priv fn block() -> ui.Id { app.settings.block_id(2) }
@@ -133,7 +136,7 @@ priv fn heard(move e: ui.InputEvent, mac: bool) -> ui.Reply<app.settings.Msg> {
 }
 
 pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
-    app.kit.text(mut v, "lede", "They work anywhere on this computer while Tilth runs.", app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+    app.kit.text(mut v, "lede", "They work anywhere on this computer while Tilth runs.", app.theme.text(app.settings.lined(app.theme.sans(app.theme.T_SMALL), app.settings.LINE_TAIL), app.theme.ink3()))
     let .Some(d) = s.desktop.desktop else {
         app.settings.waiting(s, mut v, true)
         return
@@ -152,7 +155,7 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
     let shown = rules.desktop.hotkey_text(h.keys, mac) ?? h.keys.clone()
     let trouble = rules.settings_ui.hotkey_trouble(on, st.errors[ix(a)], h.problem)
     let pad = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
-    v.col(word(a), ui.Box { style: pad, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+    v.col(word(a), ui.Box { style: pad, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
         v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
             app.kit.text(mut v, "label", name, app.theme.label())
             v.spacer("gap", .Fill, .Fixed(0.0))
@@ -164,7 +167,14 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
                 border: .Some(if on { app.theme.ink() } else if v.is_hovered(rec) { app.theme.ink2() } else { app.theme.edge_line() })
                 focus_for: rec
             })
-            v.stack("keys", ui.Box { style: frame, w: .Hug, h: .Fixed(34.0), min_w: 140.0 }) { mut v =>
+            let has_small = on || h.keys != ""
+            let edge: f32 = if on { 0.0 } else { 1.0 }
+            let words = if on { if st.rec.shown != "" { st.rec.shown.clone() } else { "Press keys" } } else if h.keys != "" { shown.clone() } else { rules.settings_ui.HOTKEY_UNSET }
+            let plain = on || h.keys == ""
+            let look = if plain { app.theme.text(app.theme.medium(app.theme.T_SMALL), if on { app.theme.ink() } else { app.theme.ink3() }) } else { app.theme.text(app.theme.mono(12.0), app.theme.ink()) }
+            // Keys too long for the field widen it, by whole points, so its sides stay sharp.
+            let wide = (v.measure_text(words, look.font) + 20.0 + 2.0 * edge + (if has_small { 23.0 } else { 0.0 }) + 0.5).floor().max(140.0)
+            v.stack("keys", ui.Box { style: frame, w: .Fixed(wide), h: .Fixed(34.0) }) { mut v =>
                 let clear = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
                 v.button_box("rec", "", .Fill, .Fill, clear, app.settings.Msg.Hot(.Begin(a)))
                 v.cursor(.Pointer)
@@ -173,14 +183,11 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
                     v.describe(ui.SELECTABLE | ui.SELECTED, "")
                     v.on_input { move e => heard(move e, mac) }
                 }
-                let has_small = on || h.keys != ""
-                let edge: f32 = if on { 0.0 } else { 1.0 }
-                let face = v.style(ui.Style { pad: ui.Insets { left: 10.0 + edge, top: 0.0, right: (if has_small { 32.0 } else { 10.0 }) + edge, bottom: 0.0 } })
-                v.row("face", ui.Box { style: face, w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                // The field's width keeps the keys clear of the small button. They are given all the room to its right side, so the half
+                // point the width may have lost never breaks them in two.
+                let face = v.style(ui.Style { pad: ui.Insets { left: 10.0 + edge, top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.row("face", ui.Box { style: face, w: .Fill, h: .Fill, align: .Center }) { mut v =>
                     v.decorative()
-                    let words = if on { if st.rec.shown != "" { st.rec.shown.clone() } else { "Press keys" } } else if h.keys != "" { shown.clone() } else { rules.settings_ui.HOTKEY_UNSET }
-                    let plain = on || h.keys == ""
-                    let look = if plain { app.theme.text(app.theme.medium(app.theme.T_SMALL), if on { app.theme.ink() } else { app.theme.ink3() }) } else { app.theme.text(app.theme.mono(12.0), app.theme.ink()) }
                     app.kit.text(mut v, "words", words, look)
                 }
                 if has_small {
@@ -202,12 +209,16 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
             }
         }
         let hint = if on { if st.rec.missed { rules.settings_ui.RECORD_MISSED } else { rules.settings_ui.RECORD_HINT } } else { rules.settings_ui.hotkey_note(a) }
-        app.kit.text(mut v, "note", hint, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, if on { app.theme.ink() } else { app.theme.ink3() }))
+        app.kit.text(mut v, "note", hint, app.theme.text(app.settings.small_lines(), if on { app.theme.ink() } else { app.theme.ink3() }))
         if on { v.describe_live_polite() }
-        app.settings.refused(mut v, "error", trouble.error)
+        // What went wrong stands six points under the note's line: two more than the note under its field.
+        if trouble.error != "" {
+            let lead = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } })
+            v.col("wrong", ui.Box { style: lead, w: .Fill, h: .Hug }) { mut v => app.settings.refused(mut v, "error", trouble.error) }
+        }
         if trouble.problem != "" || trouble.retry {
             // A problem on a row: its words, and the way out at its right.
-            let around = v.style(ui.Style { pad: ui.Insets.xy(0.0, 2.0) })
+            let around = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } })
             v.col("problem", ui.Box { style: around, w: .Fill, h: .Hug }) { mut v =>
                 let ground = v.style(ui.Style { bg: .Some(app.theme.warn_ground()) })
                 v.row("slip", ui.Box { style: ground, w: .Fill, h: .Hug, align: .Center }) { mut v =>
@@ -216,7 +227,7 @@ priv fn hot_row(s: app.State, mut v: ui.View<app.settings.Msg>, h: rules.Hotkey,
                     v.decorative()
                     let inner = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 6.0, right: 0.0, bottom: 6.0 } })
                     v.row("body", ui.Box { style: inner, w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                        let words = v.style(app.theme.text(app.theme.prose(app.theme.T_SMALL), app.theme.ink()))
+                        let words = v.style(app.theme.text(app.settings.small_lines(), app.theme.ink()))
                         v.text_box("words", trouble.problem, .Fill, .Hug, words)
                         v.describe_live_polite()
                     }
@@ -284,7 +295,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
             s.ask(.Settings, "hot:rec:on", .RecordHotkey { on: true })
         }
         .Small(a) => {
-            cmds.focus(recorder_id(block(), a))
+            app.settings.give(mut s, mut cmds, recorder_id(block(), a), s.card_focus.by_hand)
             let just_left = s.settings.hot.left == .Some(a) && s.now_ns - s.settings.hot.left_ns <= LEFT_NS
             s.settings.hot.left = .None
             if s.settings.hot.live == .Some(a) { return cancel(mut s) }

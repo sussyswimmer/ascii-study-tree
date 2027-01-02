@@ -128,6 +128,17 @@ test "settings hotkeys that do not work say why and can be tried again" {
     assert set_to[0].ask == app.Ask.SetHotkey { action: .Toggle, keys: "F5" }
     assert app.settings.reads(d, app.settings.hot_part(.Toggle, "error").child("slip").child("body").child("words"), "Toggle widget already uses it.")
     assert b.w.desktop.hotkeys[0].keys == "Ctrl+Alt+G"
+    // The slip stands four points under the note's line, and every field is a whole number of points wide.
+    let .Some(room) = d.w.rect_of(app.settings.block_id(2).child("rows").child(app.settings_hotkeys.word(.Toggle)).child("wrong")) else { assert false; return }
+    let .Some(slip) = d.w.rect_of(app.settings.hot_part(.Toggle, "error").child("slip")) else { assert false; return }
+    assert slip.y == room.y + 4.0
+    for a in [rules.HotkeyAction.Toggle, rules.HotkeyAction.Open, rules.HotkeyAction.Widget, rules.HotkeyAction.Link] {
+        let .Some(field) = d.w.rect_of(app.settings.rec(a)) else { assert false; return }
+        assert field.w == field.w.floor() && field.w >= 140.0
+        // The keys stand on one line in it, however long they are.
+        let .Some(keys) = d.w.rect_of(app.settings_hotkeys.keys_words_id(app.settings.block_id(2), a)) else { assert false; return }
+        assert keys.h <= 20.0 && keys.x + keys.w <= field.x + field.w - 24.0
+    }
     // Tried again and it works: the problem goes, and the keyboard is on the row's field.
     b.hold = false
     d.press(mut b, again)
@@ -193,7 +204,26 @@ test "settings stays where it is when clearing a hotkey moves the keyboard to it
     d.press(mut b, app.settings.small(.Toggle))
     assert d.w.focused() == app.settings.rec(.Toggle)
     assert d.w.scroll_of(body) == was
+    // The pointer pressed Clear, so the field it hands the keyboard to wears no ring.
+    assert !d.w.focus_visible()
     // Tab from there still brings the next control into sight with room around it.
     d.key(mut b, .Tab)
     assert d.w.focused() != app.settings.rec(.Toggle)
+}
+
+test "settings recorder pressed with the pointer wears no keyboard ring, and one reached by Tab does" {
+    let (d, b) = app.settings.open()
+    d.go(mut b, 2)
+    d.press(mut b, app.settings.rec(.Open))
+    assert b.s.settings.hot.live == .Some(.Open)
+    assert d.w.focused() == app.settings.rec(.Open)
+    assert !d.w.focus_visible()
+    d.key(mut b, .Escape)
+    assert b.s.settings.hot.live is .None
+    d.key(mut b, .Tab)
+    d.chord(mut b, .Tab, ui.Mods { shift: true })
+    assert d.w.focused() == app.settings.rec(.Open)
+    d.key(mut b, .Enter)
+    assert b.s.settings.hot.live == .Some(.Open)
+    assert d.w.focus_visible()
 }
