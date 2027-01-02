@@ -920,6 +920,14 @@ test "Show the tour again in Settings closes it and starts the tour" {
     assert s.panel is .None && s.visits.tour == .Some(0) && d.there(tour_card())
 }
 
+test "the reason a garden did not open stands 12 from its bar" {
+    let (s, d) = app.onboarding.stage(["recovery"], 1100.0, 720.0)
+    let slip = d.at(rec_card().child("body").child("reason"))
+    let words = d.at(rec_card().child("body").child("reason").child("in").child("words"))
+    assert (words.x - slip.x - 2.0 - app.visits_recovery.REASON_PAD).abs() <= 0.05 && app.visits_recovery.REASON_PAD == 12.0
+    assert s.visits.up
+}
+
 test "the tour the pointer brings shows no ring on Next" {
     let (s2, d2) = app.onboarding.first("new", 1100.0, 720.0)
     d2.press(mut s2, app.onboarding_draw.skip_id())

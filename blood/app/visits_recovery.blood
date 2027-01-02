@@ -8,6 +8,8 @@ pub const CARD_W: f32 = 580.0
 pub const NARROW_AT: f32 = 560.0
 /// The way on is never narrower than this.
 pub const FORWARD_W: f32 = 96.0
+/// The room between the reason's warm bar and its words, and to its right.
+pub const REASON_PAD: f32 = 12.0
 
 pub fn wrap_id() -> ui.Id { app.over_at("visits").child("recover") }
 pub fn card_id() -> ui.Id { wrap_id().child("card") }
@@ -87,7 +89,8 @@ pub fn draw(s: app.State, r: rules.Recovery, mut v: ui.View<app.visits.Msg>) {
                         let bar = v.style(ui.Style { bg: .Some(app.theme.warn()) })
                         v.rect("bar", ui.Box { style: bar, w: .Fixed(2.0), h: .Fill })
                         v.decorative()
-                        let inner = v.style(ui.Style { pad: ui.Insets { left: 10.0, top: 8.0, right: 12.0, bottom: 8.0 } })
+                        // Twelve from the bar, as from the slip's other edges.
+                        let inner = v.style(ui.Style { pad: ui.Insets { left: REASON_PAD, top: 8.0, right: REASON_PAD, bottom: 8.0 } })
                         v.col("in", ui.Box { style: inner, w: .Fill, h: .Hug }) { mut v => para(mut v, "words", view.reason, app.theme.ink()) }
                     }
                     for i in 0..view.notes.len() { v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => para(mut v, "note", view.notes[i], app.theme.ink2()) } }
