@@ -180,7 +180,7 @@ pub fn stop_id() -> ui.Id { bar_id().child("row").child("stop").child("in").chil
 pub fn above_id() -> ui.Id { at().child("over").child("above") }
 /// The link's slip, its field and its first button.
 pub fn slip_id() -> ui.Id { above_id().child("slip").child("card") }
-pub fn link_field_id() -> ui.Id { slip_id().child("row").child("link").child("in") }
+pub fn link_field_id() -> ui.Id { slip_id().child("row").child("at").child("link").child("in") }
 pub fn set_up_id() -> ui.Id { slip_id().child("do").child("show").child("action") }
 
 /// How wide the composer's bar is in a window this wide.

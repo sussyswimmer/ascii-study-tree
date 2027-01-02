@@ -46,6 +46,14 @@ priv fn note(mut v: ui.View<app.composer.Msg>, key: str, words: str, bad: bool, 
     v.describe_live_polite()
 }
 
+/// The link's field. With the keyboard in it, it wears the page's ring round it: two wide, one off its edge.
+priv fn field(s: app.State, mut v: ui.View<app.composer.Msg>, text: str) {
+    v.stack("at", ui.Box { w: .Fill, h: .Fixed(app.theme.FIELD_H) }) { mut v =>
+        app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
+        if s.composer.link_ring { app.kit.ring_round(mut v) }
+    }
+}
+
 /// The slip before Start, in the place of the list of subjects. `error` is the composer's own, shown here while the slip covers its place.
 pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
     let text = s.composer.address
@@ -73,12 +81,12 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             if narrow {
                 // A narrow window: the switch goes under the field.
                 v.col("row", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
+                    field(s, mut v, text)
                     check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
                 }
             } else {
                 v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
-                    app.kit.field_keys(mut v, "link", rules.link_ui.LINK_FIELD, text, rules.link_ui.LINK_FIELD, .Fill, typed, .Some(app.composer.Msg.Submit), .Some(app.composer.Msg.LinkClose))
+                    field(s, mut v, text)
                     check(mut v, "whole", rules.link_ui.WHOLE_LABEL, s.composer.whole || front, front)
                 }
             }
@@ -88,7 +96,9 @@ pub fn slip(s: app.State, mut v: ui.View<app.composer.Msg>) {
             v.col("note", ui.Box { w: .Fill, h: .Hug, min_h: if bad { 0.0 } else { 38.0 } }) { mut v => note(mut v, "words", words, bad, if bad { 18.0 } else { 19.0 }) }
             if bad { v.spacer("gap3", .Fixed(0.0), .Fixed(8.0)) }
         } else {
-            note(mut v, "why", rules.link_ui.SET_UP_WHY, false, app.theme.T_SMALL * 1.5)
+            // Eight under the head here, not six, and the note on a whole line, so the slip's top edge is drawn sharp.
+            v.spacer("gap1", .Fixed(0.0), .Fixed(2.0))
+            note(mut v, "why", rules.link_ui.SET_UP_WHY, false, std.f32.ceil(app.theme.T_SMALL * 1.5))
             v.spacer("gap2", .Fixed(0.0), .Fixed(8.0))
             v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 for i in 0u64..rules.link_ui.SET_UP_STEPS.len() {
@@ -122,7 +132,7 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
         app.composer_slips.frame(mut v, "link-cue", ui.Insets { left: 12.0, top: 2.0, right: 12.0, bottom: 2.0 }, 28.0) { mut v =>
             small_icon(mut v, "icon", .Link, 14.0, 1.0, app.theme.warn())
             let words = app.composer_pick.fitted(mut v, rules.link_ui.NOT_LOCKED, font, room - 24.0 - 22.0)
-            app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+            let _ = app.composer_slips.words_to(mut v, "words", words, font, app.theme.ink(), 12.0 + 14.0 + 8.0)
             v.describe_label(rules.link_ui.NOT_LOCKED)
         }
         return
@@ -139,12 +149,14 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
         let whole: str = if s.composer.link_error != "" { s.composer.link_error.clone() } else { line.text.clone() }
         let button_w: f32 = if line.button is .Some(b) { app.composer_slips.slip_button_w(mut v, b.text) + 10.0 } else { 0.0 }
         let words = app.composer_pick.fitted(mut v, whole, font, room - 12.0 - right - 22.0 - button_w)
-        app.kit.text(mut v, "words", words, app.theme.text(font, app.theme.ink()))
+        let end = app.composer_slips.words_to(mut v, "words", words, font, app.theme.ink(), 12.0 + 14.0 + 8.0)
         v.describe_label(whole)
         if s.composer.link_error != "" { v.describe_live_polite() }
         if line.button is .Some(b) {
-            v.spacer("gap", .Fixed(2.0), .Fixed(0.0))
-            app.composer_slips.slip_button(mut v, "do", b.text, .LinkDo(b.action))
+            // Ten from the words: the line's own eight and two of the button's.
+            let w = app.composer_slips.snapped(end + 10.0, v.measure_text(b.text, app.theme.medium(app.theme.T_SMALL)) + 20.0)
+            app.composer_slips.slip_button_wide(mut v, "do", b.text, w, .LinkDo(b.action))
+            v.margin_x(2.0, 0.0)
         }
     }
 }
