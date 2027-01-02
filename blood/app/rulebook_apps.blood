@@ -240,7 +240,7 @@ pub fn pop(mut v: ui.View<PickMsg>, key: str, p: Picker, see: Seen) {
                                 let here = i.to_i64() == see.at
                                 let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 0.0), radius: app.theme.R_CTL, bg: .Some(if here { app.theme.press() } else { ui.Color.clear() }) })
                                 v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Fixed(OPT_H), align: .Center }) { mut v =>
-                                    let words = v.style(ui.Style { text_trim: .Cap, ..app.faces.styled(app.theme.text(if here { app.theme.semi(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_BODY) }, app.theme.ink()), see.found[i].name) })
+                                    let words = v.style(ui.Style { text_trim: .Cap, ..app.faces.styled(app.theme.text(app.theme.sans(app.theme.T_BODY), app.theme.ink()), see.found[i].name) })
                                     app.faces.write_box(mut v, "name", see.found[i].name, .Fill, .Hug, words)
                                     v.decorative()
                                 }
