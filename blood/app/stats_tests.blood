@@ -982,3 +982,13 @@ test "Stats: the keyboard's ring lies just inside a tab and round a chart's whol
     assert near(round.x - pic.x, 1.5) && near(round.y - pic.y, 1.5) && near(pic.h - round.h, 3.0)
     assert near(head.x + head.w - (round.x + round.w), 4.5)
 }
+test "Stats: a press on a date's name puts the keyboard in its field" {
+    let (s, d) = open()
+    d.press(mut s, range_id(range_of("term")))
+    assert s.stats.in_date is .None
+    d.press(mut s, card().child("filters").child("dates").child("term").child("name"))
+    assert d.w.focused() == app.stats_frame.date_id(.Term)
+    assert s.stats.in_date == .Some(app.stats.DateOf.Term)
+}
+
+

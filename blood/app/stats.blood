@@ -117,6 +117,8 @@ pub enum Msg {
     Typed(DateOf, str)
     Enter(DateOf)
     Entered(DateOf)
+    /// The name before a date was pressed, which puts the keyboard in its field.
+    ToDate(DateOf)
     Left(DateOf)
     OpenCalendar(DateOf)
     Calendar(app.stats_dates.Msg)
@@ -588,6 +590,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         }
         .Typed(of, text) => typed(mut s, of, move text)
         .Enter(of) => { if of is .Term { settle_term(mut s) } }
+        .ToDate(of) => cmds.focus(app.stats_frame.date_id(of))
         .Entered(of) => {
             s.stats.in_date = .Some(of)
             if of is .Term && s.stats.term_draft is .None { s.stats.term = rules.shell_stats.term_opened(term_saved(s)) }
