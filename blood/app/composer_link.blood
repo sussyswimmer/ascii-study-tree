@@ -153,7 +153,7 @@ pub fn cue(s: app.State, mut v: ui.View<app.composer.Msg>, room: f32) {
         if line.button is .Some(b) {
             // Ten from the words: the line's own eight and two of the button's.
             let w = app.composer_slips.snapped(end + 10.0, v.measure_text(b.text, app.theme.medium(app.theme.T_SMALL)) + 20.0)
-            app.composer_slips.slip_button_wide(mut v, "do", b.text, w, .LinkDo(b.action))
+            app.composer_slips.slip_button(mut v, "do", b.text, w, .LinkDo(b.action))
             v.margin_x(2.0, 0.0)
         }
     }

@@ -35,14 +35,9 @@ pub fn words_to(mut v: ui.View<app.composer.Msg>, key: str, words: str, font: ui
 /// How wide a part is drawn that a page lays from `from` to `from + w`: between the whole points the two ends round to.
 pub fn snapped(from: f32, w: f32) -> f32 { std.f32.round(from + w) - std.f32.round(from) }
 
-/// The one thing to do about a quiet line: a small ruled button. The press, the focus and the name are the child "action".
-pub fn slip_button(mut v: ui.View<app.composer.Msg>, key: str, word: str, move msg: app.composer.Msg) {
-    let w = slip_button_w(mut v, word)
-    slip_button_wide(mut v, key, word, w, move msg)
-}
-
-/// The same, as wide as the line's own sums make it.
-pub fn slip_button_wide(mut v: ui.View<app.composer.Msg>, key: str, word: str, w: f32, move msg: app.composer.Msg) {
+/// The one thing to do about a quiet line: a small ruled button, as wide as the line's own sums make it. The press, the focus and the
+/// name are the child "action".
+pub fn slip_button(mut v: ui.View<app.composer.Msg>, key: str, word: str, w: f32, move msg: app.composer.Msg) {
     v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(SLIP_BTN_H) }) { mut v =>
         let id = v.scope_id().child("action")
         let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, border_w: 1.0, border: .Some(app.theme.edge_line()), bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.hover()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
@@ -92,7 +87,7 @@ priv fn block_cue(mut v: ui.View<app.composer.Msg>, titles: rules.Titles, room: 
         v.describe_label(whole)
         v.row("fix", ui.Box { w: .Hug, h: .Hug }) { mut v =>
             v.spacer("gap", .Fixed(2.0), .Fixed(0.0))
-            slip_button_wide(mut v, "do", rules.blocking.CUE_FIX, snapped(end + 10.0, v.measure_text(rules.blocking.CUE_FIX, app.theme.medium(app.theme.T_SMALL)) + 20.0), .Fix)
+            slip_button(mut v, "do", rules.blocking.CUE_FIX, snapped(end + 10.0, v.measure_text(rules.blocking.CUE_FIX, app.theme.medium(app.theme.T_SMALL)) + 20.0), .Fix)
         }
         v.stack("hide", ui.Box { w: .Fixed(SLIP_BTN_H), h: .Fixed(SLIP_BTN_H) }) { mut v =>
             let id = v.scope_id().child("action")
