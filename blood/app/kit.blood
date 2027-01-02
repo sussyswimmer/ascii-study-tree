@@ -461,13 +461,19 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
 
 // ---- a settings row ----
 
+/// The line of a setting's name, as a share of its size.
+pub const SET_LINE: f32 = 1.45
+/// A setting's name, on the line the original gives it.
+pub fn set_label() -> ui.Style { ui.Style { font: lined(app.theme.medium(app.theme.T_BODY), app.theme.T_BODY * SET_LINE), ..app.theme.label() } }
+
 /// One setting: its name and an optional note on the left, its control on the right. Every setting in a panel is one of these, so a panel
 /// reads as one column of names and one of controls.
 pub fn set_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, note: str, control: |mut ui.View<Msg>| -> ()) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 8.0) })
     v.row(key, ui.Box { style: st, w: .Fill, h: .Hug, min_h: 44.0, gap: 14.0, align: .Center }) { mut v =>
         v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            text(mut v, "label", label, app.theme.label())
+            // The name stands on the body's own line, 1.45 of its size, so a row with a note is as tall as its words need.
+            text(mut v, "label", label, set_label())
             if note != "" { text(mut v, "note", note, app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3())) }
         }
         v.row("ctl", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v => control(mut v) }
@@ -949,12 +955,15 @@ pub fn panel_bring<Msg>(mut w: ui.Scene<Msg>, card: ui.Id, at: ui.Id, t_ns: u64)
 }
 
 /// A part of a panel under its own small heading, ruled off from what is above it.
+/// A part's heading: the body's size, heavy, on a line of 1.3 of it as the original's, so what stands under it stands where it does there.
+pub fn heading_look() -> ui.Style { ui.Style { font: lined(app.theme.semi(app.theme.T_BODY), app.theme.T_BODY * 1.3), ..app.theme.strong() } }
+
 pub fn block<Msg>(mut v: ui.View<Msg>, key: str, heading: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.spacer("lead", .Fill, .Fixed(18.0))
         rule(mut v, "rule")
         v.spacer("air", .Fill, .Fixed(14.0))
-        text(mut v, "heading", heading, app.theme.strong())
+        text(mut v, "heading", heading, heading_look())
         v.describe_heading()
         v.spacer("under", .Fill, .Fixed(6.0))
         body(mut v)

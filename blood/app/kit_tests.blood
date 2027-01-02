@@ -549,3 +549,11 @@ test "an open menu takes the keys and the pointer: arrows move, Enter chooses, E
     p.key(mut t, .Tab)
     assert !t.menu.open
 }
+
+test "a settings row's name stands on a line of 20.3, and a heading on one of 18.2" {
+    let t = T {}
+    let p = open(t)
+    let .Some(name) = p.w.rect_of(at("set").child("text").child("label")) else { assert false; return }
+    assert (name.h - app.theme.T_BODY * SET_LINE).abs() <= 0.05 && (app.theme.T_BODY * SET_LINE - 20.3).abs() <= 0.001
+    assert (heading_look().font.line_height - 18.2).abs() <= 0.001
+}

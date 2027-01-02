@@ -68,6 +68,9 @@ pub fn hint(t: State, titles: rules.Titles, list: Option<rules.TitlesList>, open
 }
 
 /// The row. Its first button is "ask" / "action", and its second "restart" / "action".
+/// The room between the row's words and the buttons under them.
+pub const CTL_GAP: f32 = 4.0
+
 pub fn draw(mut v: ui.View<Msg>, key: str, t: State, titles: rules.Titles, list: Option<rules.TitlesList>, open: Option<rules.Source>) {
     let given = titles == .On
     let lit = t.pointed && !given
@@ -87,7 +90,8 @@ pub fn draw(mut v: ui.View<Msg>, key: str, t: State, titles: rules.Titles, list:
             }
         } else {
             words(mut v, titles, list)
-            let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } })
+            // The buttons stand on a line of their own: the room between the two lines, then the room the buttons keep over them.
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: CTL_GAP + 4.0, right: 0.0, bottom: 2.0 } })
             v.row("ctl", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
                 app.kit.button(mut v, "ask", rules.mac.TITLES_OPEN, app.kit.Btn { small: true, waits: t.busy }, Msg.Ask)
                 if t.asked { app.kit.button(mut v, "restart", rules.mac.TITLES_RESTART, app.kit.Btn { small: true, waits: t.busy }, Msg.Restart) }
@@ -107,7 +111,7 @@ pub fn draw(mut v: ui.View<Msg>, key: str, t: State, titles: rules.Titles, list:
 
 priv fn words(mut v: ui.View<Msg>, titles: rules.Titles, list: Option<rules.TitlesList>) {
     v.col("text", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-        app.kit.text(mut v, "label", LABEL, app.theme.label())
+        app.kit.text(mut v, "label", LABEL, app.kit.set_label())
         app.kit.text(mut v, "note", rules.mac.titles_note(titles, list), app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.4, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
     }
 }
