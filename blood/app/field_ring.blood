@@ -1,0 +1,60 @@
+/// The ring a field wears while it has the keyboard, however it got it: a line of two points in the ring's ink, one point clear of the
+/// field, as every field of the original's cards and of its onboarding has. A button's ring is the window's own and comes with the keys.
+/// The window draws none round a field, so the field's place is read after each turn and the ring is laid over the card there.
+namespace app.field_ring
+
+/// How far the ring's outer edge stands from the field, and how wide its line is.
+pub const OUT: f32 = 3.0
+pub const W: f32 = 2.0
+
+priv fn none() -> ui.Rect { ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// Where the field with the keyboard stands, if it is a field of the open card or of onboarding and shows whole. A box of no width
+/// otherwise. A field that is scrolled part of the way out of its list wears none, since the ring would lie over what the list is under.
+pub fn place(s: app.State, w: ui.Scene<app.Msg>) -> ui.Rect {
+    let at = w.focused()
+    if at.is_none() { return none() }
+    let .Some(n) = w.a11y.node(at) else { return none() }
+    if !(n.role is .TextField) { return none() }
+    let list = if s.onboarding.up { app.onboarding_draw.list_id() } else if s.card_open() { s.card_id().child("body") } else { return none() }
+    if !s.onboarding.up && !app.kit.inside(w, at, s.card_id()) { return none() }
+    let .Some(f) = w.rect_of(at) else { return none() }
+    if app.kit.inside(w, at, list) {
+        let .Some(b) = w.rect_of(list) else { return none() }
+        if !shows(f, b) { return none() }
+    }
+    f
+}
+
+/// Whether a ring round `f` lies whole within `b`, top to bottom.
+pub fn shows(f: ui.Rect, b: ui.Rect) -> bool { f.w > 0.0 && f.y - OUT >= b.y && f.y + f.h + OUT <= b.y + b.h }
+
+/// After a turn of the window: notes where the ring goes. True when that changed, so the window is drawn again.
+pub fn look(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
+    let f = place(s, w)
+    let was = s.field_ring
+    if f.x == was.x && f.y == was.y && f.w == was.w && f.h == was.h { return false }
+    s.field_ring = f
+    true
+}
+
+/// The box of the ring round a field at `f`. It stands on whole points, so its line is drawn on two rows and the row between it and
+/// the field stays clear, wherever in a point the field itself stands.
+pub fn box_of(f: ui.Rect) -> ui.Rect {
+    let x = f.x.round()
+    let y = f.y.round()
+    ui.Rect { x: x - OUT, y: y - OUT, w: (f.x + f.w).round() - x + 2.0 * OUT, h: (f.y + f.h).round() - y + 2.0 * OUT }
+}
+
+/// The ring, as a layer of the window over the card. Onboarding lies over the whole window, so there the layer lies over it in turn,
+/// and lets every press through.
+pub fn draw<Msg>(s: app.State, mut v: ui.View<Msg>) {
+    if !(s.field_ring.w > 0.0) { return }
+    let r = box_of(s.field_ring)
+    let at = v.style(ui.Style { overlay: s.onboarding.up, blocks_input: false, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    v.col("field-ring", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        let ring = v.style(ui.Style { border_w: W, border: .Some(app.theme.focus_ring()), radius: app.theme.R_CTL + OUT - W })
+        v.rect("ring", ui.Box { style: ring, w: .Fixed(r.w), h: .Fixed(r.h) })
+    }
+}

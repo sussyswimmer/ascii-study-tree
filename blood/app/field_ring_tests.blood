@@ -1,0 +1,18 @@
+namespace app.field_ring
+
+test "the ring round a field stands on whole points, three out from it, wherever in a point the field stands" {
+    let r = box_of(ui.Rect { x: 778.0, y: 211.45, w: 254.0, h: 36.0 })
+    assert r.x == 775.0 && r.y == 208.0 && r.w == 260.0 && r.h == 42.0
+    let whole = box_of(ui.Rect { x: 10.0, y: 20.0, w: 100.0, h: 36.0 })
+    assert whole.x == 7.0 && whole.y == 17.0 && whole.w == 106.0 && whole.h == 42.0
+    assert OUT - W == 1.0
+}
+
+test "a field scrolled part of the way out of its list wears no ring" {
+    let list = ui.Rect { x: 0.0, y: 100.0, w: 300.0, h: 200.0 }
+    assert shows(ui.Rect { x: 10.0, y: 103.0, w: 100.0, h: 36.0 }, list)
+    assert !shows(ui.Rect { x: 10.0, y: 102.0, w: 100.0, h: 36.0 }, list)
+    assert shows(ui.Rect { x: 10.0, y: 261.0, w: 100.0, h: 36.0 }, list)
+    assert !shows(ui.Rect { x: 10.0, y: 262.0, w: 100.0, h: 36.0 }, list)
+    assert !shows(ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, list)
+}

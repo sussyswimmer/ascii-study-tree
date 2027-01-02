@@ -71,6 +71,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
         // Onboarding has the window to itself: nothing else of the shell is drawn while it is up.
         if s.onboarding.up {
             v.scope("onboarding", { (move m: app.onboarding.Msg) -> Msg => Msg.Onboarding(move m) }, { mut c => app.onboarding.draw_over(s, mut c) })
+            app.field_ring.draw(s, mut v)
             if s.garden.can_end() { spare_keys(s, mut v, true) }
             return
         }
@@ -104,6 +105,8 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
             v.spacer("lead", .Fill, .Fixed(0.0))
             draw_card(s, mut v)
         }
+        // The field of the card that has the keyboard wears its ring over the card, under any list or menu that opens.
+        app.field_ring.draw(s, mut v)
         if over { draw_foot(s, mut v, lead, come.composer) }
         draw_over(s, mut v)
         app.tabs.keys(s, mut v)
@@ -163,6 +166,7 @@ pub fn State.follow_focus(mut s: State, mut w: ui.Scene<Msg>, t_ns: u64) -> bool
     if !s.sidebar.wish.is_none() && !(s.panel is .Rules) && app.kit.panel_bring(mut w, if s.onboarding.up { app.onboarding_draw.list_id() } else { s.card_id() }, s.sidebar.wish, t_ns) { side = true }
     if app.tabs.look(mut s, w) { side = true }
     if app.card_focus.look(mut s, mut w) { side = true }
+    if app.field_ring.look(mut s, w) { side = true }
     // A card that keeps the arrow keys scrolls its own list here, where the window can be reached.
     if app.inbox.follow(mut s, mut w, t_ns) || app.collection.follow(mut s, mut w, t_ns) || app.subject.follow(mut s, mut w, t_ns) || app.card_focus.scroll(mut s, mut w, t_ns) { return true }
     if app.onboarding.follow(mut s, mut w, t_ns) { return true }
