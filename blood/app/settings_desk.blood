@@ -31,6 +31,8 @@ pub enum QuietMsg {
 priv const TIME_MAX: u64 = 8
 
 pub fn switch_id(block: ui.Id, w: app.settings.Sw) -> ui.Id { block.child(w.word()).child("ctl").child("switch").child("action") }
+/// The room the word between the two times has.
+priv const TO_W: f32 = 12.0
 /// The quiet hours' fields: the start, or the end.
 pub fn time_id(to: bool) -> ui.Id { app.settings.block_id(4).child("times").child(if to { "to" } else { "from" }) }
 
@@ -80,12 +82,17 @@ pub fn notify(s: app.State, mut v: ui.View<app.settings.Msg>) {
     let .Some(parts) = rules.settings_ui.quiet_parts(d.notify.quiet) else { return }
     let q = s.settings.quiet
     let edited = !(q.from is .None) || !(q.to is .None)
-    v.row("times", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+    v.row("times", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
         v.describe_label("Quiet hours, from and to")
         app.kit.text(mut v, "label", "Quiet from", app.theme.text(app.theme.medium(app.theme.T_BODY), app.theme.ink2()))
         v.spacer("gap", .Fill, .Fixed(0.0))
         time(mut v, "from", "Quiet hours start", q.from.clone() ?? parts.from.clone(), q.wrong != "" && !q.wrong_to, edited, false)
-        app.kit.text(mut v, "word", "to", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink3()))
+        // The word is not a whole number of points wide. It stands in a box that is, so the field before it has a sharp edge.
+        v.spacer("before", .Fixed(8.0), .Fixed(0.0))
+        v.row("between", ui.Box { w: .Fixed(TO_W), h: .Hug }) { mut v =>
+            app.kit.text(mut v, "word", "to", app.theme.text(app.theme.sans(app.theme.T_SMALL), app.theme.ink3()))
+        }
+        v.spacer("after", .Fixed(7.0), .Fixed(0.0))
         time(mut v, "to", "Quiet hours end", q.to.clone() ?? parts.to.clone(), q.wrong != "" && q.wrong_to, edited, true)
     }
     v.spacer("times-air", .Fill, .Fixed(4.0))
@@ -93,7 +100,7 @@ pub fn notify(s: app.State, mut v: ui.View<app.settings.Msg>) {
         // An error about the times typed takes the place of the line about the saved ones, or the two would contradict each other.
         app.settings.refused(mut v, "times-error", q.wrong)
     } else {
-        let aside = v.style(app.theme.text(app.theme.righted(app.theme.prose(app.theme.T_SMALL)), app.theme.ink3()))
+        let aside = v.style(app.theme.text(app.theme.righted(app.settings.small_lines()), app.theme.ink3()))
         v.text_box("aside", rules.settings_ui.quiet_aside(parts.from, parts.to), .Fill, .Hug, aside)
     }
     v.spacer("times-under", .Fill, .Fixed(8.0))

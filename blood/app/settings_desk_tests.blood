@@ -61,6 +61,11 @@ test "settings notifications and quiet hours" {
     let to = app.settings_desk.time_id(true)
     assert app.settings.said(d, from) == "Quiet hours start, text field, 22:00"
     assert app.settings.said(d, to) == "Quiet hours end, text field, 08:00"
+    // Both fields stand on whole points, the word between them in a box of its own.
+    let .Some(first) = d.w.rect_of(from) else { assert false; return }
+    let .Some(second) = d.w.rect_of(to) else { assert false; return }
+    assert first.x == first.x.floor() && second.x == second.x.floor()
+    assert second.x - (first.x + first.w) == 27.0
     assert app.settings.reads(d, app.settings.block_id(4).child("aside"), rules.settings_ui.quiet_aside("22:00", "08:00"))
     // A time typed as 23 is saved as 23:00.
     d.focus(mut b, from)
@@ -80,6 +85,11 @@ test "settings notifications and quiet hours" {
     d.key(mut b, .Escape)
     assert !app.settings.there(d, app.settings.slip_of(4, "times-error"))
     assert app.settings.said(d, to) == "Quiet hours end, text field, 08:00"
+    // Both fields stand on whole points, the word between them in a box of its own.
+    let .Some(first) = d.w.rect_of(from) else { assert false; return }
+    let .Some(second) = d.w.rect_of(to) else { assert false; return }
+    assert first.x == first.x.floor() && second.x == second.x.floor()
+    assert second.x - (first.x + first.w) == 27.0
     assert b.s.panel is .Settings
     // Leaving the field saves what was typed.
     d.focus(mut b, to)
