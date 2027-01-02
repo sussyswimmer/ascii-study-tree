@@ -96,10 +96,16 @@ fn kind(cp: u32, kana: bool) -> u8 {
     if ui.tokens.bidi_class(cp) == ui.tokens.BIDI_L && cp < 0x10000 { FOUND } else { OWN }
 }
 
-/// Whether one typeface is not enough for these words, as in "বাংলা 中文".
+/// The dots that stand for what was cut from a name.
+const DOTS: u32 = 0x2026
+
+/// Whether one typeface is not enough for these words, as in "বাংলা 中文". The dots at a cut are always Tilth's own, which stand on the line: a Chinese
+/// typeface has them half way up.
 fn mixed(words: str) -> bool {
     let first: u8 = ANY
+    let dots = false
     for cp: u32 in words.chars() {
+        if cp == DOTS { dots = true }
         if cp < 0x0530 { continue }
         let k = kind(cp, false)
         if k == ANY || k == OWN { continue }
@@ -107,7 +113,7 @@ fn mixed(words: str) -> bool {
         let k = if k == KINDS + KANA.to_u8() { KINDS + HAN.to_u8() } else { k }
         if first == ANY { first = k } else if first != k { return true }
     }
-    false
+    dots && first >= KINDS
 }
 
 fn here_mixed(words: str) -> bool {

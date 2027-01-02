@@ -92,3 +92,10 @@ test "faces: a name in two scripts is written in a typeface for each, as heavy a
     std.test.assert_eq("korean", told("中文 한국어"), "中文 :$HAN|한국어:$HANGUL")
     std.test.assert_eq("arabic", told("中文 كتاب"), "中文 :$HAN|كتاب:$arabic")
 }
+
+test "faces: the dots at a cut are Tilth's own in every script, and the name before them is its script's" {
+    for words in ["\u{2026}", "Econom\u{2026}", "Tiếng Việt\u{2026}", "Русск\u{2026}"] { std.test.assert_eq(words, mixed(words), false) }
+    std.test.assert_eq("chinese", told("中文学\u{2026}"), "中文学:$HAN|\u{2026}:own")
+    std.test.assert_eq("korean", told("한국어 \u{2026}"), "한국어 :$HANGUL|\u{2026}:own")
+    std.test.assert_eq("hindi", told("हिन्दी\u{2026}"), "हिन्दी:${asked("हिन्दी")}|\u{2026}:own")
+}
