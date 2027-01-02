@@ -117,7 +117,7 @@ priv fn draw_window(s: State, mut v: ui.View<Msg>) {
 
 /// The composer at the foot of the window, `lead` in from its left.
 priv fn draw_foot(s: State, mut v: ui.View<Msg>, lead: f32, come: f64) {
-    let at = ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - short_of(come, 12.0) }
+    let at = ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_GAP - app.theme.HAIR - short_of(come, 12.0) }
     let foot = v.style(standing(ui.Style { pad: at }, come))
     v.col("foot", ui.Box { style: foot, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("lead", .Fixed(0.0), .Fill)
@@ -125,12 +125,13 @@ priv fn draw_foot(s: State, mut v: ui.View<Msg>, lead: f32, come: f64) {
     }
     // What lies over a bar that is still coming, the garden and the veil, lies on the bar alone and not on what stands over it.
     if come >= 1.0 { return }
-    garden_again(s, mut v, "foot-garden", come, app.theme.RAIL, .Fill, .Fixed((app.theme.COMPOSER_H + at.bottom).ceil() + 1.0), false)
+    let bar_h = app.theme.COMPOSER_H + 2.0 * app.theme.HAIR
+    garden_again(s, mut v, "foot-garden", come, app.theme.RAIL, .Fill, .Fixed((bar_h + at.bottom).ceil() + 1.0), false)
     let under = v.style(ui.Style { pad: at })
     v.col("foot-veil", ui.Box { style: under, w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.spacer("lead", .Fixed(0.0), .Fill)
         let black = v.style(ui.Style { bg: .Some(veil(come)), radius: app.theme.R_CARD })
-        v.rect("veil", ui.Box { style: black, w: .Fixed(app.composer.bar_w(s, v.vp().w)), h: .Fixed(app.theme.COMPOSER_H) })
+        v.rect("veil", ui.Box { style: black, w: .Fixed(app.composer.bar_w(s, v.vp().w) + 2.0 * app.theme.HAIR), h: .Fixed(bar_h) })
         v.decorative()
     }
 }

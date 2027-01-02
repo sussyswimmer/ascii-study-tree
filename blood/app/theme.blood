@@ -139,6 +139,8 @@ pub const PANEL_WIDE: f32 = 384.0
 pub const PANEL_W_NARROW: f32 = 320.0
 pub const PANEL_WIDE_NARROW: f32 = 340.0
 /// The composer's bar, the gap under it and its greatest width.
+/// The one hairline, where a part that lies on the garden wears it round its box and outside it, taking no room.
+pub const HAIR: f32 = 1.0
 pub const COMPOSER_H: f32 = 52.0
 pub const COMPOSER_GAP: f32 = 16.0
 pub const COMPOSER_W: f32 = 680.0
@@ -245,6 +247,13 @@ pub fn surface() -> ui.Style { ui.Style { bg: .Some(ground()), color: .Some(ink(
 /// A part that lies on the garden: the ground, ruled round with the one hairline. Its corner is a card's.
 pub fn card() -> ui.Style {
     ui.Style { bg: .Some(ground()), border_w: 1.0, border: .Some(rim()), radius: R_CARD, color: .Some(ink()), font: sans(T_BODY), clip_children: true }
+}
+
+/// The composer's bar, and a card that stands on it: the ground with the hairline round it, outside the box the page measures, so the
+/// box that is drawn is a hair larger on every side and its corner a hair rounder. `ring` makes the hairline bright and two wide, one
+/// hair inside the box: the bar shows so that it has the keyboard, whatever the garden is doing behind.
+pub fn haired(ring: bool) -> ui.Style {
+    ui.Style { border_w: if ring { 2.0 * HAIR } else { HAIR }, border: .Some(if ring { focus_ring() } else { rim() }), radius: R_CARD + HAIR, ..card() }
 }
 
 /// Words in an ink and a face.

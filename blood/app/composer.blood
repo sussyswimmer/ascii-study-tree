@@ -71,6 +71,10 @@ pub struct State {
     /// Whether Start or Stop has the keyboard, and whether that is to show as its ring: not after a press with the mouse.
     pub block_focus: bool = false
     pub block_ring: bool = false
+    /// Whether the bar of a running session has the keyboard, and shows it: not after a press with the mouse.
+    pub bar_ring: bool = false
+    /// Whether the link's field has the keyboard: it wears a ring then, however it got it, as a field does.
+    pub link_ring: bool = false
     /// Whether the keyboard is in the link's slip or nowhere, so the slip may put it where there is something to do. And whether a browser
     /// answered at the last look.
     pub slip_free: bool = false
@@ -359,26 +363,30 @@ pub fn slip(s: app.State, g: rules.Garden) -> Slip {
 
 // ---- drawing ----
 
-/// The composer: what stands over its bar, then the bar, 16 from the window's foot.
 /// How wide the bar is in a window this wide: beside an open sidebar it has what the sidebar leaves.
 pub fn bar_w(s: app.State, window_w: f32) -> f32 { if s.sidebar.is_open() { app.sidebar.composer_room(window_w) } else { composer_w(window_w) } }
 
+/// The composer: what stands over its bar, then the bar, 16 from the window's foot.
 pub fn draw(s: app.State, mut v: ui.View<Msg>) {
     let vp = v.vp()
     let w = bar_w(s, vp.w)
     let .Some(g) = s.read else {
-        app.kit.card(mut v, "bar", ui.Box { w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H) }, ui.Insets.zero()) { mut v => let _ = v.vp() }
+        let st = v.style(app.theme.haired(false))
+        v.col("bar", ui.Box { style: st, w: .Fixed(w + 2.0 * app.theme.HAIR), h: .Fixed(app.theme.COMPOSER_H + 2.0 * app.theme.HAIR) }) { mut v => let _ = v.vp() }
+        app.kit.solid(mut v)
         return
     }
     if manual_session(g) is .Some(o) { app.composer_run.draw(s, g, o, mut v, w) } else { app.composer_pick.draw(s, g, mut v, w) }
     // What stands over the bar comes after it, so Tab reaches Start or Stop first. It takes no room of its own under the bar: it is
     // stood on its foot there and reaches up over the bar, to 8 under the window's top.
-    let room = std.num.max<f32>(0.0, vp.h - app.theme.COMPOSER_PX - 8.0)
+    // Its room is as wide as the bar with its hairline, and ends on the hairline's upper side.
+    let bar_h = app.theme.COMPOSER_H + 2.0 * app.theme.HAIR
+    let room = std.num.max<f32>(0.0, vp.h - app.theme.COMPOSER_PX - app.theme.HAIR - 8.0)
     // While the bar arrives, these arrive with it, each on the bare garden.
     let over = v.style(app.coming(ui.Style {}, s.garden.shares().composer))
-    v.col("over", ui.Box { style: over, w: .Fixed(w), h: .Fixed(0.0), justify: .End }) { mut v =>
-        let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: app.theme.COMPOSER_H } })
-        v.stack("above", ui.Box { style: lift, w: .Fill, h: .Fixed(room + app.theme.COMPOSER_H) }) { mut v => app.composer_slips.draw(s, g, mut v, w) }
+    v.col("over", ui.Box { style: over, w: .Fixed(w + 2.0 * app.theme.HAIR), h: .Fixed(0.0), justify: .End }) { mut v =>
+        let lift = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: bar_h } })
+        v.stack("above", ui.Box { style: lift, w: .Fill, h: .Fixed(room + bar_h) }) { mut v => app.composer_slips.draw(s, g, mut v, w) }
     }
 }
 
@@ -494,8 +502,12 @@ pub fn follow(mut s: app.State, w: ui.Scene<app.Msg>) -> bool {
     s.composer.slip_free = at.is_none() || held
     s.composer.slip_held = held || s.composer.slip_held && !at.is_none() && w.control(at) is .None
     let ring = (at == start_id() || at == stop_id()) && w.focus_visible()
-    if ring == s.composer.block_ring { return false }
+    let bar = at == bar_id() && w.focus_visible()
+    let link = at == link_field_id()
+    if ring == s.composer.block_ring && bar == s.composer.bar_ring && link == s.composer.link_ring { return false }
     s.composer.block_ring = ring
+    s.composer.bar_ring = bar
+    s.composer.link_ring = link
     true
 }
 
@@ -526,7 +538,7 @@ priv fn look(mut s: app.State, mut cmds: ui.Cmds<app.Msg>) {
         s.composer.busy = false
         s.composer.field_focus = false
         close_slip(mut s)
-        if had { cmds.focus(bar_id()) }
+        if had { give(mut s, mut cmds, bar_id()) }
     }
     if open is .Some(o) {
         let now = s.wall_ms
@@ -656,7 +668,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
                 close_slip(mut s)
             } else {
                 open_slip(mut s)
-                cmds.focus(if s.link.browser is .Some(_) { link_field_id() } else { set_up_id() })
+                if s.link.browser is .Some(_) { cmds.focus(link_field_id()) } else { give(mut s, mut cmds, set_up_id()) }
             }
         }
         .LinkTyped(text) => {
@@ -668,7 +680,7 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .LinkClose => {
             close_slip(mut s)
             s.composer.error = ""
-            cmds.focus(link_button_id())
+            give(mut s, mut cmds, link_button_id())
         }
         .LinkGone => {
             slip_gone(mut s, mut cmds)
@@ -762,7 +774,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
                     s.composer.text = ""
                     s.composer.picked = .None
                     s.composer.list_open = false
-                    cmds.focus(bar_id())
+                    give(mut s, mut cmds, bar_id())
                 }
                 .Bad(why) => { s.composer.error = why }
             }
@@ -772,7 +784,7 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             match move a {
                 .Good(.Stopped(st)) => {
                     stopped(mut s, st, mut cmds)
-                    cmds.focus(bar_id())
+                    give(mut s, mut cmds, bar_id())
                 }
                 .Good(_) => {}
                 .Bad(why) => { s.composer.error = why }
@@ -789,13 +801,20 @@ pub fn answer(mut s: app.State, tag: str, move a: app.Answer, mut cmds: ui.Cmds<
             s.composer.busy = false
             match move a {
                 // The button goes with what it did: the keyboard stays at the composer.
-                .Good(_) => cmds.focus(bar_id())
+                .Good(_) => give(mut s, mut cmds, bar_id())
                 .Bad(why) => { s.composer.link_error = why }
             }
         }
         _ => {}
     }
     look(mut s, mut cmds)
+}
+
+/// Gives the keyboard to a part of the composer that is not typed in. Where the pointer had put the keyboard where it was, a press of
+/// the pointer is what moved it on, and no ring shows for that: the window is told so when it has moved (`app.card_focus.look`).
+priv fn give(mut s: app.State, mut cmds: ui.Cmds<app.Msg>, to: ui.Id) {
+    if s.card_focus.by_hand { s.card_focus.quiet = to }
+    cmds.focus(to)
 }
 
 /// Puts the keyboard in the composer: in the question, or with a session running on the bar itself, not Stop, because the keys that asked may

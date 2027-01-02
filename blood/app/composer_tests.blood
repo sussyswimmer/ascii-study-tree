@@ -84,6 +84,12 @@ fn Desk.news(mut d: Desk, mut s: app.State) {
     d.show(mut s)
 }
 
+/// The bar's box as the page measures it: its hairline lies outside, one point further out on every side.
+fn Desk.bar(d: Desk) -> Option<ui.Rect> {
+    let .Some(r) = d.w.rect_of(bar_id()) else { return .None }
+    .Some(ui.Rect { x: r.x + app.theme.HAIR, y: r.y + app.theme.HAIR, w: r.w - 2.0 * app.theme.HAIR, h: r.h - 2.0 * app.theme.HAIR })
+}
+
 fn Desk.has(d: Desk, id: ui.Id) -> bool { d.w.rect_of(id) is .Some(_) }
 fn Desk.says(d: Desk, id: ui.Id) -> str { d.w.a11y.speak(id) }
 /// Whether a screen reader is told the arrow keys are on this row.
@@ -146,9 +152,43 @@ fn inside(a: ui.Rect, b: ui.Rect) -> bool { a.x >= b.x - 0.5 && a.y >= b.y - 0.5
 
 // ---- at rest ----
 
+test "composer the bar wears its hairline outside its box, and bright and two wide while the question has the keyboard" {
+    let (s, d) = at_rest()
+    let .Some(r) = d.w.rect_of(bar_id()) else { assert false; return }
+    assert r.w == 682.0 && r.h == 54.0 && r.x == 209.0 && r.y + r.h == 720.0 - 15.0
+    let (rest, lit) = (app.theme.haired(false), app.theme.haired(true))
+    assert rest.border_w == 1.0 && lit.border_w == 2.0 && rest.radius == app.theme.R_CARD + 1.0
+    assert rest.border == .Some(app.theme.rim()) && lit.border == .Some(app.theme.focus_ring())
+    assert !s.composer.field_focus
+    d.focus(mut s, field_id())
+    assert s.composer.field_focus
+}
+
+test "composer Start held down is its own fill under the press, not its lit look under it" {
+    let fill = ui.Color.from_rgb(0xff639du32, 1.0)
+    let down = app.composer_pick.start_down(fill)
+    assert down == app.theme.over(fill, app.theme.PRESS) && down != app.theme.over(app.theme.lit(fill), app.theme.PRESS)
+}
+
+test "composer what a press of the pointer hands the keyboard to shows no ring" {
+    let (s, _d) = at_rest()
+    s.link.browser = .None
+    s.card_focus.by_hand = true
+    let a = raw(mut s, .LinkToggle)
+    assert a.focus == .Some(set_up_id()) && s.card_focus.quiet == set_up_id()
+    s.card_focus.quiet = ui.Id.none()
+    let b = raw(mut s, .LinkClose)
+    assert b.focus == .Some(link_button_id()) && s.card_focus.quiet == link_button_id()
+    // From the keyboard the ring shows.
+    s.card_focus.by_hand = false
+    s.card_focus.quiet = ui.Id.none()
+    let c = raw(mut s, .LinkToggle)
+    assert c.focus == .Some(set_up_id()) && s.card_focus.quiet.is_none()
+}
+
 test "composer at rest: the chip names what Start starts, and every part says what it is" {
     let (s, d) = at_rest()
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     assert bar.w == 680.0 && bar.h == app.theme.COMPOSER_H && bar.x == (1100.0 - 680.0) / 2.0 && bar.y + bar.h == 720.0 - app.theme.COMPOSER_GAP
     assert d.says(bar_id()) == "Start a session, group"
     assert d.says(chip_id()).starts_with("Start studies Economics.")
@@ -160,8 +200,8 @@ test "composer at rest: the chip names what Start starts, and every part says wh
     let .Some(start) = d.w.rect_of(start_id()) else { assert false; return }
     let .Some(field) = d.w.rect_of(field_id()) else { assert false; return }
     let .Some(chip) = d.w.rect_of(chip_id()) else { assert false; return }
-    assert start.w >= 92.0 && start.w <= 100.0 && start.h == 50.0 && start.x + start.w == bar.x + bar.w - 1.0
-    assert chip.x == bar.x + 1.0 && chip.h == 50.0 && chip.w <= 678.0 * 0.46 + 1.0
+    assert start.w >= 92.0 && start.w <= 100.0 && start.h == 52.0 && start.x + start.w == bar.x + bar.w
+    assert chip.x == bar.x && chip.h == 52.0 && chip.w <= (680.0 - 14.0) * 0.46 + 1.0
     assert field.x == chip.x + chip.w + 12.0 && field.h == 40.0
     assert s.composer.text == "" && s.composer.picked is .None
 }
@@ -188,11 +228,11 @@ test "composer typing finds subjects and offers to add the name" {
     assert d.says(field_id()).contains("expanded")
     // Nothing names what Start would start while a name is half typed: the empty ring, no hotkey.
     assert d.has(bar_id().child("lead")) && !d.has(chip_id()) && !d.has(row_part("key"))
-    // The list stands on the bar, 8 above it, as wide as the bar, with rows 36 tall.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    // The list stands on the bar, 8 above it, as wide as the bar, with rows 36 tall. Its hairline, like the bar's, lies outside its box.
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(list) = d.w.rect_of(list_id()) else { assert false; return }
     let .Some(row) = d.w.rect_of(opt_id(0)) else { assert false; return }
-    assert list.x == bar.x && list.w == bar.w && list.y + list.h == bar.y - 8.0 && row.h == 36.0 && list.h == 2.0 * 36.0 + 10.0
+    assert list.x == bar.x - 1.0 && list.w == bar.w + 2.0 && list.y + list.h == bar.y - 8.0 + 1.0 && row.h == 36.0 && list.h == 2.0 * 36.0 + 10.0
 }
 
 test "composer arrows walk the list round, Enter takes the row, and the keyboard stays in the question" {
@@ -384,9 +424,9 @@ test "composer Start refused: the reason shows over the bar and Start works agai
     assert bad.focus is .None && !s.composer.busy && s.composer.error == "A session is already open."
     d.show(mut s)
     assert d.says(wrong_id()).starts_with("A session is already open.")
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(p) = d.w.rect_of(above("wrong").child("problem")) else { assert false; return }
-    assert p.x == bar.x + 18.0 && p.w == bar.w - 36.0 && p.y + p.h == bar.y - 8.0
+    assert p.x == bar.x + 18.0 - 1.0 && p.w == bar.w - 36.0 + 2.0 && p.y + p.h == bar.y - 8.0 + 1.0
     // The lucky line and its like keep quiet while a problem is said.
     let .Some(g) = s.read else { assert false; return }
     assert slip(s, g) is .None
@@ -431,7 +471,7 @@ test "composer a garden nobody has studied in says how to begin, until something
     assert d.says(hint.child("how")).starts_with("Type a subject to add it, then press Start.")
     assert d.says(hint.child("grows")).starts_with("The tree grows while you study.")
     // In the sky over the island: centred on the composer, its foot 30% of the window's height above the bar.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(h) = d.w.rect_of(hint) else { assert false; return }
     assert std.f32.abs(h.x + h.w / 2.0 - (bar.x + bar.w / 2.0)) <= 0.5 && h.y + h.h == bar.y - 216.0
     assert d.has(bar_id().child("lead")) && d.says(start_id()) == "Start, Ctrl+Alt+G, button"
@@ -489,9 +529,9 @@ test "composer the link's slip: a link, Whole site, and Start locks the session 
     assert d.says(whole_id()).starts_with("Whole site, switch") && !d.says(whole_id()).contains("checked")
     assert d.says(slip_part("head").child("close").child("action")) == "Close, button"
     // The slip has the list's place: on the bar, 8 above it, as wide.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(card) = d.w.rect_of(slip_id()) else { assert false; return }
-    assert card.x == bar.x && card.w == bar.w && card.y + card.h == bar.y - 8.0
+    assert card.x == bar.x - 1.0 && card.w == bar.w + 2.0 && card.y + card.h == bar.y - 8.0 + 1.0
 
     d.typed(mut s, "docs.example.com/essay/draft")
     assert s.composer.address == "docs.example.com/essay/draft"

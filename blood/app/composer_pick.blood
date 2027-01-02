@@ -9,6 +9,9 @@ pub const CHEV_DOWN: str = "M6 9l6 6 6-6"
 /// The question keeps room for this many figures, and the chip is never narrower than this.
 pub const ASK_FIGURES: u64 = 22
 pub const CHIP_LEAST: f32 = 64.0
+/// The chip may take this share of the bar's room, which starts 14 in from the bar's left edge.
+pub const CHIP_SHARE: f32 = 0.46
+pub const CHIP_LEAD: f32 = 14.0
 /// The narrowest window the hotkey still shows in.
 priv const KEY_FROM_W: f32 = 700.0
 priv const KEY_FROM_W_BESIDE: f32 = 880.0
@@ -54,8 +57,10 @@ pub struct Block {
     pub w: f32
     pub fill: ui.Color
     pub over: ui.Color
+    /// Held down. A filled block's press takes the place of its lit look; one with no fill is pressed over the look the pointer gave it.
+    pub down: ui.Color
     pub ink: ui.Color
-    /// A rule at its left, where it is not filled.
+    /// A rule at its left, where it is not filled. It is the first point of `w`.
     pub ruled: bool = false
     /// Its press is being answered: it is faded and does nothing, and it keeps the keyboard.
     pub dead: bool = false
@@ -63,8 +68,8 @@ pub struct Block {
     pub ringed: bool = false
 }
 
-/// The ring of a block that has the keyboard: this far inside it, and this wide.
-pub const RING_IN: f32 = 4.0
+/// The ring of a block that has the keyboard: its outer edge this far inside the block, and this wide.
+pub const RING_IN: f32 = 2.0
 pub const RING_W: f32 = 2.0
 
 pub fn block_font() -> ui.Font { app.theme.centered(app.theme.semi(15.0)) }
@@ -72,18 +77,21 @@ pub fn block_font() -> ui.Font { app.theme.centered(app.theme.semi(15.0)) }
 /// How wide a block with this word is: its word with 24 on each side, and never under 92.
 pub fn block_w<Msg>(mut v: ui.View<Msg>, word: str) -> f32 { std.num.max<f32>(92.0, std.f32.ceil(v.measure_text(word, app.theme.semi(15.0))) + 48.0) }
 
+/// Start held down: its own fill under the shell's press, with none of the light the pointer gave it.
+pub fn start_down(fill: ui.Color) -> ui.Color { app.theme.over(fill, app.theme.PRESS) }
+
 /// Start or Stop: a block as tall as the bar at its right end. The press, the focus and the name are the child "action".
 pub fn block(mut v: ui.View<app.composer.Msg>, key: str, b: Block, move msg: app.composer.Msg) {
-    v.row(key, ui.Box { w: .Fixed(b.w + if b.ruled { 1.0 } else { 0.0 }), h: .Fill }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed(b.w), h: .Fill }) { mut v =>
         if b.ruled {
             let rule = v.style(ui.Style { bg: .Some(app.theme.line2()) })
             v.rect("rule", ui.Box { style: rule, w: .Fixed(1.0), h: .Fill })
             v.decorative()
         }
-        v.stack("in", ui.Box { w: .Fixed(b.w), h: .Fill }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(b.w - if b.ruled { 1.0 } else { 0.0 }), h: .Fill }) { mut v =>
             let id = v.scope_id().child("action")
             // A block that has the keyboard shows it by its ring alone, so the fill that a press and the keyboard share stands still then.
-            let pressed = if b.ringed { b.fill } else { app.theme.over(b.over, app.theme.PRESS) }
+            let pressed = if b.ringed { b.fill } else { b.down }
             let fill = app.theme.faded(b.fill, if b.dead { 0.5 } else { 1.0 })
             let st = if b.dead {
                 v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(fill), pressed_bg: .Some(fill), pad: ui.Insets.zero() })
@@ -213,15 +221,15 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
     let shows_key = keys != "" && c.address == "" && c.text == "" && cap_fits(s, v.vp().w)
     let cap: f32 = if shows_key { 12.0 + key_cap_w(mut v, keys) } else { 0.0 }
     let start_w = block_w(mut v, app.composer.START)
-    let st = v.style(ui.Style { pad: ui.Insets.all(1.0), focus_for: app.composer.field_id(), ..app.theme.card() })
-    v.row("bar", ui.Box { style: st, w: .Fixed(w), h: .Fixed(app.theme.COMPOSER_H), align: .Center }) { mut v =>
+    // The bar shows where the keyboard is: the question in it has no ring of its own.
+    let st = v.style(ui.Style { pad: ui.Insets.all(app.theme.HAIR), ..app.theme.haired(c.field_focus) })
+    v.row("bar", ui.Box { style: st, w: .Fixed(w + 2.0 * app.theme.HAIR), h: .Fixed(app.theme.COMPOSER_H + 2.0 * app.theme.HAIR), align: .Center }) { mut v =>
         v.describe_label(app.composer.FORM_LABEL)
         if target is .Some(i) {
             // Never over 46% of the bar, and a long name gives way to the question, which keeps room for its own words (22 figures wide).
-            let inner = w - 2.0
             let ask = v.measure_text("0".repeat(ASK_FIGURES), app.theme.sans(15.0))
             let rest = 12.0 + ask + 12.0 + app.theme.ICON_BTN + cap + 12.0 + start_w
-            chip(mut v, g.subjects[i], std.num.max<f32>(CHIP_LEAST, std.num.min<f32>(inner * 0.46, inner - rest)))
+            chip(mut v, g.subjects[i], std.num.max<f32>(CHIP_LEAST, std.num.min<f32>((w - CHIP_LEAD) * CHIP_SHARE, w - rest)))
         } else {
             // Nothing to start yet: an empty ring where the subject's chip will be.
             let lead = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } })
@@ -245,7 +253,7 @@ pub fn draw(s: app.State, g: rules.Garden, mut v: ui.View<app.composer.Msg>, w: 
             if shows_key { key_cap(mut v, "key", keys) }
             let said = if c.address == "" { with_keys(app.composer.START, keys) } else { app.composer.START }
             let fill = tint.fill()
-            block(mut v, "start", Block { word: app.composer.START, label: said, w: start_w, fill, over: app.theme.lit(fill), ink: tint.ink(), dead: c.busy, ringed: c.block_ring }, .Submit)
+            block(mut v, "start", Block { word: app.composer.START, label: said, w: start_w, fill, over: app.theme.lit(fill), down: start_down(fill), ink: tint.ink(), dead: c.busy, ringed: c.block_ring }, .Submit)
         }
     }
     app.kit.solid(mut v)

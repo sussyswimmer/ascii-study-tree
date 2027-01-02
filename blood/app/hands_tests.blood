@@ -310,7 +310,8 @@ test "the shell's parts come in from where each belongs: the rail and the sideba
                     assert (side.x - r.x).abs() < 0.01
                 }
                 let .Some(c) = t.w.rect_of(app.composer.bar_id()) else { assert false; return }
-                assert (c.y + c.h - (720.0 - app.theme.COMPOSER_GAP) - short_of(come.composer, 12.0)).abs() < 0.51
+                // The bar's hairline lies a point outside its box.
+                assert (c.y + c.h - app.theme.HAIR - (720.0 - app.theme.COMPOSER_GAP) - short_of(come.composer, 12.0)).abs() < 0.51
                 // While a part comes, its veil lies on its own place and nowhere else; arrived, there is none.
                 let rail_veil = t.w.rect_of(ui.key("root").child("left-veil").child("veil"))
                 if come.rail < 1.0 {

@@ -19,10 +19,24 @@ test "composer in a session: the state, the subject, the bar with its minutes, t
     assert cells[0] + cells[1] + cells[2] == 20 && cells[1] >= 1 && cells[2] >= 1
     assert d.has(row_part("meter").child("bar").child("focused")) && d.has(row_part("meter").child("bar").child("idle")) && d.has(row_part("meter").child("bar").child("distracted"))
     // Stop is a block as tall as the bar at its right end, ruled off at its left.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(stop) = d.w.rect_of(stop_id()) else { assert false; return }
-    assert stop.w >= 92.0 && stop.w <= 100.0 && stop.h == 50.0 && stop.x + stop.w == bar.x + bar.w - 1.0
+    assert stop.w == 91.0 && stop.h == 52.0 && stop.x + stop.w == bar.x + bar.w
     assert timer_said(42 * 60) == "Time focused, 42 min"
+    // The bar's cells stand 6.6 apart on a line of 12, so 20 of them are 132 wide.
+    let .Some(cells_at) = d.w.rect_of(row_part("meter").child("bar")) else { assert false; return }
+    assert std.f32.abs(cells_at.w - 20.0 * app.composer_run.BAR_PITCH) < 0.01 && cells_at.h == app.composer_run.BAR_H
+}
+
+test "composer the focused mark breathes: full, down to a third half way, and back" {
+    assert app.composer_run.live_light(0) == 1.0 && std.f32.abs(app.composer_run.live_light(1200) - 0.35) < 0.001
+    assert std.f32.abs(app.composer_run.live_light(600) - 0.675) < 0.001 && std.f32.abs(app.composer_run.live_light(1800) - 0.675) < 0.001
+    assert app.composer_run.live_light(2400) == 1.0 && app.composer_run.live_light(300) > app.composer_run.live_light(900)
+}
+
+test "composer a quiet line's parts start on whole points, so its right edge is drawn sharp" {
+    assert app.composer_slips.snapped(12.0, 5.41) == 5.0 && app.composer_slips.snapped(192.8, 85.64) == 85.0
+    assert app.composer_slips.over_hair(6.0) == 4.0
 }
 
 fn timer_said(secs: i64) -> str { app.composer_run.timer_said(secs) }
@@ -145,7 +159,7 @@ test "composer the timer bar fits every width from 760 up: nothing is cut off an
     let width: f32 = 760.0
     while width <= 1500.0 {
         let (s, d) = staged("session", width, 520.0)
-        let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+        let .Some(bar) = d.bar() else { assert false; return }
         assert bar.w == composer_w(width) && bar.w <= app.theme.COMPOSER_W
         let names = ["state", "what", "meter", "time", "stop"]
         let right: f32 = bar.x
@@ -184,7 +198,7 @@ test "composer a long name gives way to the bar, and never mid-letter" {
     let (s2, d) = desk_of(move s, move world, 760.0, 520.0)
     let p = plan_at(s2, 760.0, 520.0)
     assert p.name.ends_with("\u{2026}") && p.name.starts_with("Lịch sử") && p.fit.cells >= 8
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(what) = d.w.rect_of(row_part("what")) else { assert false; return }
     let .Some(stop) = d.w.rect_of(row_part("stop")) else { assert false; return }
     assert inside(what, bar) && what.w <= app.composer_run.NAME_MOST + 0.5 && inside(stop, bar)
@@ -193,11 +207,11 @@ test "composer a long name gives way to the bar, and never mid-letter" {
     assert d.says(chip_id()).starts_with("Start studies Lịch sử Việt Nam thời kỳ cận đại và hiện đại.")
     let .Some(chip) = d.w.rect_of(chip_id()) else { assert false; return }
     let .Some(field) = d.w.rect_of(field_id()) else { assert false; return }
-    assert chip.w <= (bar.w - 2.0) * 0.46 + 1.0 && field.w >= 150.0
+    assert chip.w <= (bar.w - 14.0) * 0.46 + 1.0 && field.w >= 150.0
     // The chip ends where the question's room begins: the question keeps room for 22 figures, and the chip has all the rest.
     let .Some(start) = d.w.rect_of(row_part("start")) else { assert false; return }
     let .Some(link) = d.w.rect_of(row_part("link")) else { assert false; return }
-    assert field.x == chip.x + chip.w + 12.0 && link.x == field.x + field.w + 12.0 && start.x + start.w == bar.x + bar.w - 1.0
+    assert field.x == chip.x + chip.w + 12.0 && link.x == field.x + field.w + 12.0 && start.x + start.w == bar.x + bar.w
     assert chip.w >= app.composer_pick.CHIP_LEAST
 }
 
@@ -209,7 +223,8 @@ test "composer Start and Stop show the keyboard by a ring of their own, and the 
     d.key(mut s, .Tab)
     d.key(mut s, .Tab)
     assert d.w.focused() == start_id() && s.composer.block_focus && d.has(ring)
-    // Four in from the block's edge, all round.
+    // Its outer edge two in from the block's, all round: where a page draws a ring two wide at an offset of minus four.
+    assert app.composer_pick.RING_IN == 2.0 && app.composer_pick.RING_W == 2.0
     let .Some(block) = d.w.rect_of(row_part("start").child("in")) else { assert false; return }
     let .Some(line) = d.w.rect_of(ring.child("line")) else { assert false; return }
     assert line.x == block.x + app.composer_pick.RING_IN && line.y == block.y + app.composer_pick.RING_IN
@@ -245,9 +260,9 @@ test "composer Stop: what it came to shows for a while, is said, and the keyboar
     assert s.composer.result == "Economics: 42 min. Counted." && s.notes.said == "Economics: 42 min. Counted."
     assert d.says(result_id()).starts_with("Economics: 42 min. Counted.")
     // Centred over the bar, 14 above it.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(r) = d.w.rect_of(above("came").child("result")) else { assert false; return }
-    assert std.f32.abs(r.x + r.w / 2.0 - (bar.x + bar.w / 2.0)) <= 0.5 && r.y + r.h == bar.y - 14.0
+    assert std.f32.abs(r.x + r.w / 2.0 - (bar.x + bar.w / 2.0)) <= 0.5 && r.y + r.h == bar.y - 14.0 + 1.0 && r.h == app.kit.NOTE_H
     assert d.says(bar_id()) == "Start a session, group" && d.has(field_id())
     // The quiet lines wait while it shows.
     let .Some(g) = s.read else { assert false; return }
@@ -287,9 +302,9 @@ test "composer a tracked session: the picker stays, with a quiet line, and Start
     let words = quiet("tracking").child("in").child("words")
     assert d.says(words).starts_with("Tracking Economics  42 min. Start a session to take over.")
     // At the composer's left end, 6 above the bar.
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(t) = d.w.rect_of(quiet("tracking")) else { assert false; return }
-    assert t.x == bar.x && t.y + t.h == bar.y - 6.0 && t.w <= bar.w - 40.0
+    assert t.x == bar.x - 1.0 && t.y + t.h == bar.y - 6.0 + 1.0 && t.w <= bar.w - 40.0 + 2.0
     // The list has its place while it shows.
     d.press(mut s, field_id())
     d.key(mut s, .Down)
@@ -308,9 +323,9 @@ test "composer the lucky visitors' line is a quiet button that opens the Collect
     let .Some(line) = lucky(s, g, .None) else { assert false; return }
     let button = quiet("lucky").child("action")
     assert line.here && d.says(button) == "${line.label}, button"
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(r) = d.w.rect_of(quiet("lucky")) else { assert false; return }
-    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.w <= bar.w - 40.0
+    assert r.x == bar.x - 1.0 && r.y + r.h == bar.y - 6.0 + 1.0 && r.w <= bar.w - 40.0 + 2.0
     // After the bar in the tab order, so Tab reaches Start first.
     d.focus(mut s, start_id())
     d.key(mut s, .Tab)
@@ -353,9 +368,9 @@ test "composer where no site can be blocked a line says so, with the way to Rule
     let fix = cue.child("fix").child("do").child("action")
     let hide = cue.child("hide").child("action")
     assert d.says(fix) == "Fix in Rules, button" && d.says(hide) == "Hide until Tilth starts again, button"
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(r) = d.w.rect_of(cue) else { assert false; return }
-    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.w <= bar.w - 40.0
+    assert r.x == bar.x - 1.0 && r.y + r.h == bar.y - 6.0 + 1.0 && r.w <= bar.w - 40.0 + 2.0
     // It has the place before the lucky visitors' line.
     d.world.at_moment("visitor", mut s)
     d.news(mut s)
@@ -402,9 +417,9 @@ test "composer a session locked to a link: its line has the place, and says how 
     assert d.says(cue.child("words")).starts_with("Locked to your link. Ctrl+Alt+Shift+U unlocks. Brought back 3 times.")
     assert !d.has(cue.child("do"))
     assert s.notes.said == "Locked to your link. Ctrl+Alt+Shift+U unlocks."
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     let .Some(r) = d.w.rect_of(cue) else { assert false; return }
-    assert r.x == bar.x && r.y + r.h == bar.y - 6.0 && r.h == 28.0 && r.w <= bar.w - 40.0
+    assert r.x == bar.x - 1.0 && r.y + r.h == bar.y - 6.0 + 1.0 && r.h == 28.0 + 2.0 && r.w <= bar.w - 40.0 + 2.0
     // Unlocked: the line offers to lock again, and the change is said.
     d.world.link.phase = .Unlocked
     d.news(mut s)
@@ -509,7 +524,7 @@ test "composer another garden in this one's place: nothing typed, picked or said
 test "composer before the garden is read there is only the bar's place, and nothing happens" {
     let s = app.State.new()
     let (s2, d) = desk_of(move s, app.sample.World.new(app.sample.NOON, app.State.new().zone), 1100.0, 720.0)
-    let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+    let .Some(bar) = d.bar() else { assert false; return }
     assert bar.w == 680.0 && bar.h == 52.0 && !d.has(field_id())
     let none = raw(mut s2, .Submit)
     assert s2.out.is_empty() && none.focus is .None
@@ -531,7 +546,7 @@ test "composer in windows of any size: every state draws, and the bar is never w
             d.w.input_with(mut s, .Resize { width: size.0 + 3.0, height: size.1 + 2.0 }, t_draw, t_drive)
             d.show(mut s)
             if size.0 >= 760.0 {
-                let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+                let .Some(bar) = d.bar() else { assert false; return }
                 assert bar.w == composer_w(size.0 + 3.0) && bar.x >= app.theme.RAIL
             }
         }
@@ -581,7 +596,7 @@ test "composer beside the open sidebar narrows, and a narrow window's running ba
             s.sidebar.slide = 1.0
             d.w.invalidate()
             d.show(mut s)
-            let .Some(bar) = d.w.rect_of(bar_id()) else { assert false; return }
+            let .Some(bar) = d.bar() else { assert false; return }
             assert bar.w == app.sidebar.composer_room(width) && bar.x >= app.theme.SIDE && bar.x + bar.w <= width - 15.0
         }
     }

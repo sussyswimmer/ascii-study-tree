@@ -722,13 +722,15 @@ pub fn problem<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
     }
 }
 
-/// A note over the garden: one line on the ground, ruled round, after the garden's own mark. It takes the pointer.
+/// A note over the garden: one line on the ground, ruled round, after the garden's own mark. It takes the pointer. Its hairline lies
+/// round the box the original has (12 and 7 of room round a line of 20), as `slip`'s does, so it is 36 tall.
+pub const NOTE_H: f32 = 36.0
 pub fn note<Msg>(mut v: ui.View<Msg>, key: str, words: str) {
-    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 7.0), radius: app.theme.R_CTL, ..app.theme.card() })
-    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+    let st = v.style(ui.Style { pad: ui.Insets.xy(13.0, 8.0), radius: app.theme.R_CTL, ..app.theme.card() })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
         text(mut v, "mark", "\u{25c6}", app.theme.text(app.theme.mono(10.0), app.theme.leaf()))
         v.decorative()
-        text(mut v, "words", words, app.theme.body())
+        text(mut v, "words", words, app.theme.text(lined(app.theme.sans(app.theme.T_BODY), 20.0), app.theme.ink()))
         v.describe_live_polite()
     }
     solid(mut v)

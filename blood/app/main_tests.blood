@@ -110,8 +110,9 @@ test "the shell stands where the original's does: rail 52 wide, the card 16 from
     let .Some(c) = d.w.rect_of(s.card_id()) else { assert false; return }
     assert c.y == 15.0 && c.x + c.w == WINDOW_W - 15.0 && c.w == app.theme.PANEL_W + 2.0
     let .Some(b) = d.w.rect_of(composer_id()) else { assert false; return }
-    assert b.h == app.theme.COMPOSER_H && b.y + b.h == WINDOW_H - app.theme.COMPOSER_GAP
-    assert b.w == app.theme.COMPOSER_W && (b.x + b.w / 2.0 - WINDOW_W / 2.0).abs() <= 0.5
+    // The bar's hairline lies outside its box, as the card's does.
+    assert b.h == app.theme.COMPOSER_H + 2.0 && b.y + b.h == WINDOW_H - app.theme.COMPOSER_GAP + 1.0
+    assert b.w == app.theme.COMPOSER_W + 2.0 && (b.x + b.w / 2.0 - WINDOW_W / 2.0).abs() <= 0.5
     assert app.composer.composer_w(1100.0) == 680.0 && app.composer.composer_w(760.0) == 760.0 - 104.0 - 32.0
     let .Some(p) = d.w.rect_of(ui.key("root").child("picture")) else { assert false; return }
     assert p.x == 0.0 && p.y == 0.0 && p.w == WINDOW_W && p.h == WINDOW_H
