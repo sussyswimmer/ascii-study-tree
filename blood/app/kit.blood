@@ -429,6 +429,8 @@ pub enum Kind {
     Strong
     /// The quiet way out.
     Quiet
+    /// A small thing beside a heading, one of many on a screen: a faint edge and a dim word until the pointer is on it.
+    Faint
 }
 
 /// How a button is drawn.
@@ -444,11 +446,15 @@ pub struct Btn {
     /// failure is said with the keyboard still there.
     pub waits: bool = false
     pub w: ui.Sizing = .Hug
+    /// As wide as its word, and it gives up none of that in a crowded row.
+    pub firm: bool = false
     /// A height of its own, beside a taller field. 0 is the kind's own.
     pub h: f32 = 0.0
     /// What it stands on, where that is not the card's own ground: a raised slip.
     pub on: Option<ui.Color> = .None
 }
+
+fn Btn.tall(b: Btn) -> f32 { if b.h > 0.0 { b.h } else if b.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H } }
 
 /// How a button looks, `h` tall.
 pub fn btn_look(spec: Btn, h: f32) -> ui.Style {
@@ -457,6 +463,7 @@ pub fn btn_look(spec: Btn, h: f32) -> ui.Style {
         .Primary => return app.theme.button_primary(spec.tint ?? app.theme.bone(), h)
         .Strong => app.theme.button_strong(h)
         .Quiet => app.theme.button_quiet(h)
+        .Faint => app.theme.button_faint(h)
     }
     if spec.on is .Some(bg) { app.theme.on_ground(look, bg) } else { look }
 }
@@ -467,28 +474,27 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move ms
 
 /// A button whose word is short and whose name for a screen reader says more: "Remove", named "Remove Economics".
 pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, spec: Btn, move msg: Msg) {
-    let h = if spec.h > 0.0 { spec.h } else if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
+    let h = spec.tall()
     let look = btn_look(spec, h)
-    word_button(mut v, key, word, label, spec.w, h, look, spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg)
+    let w: ui.Sizing = if spec.firm { .Fixed(word_w(mut v, word, look)) } else { spec.w }
+    word_button(mut v, key, word, label, w, h, look, spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg, .None)
 }
 
 /// Said of a control that can do nothing now and still has the keyboard, in the word a screen reader has for a disabled one.
 pub const DIMMED: str = "dimmed"
 
-/// The room at each side of a button's word. A button as wide as its word is a whole number of points wide, so both of its sides are
-/// sharp wherever it is set: the room takes up what its width is short of one, a quarter of a point a side at most.
-priv fn side_pad<Msg>(mut v: ui.View<Msg>, word: str, hugs: bool, look: ui.Style) -> f32 {
-    let room = look.pad.left + look.border_w
-    if !hugs { return room }
-    let wide = app.faces.width(mut v, word, look.font)
-    ((wide + 2.0 * room + 0.5).floor() - wide) / 2.0
+/// How wide a button is that is as wide as its word: a whole number of points, so both of its sides are sharp wherever it is set.
+priv fn word_w<Msg>(mut v: ui.View<Msg>, word: str, look: ui.Style) -> f32 {
+    (app.faces.width(mut v, word, look.font) + 2.0 * (look.pad.left + look.border_w)).round()
 }
 
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
 /// A `dead` one that `keeps` the keyboard is not marked as disabled, because a control that is marked so loses the keyboard at once.
-priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg) {
+/// `escape` is what Escape sends while it has the keyboard.
+priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg, move escape: Option<Msg>) {
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
-    let side = side_pad(mut v, word, w is .Hug, look)
+    // A ruled box keeps its words inside its rule. One as wide as its word takes up in this room what its width is short of a whole point.
+    let side = if w is .Hug { (word_w(mut v, word, look) - app.faces.width(mut v, word, look.font)) / 2.0 } else { look.pad.left + look.border_w }
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
@@ -502,8 +508,8 @@ priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w
         if !dead { v.cursor(.Pointer) }
         v.describe_label(label)
         if dead { if keeps { v.describe(0u8, DIMMED) } else { v.describe(ui.DISABLED, "") } }
+        if move escape is .Some(e) { v.on_key(.Escape, ui.Mods {}, move e) }
         let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
-        // A ruled box keeps its words inside its rule.
         let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
         v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
@@ -643,7 +649,7 @@ priv fn step<Msg>(mut v: ui.View<Msg>, key: str, sign: str, label: str, can: boo
         font: app.theme.centered(app.theme.mono(16.0))
         pad: ui.Insets.zero()
     }
-    word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, v.scope_id().child(key).child("action") == focus, move msg)
+    word_button(mut v, key, sign, label, .Fixed(30.0), 30.0, look, !can, v.scope_id().child(key).child("action") == focus, move msg, .None)
 }
 
 /// One button of a stepper on its own, for a stepper with a field between its buttons. `focus` is what has the keyboard: a button that
@@ -1464,32 +1470,8 @@ pub fn panel_with<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, spec: PanelSpec
 /// A button of a small form opened in place: Escape on it backs out of the form before the card's own Escape closes the card.
 /// Drawn and named as `button` draws it; `escape` is sent only while this button has the keyboard.
 pub fn button_esc<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move msg: Msg, move escape: Msg) {
-    let h = if spec.small { app.theme.BTN_SMALL_H } else { app.theme.BTN_H }
-    let look = btn_look(spec, h)
-    let dead = spec.disabled
-    let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
-    let side = side_pad(mut v, label, spec.w is .Hug, look)
-    v.stack(key, ui.Box { w: spec.w, h: .Fixed(h) }) { mut v =>
-        let id = v.scope_id().child("action")
-        let none = ui.Insets.zero()
-        let st = if dead {
-            v.style(ui.Style { pad: none, ..look })
-        } else {
-            v.style(ui.Style { pad: none, focus_for: id, ..quiet_focus(look, v.is_hovered(id)) })
-        }
-        v.button_box("action", "", .Fill, .Fill, st, move msg)
-        if !dead { v.cursor(.Pointer) }
-        v.describe_label(label)
-        if dead { v.describe(ui.DISABLED, "") }
-        v.on_key(.Escape, ui.Mods {}, move escape)
-        let ink = if !dead && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
-        let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
-        v.row("face", ui.Box { style: pad, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, label) })
-            app.faces.write(mut v, "word", label, t)
-        }
-    }
+    let h = spec.tall()
+    word_button(mut v, key, label, label, spec.w, h, btn_look(spec, h), spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg, .Some(move escape))
 }
 
 /// What the keys ask of a card that keeps them: its list is read down with the arrows, which scroll it and not the garden.

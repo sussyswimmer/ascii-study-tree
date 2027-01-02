@@ -84,16 +84,7 @@ priv fn line(mut v: ui.View<app.stats.Msg>, key: str, words: str, h: f32, style:
 
 /// The small ruled button at the end of a chart's name: quieter than a plain one until the pointer or the keyboard is on it.
 priv fn csv_button(mut v: ui.View<app.stats.Msg>, what: str, at: u64) {
-    let h = app.theme.BTN_SMALL_H
-    let look = ui.Style {
-        border: .Some(app.theme.line2())
-        hover_border: .Some(app.theme.edge_line())
-        pressed_border: .Some(app.theme.edge_line())
-        color: .Some(app.theme.ink3())
-        hover_color: .Some(app.theme.ink())
-        ..app.theme.button(h)
-    }
-    app.stats_type.small_button(mut v, "csv", "CSV", "Save $what as CSV", look, false, app.stats.Msg.Csv(at))
+    app.kit.button_named(mut v, "csv", "CSV", "Save $what as CSV", app.kit.Btn { kind: .Faint, small: true, firm: true }, app.stats.Msg.Csv(at))
 }
 
 /// A chart's name, the hairline after it and its CSV button.
@@ -146,7 +137,7 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
             let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
             // The keyboard's ring goes round the picture's whole line, which ends 3 short of the view's right edge whatever the picture's
             // width, 2 outside it as the original's does.
-            app.stats_type.ring(mut v, id, 1.5, if room > w { room - 3.0 } else { w }, 1.5, w)
+            app.stats_type.chart_ring(mut v, id, if room > w { room - 3.0 } else { w }, w)
             v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.Press(at))
             v.describe_label(label)
             let none = ui.Mods {}

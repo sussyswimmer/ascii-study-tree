@@ -261,9 +261,6 @@ pub fn bone() -> Tint { Tint { rgb: [236u8, 229u8, 214u8], ink_rgb: GROUND_RGB }
 
 // ---- styles ----
 
-/// The ground every part of the shell is made of.
-pub fn surface() -> ui.Style { ui.Style { bg: .Some(ground()), color: .Some(ink()), font: sans(T_BODY) } }
-
 /// A part that lies on the garden: the ground, ruled round with the one hairline. Its corner is a card's.
 pub fn card() -> ui.Style {
     ui.Style { bg: .Some(ground()), border_w: 1.0, border: .Some(rim()), radius: R_RULED, color: .Some(ink()), font: sans(T_BODY), clip_children: true }
@@ -332,6 +329,11 @@ pub fn button_strong(height: f32) -> ui.Style {
 /// The quiet way out: no edge, a dimmer word that brightens under the pointer.
 pub fn button_quiet(height: f32) -> ui.Style {
     ui.Style { border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), color: .Some(ink3()), hover_color: .Some(ink()), ..button(height) }
+}
+
+/// A small thing beside a heading: a faint edge and a dim word, both brighter under the pointer.
+pub fn button_faint(height: f32) -> ui.Style {
+    ui.Style { border: .Some(line2()), hover_border: .Some(edge_line()), pressed_border: .Some(edge_line()), color: .Some(ink3()), hover_color: .Some(ink()), ..button(height) }
 }
 
 /// A square button that holds one icon.

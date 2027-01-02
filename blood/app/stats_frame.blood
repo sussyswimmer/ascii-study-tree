@@ -318,10 +318,6 @@ pub fn range_id(i: u64) -> ui.Id { app.card_at("stats").child("card").child("hea
 
 /// Whether Tab passes `id` by. The ranges are one stop and the tabs are one, each at the one that is on, as a group of radio buttons and
 /// a row of tabs are in the original: the arrow keys go between them.
-/// How far inside the view's edge the shape of its ring lies: the window draws the ring 3.5 out from a shape, and the original's lies
-/// just inside the view.
-const VIEW_RING: f32 = 3.5
-
 pub fn passed(s: app.State, id: ui.Id) -> bool {
     if !(s.panel is .Stats) || s.stats.data is .None { return false }
     let on = range_at(s)
@@ -339,7 +335,7 @@ priv fn range_at(s: app.State) -> u64 {
 }
 
 priv fn export_button(s: app.State, mut v: ui.View<app.stats.Msg>) {
-    app.stats_type.small_button(mut v, "export", EXPORT, EXPORT, app.theme.button(app.theme.BTN_SMALL_H), s.stats.busy, app.stats.Msg.Export)
+    app.kit.button(mut v, "export", EXPORT, app.kit.Btn { small: true, firm: true, waits: s.stats.busy }, app.stats.Msg.Export)
 }
 
 priv fn head(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
@@ -451,7 +447,7 @@ priv fn filters(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
                 for c in f.lines[li] {
                     match c {
                         .Select(of) => select(s, mut v, of, if f.spot(of) is .Some(sp) { sp.w } else { f.select_w[li] })
-                        .Clear => app.stats_type.small_button(mut v, "clear", "Clear", "Clear", app.theme.button_quiet(app.theme.BTN_SMALL_H), false, app.stats.Msg.Clear)
+                        .Clear => app.kit.button(mut v, "clear", "Clear", app.kit.Btn { kind: .Quiet, small: true, firm: true }, app.stats.Msg.Clear)
                         .Days => {
                             // The days the range comes to, for the views that count by it, at the row's end.
                             // On a line of their own the letters start over the line's top, so their box reaches over it and under it alike.
@@ -494,7 +490,7 @@ priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
         let id = v.scope_id().child("action")
         // A tab has no ground of its own, pressed or not, and the keyboard's ring lies just inside its edge.
         let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
-        app.stats_type.ring(mut v, id, 3.5)
+        app.kit.ring_inside(mut v, id)
         v.button_box("action", "", .Fill, .Fill, st, app.stats.Msg.Tab(i))
         v.cursor(.Pointer)
         v.describe_label(label)
@@ -522,10 +518,8 @@ priv fn tab(s: app.State, mut v: ui.View<app.stats.Msg>, i: u64) {
     }
 }
 
-priv fn view_key(k: app.kit.CardKey) -> app.stats.Msg { app.stats.Msg.ViewKey(k) }
-
 /// Where Tab stops at the view itself, after the tabs and before what the view holds, as the original's does: the keyboard's ring lies just
-/// inside the view's edge, and the arrows, Page Up and Down, Home and End scroll it. It takes no room: it lies under the view, which is
+/// inside the view's edge, and the card's keys (`draw_over`) scroll it from there. It takes no room: it lies under the view, which is
 /// drawn after it, so the pointer reaches it only where the view has nothing of its own.
 /// The rule over the view is the view's own edge in the original, so the ring goes round it too, and is drawn after it. Nothing can be
 /// laid out before where it stands, so the stop is a box twice the view's height and 2, centred on the view's top, that keeps to its lower half
@@ -539,19 +533,10 @@ priv fn view_stop(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
         v.col("at", ui.Box { style: lower, w: .Fill, h: .Fixed(2.0 * (tall + 1.0)) }) { mut v =>
             v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 let id = v.scope_id().child("keys")
-                app.stats_type.ring(mut v, id, VIEW_RING)
+                app.kit.ring_inside(mut v, id)
                 let st = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
                 v.button_box("keys", "", .Fill, .Fill, st, app.stats.Msg.ViewPress)
                 v.describe_label("${rules.shell_stats.STATS_TAB_LABELS[s.stats.tab]}, view. The arrow keys scroll it.")
-                for shift in [false, true] {
-                    let mods = ui.Mods { shift }
-                    v.on_key(.Up, mods, view_key(.Up))
-                    v.on_key(.Down, mods, view_key(.Down))
-                    v.on_key(.PageUp, mods, view_key(.PageUp))
-                    v.on_key(.PageDown, mods, view_key(.PageDown))
-                    v.on_key(.Home, mods, view_key(.Top))
-                    v.on_key(.End, mods, view_key(.End))
-                }
             }
         }
     }

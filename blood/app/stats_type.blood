@@ -138,61 +138,20 @@ pub fn set<Msg>(mut v: ui.View<Msg>, key: str, words: str, style: ui.Style, l: L
 /// The line of running words at a size: 1.45 of it, as the original's pages have it.
 pub fn prose(px: f32) -> f32 { px * 1.45 }
 
-/// How wide a small button with `word` on it is: its word, 10 and the rule on each side, to the nearest whole pixel. The original's browser
-/// draws a box from the pixel nearest its left edge to the one nearest its right, so its rule is one sharp pixel; a box that ends between two
-/// pixels is drawn soft there, which shows on a button that stands at a row's right end.
-pub fn small_button_w<Msg>(mut v: ui.View<Msg>, word: str) -> ui.Sizing {
-    .Fixed((app.faces.width(mut v, word, app.theme.medium(app.theme.T_SMALL)) + 22.0).round())
-}
-
-/// A small button of the card, a whole number of pixels wide, with its word in the middle of it. The press, the focus and the name are the
-/// child "action", as in the kit's. `waits` is the kit's too: its press is being answered, so it looks as a disabled one does and keeps
-/// the keyboard.
-pub fn small_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, look: ui.Style, waits: bool, move msg: Msg) {
-    let wide = small_button_w(mut v, word)
-    let look = if waits { app.theme.dead(look, app.theme.DEAD) } else { look }
-    v.stack(key, ui.Box { w: wide, h: .Fixed(app.theme.BTN_SMALL_H) }) { mut v =>
-        let id = v.scope_id().child("action")
-        let none = ui.Insets.zero()
-        // The keyboard on it is said by the ring alone, as in the original.
-        let st = if waits { v.style(ui.Style { pad: none, ..look }) } else { v.style(ui.Style { pad: none, focus_for: id, ..app.kit.quiet_focus(look, v.is_hovered(id)) }) }
-        v.button_box("action", "", .Fill, .Fill, st, move msg)
-        if !waits { v.cursor(.Pointer) }
-        v.describe_label(label)
-        if waits { v.describe(0u8, app.kit.DIMMED) }
-        let ink = if !waits && v.is_hovered(id) { look.hover_color ?? (look.color ?? app.theme.ink()) } else { look.color ?? app.theme.ink() }
-        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-            v.decorative()
-            let t = v.style(ui.Style { color: .Some(ink), font: app.faces.of(look.font, word) })
-            app.faces.write(mut v, "word", word, t)
-        }
-    }
-}
-
-/// Where the keyboard's ring is drawn for `id`, in a stack that `id`'s control fills: `inset` inside the stack's edge on each side. The
-/// window draws its ring 2 clear of a shape and 1.5 wide, so a shape 3.5 inside an edge puts the ring
-/// just inside that edge, as the original draws a tab's, and one 1.5 inside puts it 2 outside, as the original draws a chart's. `wide` is the
-/// shape's width where it is not the stack's: a chart's ring goes round its whole line. `out` starts the shape that far before the stack's
-/// left edge, in a stack `within` wide: the original's ring round a chart starts 5 before its picture. A box wider than the stack by `out`
-/// on each side is centred over it for that, since nothing can be laid out at less than nothing.
-pub fn ring<Msg>(mut v: ui.View<Msg>, id: ui.Id, inset: f32, wide: f32 = 0.0, out: f32 = 0.0, within: f32 = 0.0) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset, right: if wide > 0.0 { 0.0 } else { inset }, bottom: inset } })
-    if out > 0.0 && within > 0.0 {
-        v.col("ring", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            v.decorative()
-            v.row("in", ui.Box { style: pad, w: .Fixed(within + 2.0 * (out + inset)), h: .Fill }) { mut v =>
-                v.decorative()
-                let st = v.style(ui.Style { focus_for: id })
-                v.rect("at", ui.Box { style: st, w: if wide > 0.0 { .Fixed(wide) } else { .Fill }, h: .Fill })
-                v.decorative()
-            }
-        }
-        return
-    }
-    v.row("ring", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+/// Where the keyboard's ring is drawn round a chart, in a stack `within` wide that the control `id` fills: 2 clear of the whole line the chart
+/// stands on, which is `wide`, and from 5 before its picture, as the original draws it. The window draws its ring 2 clear of a shape and 1.5
+/// wide, so the shape lies 1.5 inside that. Nothing can be laid out at less than nothing, so a box wider than the stack is centred over it.
+pub fn chart_ring<Msg>(mut v: ui.View<Msg>, id: ui.Id, wide: f32, within: f32) {
+    let inset: f32 = 1.5
+    let out: f32 = 1.5
+    let pad = v.style(ui.Style { pad: ui.Insets { left: inset, top: inset, right: 0.0, bottom: inset } })
+    v.col("ring", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
         v.decorative()
-        let st = v.style(ui.Style { focus_for: id })
-        v.rect("at", ui.Box { style: st, w: if wide > 0.0 { .Fixed(wide) } else { .Fill }, h: .Fill })
-        v.decorative()
+        v.row("in", ui.Box { style: pad, w: .Fixed(within + 2.0 * (out + inset)), h: .Fill }) { mut v =>
+            v.decorative()
+            let st = v.style(ui.Style { focus_for: id })
+            v.rect("at", ui.Box { style: st, w: .Fixed(wide), h: .Fill })
+            v.decorative()
+        }
     }
 }

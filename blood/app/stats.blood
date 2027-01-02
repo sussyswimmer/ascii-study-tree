@@ -89,8 +89,6 @@ pub struct State {
     retired: Vec<ui.ImageId> = []
     /// The view is to go back to its top, and the lit mark is to be brought into sight, at the next look at the window.
     to_top: bool = false
-    /// The keys that scroll the view, pressed while the keyboard was on it and not yet carried out.
-    pub keys: Vec<app.kit.CardKey> = []
     reveal: bool = false
     /// How far the view is scrolled, as the window last said.
     pub scroll: f32 = 0.0
@@ -128,8 +126,6 @@ pub enum Msg {
     Point(u64, f32, f32)
     Leave(u64)
     Press(u64)
-    /// A key that scrolls the view, while the keyboard is on the view itself.
-    ViewKey(app.kit.CardKey)
     /// The view's own ground was pressed, which gives it the keyboard and does nothing else.
     ViewPress
     /// An arrow key on a chart, and the keyboard leaving it.
@@ -337,8 +333,6 @@ pub fn follow(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
         s.stats.to_top = false
         if w.scroll_of(body) != 0.0 { let _ = w.set_host_scroll(body, 0.0, .Settled, t_ns) }
     }
-    let keys = std.mem.take(mut s.stats.keys)
-    for k in keys { let _ = app.kit.card_scroll(mut w, card, k, t_ns) }
     if s.stats.reveal {
         s.stats.reveal = false
         if s.stats.picked is .Some(m) && app.stats_frame.mark_rect(s, m) is .Some(r) && w.rect_of(body) is .Some(b) && w.rect_of(app.stats_frame.box_id(m.part)) is .Some(at) {
@@ -543,7 +537,7 @@ priv fn step(mut s: app.State, part: u64, a: Arrow) {
 
 pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
     // A mark lit or put out changes one picture and nothing the page is laid out from.
-    let light_only = match m { .Point(_, _, _) => true, .Leave(_) => true, .Press(_) => true, .Step(_, _) => true, .Blur(_) => true, .ViewKey(_) => true, .ViewPress => true, _ => false }
+    let light_only = match m { .Point(_, _, _) => true, .Leave(_) => true, .Press(_) => true, .Step(_, _) => true, .Blur(_) => true, .ViewPress => true, _ => false }
     match move m {
         .Close => cmds.send(app.Msg.Close)
         .Key(k) => app.card_focus.ask(mut s, k)
@@ -634,7 +628,6 @@ pub fn on(mut s: app.State, move m: Msg, mut cmds: ui.Cmds<app.Msg>) {
         .Leave(part) => { if s.stats.picked is .Some(m) && m.part == part && !m.keys { light(mut s, .None) } }
         // The pointer has already lit the mark under it: the press gives the chart the keyboard and nothing else.
         .Press(_) => {}
-        .ViewKey(k) => s.stats.keys.push(k)
         .ViewPress => {}
         .Step(part, a) => step(mut s, part, a)
         .Blur(part) => { if s.stats.picked is .Some(m) && m.part == part { light(mut s, .None) } }
