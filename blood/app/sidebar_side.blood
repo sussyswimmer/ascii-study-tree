@@ -201,8 +201,9 @@ priv fn subject_row(mut v: ui.View<app.sidebar.Msg>, s: app.State, g: rules.Gard
             let ink = if x.archived { app.theme.ink3() } else { app.theme.ink() }
             let font = if current { app.theme.semi(app.theme.T_ROW) } else { app.theme.sans(app.theme.T_ROW) }
             let fig = if x.archived { "" } else if studying { "now" } else { rules.shell.minutes_text(x.minutes7d) }
-            // The name keeps clear of the figure and of the "..." that takes its place, so it is cut at the same letter with either.
-            let fig_w: f32 = if fig == "" { 0.0 } else { spec.gap + v.measure_text(fig, app.theme.mono(12.0)) }
+            // The name keeps clear of the figure and of the "..." that takes its place, so it is cut at the same letter with either. It keeps
+            // as far from the figure as from its dot, without the dot's ring.
+            let fig_w: f32 = if fig == "" { 0.0 } else { spec.gap + DOT_AIR + v.measure_text(fig, app.theme.mono(12.0)) }
             let beside = fig_w.max(MORE + MORE_PAD - spec.pad_right)
             let room = list_w(mut v) - spec.pad_left - DOT_ROOM - spec.gap - beside - spec.pad_right
             let name = app.kit.clipped(mut v, x.name, font, room)
