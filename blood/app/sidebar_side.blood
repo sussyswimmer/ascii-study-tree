@@ -125,7 +125,7 @@ priv fn tools_show(mut v: ui.View<app.sidebar.Msg>, s: app.State, here: ui.Id, i
 }
 
 /// A row's or a head's small button, "..." or "+": `MORE` square, quieter than a panel's icon buttons until the pointer is on it, then
-/// on the pressed ground. An open menu under it changes nothing but that it shows. Its focus ring stands round it, as a page's does,
+/// on the pressed ground. An open menu under it changes nothing but that it shows, and it stays lit while the pointer rests on it (`app.sidebar_seen`). Its focus ring stands round it, as a page's does,
 /// and `light` is how much of it shows. The press, the focus and the name are the child "action".
 priv fn more_button(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which: app.kit.Icon, light: f32, move msg: app.sidebar.Msg, hooks: |mut ui.View<app.sidebar.Msg>| -> ()) {
     let whole = v.style(ui.Style { opacity: light })

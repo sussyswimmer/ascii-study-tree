@@ -62,6 +62,11 @@ pub fn seen(mut s: app.State, mut w: ui.Scene<app.Msg>, t_ns: u64) -> bool {
             .Some(p) => ui.Id { bits: p.target.owner.key }
             .None => ui.Id.none()
         }
+        // An open menu takes every press, but what it came from is lit for as long as the pointer stays on it.
+        let from = s.sidebar.menu_from
+        if !(s.sidebar.menu is .None) && under == app.sidebar.menu_id().child("outside") && w.rect_of(from) is .Some(r) {
+            if s.sidebar.ptr_x >= r.x && s.sidebar.ptr_x < r.x + r.w && s.sidebar.ptr_y >= r.y && s.sidebar.ptr_y < r.y + r.h { under = from }
+        }
         if w.eph.hover_to(under) { again = true }
     }
 

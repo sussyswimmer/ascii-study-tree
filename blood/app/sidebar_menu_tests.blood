@@ -386,6 +386,26 @@ test "a menu the pointer opens lights no entry until a key moves in it, and one 
     assert r.say(item(0)) == "Start, button, selected"
 }
 
+test "the button a menu hangs from stays lit while the pointer rests on it, and no longer" {
+    for id in [app.sidebar.row_more_id(app.sidebar.rig().s, "sub-1"), app.sidebar.head_more_id("sec-1")] {
+        let r = app.sidebar.rig()
+        r.hover_open()
+        r.press(id)
+        r.turn()
+        assert !(r.s.sidebar.menu is .None)
+        assert r.w.hovered() == id
+        let (x, y) = r.mid(id)
+        r.move_to(x + 2.0, y)
+        assert r.w.hovered() == id
+        // Out on another row, under the open menu's layer, nothing is lit.
+        r.move_to(60.0, y)
+        assert r.w.hovered() != id
+        r.key(.Escape)
+        r.turn()
+        assert r.s.sidebar.menu is .None
+    }
+}
+
 fn face(r: app.sidebar.Rig, subject: str) -> ui.Id { app.sidebar.row_id(r.s, subject).child("main").child("face").child("name") }
 fn head(section: str) -> ui.Id { app.sidebar.group_id(section).child("head").child("main").child("face").child("name") }
 
