@@ -461,6 +461,36 @@ test "the panel is as wide as the window allows, and its body as tall" {
     assert a.w == 842.0 && b.w == 1100.0 - 52.0 - 32.0 + 2.0
 }
 
+const WORDS: [str; 8] = ["CSV", "Clear", "Save", "Cancel", "Stop it", "Try again", "Choose a file", "Show"]
+
+fn firm_ones(_t: T, mut v: ui.View<M>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        for i in 0..WORDS.len() { v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { mut v => button(mut v, "b", WORDS[i], Btn { small: true, firm: true }, M.Press) } }
+    }
+}
+
+test "a button that keeps its width is a whole number of points wide and never breaks its word, however the word measures" {
+    let t = T {}
+    let w = ui.Scene.open<M>(1024, 640.0, 760.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(t, mut sh, ui.OutlineText {}, firm_ones)
+    for i in 0..WORDS.len() {
+        let b = ui.key("root").index(i).child("b")
+        let .Some(box) = w.rect_of(b.child("action")) else { assert false; return }
+        let .Some(word) = w.rect_of(b.child("face").child("word")) else { assert false; return }
+        assert box.w == box.w.round()
+        assert word.x > box.x + 8.0 && word.x + word.w < box.x + box.w - 8.0
+    }
+    // A width that came out under the word's own and its room leaves the word all it needs: "CSV" was once broken in two for 0.3 of a point.
+    for wide in [20.0f32, 20.3, 20.49, 20.5, 20.9] {
+        let given = whole_w(wide, 11.0)
+        assert given == given.round() && (given - wide - 22.0).abs() <= 0.5
+        assert given - 2.0 * side_room(.Fixed(given), wide, 11.0, 1.0) >= wide
+        assert (given - 2.0 * side_room(.Hug, wide, 11.0, 1.0) - wide).abs() < 0.001
+    }
+    assert side_room(.Fixed(20.0), 40.0, 11.0, 1.0) == 11.0 && side_room(.Fill, 40.0, 11.0, 1.0) == 11.0
+}
+
 fn two_cards(t: T, mut v: ui.View<M>) {
     v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         panel(mut v, "own", PanelSpec { label: "Stats", width: 840.0 }, M.Close) { mut v => text(mut v, "a", "a", app.theme.body()) }

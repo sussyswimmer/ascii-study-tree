@@ -476,16 +476,26 @@ pub fn button<Msg>(mut v: ui.View<Msg>, key: str, label: str, spec: Btn, move ms
 pub fn button_named<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, spec: Btn, move msg: Msg) {
     let h = spec.tall()
     let look = btn_look(spec, h)
-    let w: ui.Sizing = if spec.firm { .Fixed(word_w(mut v, word, look)) } else { spec.w }
+    let w: ui.Sizing = if spec.firm { .Fixed(whole_w(app.faces.width(mut v, word, look.font), look.pad.left + look.border_w)) } else { spec.w }
     word_button(mut v, key, word, label, w, h, look, spec.disabled || spec.waits, spec.waits && !spec.disabled, move msg, .None)
 }
 
 /// Said of a control that can do nothing now and still has the keyboard, in the word a screen reader has for a disabled one.
 pub const DIMMED: str = "dimmed"
 
-/// How wide a button is that is as wide as its word: a whole number of points, so both of its sides are sharp wherever it is set.
-priv fn word_w<Msg>(mut v: ui.View<Msg>, word: str, look: ui.Style) -> f32 {
-    (app.faces.width(mut v, word, look.font) + 2.0 * (look.pad.left + look.border_w)).round()
+/// How wide a button is that is as wide as its word, which is `wide`, with `room` at each side: a whole number of points, so both of its sides
+/// are sharp wherever it is set.
+fn whole_w(wide: f32, room: f32) -> f32 { (wide + 2.0 * room).round() }
+
+/// The room kept at each side of a button's word. A ruled box keeps its words inside its rule. One as wide as its word takes up here what its
+/// width is short of a whole point. One of a given width that holds its word keeps none: the word stands in its middle, and is never broken
+/// for a part of a point.
+fn side_room(w: ui.Sizing, wide: f32, room: f32, rule: f32) -> f32 {
+    match w {
+        .Hug => (whole_w(wide, room) - wide) / 2.0
+        .Fixed(given) => if given >= wide + 2.0 * rule { 0.0 } else { room }
+        _ => room
+    }
 }
 
 /// A pressable box with `word` in its middle, named `label`. The box is the child "action"; the word is drawn over it and says nothing.
@@ -493,8 +503,7 @@ priv fn word_w<Msg>(mut v: ui.View<Msg>, word: str, look: ui.Style) -> f32 {
 /// `escape` is what Escape sends while it has the keyboard.
 priv fn word_button<Msg>(mut v: ui.View<Msg>, key: str, word: str, label: str, w: ui.Sizing, h: f32, look: ui.Style, dead: bool, keeps: bool, move msg: Msg, move escape: Option<Msg>) {
     let look = if dead { app.theme.dead(look, app.theme.DEAD) } else { look }
-    // A ruled box keeps its words inside its rule. One as wide as its word takes up in this room what its width is short of a whole point.
-    let side = if w is .Hug { (word_w(mut v, word, look) - app.faces.width(mut v, word, look.font)) / 2.0 } else { look.pad.left + look.border_w }
+    let side = side_room(w, app.faces.width(mut v, word, look.font), look.pad.left + look.border_w, look.border_w)
     v.stack(key, ui.Box { w, h: .Fixed(h) }) { mut v =>
         let id = v.scope_id().child("action")
         let none = ui.Insets.zero()
