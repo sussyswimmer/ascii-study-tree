@@ -343,7 +343,7 @@ test "rules card: the window titles row's button stands 8 under its words, whose
     assert r.s.rulebook.titles.pointed == false
     let .Some(text) = d.w.rect_of(titles_row().child("text")) else { assert false; return }
     let .Some(ask) = d.w.rect_of(titles_row().child("ctl").child("ask")) else { assert false; return }
-    assert (ask.y - (text.y + text.h) - (app.rulebook_titles.CTL_GAP + 4.0)).abs() <= 0.05 && app.rulebook_titles.CTL_GAP == 4.0
+    assert (ask.y - (text.y + text.h) - app.rulebook_titles.CTL_GAP).abs() <= 0.05 && app.rulebook_titles.CTL_GAP == 8.0
     let .Some(label) = d.w.rect_of(titles_row().child("text").child("label")) else { assert false; return }
     assert (label.h - 20.3).abs() <= 0.05
 }
