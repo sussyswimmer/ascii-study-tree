@@ -131,17 +131,21 @@ priv fn more_button(mut v: ui.View<app.sidebar.Msg>, key: str, label: str, which
     let whole = v.style(ui.Style { opacity: light })
     v.stack(key, ui.Box { style: whole, w: .Fixed(MORE), h: .Fixed(MORE) }) { mut v =>
         let id = v.scope_id().child("action")
-        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(ui.Color.clear()), hover_bg: .Some(app.theme.press()), pressed_bg: .Some(app.theme.press()), pad: ui.Insets.zero() })
+        // The window lights nothing that lies under an open menu, so the lit ground is the button's own.
+        let lit = v.is_hovered(id)
+        let st = v.style(ui.Style { focus_for: id, radius: app.theme.R_CTL, bg: .Some(more_ground(lit)), hover_bg: .Some(more_ground(true)), pressed_bg: .Some(more_ground(true)), pad: ui.Insets.zero() })
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
         hooks(mut v)
-        let lit = v.is_hovered(id)
         v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.decorative()
             app.kit.icon(mut v, "icon", which, if lit { app.theme.ink() } else { app.theme.ink2() })
         }
     }
 }
+
+/// What a small button stands on, lit or not.
+fn more_ground(lit: bool) -> ui.Color { if lit { app.theme.press() } else { ui.Color.clear() } }
 
 /// Whether one of a section head's small buttons shows: with the pointer on the head, while its own menu is open, or with the keyboard
 /// on the button itself by the keys. The head's own focus shows neither, as in the original.

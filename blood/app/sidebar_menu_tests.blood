@@ -386,6 +386,11 @@ test "a menu the pointer opens lights no entry until a key moves in it, and one 
     assert r.say(item(0)) == "Start, button, selected"
 }
 
+/// What a control stands on with the pointer elsewhere.
+fn own_ground(r: app.sidebar.Rig, id: ui.Id) -> Option<ui.Color> {
+    match r.w.slab.v.decl.find(id) { .Some(i) => r.w.slab.v.decl.style_of(i.to_u64()).bg, .None => .None }
+}
+
 test "the button a menu hangs from stays lit while the pointer rests on it, and no longer" {
     for id in [app.sidebar.row_more_id(app.sidebar.rig().s, "sub-1"), app.sidebar.head_more_id("sec-1")] {
         let r = app.sidebar.rig()
@@ -396,10 +401,14 @@ test "the button a menu hangs from stays lit while the pointer rests on it, and 
         assert r.w.hovered() == id
         let (x, y) = r.mid(id)
         r.move_to(x + 2.0, y)
+        r.turn()
         assert r.w.hovered() == id
+        // The window lights nothing under a menu by itself: the lit ground is the button's own.
+        assert own_ground(r, id) == .Some(app.theme.press())
         // Out on another row, under the open menu's layer, nothing is lit.
         r.move_to(60.0, y)
-        assert r.w.hovered() != id
+        r.turn()
+        assert r.w.hovered() != id && own_ground(r, id) == .Some(ui.Color.clear())
         r.key(.Escape)
         r.turn()
         assert r.s.sidebar.menu is .None
