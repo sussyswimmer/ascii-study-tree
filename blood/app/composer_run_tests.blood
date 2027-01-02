@@ -586,6 +586,13 @@ test "composer words are cut whole letters at a time, with an ellipsis, only whe
         out.push(app.kit.clipped(mut v, "", font, 10.0))
         let cut = app.kit.clipped(mut v, name, font, whole * 0.6)
         out.push(if v.measure_text(cut, font) <= whole * 0.6 { "fits" } else { "wide" })
+        // A family of three is one letter, made of five: it is never cut in two.
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"
+        let many = "$family$family$family$family$family$family"
+        for i in 1..20 {
+            let some = app.kit.clipped(mut v, many, font, v.measure_text(many, font) * i.to_f32() / 20.0)
+            assert (some.len() - 3) % family.len() == 0 && some.ends_with("\u{2026}")
+        }
     })
     assert out[0] == "Français avancé et littérature"
     assert out[1].ends_with("\u{2026}") && out[1].starts_with("Français") && !out[1].contains(" \u{2026}")

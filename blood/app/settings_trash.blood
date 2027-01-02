@@ -41,28 +41,6 @@ pub fn items(t: rules.Trash) -> Vec<Item> {
     out
 }
 
-/// `text` as it fits in `room` on one line: whole, or cut with an ellipsis at its end. "" when there is no room for any of it.
-priv fn cut(mut v: ui.View<app.settings.Msg>, text: str, plain: ui.Font, room: f32) -> str {
-    if text == "" || app.faces.width(mut v, text, plain) <= room { return text.clone() }
-    let marks: Vec<u32> = []
-    for c: u32 in text.chars() { marks.push(c) }
-    let lo = 0u64
-    let hi = marks.len()
-    let best = ""
-    for _ in 0..24 {
-        if lo >= hi { break }
-        let mid = (lo + hi + 1) / 2
-        let parts: Vec<str> = []
-        for k in 0..mid { parts.push(std.text.from_scalar(marks[k])) }
-        let tried = "${std.text.join(parts, "").trim_end()}\u{2026}"
-        if app.faces.width(mut v, tried, plain) <= room {
-            lo = mid
-            best = tried
-        } else { hi = mid - 1 }
-    }
-    best
-}
-
 /// A row's Restore button.
 pub fn restore_id(block: ui.Id, id: str) -> ui.Id { block.child("rows").child(id).child("row").child("restore").child("action") }
 
@@ -111,8 +89,8 @@ priv fn item_row(mut v: ui.View<app.settings.Msg>, it: Item, ruled: bool, room: 
             // One line: a long name is cut before the word that says what it is, and a keyword rule's words give way first.
             let kind_w = v.measure_text(it.text.kind, font)
             let name_w = app.faces.width(mut v, it.name, font)
-            let name = cut(mut v, it.name, font, room - kind_w)
-            let words = if name == it.name { cut(mut v, it.text.words, font, room - kind_w - name_w) } else { "" }
+            let name = app.kit.clipped(mut v, it.name, font, room - kind_w)
+            let words = if name == it.name && it.text.words != "" { app.kit.clipped(mut v, it.text.words, font, room - kind_w - name_w) } else { "" }
             v.row("name", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 app.kit.text(mut v, "name", name, app.theme.text(font, app.theme.ink()))
                 v.describe_label(it.name)
