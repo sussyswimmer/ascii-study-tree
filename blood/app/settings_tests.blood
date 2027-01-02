@@ -166,7 +166,10 @@ pub fn sw(block: u64, w: Sw) -> ui.Id { app.settings_desk.switch_id(block_id(blo
 pub fn note_of(block: u64, row: str) -> ui.Id { block_id(block).child(row).child("text").child("note") }
 pub fn rec(a: rules.HotkeyAction) -> ui.Id { app.settings_hotkeys.recorder_id(block_id(2), a) }
 pub fn small(a: rules.HotkeyAction) -> ui.Id { app.settings_hotkeys.small_id(block_id(2), a) }
-pub fn hot_part(a: rules.HotkeyAction, part: str) -> ui.Id { block_id(2).child("rows").child(app.settings_hotkeys.word(a)).child(part) }
+pub fn hot_part(a: rules.HotkeyAction, part: str) -> ui.Id {
+    let row = block_id(2).child("rows").child(app.settings_hotkeys.word(a))
+    if part == "error" { row.child("wrong").child("error") } else { row.child(part) }
+}
 pub fn set(key: str, value: str) -> app.Ask { .Set { key: key.clone(), value: value.clone() } }
 
 test "settings opens on its first section with the index under its head" {
@@ -245,7 +248,7 @@ test "settings index jumps to a section, follows the scroll and is walked by key
     assert said(d, jump_id(0, 0)) == "Daily goal, button"
     let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
     let .Some(block) = d.w.rect_of(block_id(2)) else { assert false; return }
-    assert block.y + 18.0 == body.y - 1.0
+    assert block.y + lead(2) == body.y - 1.0
     // Tab goes from the index into the section it marks.
     d.key(mut b, .Tab)
     assert d.w.focused() == rec(.Toggle)
@@ -477,4 +480,26 @@ test "settings opens at its top, however far down it was left" {
     d.show(mut b)
     assert b.s.panel is .Settings
     assert d.w.scroll_of(body_id()) == 0.0
+}
+
+test "settings rules off its first section under the index, and sets every control on whole points" {
+    let (d, b) = open_at(app.WINDOW_W, 2400.0)
+    let _ = b.s.settings.at
+    // The first section's own rule lies right under the index's, in from the card's sides.
+    let .Some(body) = d.w.rect_of(body_id()) else { assert false; return }
+    let .Some(rule) = d.w.rect_of(block_id(0).child("rule")) else { assert false; return }
+    let .Some(heading) = d.w.rect_of(block_id(0).child("heading")) else { assert false; return }
+    assert rule.y == body.y && rule.h == 1.0 && rule.x == body.x + 16.0
+    assert heading.y == rule.y + 1.0 + 13.0 && heading.h == LINE_HEADING
+    // A row with a note of two lines is 72 tall and one with a note of one line 54, and what stands in them is not drawn between two rows of the screen.
+    let whole = [animals("less").child("action"), animals("more").child("action"), sw(3, .Login), sw(3, .Widget), sw(4, .Plant), sw(4, .Quiet),
+        app.settings_hotkeys.recorder_id(block_id(2), .Toggle), app.settings_data.export_id(block_id(5)), app.settings_data.choose_id(block_id(5))]
+    for id in whole {
+        let .Some(r) = d.w.rect_of(id) else { assert false; return }
+        assert r.y == r.y.floor() && r.h == r.h.floor()
+    }
+    let .Some(row) = d.w.rect_of(block_id(1).child("animals")) else { assert false; return }
+    let .Some(less) = d.w.rect_of(animals("less").child("action")) else { assert false; return }
+    assert row.h == 36.0 + 18.0 * ((row.h - 36.0) / 18.0).floor()
+    assert less.y - row.y == row.y + row.h - (less.y + less.h)
 }

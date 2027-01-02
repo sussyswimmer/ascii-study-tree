@@ -84,7 +84,7 @@ pub fn draw(s: app.State, mut v: ui.View<app.settings.Msg>) {
         let all = items(t)
         if all.len() == 0 {
             v.spacer("none-air", .Fill, .Fixed(2.0))
-            app.kit.text(mut v, "none", "Nothing here.", app.theme.text(ui.Font { line_height: app.theme.T_SMALL * 1.5, trim_line_height: false, ..app.theme.sans(app.theme.T_SMALL) }, app.theme.ink3()))
+            app.kit.text(mut v, "none", "Nothing here.", app.theme.text(app.settings.lined(app.theme.sans(app.theme.T_SMALL), app.settings.LINE_TAIL), app.theme.ink3()))
         } else {
             v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 for i in 0..all.len() { item_row(mut v, all[i], i > 0, room) }
