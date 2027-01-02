@@ -245,18 +245,32 @@ test "Stats: the line at the view's foot says the lit mark while its own line is
     // The mark at the chart's top: its own line is at the chart's foot, under the view.
     d.key(mut s, .Home)
     let .Some(m) = s.stats.picked else { assert false; return }
-    assert app.stats_frame.pinned(s, app.stats_frame.frame(s)) == .Some(chart.marks[m.mark].clone())
+    let .Some(said) = app.stats_frame.pinned(s, app.stats_frame.frame(s)) else { assert false; return }
+    assert said.words == chart.marks[m.mark]
     assert d.there(pin_id())
     let .Some(pin) = d.w.rect_of(pin_id()) else { assert false; return }
     let .Some(body) = d.w.rect_of(card().child("body")) else { assert false; return }
-    // It lies over the view's last row, as wide as the view, and the view keeps its height.
-    assert pin.y + pin.h == body.y + body.h
-    assert pin.x == body.x && pin.w == body.w
+    // It lies over the view's foot with the view's own edge under it, as wide as the chart's own line, so the keyboard's ring shows beside it. The view
+    // keeps its height.
+    assert pin.h == app.stats_page.READ_H.to_f32()
+    assert pin.y + pin.h == body.y + body.h - app.stats_page.PAD_BOTTOM.to_f32()
+    assert pin.x == body.x + app.stats_page.PAD_LEFT.to_f32() && pin.w == f.chart_w
     assert body.h == f.body_max
     // The pointer goes through it to the chart under it: the mark it reads stays lit.
     d.move_to(mut s, pin.x + 40.0, pin.y + 12.0)
     assert !(s.stats.picked is .None)
     assert d.there(pin_id())
+    // A chart nearly gone under the view's foot: the line never climbs over its chart's name, and goes no lower than the view.
+    let page = s.stats.page.clone()
+    let lefts: [f32; 4] = [20.0, 33.0, 34.0, 35.0]
+    for i in 0..lefts.len() {
+        let left = lefts[i]
+        s.stats.page.tops[at] = (f.body_max - left + s.stats.scroll).to_f64()
+        let .Some(low) = app.stats_frame.pinned(s, app.stats_frame.frame(s)) else { assert false; return }
+        assert low.top == f.body_max - (if i < 2 { left } else { 34.0 })
+        assert low.h == (if i == 0 { 20.0 } else { 30.0 })
+    }
+    s.stats.page = page
     // The keyboard on a tab leaves the view where it was scrolled to.
     let _ = d.w.set_host_scroll(card().child("body"), 40.0, .Settled, 0)
     d.turn(mut s)

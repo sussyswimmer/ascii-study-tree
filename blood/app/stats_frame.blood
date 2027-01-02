@@ -569,6 +569,7 @@ priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
             }
             let none = app.stats_chart.Picture {}
             let c = app.stats_chart.cell(s.room.scale.to_f64())
+            let away = !(pinned(s, f) is .None)
             for i in 0..s.stats.page.parts.len() {
                 match s.stats.page.parts[i] {
                     .Figure(fig) => {
@@ -576,9 +577,9 @@ priv fn body(s: app.State, mut v: ui.View<app.stats.Msg>, f: Frame) {
                         let top = if i < s.stats.page.tops.len() { s.stats.page.tops[i] } else { 0.0 }
                         let room = f.w - (app.stats_page.PAD_LEFT + app.stats_page.PAD_RIGHT).to_f32()
                         if i < s.stats.pictures.len() {
-                            app.stats_chart.figure(mut v, i, fig, s.stats.pictures[i], lit, c, s.stats.lines, top, room)
+                            app.stats_chart.figure(mut v, i, fig, s.stats.pictures[i], lit, c, s.stats.lines, top, room, away)
                         } else {
-                            app.stats_chart.figure(mut v, i, fig, none, lit, c, s.stats.lines, top, room)
+                            app.stats_chart.figure(mut v, i, fig, none, lit, c, s.stats.lines, top, room, away)
                         }
                     }
                     .Facts(rows) => app.stats_chart.facts(mut v, i, rows, s.stats.lines)
@@ -625,10 +626,14 @@ pub fn draw(s: app.State, mut v: ui.View<app.stats.Msg>) {
     app.kit.solid(mut v)
 }
 
+/// The line at the view's foot: its words, how far under the view's top it starts, and how much of it shows.
+@derive(Eq, Show)
+pub struct Pin { words: str, top: f32, h: f32 }
+
 /// What the line at the view's foot says: the lit mark, while the mark's own line is scrolled out under the view. A chart taller than the view
 /// still says what is picked. None while the mark's own line is in sight. The line lies over the view's last row and takes nothing from the
-/// pointer, so it never takes its own mark away.
-pub fn pinned(s: app.State, f: Frame) -> Option<str> {
+/// pointer, so it never takes its own mark away. It keeps the view's own edge under it, and never stands over its chart's name.
+pub fn pinned(s: app.State, f: Frame) -> Option<Pin> {
     let .Some(m) = s.stats.picked else { return .None }
     let page = s.stats.page
     if m.part >= page.parts.len() || m.part >= page.tops.len() { return .None }
@@ -639,8 +644,10 @@ pub fn pinned(s: app.State, f: Frame) -> Option<str> {
         let noted = if fig.note != "" { app.stats_page.NOTE_LIFT + app.stats_page.NOTE_H } else { 0.0 }
         let read = top + (app.stats_page.HEAD_H + noted + app.stats_page.HEAD_GAP + chart.rows.to_f64() * page.cell_h + app.stats_page.READ_GAP).to_f32()
         let line = app.stats_page.READ_H.to_f32()
-        if read + line <= seen || top >= seen { return .None }
-        return .Some(chart.marks[m.mark].clone())
+        let rest = seen - app.stats_page.PAD_BOTTOM.to_f32() - line
+        if read <= rest || top >= seen { return .None }
+        let at = rest.max(top)
+        return .Some(Pin { words: chart.marks[m.mark].clone(), top: at, h: line.min(seen - at) })
     }
     .None
 }
@@ -651,17 +658,14 @@ priv fn in_key(k: app.kit.CardKey) -> app.stats.Msg { app.stats.Msg.Key(k) }
 pub fn draw_over(s: app.State, mut v: ui.View<app.stats.Msg>) {
     if s.card_focus.inside { app.kit.card_keys(mut v, "keys", in_key) }
     let f = frame(s)
-    if pinned(s, f) is .Some(words) {
-        let line = app.stats_page.READ_H.to_f32()
-        let at = v.style(ui.Style { pad: ui.Insets { left: f.x, top: f.y + f.above + f.body_max - line, right: 0.0, bottom: 0.0 } })
+    if pinned(s, f) is .Some(pin) {
+        // As wide as a chart's own line, so the keyboard's ring shows beside it.
+        let at = v.style(ui.Style { pad: ui.Insets { left: f.x + app.stats_page.PAD_LEFT.to_f32(), top: f.y + f.above + pin.top, right: 0.0, bottom: 0.0 } })
         v.col("pinned", ui.Box { style: at, w: .Fill, h: .Fill }) { mut v =>
-            let edge = v.style(ui.Style {
-                bg: .Some(app.theme.ground())
-                pad: ui.Insets { left: app.stats_page.PAD_LEFT.to_f32(), top: 0.0, right: app.stats_page.PAD_RIGHT.to_f32(), bottom: 0.0 }
-            })
-            v.col("pin", ui.Box { style: edge, w: .Fixed(f.w), h: .Fixed(line) }) { mut v =>
+            let edge = v.style(ui.Style { bg: .Some(app.theme.ground()), clip_children: true })
+            v.col("pin", ui.Box { style: edge, w: .Fixed(f.chart_w), h: .Fixed(pin.h) }) { mut v =>
                 v.decorative()
-                app.stats_chart.readout(mut v, "read", words, true, s.stats.lines)
+                app.stats_chart.readout(mut v, "read", pin.words, true, s.stats.lines)
             }
         }
     }

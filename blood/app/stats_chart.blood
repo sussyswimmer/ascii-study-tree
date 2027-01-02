@@ -181,12 +181,12 @@ priv fn surface(mut v: ui.View<app.stats.Msg>, f: app.stats_page.Figure, chart: 
 const READ_LINE: f32 = 19.0
 
 /// The line under a chart: the picked mark in words, or what stands out in the chart while none is picked.
-pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool, l: app.stats_type.Lines) {
+pub fn readout(mut v: ui.View<app.stats.Msg>, key: str, words: str, on: bool, l: app.stats_type.Lines, away: bool = false) {
     let font = app.faces.of(if on { app.theme.medium(app.theme.T_BODY) } else { app.theme.sans(app.theme.T_SMALL) }, words)
     let sink = app.stats_type.sink(l, font, READ_LINE)
     let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: (8.0 - sink).max(0.0), right: 0.0, bottom: 3.0 + sink.min(8.0) } })
     v.col(key, ui.Box { style: pad, w: .Fill, h: .Hug, min_h: app.stats_page.READ_H.to_f32() }) { mut v =>
-        let st = v.style(ui.Style { color: .Some(if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: READ_LINE, trim_line_height: false, ..font } })
+        let st = v.style(ui.Style { color: .Some(if away { ui.Color.clear() } else if on { app.theme.ink() } else { app.theme.ink3() }), font: ui.Font { line_height: READ_LINE, trim_line_height: false, ..font } })
         app.faces.write_box(mut v, "words", words, .Fill, .Hug, st)
         v.describe_live_polite()
     }
@@ -216,8 +216,8 @@ priv fn items(mut v: ui.View<app.stats.Msg>, rows: [Vec<app.stats_page.Item>], l
 /// One chart with its name, its note, its readout, or a list under a chart's name. `pic` is its picture and `picked` the mark that is lit.
 /// `top` is where the page put it. A view's lines are not whole pixels tall, so a picture's place may fall between two rows: it is drawn on
 /// the nearer one, as the original's browser draws its canvas, and what is under it stays where the page put it. Drawn between two rows, every
-/// glyph of it would be blurred.
-pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, pic: Picture, picked: Option<u64>, c: Cell, l: app.stats_type.Lines, top: f64 = 0.0, room: f32 = 0.0) {
+/// glyph of it would be blurred. With `away` the line that reads the mark stands at the view's foot instead (`stats_frame.pinned`), and its own place is bare.
+pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, pic: Picture, picked: Option<u64>, c: Cell, l: app.stats_type.Lines, top: f64 = 0.0, room: f32 = 0.0, away: bool = false) {
     let asked = top + app.stats_page.HEAD_H + (if f.note != "" { app.stats_page.NOTE_LIFT + app.stats_page.NOTE_H } else { 0.0 }) + app.stats_page.HEAD_GAP
     let nudge = (asked.round() - asked).to_f32()
     v.col_at("part", at, ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -231,7 +231,7 @@ pub fn figure(mut v: ui.View<app.stats.Msg>, at: u64, f: app.stats_page.Figure, 
             let mark: Option<u64> = if picked is .Some(m) && m < chart.marks.len() { .Some(m) } else { .None }
             surface(mut v, f, chart, pic, at, !(mark is .None), c, room)
             v.spacer("under", .Fill, .Fixed(app.stats_page.READ_GAP.to_f32() - nudge))
-            if mark is .Some(m) { readout(mut v, "read", chart.marks[m], true, l) } else { readout(mut v, "read", f.rest, false, l) }
+            if mark is .Some(m) { readout(mut v, "read", chart.marks[m], true, l, away) } else { readout(mut v, "read", f.rest, false, l) }
         } else {
             v.spacer("gap", .Fill, .Fixed(app.stats_page.HEAD_GAP.to_f32()))
             items(mut v, f.items, l)
