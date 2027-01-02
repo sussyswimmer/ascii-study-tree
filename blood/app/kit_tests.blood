@@ -566,5 +566,7 @@ test "a tick box is a grey well with an edge until it is ticked, then all fill; 
     assert off.bg == .Some(app.theme.box_well()) && off.border == .Some(app.theme.box_edge())
     assert on.bg == .Some(app.theme.ink())
     assert tick_look(false, true, id).border == .Some(app.theme.box_edge_hover()) && tick_look(true, true, id).bg == .Some(app.theme.box_on_hover())
+    // Ticked for good it is the grey the original's browser gives a box that cannot be changed.
+    assert tick_fixed(id).bg == .Some(ui.Color.from_rgb(0x757575u32, 1.0)) && tick_fixed(id).border_w == 0.0
     assert TICK_W == 0.16
 }

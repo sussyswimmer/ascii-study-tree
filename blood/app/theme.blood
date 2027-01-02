@@ -33,6 +33,8 @@ pub fn box_edge_hover() -> ui.Color { ui.Color.from_rgb(0xacacacu32, 1.0) }
 pub fn box_edge_press() -> ui.Color { ui.Color.from_rgb(0x6e6e6eu32, 1.0) }
 pub fn box_on_hover() -> ui.Color { ui.Color.from_rgb(0xfefdfcu32, 1.0) }
 pub fn box_on_press() -> ui.Color { ui.Color.from_rgb(0xdacdb0u32, 1.0) }
+/// Ticked and not to be changed: all grey, with the same tick.
+pub fn box_on_dead() -> ui.Color { ui.Color.from_rgb(0x757575u32, 1.0) }
 pub fn box_tick() -> ui.Color { ui.Color.from_rgb(0x3b3b3bu32, 1.0) }
 pub fn focus_ring() -> ui.Color { ui.Color.from_rgb(0xece5d6u32, 1.0) }
 

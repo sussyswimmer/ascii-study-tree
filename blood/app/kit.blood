@@ -300,6 +300,9 @@ pub fn tick_look(on: bool, hot: bool, focus_for: ui.Id) -> ui.Style {
     ui.Style { focus_for, pad: ui.Insets.zero(), radius: app.theme.R_CTL, border_w: if on { 0.0 } else { 1.0 }, border: .Some(edge), bg: .Some(fill) }
 }
 
+/// The same ticked for good: grey, with no answer to the pointer. The words beside it keep their ink, as the original's do.
+pub fn tick_fixed(focus_for: ui.Id) -> ui.Style { ui.Style { bg: .Some(app.theme.box_on_dead()), ..tick_look(true, false, focus_for) } }
+
 /// An icon in an ink. It is decoration: the button that holds it has the name.
 pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, which: Icon, ink: ui.Color) {
     let size = which.size()
